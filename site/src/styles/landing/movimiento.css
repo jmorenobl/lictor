@@ -1,0 +1,18 @@
+/* Movimiento general: desplazamiento suave, ficha de la ruta y pulso del panel. */
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+  .pl[data-motion='on'] .pl-route::after {
+    animation: pl-token 26s linear infinite;
+  }
+  .pl-a {
+    transition:
+      background-color 150ms var(--pl-ease),
+      color 150ms var(--pl-ease);
+  }
+  .pl[data-motion='on'] .pl-board-title::before {
+    animation: pl-pulse 1.8s ease-in-out infinite;
+  }
+}

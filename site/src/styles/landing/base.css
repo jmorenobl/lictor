@@ -1,0 +1,236 @@
+/* Base de la página: paleta --pl-*, tipografía, enlaces, contenedores y secciones. */
+
+html {
+  scroll-padding-top: 5rem;
+}
+:root[data-ki-color-scheme='light'],
+.pl[data-ki-color-scheme='light'] {
+  color-scheme: light;
+}
+:root[data-ki-color-scheme='dark'],
+.pl[data-ki-color-scheme='dark'] {
+  color-scheme: dark;
+}
+body {
+  margin: 0;
+}
+.pl {
+  /*
+   * La paleta de la página: el único sitio con colores. Lo que Kimen ya nombra sale de sus tokens
+   * (tema Planta); lo demás son tonos propios de las figuras y del panel de estado, que no tienen
+   * equivalente semántico en Kimen. Cada par es claro y oscuro.
+   */
+  /* Tinta y superficies */
+  --pl-ink: var(--ki-text-high-em);
+  --pl-ink-2: var(--ki-text-med-em);
+  --pl-ink-line: light-dark(#1d2221, #dfe3df);
+  --pl-ink-line-2: light-dark(rgba(29, 34, 33, 0.42), rgba(223, 227, 223, 0.4));
+  --pl-floor: var(--ki-surface-base);
+  --pl-panel: var(--ki-surface-s0);
+  --pl-steel: var(--ki-surface-s3);
+  --pl-rule: var(--ki-outline-med-em);
+  /* Señalización: el amarillo del sello y su tinta */
+  --pl-yellow: var(--ki-color-brand-500);
+  --pl-on-yellow: var(--ki-text-primary-on-primary);
+  /* Lámparas de las figuras: rojo, verde y apagada */
+  --pl-rojo: light-dark(#c9301f, #ef6a5b);
+  --pl-verde: light-dark(#1f8450, #4cc38a);
+  --pl-rojo-ink: var(--ki-text-danger-high-em);
+  --pl-verde-ink: light-dark(#17693f, #6ad3a0);
+  --pl-lamp-off: light-dark(#c3c9c4, #3a4144);
+  /* El panel «Estado de la línea»: siempre oscuro, en los dos esquemas */
+  --pl-board-bg: light-dark(#1e2224, #0f1213);
+  --pl-board-fg: #e8ebe8;
+  --pl-board-dim: #a3aaa6;
+  --pl-board-edge: light-dark(#1e2224, #353c3f);
+  --pl-board-verde: #5fd09a;
+  --pl-board-rojo: #ff8a7a;
+  /* Tipografía y movimiento */
+  --pl-display: var(--ki-typography-family-display);
+  --pl-mono: var(--ki-typography-family-mono);
+  --pl-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  min-height: 100%;
+  overflow-x: clip;
+  background-color: var(--pl-floor);
+  color: var(--pl-ink);
+  font-family: var(--ki-typography-family-body);
+  font-weight: var(--ki-typography-weight-body-normal);
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  accent-color: var(--pl-yellow);
+  caret-color: var(--pl-yellow);
+}
+.pl ::selection {
+  background: var(--pl-yellow);
+  color: var(--pl-on-yellow);
+}
+.pl *,
+.pl *::before,
+.pl *::after {
+  box-sizing: border-box;
+}
+:where(.pl) :where(p, h1, h2, h3, h4, ul, ol, dl, dd) {
+  margin: 0;
+}
+:where(.pl) :where(ul, ol) {
+  padding: 0;
+  list-style: none;
+}
+.pl-h1,
+.pl-h2,
+.pl-h3 {
+  font-family: var(--pl-display);
+  font-weight: 600;
+  text-wrap: balance;
+}
+.pl-h1 {
+  font-size: clamp(3.25rem, 5.2vw + 0.75rem, 5.5rem);
+  line-height: 0.92;
+  letter-spacing: -0.012em;
+}
+.pl-h2 {
+  font-size: clamp(2.25rem, 2.6vw + 1.25rem, 3.5rem);
+  line-height: 1;
+  letter-spacing: -0.008em;
+  max-width: 22ch;
+}
+.pl-h3 {
+  font-size: 1.75rem;
+  line-height: 1.1;
+}
+.pl-h4 {
+  margin: 0;
+  font-size: 1.0625rem;
+  line-height: 1.3;
+  font-weight: var(--ki-typography-weight-body-semibold);
+}
+.pl-lead {
+  font-size: clamp(1.125rem, 0.5vw + 1rem, 1.3125rem);
+  line-height: 1.45;
+  max-width: 62ch;
+  color: var(--pl-ink-2);
+  text-wrap: pretty;
+}
+.pl-body {
+  max-width: 62ch;
+  color: var(--pl-ink-2);
+  text-wrap: pretty;
+}
+.pl-fine {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--pl-ink-2);
+}
+.pl code {
+  font-family: var(--pl-mono);
+  font-size: 0.875em;
+  font-weight: 500;
+  padding: 0.1em 0.32em;
+  border-radius: 2px;
+  background: var(--ki-surface-s2);
+  color: var(--pl-ink);
+  white-space: nowrap;
+}
+.pl-sec-panel code,
+.pl-foot code {
+  background: var(--ki-surface-s3);
+}
+.pl strong {
+  font-weight: var(--ki-typography-weight-body-semibold);
+  color: var(--pl-ink);
+}
+.pl-a {
+  color: var(--pl-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--pl-yellow);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.22em;
+  border-radius: 2px;
+}
+.pl-a:hover {
+  background: var(--pl-yellow);
+  color: var(--pl-on-yellow);
+}
+.pl-a:focus-visible,
+.pl-skip:focus-visible,
+.pl-brand:focus-visible {
+  outline: var(--ki-focus-ring-width) solid var(--ki-focus-ring-color);
+  outline-offset: var(--ki-focus-ring-offset);
+  box-shadow: var(--ki-focus-primary);
+}
+.pl-wrap {
+  width: 100%;
+  max-width: 1288px;
+  margin-inline: auto;
+  padding-inline: clamp(20px, 4vw, 48px);
+}
+.pl-skip {
+  position: absolute;
+  left: 12px;
+  top: -4rem;
+  z-index: 10;
+  padding: 10px 14px;
+  background: var(--pl-yellow);
+  color: var(--pl-on-yellow);
+  font-weight: 600;
+  border-radius: 3px;
+  text-decoration: none;
+}
+.pl-skip:focus {
+  top: 12px;
+}
+.pl ki-top-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: block;
+}
+.pl-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--pl-display);
+  font-weight: 600;
+  font-size: 1.375rem;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pl-ink);
+  text-decoration: none;
+}
+.pl-brand-mark {
+  width: 30px;
+  height: 30px;
+  flex: none;
+}
+.pl .lg-r {
+  fill: var(--pl-ink);
+}
+.pl .lg-b {
+  fill: var(--pl-yellow);
+}
+.pl-sec {
+  padding-block: clamp(60px, 5.8vw, 84px) clamp(52px, 5.2vw, 76px);
+}
+.pl-sec-panel {
+  background: var(--ki-surface-s2);
+  border-block: 1px solid var(--pl-rule);
+}
+.pl-sec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px 56px;
+  margin-bottom: clamp(28px, 3vw, 44px);
+}
+.pl-sec-head .pl-body {
+  flex: 1 1 26rem;
+  max-width: 34rem;
+}
+.pl-sec-head .pl-h2 {
+  flex: 1 1 24rem;
+}

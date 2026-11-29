@@ -1,0 +1,78 @@
+---
+// Kimen: el núcleo de tokens, la hoja de cada etiqueta que usa la página y el contrato de página.
+import '@kimen/tokens/css/core';
+import '@kimen/tokens/css/ki-badge';
+import '@kimen/tokens/css/ki-button';
+import '@kimen/tokens/css/ki-code-block';
+import '@kimen/tokens/css/ki-copy-button';
+import '@kimen/tokens/css/ki-icon';
+import '@kimen/tokens/css/ki-scroller';
+import '@kimen/tokens/css/ki-tab';
+import '@kimen/tokens/css/ki-tab-panel';
+import '@kimen/tokens/css/ki-table';
+import '@kimen/tokens/css/ki-tabs';
+import '@kimen/tokens/css/ki-top-nav';
+import '@kimen/tokens/css/base';
+// Fuentes servidas desde la propia web: Instrument Sans (onmars), Barlow Condensed y JetBrains Mono.
+import '@kimen/tokens/css/onmars-fonts.css';
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/jetbrains-mono/latin-500.css';
+import '@fontsource/jetbrains-mono/latin-700.css';
+// El tema Planta va después de Kimen, y la página, al final.
+import '../styles/kimen-theme-planta.css';
+import '../styles/landing.css';
+import { siteUrl } from '../site';
+
+interface Props {
+  title: string;
+  description: string;
+  /** Datos estructurados de schema.org para la página, en JSON-LD. */
+  jsonLd?: Record<string, unknown>;
+  /** Fuera de buscadores y del sitemap, como la 404. */
+  noindex?: boolean;
+}
+
+const { title, description, jsonLd, noindex = false } = Astro.props;
+const canonical = new URL(Astro.url.pathname, siteUrl).href;
+const ogImage = new URL('/og.png', siteUrl).href;
+const ogImageAlt =
+  'Portada de lictor.dev: «El agente propone. Lictor dispone.» sobre la línea de montaje de Lictor.';
+// `</` dentro del JSON cerraría el <script>: se escapa como \u003c.
+const jsonLdText = jsonLd ? JSON.stringify(jsonLd).replace(/</g, '\\u003c') : undefined;
+---
+
+<!doctype html>
+<html lang="es" data-ki-theme="planta">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <meta name="theme-color" content="#f7f8f6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#171a1c" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="es_ES" />
+    <meta property="og:site_name" content="Lictor" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogImageAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
+    {jsonLdText && <script type="application/ld+json" set:html={jsonLdText} />}
+  </head>
+  <body>
+    <slot />
+    <script src="../scripts/kimen.ts"></script>
+    <script src="../scripts/loops.ts"></script>
+    <script src="../scripts/motion.ts"></script>
+  </body>
+</html>

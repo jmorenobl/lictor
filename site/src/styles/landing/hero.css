@@ -1,0 +1,179 @@
+/* El hero: titular, orden de instalación, panel de estado, escenario y pie de la animación con el botón de pausa. */
+
+.pl-hero {
+  padding-top: clamp(28px, 3vw, 44px);
+}
+.pl-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 32px 48px;
+}
+.pl-hero-copy {
+  flex: 999 1 34rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.pl-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 6px;
+}
+.pl-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 6px 6px 16px;
+  background: var(--pl-panel);
+  border: 1.5px solid var(--pl-ink-line);
+  border-radius: 4px;
+  max-width: 100%;
+}
+.pl-cmd-prompt {
+  font-family: var(--pl-mono);
+  font-weight: 700;
+  color: var(--ki-text-low-em);
+  user-select: none;
+}
+.pl .pl-cmd-text {
+  padding: 0;
+  background: none;
+  font-size: 1rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  margin-right: 8px;
+}
+.pl-board {
+  flex: 0 1 23rem;
+  min-width: min(100%, 21rem);
+  padding: 18px 20px 20px;
+  background: var(--pl-board-bg);
+  color: var(--pl-board-fg);
+  border: 1px solid var(--pl-board-edge);
+  border-radius: 4px;
+  font-family: var(--pl-mono);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+.pl-board-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--ki-typography-family-body);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  color: var(--pl-board-dim);
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(232, 235, 232, 0.16);
+}
+.pl-board-title::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pl-yellow);
+}
+.pl-board-rows {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 18px;
+}
+.pl-board-k {
+  color: var(--pl-board-dim);
+}
+.pl-board-v,
+.pl-board-n {
+  display: grid;
+}
+.pl-board-v > span,
+.pl-board-n > span {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+}
+.pl-board-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(232, 235, 232, 0.16);
+}
+.pl-board-count {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pl-board-n {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--pl-display);
+  font-weight: 600;
+  font-size: 2.25rem;
+  line-height: 1;
+}
+.pl-board .pl-tone-v {
+  color: var(--pl-board-verde);
+}
+.pl-board .pl-tone-r {
+  color: var(--pl-board-rojo);
+}
+.pl-board .pl-tone-y {
+  color: var(--pl-yellow);
+}
+.pl-stage {
+  margin-top: clamp(20px, 3vw, 36px);
+}
+/* En pantallas estrechas la figura se desplaza en horizontal dentro de un ki-scroller, que le da
+   nombre a la región y la añade al orden del teclado solo mientras desborda. */
+.pl-stage-scroller {
+  display: block;
+}
+.pl-line {
+  display: block;
+  width: 100%;
+  min-width: 1120px;
+  height: auto;
+}
+.pl-caption {
+  padding-top: 14px;
+  padding-bottom: 8px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--pl-ink-2);
+}
+.pl-caption::before {
+  content: '';
+  display: block;
+  width: 56px;
+  height: 3px;
+  margin-bottom: 12px;
+  background: var(--pl-yellow);
+}
+/* El pie de la animación del hero lleva el botón que pausa todas las animaciones de la página
+   (WCAG 2.2.2). Con «reducir movimiento» no hay nada que pausar, y el botón no se muestra. */
+.pl-caption-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 32px;
+}
+.pl-caption-row > p {
+  flex: 1 1 32rem;
+  max-width: 62rem;
+}
+.pl-motion-toggle {
+  flex: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pl-motion-toggle {
+    display: none;
+  }
+}

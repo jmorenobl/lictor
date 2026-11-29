@@ -1,0 +1,38 @@
+{
+  "name": "lictor-site",
+  "private": true,
+  "type": "module",
+  "description": "Web de Lictor, publicada en https://lictor.dev con GitHub Pages.",
+  "license": "EUPL-1.2",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro check && astro build",
+    "preview": "astro preview",
+    "check": "astro check",
+    "test": "playwright test",
+    "test:visual:update": "bash scripts/update-visual-baselines.sh",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "images": "node scripts/make-images.mjs"
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "3.7.6",
+    "@fontsource/barlow-condensed": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@kimen/elements": "0.6.0",
+    "@kimen/tokens": "0.6.0",
+    "astro": "7.4.13"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.19.4",
+    "prettier": "3.10.1",
+    "prettier-plugin-astro": "1.1.2",
+    "typescript": "6.0.3"
+  }
+}

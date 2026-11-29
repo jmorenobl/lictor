@@ -1,0 +1,136 @@
+/*
+ * Planta: el tema de Kimen de la web de Lictor.
+ *
+ * Una nave industrial: suelo gris verdoso, tinta casi negra y el amarillo de señalización de la
+ * banda del sello. Sigue el contrato de temas de Kimen (@kimen/tokens): se activa con
+ * data-ki-theme="planta" en <html>, reasigna tokens y expone los mismos nombres --ki-* en claro y
+ * en oscuro, que resuelve con light-dark() según el color-scheme del documento.
+ *
+ * Cárgalo después de @kimen/tokens/css/core y de las hojas de cada etiqueta.
+ *
+ * Tipografía: Barlow Condensed para los titulares (display y serif). El cuerpo y el monoespaciado
+ * son los de onmars (Instrument Sans y JetBrains Mono). Las tres fuentes se sirven desde la propia
+ * web: ninguna petición a terceros.
+ */
+
+[data-ki-theme='planta'] {
+  --ki-color-gray-50: #e8ebe8;
+  --ki-color-gray-100: #dee2de;
+  --ki-color-gray-200: #d2d7d3;
+  --ki-color-gray-300: #c3c9c4;
+  --ki-color-gray-400: #aeb5b0;
+  --ki-color-gray-500: #969e99;
+  --ki-color-gray-600: #78807b;
+  --ki-color-gray-700: #525a56;
+  --ki-color-gray-800: #3a413e;
+  --ki-color-gray-900: #272d2b;
+  --ki-color-gray-950: #151918;
+  --ki-color-gray-100-alpha-base: rgba(222, 226, 222, 0.8);
+
+  --ki-color-dark-500: #454c4f;
+  --ki-color-dark-600: #383e41;
+  --ki-color-dark-700: #2e3336;
+  --ki-color-dark-800: #25292c;
+  --ki-color-dark-900: #1e2224;
+  --ki-color-dark-950: #171a1c;
+
+  --ki-color-brand-50: #fff8e0;
+  --ki-color-brand-100: #fdedb8;
+  --ki-color-brand-200: #fbdd82;
+  --ki-color-brand-300: #f9cb4a;
+  --ki-color-brand-400: #f7bc1e;
+  --ki-color-brand-500: #f6b100;
+  --ki-color-brand-600: #c78b00;
+  --ki-color-brand-700: #946700;
+  --ki-color-brand-800: #6b4a00;
+  --ki-color-brand-900: #4a3300;
+  --ki-color-brand-950: #2e2000;
+  --ki-color-brand-primary-text-on-primary: #151918;
+  --ki-color-brand-primary-text-on-primary-light: #5b3f00;
+  --ki-color-brand-secondary-text-on-primary: rgba(21, 25, 24, 0.78);
+  --ki-color-brand-secondary-text-on-primary-light: #6e4d00;
+
+  --ki-color-danger-50: #fff3f1;
+  --ki-color-danger-100: #ffe9e6;
+  --ki-color-danger-200: #ffcdc7;
+  --ki-color-danger-300: #f29a90;
+  --ki-color-danger-400: #e56a5c;
+  --ki-color-danger-500: #dc4433;
+  --ki-color-danger-600: #c9301f;
+  --ki-color-danger-700: #a92416;
+  --ki-color-danger-800: #821c12;
+  --ki-color-danger-900: #5c140d;
+  --ki-color-danger-950: #380c08;
+
+  --ki-color-success-50: #f1faf5;
+  --ki-color-success-100: #dff4e8;
+  --ki-color-success-200: #bfe8d1;
+  --ki-color-success-300: #8fd6ae;
+  --ki-color-success-400: #55bd85;
+  --ki-color-success-500: #2a9d63;
+  --ki-color-success-600: #1f8450;
+  --ki-color-success-700: #1a6b41;
+  --ki-color-success-800: #175435;
+  --ki-color-success-900: #13432b;
+  --ki-color-success-950: #082416;
+
+  --ki-surface-s0: light-dark(#f7f8f6, var(--ki-color-dark-950));
+  --ki-surface-primary-high-em: light-dark(#de9f00, #ffc933);
+  --ki-surface-primary-med-em: light-dark(#f6b100, #f6b100);
+  --ki-surface-primary-med-em-hover: light-dark(#e9a700, #ffc21f);
+  --ki-surface-primary-low-em: light-dark(#fbe7a8, #4a3a0a);
+  --ki-surface-primary-tint: light-dark(#fbefc9, #3a2e0b);
+  --ki-surface-danger-tint: light-dark(#fbe6e2, #3a1a16);
+  --ki-surface-success-tint: light-dark(#dff1e6, #12291d);
+  --ki-surface-warning-tint: light-dark(#fbefc9, #3a2e0b);
+  --ki-surface-special-secondary-alpha-base: light-dark(#f7f8f6, var(--ki-color-dark-800));
+
+  --ki-text-high-em: light-dark(var(--ki-color-gray-950), #e8ebe8);
+  --ki-text-med-em: light-dark(#454d49, #b9bfbb);
+  --ki-text-low-em: light-dark(#535b57, #9aa19d);
+  --ki-text-primary-on-primary: light-dark(#151918, #151918);
+  --ki-text-primary-on-primary-light: light-dark(#5b3f00, #f5d27a);
+  --ki-text-secondary-on-primary: light-dark(rgba(21, 25, 24, 0.78), rgba(21, 25, 24, 0.78));
+  --ki-text-secondary-on-primary-light: light-dark(#6e4d00, #dcb85e);
+  --ki-text-primary-high-em: light-dark(#6f4c00, #f2be3d);
+  --ki-text-primary-med-em: light-dark(#7a5400, #dba92f);
+  --ki-text-primary-low-em: light-dark(#7d5f1f, #b9963f);
+  --ki-text-danger-high-em: light-dark(#ac2417, var(--ki-color-danger-300));
+  --ki-text-danger-med-em: light-dark(#b52a1c, var(--ki-color-danger-400));
+  --ki-text-danger-low-em: light-dark(#a8463b, #d47a6f);
+  --ki-text-success-med-em: light-dark(#146c41, var(--ki-color-success-400));
+  --ki-text-success-low-em: light-dark(#216e48, #4d9e73);
+  --ki-text-tooltip-inverse: light-dark(var(--ki-color-gray-50), var(--ki-color-gray-950));
+
+  --ki-outline-control: light-dark(#78807b, #7c8480);
+  --ki-outline-med-em: light-dark(rgba(21, 25, 24, 0.22), rgba(232, 235, 232, 0.2));
+  --ki-outline-low-em: light-dark(rgba(21, 25, 24, 0.14), rgba(232, 235, 232, 0.13));
+  --ki-outline-base-em: light-dark(rgba(21, 25, 24, 0.14), rgba(232, 235, 232, 0.13));
+  --ki-outline-primary-base-em-alpha: light-dark(rgba(246, 177, 0, 0.6), rgba(246, 177, 0, 0.38));
+
+  --ki-focus-ring-color: light-dark(#151918, #f6b100);
+
+  --ki-elevation-e1: 0 1px 2px 0 light-dark(rgba(21, 25, 24, 0.07), rgba(0, 0, 0, 0.4));
+
+  --ki-font-family-display: 'Barlow Condensed', 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif;
+  --ki-font-family-serif: 'Barlow Condensed', 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif;
+  --ki-typography-family-display: var(--ki-font-family-display);
+  --ki-typography-family-serif: var(--ki-font-family-serif);
+  --ki-typography-weight-display-semibold: 600;
+
+  --ki-radius-component-xxs: 2px;
+  --ki-radius-component-xs: 2px;
+  --ki-radius-component-sm: 3px;
+  --ki-radius-component-md: 3px;
+  --ki-radius-component-lg: 4px;
+  --ki-radius-component-xl: 4px;
+  --ki-radius-component-2xl: 6px;
+  --ki-radius-component-3xl: 6px;
+  --ki-radius-component-4xl: 8px;
+  --ki-radius-component-5xl: 8px;
+  --ki-radius-component-6xl: 10px;
+  --ki-radius-big-component-xs: 6px;
+  --ki-radius-big-component-sm: 8px;
+  --ki-radius-big-component-md: 8px;
+  --ki-radius-big-component-lg: 10px;
+}

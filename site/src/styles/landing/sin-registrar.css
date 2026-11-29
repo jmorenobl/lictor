@@ -1,0 +1,28 @@
+/* Respaldo mientras los componentes de Kimen no se han registrado. */
+
+.pl ki-button:not(:defined),
+.pl ki-copy-button:not(:defined) {
+  display: inline-block;
+  padding: 8px 12px;
+  border: 1px solid var(--ki-outline-control);
+  border-radius: 3px;
+  font-weight: 600;
+}
+.pl ki-code-block:not(:defined) {
+  display: block;
+  padding: 14px 16px;
+  font-family: var(--pl-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  background: var(--pl-panel);
+  border: 1px solid var(--pl-rule);
+  border-radius: 4px;
+}
+.pl ki-top-nav:not(:defined) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 16px 24px;
+  background: var(--pl-panel);
+}

@@ -1,0 +1,76 @@
+---
+import { enlacesPie, installCommand, placa } from '../data/contenido';
+import LogoMark from './LogoMark.astro';
+import OtraPestana from './OtraPestana.astro';
+---
+
+<footer class="pl-foot">
+  <div class="pl-wrap pl-foot-grid">
+    <div class="pl-plate">
+      <span class="pl-rivet pl-rivet-a" aria-hidden="true"></span>
+      <span class="pl-rivet pl-rivet-b" aria-hidden="true"></span>
+      <span class="pl-rivet pl-rivet-c" aria-hidden="true"></span>
+      <span class="pl-rivet pl-rivet-d" aria-hidden="true"></span>
+      <p class="pl-plate-name">
+        <LogoMark class="pl-plate-mark" />
+        <span>Lictor</span>
+      </p>
+      <dl class="pl-plate-rows">
+        {placa.map(([clave, valor]) => (
+          <div>
+            <dt>{clave}</dt>
+            <dd>{valor}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+    <div class="pl-foot-side">
+      <h2 class="pl-h3">Por qué se llama Lictor</h2>
+      <p class="pl-body">
+        En la antigua Roma, los lictores escoltaban a los magistrados y hacían cumplir sus órdenes.
+        Lictor hace ese papel con los agentes de IA: les deja escribir código con autonomía y los
+        somete a la ley de tu especificación y de tus puertas de calidad.
+      </p>
+      <div class="pl-cta">
+        <div class="pl-cmd">
+          <span class="pl-cmd-prompt" aria-hidden="true">
+            $
+          </span>
+          <code class="pl-cmd-text">{installCommand}</code>
+          <ki-copy-button
+            value={installCommand}
+            variant="primary"
+            copied-label="Copiado"
+            copy-error-label="No se pudo copiar"
+          >
+            Copiar
+          </ki-copy-button>
+        </div>
+      </div>
+      <ul class="pl-links">
+        {enlacesPie.map(({ href, label }) => (
+          <li>
+            <a class="pl-a" href={href} target="_blank" rel="noreferrer noopener">
+              {label}
+              <OtraPestana />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </div>
+  <div class="pl-wrap pl-legal">
+    <p>
+      Copyright © 2026 Jorge MB. Lictor se distribuye bajo la Licencia Pública de la Unión Europea,
+      versión 1.2.
+    </p>
+    <p>
+      Web creada por{' '}
+      <a class="pl-a" href="https://marsgotta.com" target="_blank" rel="noreferrer noopener">
+        Mars Gotta
+        <OtraPestana />
+      </a>
+      .
+    </p>
+  </div>
+</footer>

@@ -1,0 +1,45 @@
+---
+import Empezar from '../components/Empezar.astro';
+import Footer from '../components/Footer.astro';
+import Header from '../components/Header.astro';
+import Hero from '../components/Hero.astro';
+import Limites from '../components/Limites.astro';
+import Problema from '../components/Problema.astro';
+import Puertas from '../components/Puertas.astro';
+import Recorrido from '../components/Recorrido.astro';
+import Resultado from '../components/Resultado.astro';
+import Base from '../layouts/Base.astro';
+import { MOTION_KEY } from '../scripts/motion-key';
+import { softwareJsonLd } from '../data/schema';
+
+const description =
+  'Lictor es una factoría agéntica de software. Un agente implementa tus escenarios Gherkin y un arnés determinista decide qué entra en el repositorio.';
+---
+
+<Base
+  title="Lictor: el agente propone, Lictor dispone"
+  description={description}
+  jsonLd={softwareJsonLd(description)}
+>
+  <div id="top" class="pl" data-motion="on">
+    {/* Aplica la pausa guardada antes del primer pintado, para que nada llegue a moverse. */}
+    <script is:inline define:vars={{ key: MOTION_KEY }}>
+      try {
+        if (localStorage.getItem(key) === 'off') {
+          document.currentScript.parentElement.dataset.motion = 'off';
+        }
+      } catch {}
+    </script>
+    <Header />
+    <main id="contenido">
+      <Hero />
+      <Problema />
+      <Recorrido />
+      <Puertas />
+      <Resultado />
+      <Limites />
+      <Empezar />
+    </main>
+    <Footer />
+  </div>
+</Base>

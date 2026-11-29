@@ -1,0 +1,50 @@
+/* Puntos de ruptura de la maquetación. */
+
+@media (max-width: 68rem) {
+  .pl-gate-list {
+    grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+    border-top: 2px solid var(--pl-ink-line);
+    margin-top: 16px;
+  }
+}
+@media (max-width: 60rem) {
+  .pl-stop {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+  .pl-stop-fig {
+    grid-column: 2;
+    max-width: 30rem;
+  }
+}
+@media (max-width: 34rem) {
+  .pl-stop-fig {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 44rem) {
+  .pl-ledger-head {
+    display: none;
+  }
+  .pl-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pl-row-b {
+    flex-direction: column-reverse;
+    gap: 8px;
+    padding-left: 26px;
+  }
+  .pl-branches {
+    margin-left: 0;
+  }
+  .pl-plate-rows > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .pl-cmd {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .pl .pl-cmd-text {
+    font-size: 0.875rem;
+  }
+}

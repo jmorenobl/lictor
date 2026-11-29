@@ -1,0 +1,25 @@
+/*
+ * La landing de lictor.dev: maquetación, figuras SVG y animaciones de la página.
+ * La paleta propia de la página (las variables --pl-*) se declara en .pl, casi toda sobre los
+ * tokens --ki-* del tema Planta; los colores de las lámparas y del panel de estado son fijos.
+ */
+
+/* Las partes, en el orden de la cascada: cambiarlo puede cambiar qué regla gana. */
+@import './landing/base.css';
+@import './landing/hero.css';
+@import './landing/utilidades.css';
+@import './landing/figuras.css';
+@import './landing/problema.css';
+@import './landing/recorrido.css';
+@import './landing/puertas.css';
+@import './landing/resultado.css';
+@import './landing/limites.css';
+@import './landing/empezar.css';
+@import './landing/pie.css';
+@import './landing/sin-registrar.css';
+@import './landing/responsive.css';
+@import './landing/movimiento.css';
+@import './landing/anim-hero.css';
+@import './landing/anim-puertas.css';
+@import './landing/anim-recorrido.css';
+@import './landing/404.css';

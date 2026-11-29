@@ -1,0 +1,18 @@
+---
+// El haz: seis varas, una por puerta de L0 a L5, atadas por la banda amarilla del sello.
+// Decorativo: el nombre «Lictor» va siempre al lado, en texto.
+interface Props {
+  class?: string;
+}
+const { class: className } = Astro.props;
+---
+
+<svg class={className} viewBox="0 0 48 48" aria-hidden="true">
+  <rect class="lg-r" x="5.5" y="3" width="4.5" height="42" rx="0.5"></rect>
+  <rect class="lg-r" x="12" y="3" width="4.5" height="42" rx="0.5"></rect>
+  <rect class="lg-r" x="18.5" y="3" width="4.5" height="42" rx="0.5"></rect>
+  <rect class="lg-r" x="25" y="3" width="4.5" height="42" rx="0.5"></rect>
+  <rect class="lg-r" x="31.5" y="3" width="4.5" height="42" rx="0.5"></rect>
+  <rect class="lg-r" x="38" y="3" width="4.5" height="42" rx="0.5"></rect>
+  <rect class="lg-b" x="2.5" y="28" width="43" height="7" rx="0.5"></rect>
+</svg>

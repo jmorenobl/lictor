@@ -1,0 +1,25 @@
+---
+import { navegacion, repoUrl } from '../data/contenido';
+import LogoMark from './LogoMark.astro';
+import OtraPestana from './OtraPestana.astro';
+
+// Fuera de la portada, los enlaces de sección vuelven a ella.
+const base = Astro.url.pathname === '/' ? '' : '/';
+---
+
+<a class="pl-skip" href="#contenido">
+  Saltar al contenido
+</a>
+<ki-top-nav label="Principal" navigation-label="Abrir navegación" collapse-at="60rem" sticky="">
+  <a slot="brand" href={`${base}#top`} class="pl-brand">
+    <LogoMark class="pl-brand-mark" />
+    <span>Lictor</span>
+  </a>
+  {navegacion.map(({ href, label }) => (
+    <a href={`${base}${href}`}>{label}</a>
+  ))}
+  <ki-button slot="actions" size="sm" variant="secondary" href={repoUrl} target="_blank">
+    GitHub
+    <OtraPestana in="button" />
+  </ki-button>
+</ki-top-nav>

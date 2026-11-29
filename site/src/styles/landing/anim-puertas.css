@@ -1,0 +1,453 @@
+/* Animación de las seis puertas en serie. */
+
+.gp {
+  transform: translate(740px, 0px);
+  opacity: 1;
+}
+.gp-t1 {
+  opacity: 0;
+}
+.gp-t2 {
+  opacity: 1;
+}
+.gp-dot {
+  fill: var(--pl-rojo);
+}
+.g-l0 {
+  fill: var(--pl-verde);
+}
+.g-l0-h {
+  fill: var(--pl-verde);
+}
+.g-l1 {
+  fill: var(--pl-verde);
+}
+.g-l1-h {
+  fill: var(--pl-verde);
+}
+.g-l2 {
+  fill: var(--pl-verde);
+}
+.g-l2-h {
+  fill: var(--pl-verde);
+}
+.g-l3 {
+  fill: var(--pl-verde);
+}
+.g-l3-h {
+  fill: var(--pl-verde);
+}
+.g-l4 {
+  fill: var(--pl-lamp-off);
+}
+.g-l4-h {
+  fill: transparent;
+}
+.g-l5 {
+  fill: var(--pl-lamp-off);
+}
+.g-l5-h {
+  fill: transparent;
+}
+.g-skip {
+  opacity: 1;
+}
+.gk {
+  transform: translate(16px, 0px);
+  opacity: 0;
+}
+@keyframes gp-m {
+  0% {
+    transform: translate(-100px, 0px);
+  }
+  1.333% {
+    transform: translate(-100px, 0px);
+  }
+  15.911% {
+    transform: translate(337.33px, 0px);
+  }
+  27.333% {
+    transform: translate(337.33px, 0px);
+  }
+  27.667% {
+    transform: translate(-100px, 0px);
+  }
+  44% {
+    transform: translate(-100px, 0px);
+  }
+  89.333% {
+    transform: translate(1260px, 0px);
+  }
+  100% {
+    transform: translate(1260px, 0px);
+  }
+}
+@keyframes gp-o {
+  0% {
+    opacity: 1;
+  }
+  24.667% {
+    opacity: 1;
+  }
+  27.333% {
+    opacity: 0;
+  }
+  43.333% {
+    opacity: 0;
+  }
+  44% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes gp-t1 {
+  0% {
+    opacity: 1;
+  }
+  27.667% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes gp-t2 {
+  0% {
+    opacity: 0;
+  }
+  27.667% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes gp-dot {
+  0% {
+    fill: var(--pl-rojo);
+  }
+  81.044% {
+    fill: var(--pl-verde);
+  }
+  100% {
+    fill: var(--pl-verde);
+  }
+}
+@keyframes g-l0 {
+  0% {
+    fill: var(--pl-lamp-off);
+  }
+  3.933% {
+    fill: var(--pl-verde);
+  }
+  42.667% {
+    fill: var(--pl-lamp-off);
+  }
+  46.6% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: var(--pl-lamp-off);
+  }
+  100% {
+    fill: var(--pl-lamp-off);
+  }
+}
+@keyframes g-l0-h {
+  0% {
+    fill: transparent;
+  }
+  3.933% {
+    fill: var(--pl-verde);
+  }
+  42.667% {
+    fill: transparent;
+  }
+  46.6% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: transparent;
+  }
+  100% {
+    fill: transparent;
+  }
+}
+@keyframes g-l1 {
+  0% {
+    fill: var(--pl-lamp-off);
+  }
+  10.822% {
+    fill: var(--pl-verde);
+  }
+  42.667% {
+    fill: var(--pl-lamp-off);
+  }
+  53.489% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: var(--pl-lamp-off);
+  }
+  100% {
+    fill: var(--pl-lamp-off);
+  }
+}
+@keyframes g-l1-h {
+  0% {
+    fill: transparent;
+  }
+  10.822% {
+    fill: var(--pl-verde);
+  }
+  42.667% {
+    fill: transparent;
+  }
+  53.489% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: transparent;
+  }
+  100% {
+    fill: transparent;
+  }
+}
+@keyframes g-l2 {
+  0% {
+    fill: var(--pl-lamp-off);
+  }
+  16.311% {
+    fill: var(--pl-rojo);
+  }
+  42.667% {
+    fill: var(--pl-lamp-off);
+  }
+  60.378% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: var(--pl-lamp-off);
+  }
+  100% {
+    fill: var(--pl-lamp-off);
+  }
+}
+@keyframes g-l2-h {
+  0% {
+    fill: transparent;
+  }
+  16.311% {
+    fill: var(--pl-rojo);
+  }
+  42.667% {
+    fill: transparent;
+  }
+  60.378% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: transparent;
+  }
+  100% {
+    fill: transparent;
+  }
+}
+@keyframes g-l3 {
+  0% {
+    fill: var(--pl-lamp-off);
+  }
+  67.267% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: var(--pl-lamp-off);
+  }
+  100% {
+    fill: var(--pl-lamp-off);
+  }
+}
+@keyframes g-l3-h {
+  0% {
+    fill: transparent;
+  }
+  67.267% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: transparent;
+  }
+  100% {
+    fill: transparent;
+  }
+}
+@keyframes g-l4 {
+  0% {
+    fill: var(--pl-lamp-off);
+  }
+  74.156% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: var(--pl-lamp-off);
+  }
+  100% {
+    fill: var(--pl-lamp-off);
+  }
+}
+@keyframes g-l4-h {
+  0% {
+    fill: transparent;
+  }
+  74.156% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: transparent;
+  }
+  100% {
+    fill: transparent;
+  }
+}
+@keyframes g-l5 {
+  0% {
+    fill: var(--pl-lamp-off);
+  }
+  81.044% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: var(--pl-lamp-off);
+  }
+  100% {
+    fill: var(--pl-lamp-off);
+  }
+}
+@keyframes g-l5-h {
+  0% {
+    fill: transparent;
+  }
+  81.044% {
+    fill: var(--pl-verde);
+  }
+  96% {
+    fill: transparent;
+  }
+  100% {
+    fill: transparent;
+  }
+}
+@keyframes g-skip {
+  0% {
+    opacity: 1;
+  }
+  16.311% {
+    opacity: 0.3;
+  }
+  42.667% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes gk-m {
+  0% {
+    transform: translate(399.33px, 0px);
+  }
+  26% {
+    transform: translate(399.33px, 0px);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.4, 1);
+  }
+  38% {
+    transform: translate(16px, 0px);
+  }
+  100% {
+    transform: translate(16px, 0px);
+  }
+}
+@keyframes gk-o {
+  0% {
+    opacity: 0;
+  }
+  18.244% {
+    opacity: 0;
+  }
+  19.911% {
+    opacity: 1;
+  }
+  38% {
+    opacity: 1;
+  }
+  40.667% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pl[data-motion='on'] .gp {
+    animation:
+      gp-m 15s linear infinite,
+      gp-o 15s linear infinite;
+  }
+  .pl[data-motion='on'] .gp-t1 {
+    animation: gp-t1 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .gp-t2 {
+    animation: gp-t2 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .gp-dot {
+    animation: gp-dot 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l0 {
+    animation: g-l0 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l0-h {
+    animation: g-l0-h 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l1 {
+    animation: g-l1 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l1-h {
+    animation: g-l1-h 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l2 {
+    animation: g-l2 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l2-h {
+    animation: g-l2-h 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l3 {
+    animation: g-l3 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l3-h {
+    animation: g-l3-h 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l4 {
+    animation: g-l4 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l4-h {
+    animation: g-l4-h 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l5 {
+    animation: g-l5 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-l5-h {
+    animation: g-l5-h 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .g-skip {
+    animation: g-skip 15s step-end infinite;
+  }
+  .pl[data-motion='on'] .gk {
+    animation:
+      gk-m 15s linear infinite,
+      gk-o 15s linear infinite;
+  }
+  .pl[data-motion='on'] .g-belt {
+    animation: pl-belt 0.7s linear infinite;
+  }
+}

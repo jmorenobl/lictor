@@ -1,0 +1,63 @@
+/* «Un agente suelto toma atajos»: la tabla de atajos y controles. */
+
+.pl-ledger {
+  border-top: 2px solid var(--pl-ink-line);
+}
+.pl-ledger-head,
+.pl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 8px clamp(24px, 4vw, 64px);
+}
+.pl-ledger-head {
+  padding-block: 12px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--pl-ink-2);
+  border-bottom: 1px solid var(--pl-rule);
+}
+.pl-row {
+  padding-block: 16px;
+  border-bottom: 1px solid var(--pl-rule);
+  align-items: start;
+}
+.pl-row-a {
+  position: relative;
+  padding-left: 26px;
+  font-size: 1.125rem;
+  line-height: 1.4;
+  font-weight: var(--ki-typography-weight-body-medium);
+  text-wrap: pretty;
+}
+.pl-row-a::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.42em;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--pl-rojo);
+}
+.pl-row-b {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 20px;
+  color: var(--pl-ink-2);
+}
+.pl-row-b p {
+  max-width: 54ch;
+  text-wrap: pretty;
+}
+.pl .pl-tag {
+  flex: none;
+  padding: 3px 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--pl-yellow);
+  color: var(--pl-on-yellow);
+  border-radius: 2px;
+}

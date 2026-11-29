@@ -1,0 +1,9 @@
+/* La página 404. */
+
+/* La página 404: una sola pieza, con aire. */
+.pl-404 .pl-wrap {
+  display: grid;
+  justify-items: start;
+  gap: 20px;
+  padding-block: clamp(48px, 8vw, 120px);
+}

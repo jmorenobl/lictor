@@ -1,0 +1,31 @@
+---
+import { codigo, pasos } from '../data/contenido';
+import { rich } from '../lib/rich';
+---
+
+<section id="empezar" class="pl-sec pl-sec-panel">
+  <div class="pl-wrap">
+    <div class="pl-sec-head">
+      <h2 class="pl-h2">Pon la línea en marcha.</h2>
+      <p class="pl-body">
+        Necesitas Python 3.12 o superior, uv, git y la CLI de Claude Code con sesión iniciada, que
+        es el agente por defecto.
+      </p>
+    </div>
+    <div class="pl-start-grid">
+      <ol class="pl-steps">
+        {pasos.map((paso) => (
+          <li set:html={rich(paso)} />
+        ))}
+      </ol>
+      <ki-code-block
+        filename="terminal"
+        label="Puesta en marcha"
+        copy-label="Copiar comandos"
+        copied-label="Copiado"
+        copy-error-label="No se pudo copiar"
+        set:text={codigo.puestaEnMarcha}
+      />
+    </div>
+  </div>
+</section>

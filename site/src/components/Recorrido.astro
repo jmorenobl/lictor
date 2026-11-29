@@ -1,0 +1,77 @@
+---
+import { codigo, ramas, recorrido, type Figura } from '../data/contenido';
+import { rich } from '../lib/rich';
+import FiguraCelda from './figuras/FiguraCelda.astro';
+import FiguraClon from './figuras/FiguraClon.astro';
+import FiguraDriver from './figuras/FiguraDriver.astro';
+import FiguraRojo from './figuras/FiguraRojo.astro';
+
+// Las estaciones con dibujo; las otras dos muestran un bloque de código.
+const dibujos: Partial<Record<Figura, typeof FiguraDriver>> = {
+  driver: FiguraDriver,
+  rojo: FiguraRojo,
+  celda: FiguraCelda,
+  clon: FiguraClon,
+};
+---
+
+<section id="recorrido" class="pl-sec pl-sec-panel">
+  <div class="pl-wrap">
+    <div class="pl-sec-head">
+      <h2 class="pl-h2">De la especificación al commit, estación por estación.</h2>
+      <p class="pl-body">
+        Tú describes al principio y revisas al final. Entre medias, el agente escribe y la máquina
+        comprueba.
+      </p>
+    </div>
+    <ol class="pl-route" data-loop="">
+      {recorrido.map(({ titulo, texto, figura }, i) => {
+        const Dibujo = dibujos[figura];
+        return (
+          <li class="pl-stop">
+            <span class="pl-stop-n" aria-hidden="true">
+              {i + 1}
+            </span>
+            <div class="pl-stop-txt">
+              <h3 class="pl-h3">{titulo}</h3>
+              <p set:html={rich(texto)} />
+            </div>
+            {Dibujo ? (
+              <div class="pl-stop-fig pl-fig">
+                <Dibujo />
+              </div>
+            ) : figura === 'gherkin' ? (
+              <div class="pl-stop-fig">
+                <ki-code-block
+                  language="gherkin"
+                  filename="features/iva.feature"
+                  copy-label="Copiar código"
+                  copied-label="Copiado"
+                  copy-error-label="No se pudo copiar"
+                  set:text={codigo.gherkin}
+                />
+              </div>
+            ) : (
+              <div class="pl-stop-fig">
+                <ki-code-block
+                  filename="git log lictor/iva"
+                  label="Commit de un escenario"
+                  copyable="false"
+                  set:text={codigo.commit}
+                />
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+    <div class="pl-branches">
+      {ramas.map(({ titulo, texto }) => (
+        <div class="pl-branch">
+          <h3 class="pl-h4">{titulo}</h3>
+          <p set:html={rich(texto)} />
+        </div>
+      ))}
+    </div>
+  </div>
+</section>

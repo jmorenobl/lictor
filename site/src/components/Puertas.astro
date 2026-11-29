@@ -1,0 +1,46 @@
+---
+import { puertas } from '../data/contenido';
+import { rich } from '../lib/rich';
+import PuertasEnSerie from './figuras/PuertasEnSerie.astro';
+---
+
+<section id="puertas" class="pl-sec">
+  <div class="pl-wrap">
+    <div class="pl-sec-head">
+      <h2 class="pl-h2">
+        Seis puertas.
+        <br />
+        La tubería corta en la primera que falla.
+      </h2>
+      <p class="pl-body">
+        Cada intento sube una escalera de comprobaciones, de la más barata a la más cara. Las
+        puertas L0 miran el árbol del agente; el resto corre en un clon limpio del commit candidato.
+        Lo verificado es lo commiteado.
+      </p>
+    </div>
+    <div class="pl-stage pl-gates-stage" data-loop="">
+      <ki-scroller
+        class="pl-stage-scroller"
+        orientation="horizontal"
+        label="Las seis puertas en serie"
+      >
+        <PuertasEnSerie />
+      </ki-scroller>
+    </div>
+    <ol class="pl-gate-list">
+      {puertas.map(({ codigo, nombre, pregunta, como }) => (
+        <li class="pl-gate">
+          <span class="pl-gate-code">{codigo}</span>
+          <h3 class="pl-h4">{nombre}</h3>
+          <p class="pl-gate-q">{pregunta}</p>
+          <p class="pl-gate-how" set:html={rich(como)} />
+        </li>
+      ))}
+    </ol>
+    <p class="pl-aside">
+      Los controles se declaran en <code>lictor.json</code> y se cambian por <code>id</code>. Cada
+      uno dice si bloquea o solo mide, y si corre en cada intento o solo en{' '}
+      <code>lictor check</code>.
+    </p>
+  </div>
+</section>

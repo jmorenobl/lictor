@@ -1,0 +1,20 @@
+/* Utilidades: texto solo para lector de pantalla. */
+
+/* Texto solo para lectores de pantalla. */
+.pl-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* La flecha que marca un enlace que se abre en otra pestaña. */
+.pl-newtab {
+  margin-inline-start: 0.2em;
+  vertical-align: -0.1em;
+}

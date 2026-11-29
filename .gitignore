@@ -19,6 +19,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+# La web guarda sus ayudantes en site/src/lib/: la regla de arriba es de la plantilla de Python.
+!site/src/lib/
 lib64/
 parts/
 sdist/
@@ -172,9 +174,6 @@ conda-meta/
 
 # Rope project settings
 .ropeproject
-
-# mkdocs/Zensical documentation
-/site
 
 # mypy
 .mypy_cache/

@@ -1,0 +1,50 @@
+---
+// Las seis puertas en serie: el primer intento se corta en L2 y vuelve al agente con el error;
+// el segundo las pasa todas. Las que el primer intento no llega a probar llevan g-skip.
+import { puertas } from '../../data/contenido';
+
+const r2 = (n: number): number => Number(n.toFixed(2));
+---
+
+<svg
+  class="pl-gates-svg"
+  viewBox="0 20 1240 222"
+  role="img"
+  aria-label="Seis puertas en serie. El primer intento se corta en L2 y el error vuelve al agente. El segundo intento las pasa todas."
+>
+  <line class="pl-s" x1="8" y1="232" x2="1232" y2="232"></line>
+  <path class="pl-s" d="M60 190V232M48 232h24"></path>
+  <path class="pl-s" d="M414 190V232M402 232h24"></path>
+  <path class="pl-s" d="M826 190V232M814 232h24"></path>
+  <path class="pl-s" d="M1180 190V232M1168 232h24"></path>
+  {puertas.map((_, i) => {
+    const x = r2(15 + (i * 620) / 3);
+    return (
+      <g class={i >= 3 ? 'g-skip' : undefined}>
+        <rect class="pl-f" x={x} y="70" width="14" height="106" />
+        <rect class="pl-fs" x={r2(x - 11)} y="38" width="36" height="32" rx="2" />
+        <circle class={`pl-halo g-l${i}-h`} cx={r2(x + 7)} cy="54" r="17" />
+        <circle class={`pl-lamp g-l${i}`} cx={r2(x + 7)} cy="54" r="10" />
+      </g>
+    );
+  })}
+  <rect class="pl-f" x="8" y="176" width="1224" height="14"></rect>
+  <line class="pl-beltdash g-belt" x1="16" y1="183" x2="1224" y2="183"></line>
+  <g class="gk">
+    <rect class="pl-f" x="0" y="198" width="72" height="24" rx="1"></rect>
+    <text class="pl-tk pl-tx-r" x="36" y="214">
+      error
+    </text>
+  </g>
+  <g class="gp">
+    <rect class="pl-piece" x="0" y="132" width="88" height="44" rx="2"></rect>
+    <rect class="pl-seal" x="0" y="132" width="8" height="44"></rect>
+    <text class="pl-pid gp-t1" x="46" y="159">
+      intento 1
+    </text>
+    <text class="pl-pid gp-t2" x="46" y="159">
+      intento 2
+    </text>
+    <circle class="pl-pdot gp-dot" cx="78" cy="142" r="4"></circle>
+  </g>
+</svg>

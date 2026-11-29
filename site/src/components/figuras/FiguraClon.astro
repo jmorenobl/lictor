@@ -1,0 +1,44 @@
+---
+// Estación 5: el commit candidato cruza las puertas en un clon limpio.
+import { puertas } from '../../data/contenido';
+---
+
+<svg
+  class="pl-vig"
+  viewBox="0 0 400 220"
+  role="img"
+  aria-label="El commit candidato se verifica en un clon limpio, puerta por puerta."
+>
+  <rect class="pl-f" x="24" y="64" width="118" height="96"></rect>
+  <text class="pl-tm" x="83" y="56">
+    copia del agente
+  </text>
+  <rect class="pl-piece" x="46" y="98" width="74" height="28" rx="2"></rect>
+  <rect class="pl-seal" x="46" y="98" width="7" height="28"></rect>
+  <text class="pl-pid" x="86" y="117">
+    001
+  </text>
+  <path class="pl-s2" d="M156 112h66m-8 -7l8 7l-8 7"></path>
+  <text class="pl-tm" x="189" y="100">
+    commit
+  </text>
+  <text class="pl-tm" x="189" y="134">
+    candidato
+  </text>
+  <rect class="pl-f" x="236" y="36" width="140" height="152"></rect>
+  <text class="pl-tm" x="306" y="28">
+    clon limpio
+  </text>
+  {puertas.map(({ codigo }, i) => {
+    const cx = 266 + 40 * (i % 3);
+    const cy = 78 + 58 * Math.floor(i / 3);
+    return (
+      <>
+        <circle class={`pl-lamp v5-l${i}`} cx={cx} cy={cy} r="9" />
+        <text class="pl-tk" x={cx} y={cy + 26}>
+          {codigo}
+        </text>
+      </>
+    );
+  })}
+</svg>

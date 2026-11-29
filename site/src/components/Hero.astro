@@ -1,0 +1,121 @@
+---
+import { installCommand, repoUrl } from '../data/contenido';
+import { version } from '../site';
+import LineaMontaje from './figuras/LineaMontaje.astro';
+import OtraPestana from './OtraPestana.astro';
+---
+
+<section class="pl-hero">
+  <div class="pl-wrap pl-hero-top">
+    <div class="pl-hero-copy">
+      <h1 class="pl-h1">
+        El agente propone.
+        <br />
+        Lictor dispone.
+      </h1>
+      <p class="pl-lead">
+        Lictor es una factoría agéntica de software. Un agente implementa tus escenarios Gherkin y
+        un arnés determinista decide qué entra en el repositorio.
+      </p>
+      <div class="pl-cta">
+        <div class="pl-cmd">
+          <span class="pl-cmd-prompt" aria-hidden="true">
+            $
+          </span>
+          <code class="pl-cmd-text">{installCommand}</code>
+          <ki-copy-button
+            value={installCommand}
+            variant="primary"
+            copied-label="Copiado"
+            copy-error-label="No se pudo copiar"
+          >
+            Copiar
+          </ki-copy-button>
+        </div>
+        <ki-button variant="quaternary" href={repoUrl} target="_blank">
+          Ver el código en GitHub
+          <OtraPestana in="button" />
+        </ki-button>
+      </div>
+      <p class="pl-fine">
+        Versión {version}, en fase experimental. Para Linux y macOS, con Python 3.12 o superior.
+      </p>
+    </div>
+    <div class="pl-board" aria-hidden="true">
+      <p class="pl-board-title">Estado de la línea</p>
+      <div class="pl-board-rows">
+        <span class="pl-board-k">Escenario</span>
+        <span class="pl-board-v">
+          <span class="hb0">001–003</span>
+          <span class="hb1">001</span>
+          <span class="hb2">002</span>
+          <span class="hb3">003</span>
+        </span>
+        <span class="pl-board-k">Paso</span>
+        <span class="pl-board-v">
+          <span class="hb4">comprobando rojo y sello</span>
+          <span class="hb5">implementando</span>
+          <span class="hb6">cruzando las puertas</span>
+          <span class="hb7 pl-tone-v">verde: commit</span>
+          <span class="hb8 pl-tone-r">falla L2: vuelve con el error</span>
+          <span class="hb9 pl-tone-r">falla L3: intentos agotados</span>
+          <span class="hb10 pl-tone-y">en cuarentena, la línea sigue</span>
+        </span>
+        <span class="pl-board-k">Intento</span>
+        <span class="pl-board-v">
+          <span class="hb11">sin agente todavía</span>
+          <span class="hb12">1 de 3</span>
+          <span class="hb13">2 de 3</span>
+          <span class="hb14">3 de 3</span>
+        </span>
+      </div>
+      <div class="pl-board-counts">
+        <div class="pl-board-count">
+          <span class="pl-board-n pl-tone-v">
+            <span class="hb15">0</span>
+            <span class="hb16">1</span>
+            <span class="hb17">2</span>
+          </span>
+          <span class="pl-board-k">en verde</span>
+        </div>
+        <div class="pl-board-count">
+          <span class="pl-board-n pl-tone-y">
+            <span class="hb18">0</span>
+            <span class="hb19">1</span>
+          </span>
+          <span class="pl-board-k">cuarentena</span>
+        </div>
+        <div class="pl-board-count">
+          <span class="pl-board-n">
+            <span class="hb20">3</span>
+            <span class="hb21">2</span>
+            <span class="hb22">1</span>
+            <span class="hb23">0</span>
+          </span>
+          <span class="pl-board-k">pendientes</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="pl-stage" data-loop="">
+    <ki-scroller
+      class="pl-stage-scroller"
+      orientation="horizontal"
+      label="Línea de montaje de Lictor"
+    >
+      <LineaMontaje />
+    </ki-scroller>
+  </div>
+  <div class="pl-wrap pl-caption">
+    <div class="pl-caption-row">
+      <p>
+        Animación ilustrativa de tres escenarios. El primero pasa a la primera. El segundo falla una
+        puerta, vuelve al agente con el error y pasa al segundo intento. El tercero agota sus
+        intentos y queda en cuarentena sin detener la línea.
+      </p>
+      <ki-button class="pl-motion-toggle" toggle type="button" size="sm" variant="secondary">
+        Pausar animaciones
+      </ki-button>
+    </div>
+  </div>
+</section>

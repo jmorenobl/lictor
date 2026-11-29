@@ -1,0 +1,45 @@
+---
+import { atajos } from '../data/contenido';
+import { rich } from '../lib/rich';
+
+// La cabecera de columnas es visual; cada fila repite su columna en texto para lector de pantalla.
+const columnas = {
+  atajo: 'Lo que hace un agente sin vigilancia',
+  control: 'El control que lo corta',
+};
+---
+
+<section id="problema" class="pl-sec">
+  <div class="pl-wrap">
+    <div class="pl-sec-head">
+      <h2 class="pl-h2">Un agente suelto toma atajos.</h2>
+      <p class="pl-body">
+        Dejar a un agente de codificación sin vigilancia sobre un repositorio suele acabar igual: el
+        test se edita hasta que pasa, el linter se silencia y el verde deja de significar algo.
+        Lictor invierte el control. Cada atajo conocido tiene un control que lo corta.
+      </p>
+    </div>
+    <div class="pl-ledger">
+      <div class="pl-ledger-head" aria-hidden="true">
+        <span>{columnas.atajo}</span>
+        <span>{columnas.control}</span>
+      </div>
+      <ul class="pl-ledger-rows">
+        {atajos.map(({ atajo, control, detalle, etiqueta }) => (
+          <li class="pl-row">
+            <p class="pl-row-a">
+              <span class="pl-sr">{columnas.atajo}:</span> <Fragment set:html={rich(atajo)} />
+            </p>
+            <div class="pl-row-b">
+              <p>
+                <span class="pl-sr">{columnas.control}:</span> <strong>{control}</strong>{' '}
+                <Fragment set:html={rich(detalle)} />
+              </p>
+              <code class="pl-tag">{etiqueta}</code>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </div>
+</section>

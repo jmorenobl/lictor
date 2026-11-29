@@ -1,0 +1,66 @@
+/* «Lo que el verde garantiza»: las dos columnas de límites. */
+
+.pl-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+  gap: 24px;
+}
+.pl-limit {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px clamp(20px, 3vw, 32px) 32px;
+  background: var(--pl-panel);
+  border: 1.5px solid var(--pl-ink-line);
+  border-radius: 4px;
+}
+.pl-limit-warn {
+  padding-top: 44px;
+}
+.pl-hazard {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 16px;
+  border-bottom: 1.5px solid var(--pl-ink-line);
+  border-radius: 2px 2px 0 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--pl-yellow) 0 12px,
+    var(--pl-on-yellow) 12px 24px
+  );
+}
+.pl-limit .pl-h3 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pl-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--pl-ink-line);
+  flex: none;
+}
+.pl-dot-ok {
+  background: var(--pl-verde);
+}
+.pl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pl-list li {
+  position: relative;
+  padding-left: 22px;
+  color: var(--pl-ink-2);
+  text-wrap: pretty;
+}
+.pl-list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.72em;
+  width: 10px;
+  border-top: 2px solid var(--pl-ink-line);
+}

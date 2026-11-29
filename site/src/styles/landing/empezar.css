@@ -1,0 +1,33 @@
+/* «Pon la línea en marcha»: pasos y bloque de órdenes. */
+
+.pl-start-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+  gap: 32px clamp(32px, 5vw, 80px);
+  align-items: start;
+}
+.pl .pl-steps {
+  counter-reset: paso;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid var(--pl-ink-line);
+}
+.pl-steps li {
+  counter-increment: paso;
+  position: relative;
+  padding: 16px 0 16px 52px;
+  border-bottom: 1px solid var(--pl-rule);
+  color: var(--pl-ink-2);
+  text-wrap: pretty;
+}
+.pl-steps li::before {
+  content: counter(paso);
+  position: absolute;
+  left: 0;
+  top: 12px;
+  font-family: var(--pl-display);
+  font-weight: 600;
+  font-size: 2rem;
+  line-height: 1;
+  color: var(--pl-ink);
+}

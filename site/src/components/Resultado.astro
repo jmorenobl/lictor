@@ -1,0 +1,120 @@
+---
+import { codigo, codigosSalida, ganancias, informe } from '../data/contenido';
+import { rich } from '../lib/rich';
+import RamaGit from './figuras/RamaGit.astro';
+---
+
+<section id="resultado" class="pl-sec pl-sec-panel">
+  <div class="pl-wrap">
+    <div class="pl-sec-head">
+      <h2 class="pl-h2">Lo que sale de la línea.</h2>
+      <p class="pl-body">
+        Una rama propia con un commit por escenario, un informe con lo que costó y una bitácora de
+        todo lo que pasó. Lictor nunca integra en tu rama: revisas y decides tú.
+      </p>
+    </div>
+    <div class="pl-out">
+      <dl class="pl-gains">
+        {ganancias.map(({ titulo, texto }) => (
+          <div class="pl-gain">
+            <dt>{titulo}</dt>
+            <dd set:html={rich(texto)} />
+          </div>
+        ))}
+      </dl>
+      <div class="pl-exhibit" data-loop="">
+        <div class="pl-fig pl-branch-fig">
+          <RamaGit />
+        </div>
+        <ki-tabs label="Artefactos de una ejecución" value="terminal" variant="secondary">
+          <ki-tab value="terminal">Terminal</ki-tab>
+          <ki-tab value="informe">Informe</ki-tab>
+          <ki-tab value="salida">Códigos de salida</ki-tab>
+          <ki-tab-panel value="terminal">
+            <ki-code-block
+              filename="lictor run --branch iva"
+              label="Salida de lictor run"
+              copyable="false"
+              set:text={codigo.terminal}
+            />
+          </ki-tab-panel>
+          <ki-tab-panel value="informe">
+            <ki-table density="compact">
+              <table>
+                <caption>.lictor/report.md, escenarios</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">ID</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Refactor</th>
+                    <th scope="col" data-numeric="">
+                      Intentos
+                    </th>
+                    <th scope="col" data-numeric="">
+                      Coste
+                    </th>
+                    <th scope="col">Commit</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {informe.map(({ id, estado, refactor, intentos, coste, commit }) => (
+                    <tr>
+                      <th scope="row">{id}</th>
+                      <td>
+                        <ki-badge size="sm" tone={estado === 'verde' ? 'success' : undefined}>
+                          {estado}
+                        </ki-badge>
+                      </td>
+                      <td>{refactor}</td>
+                      <td data-numeric="">{intentos}</td>
+                      <td data-numeric="">{coste}</td>
+                      <td>
+                        <code>{commit}</code>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </ki-table>
+            <p class="pl-fine">
+              Total: 7 llamadas al agente y 0,1823 $. Duración: 2 min 31 s, de los que 9 s son
+              verificación.
+            </p>
+          </ki-tab-panel>
+          <ki-tab-panel value="salida">
+            <ki-table density="compact">
+              <table>
+                <caption>Códigos de salida de lictor run</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" data-numeric="">
+                      Código
+                    </th>
+                    <th scope="col">Constante</th>
+                    <th scope="col">Significado</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {codigosSalida.map(({ codigo: numero, constante, significado }) => (
+                    <tr>
+                      <th scope="row" data-numeric="">
+                        {numero}
+                      </th>
+                      <td>
+                        <code>{constante}</code>
+                      </td>
+                      <td set:html={rich(significado)} />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </ki-table>
+          </ki-tab-panel>
+        </ki-tabs>
+        <p class="pl-fine">
+          Salida de ejemplo del README del proyecto, con el caso de demostración del IVA.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>

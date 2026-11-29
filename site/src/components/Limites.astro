@@ -1,0 +1,37 @@
+---
+import { limites } from '../data/contenido';
+import { rich } from '../lib/rich';
+---
+
+<section id="limites" class="pl-sec">
+  <div class="pl-wrap">
+    <div class="pl-sec-head">
+      <h2 class="pl-h2">Lo que el verde garantiza hoy, y lo que todavía no.</h2>
+      <p class="pl-body">
+        Lictor es experimental y lo dice. Antes de confiarle un repositorio conviene saber dónde
+        está el borde.
+      </p>
+    </div>
+    <div class="pl-limits">
+      <div class="pl-limit">
+        <h3 class="pl-h3">
+          <span class="pl-dot pl-dot-ok" aria-hidden="true"></span>Hoy garantiza
+        </h3>
+        <ul class="pl-list">
+          {limites.hoy.map((texto) => (
+            <li set:html={rich(texto)} />
+          ))}
+        </ul>
+      </div>
+      <div class="pl-limit pl-limit-warn">
+        <div class="pl-hazard" aria-hidden="true"></div>
+        <h3 class="pl-h3">Todavía no</h3>
+        <ul class="pl-list">
+          {limites.todavia.map((texto) => (
+            <li set:html={rich(texto)} />
+          ))}
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>

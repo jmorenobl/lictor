@@ -1,0 +1,12 @@
+---
+// Aviso de que un enlace se abre en otra pestaña: una flecha visible y el texto para lector de
+// pantalla. En un ki-button, el texto va en la etiqueta y la flecha en su slot `end`.
+interface Props {
+  /** `button` para un ki-button: pone la flecha en su slot `end`. */
+  in?: 'link' | 'button';
+}
+const { in: where = 'link' } = Astro.props;
+---
+
+<span class="pl-sr"> (se abre en otra pestaña)</span>
+<ki-icon class="pl-newtab" name="arrow-up-right" slot={where === 'button' ? 'end' : undefined} />

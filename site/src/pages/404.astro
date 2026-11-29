@@ -1,0 +1,33 @@
+---
+import Footer from '../components/Footer.astro';
+import Header from '../components/Header.astro';
+import Base from '../layouts/Base.astro';
+---
+
+<Base
+  title="Página no encontrada · Lictor"
+  description="Esta página no existe en lictor.dev."
+  noindex
+>
+  <div id="top" class="pl" data-motion="off">
+    <Header />
+    <main id="contenido">
+      <section class="pl-sec pl-404">
+        <div class="pl-wrap">
+          <p class="pl-gate-code">404</p>
+          <h1 class="pl-h1">Esta pieza no está en la línea.</h1>
+          <p class="pl-lead">
+            La página que buscas no existe o ha cambiado de sitio. En la portada está todo lo que
+            hace Lictor.
+          </p>
+          <div class="pl-cta">
+            <ki-button variant="primary" href="/">
+              Volver a la portada
+            </ki-button>
+          </div>
+        </div>
+      </section>
+    </main>
+    <Footer />
+  </div>
+</Base>

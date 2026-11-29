@@ -1,0 +1,46 @@
+/* «Seis puertas»: la figura en serie y la lista de L0 a L5. */
+
+.pl-gates-stage {
+  margin-top: 0;
+}
+.pl-gates-svg {
+  display: block;
+  width: 100%;
+  min-width: 880px;
+  height: auto;
+}
+.pl-gate-list {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 32px 0;
+  padding-top: 20px;
+}
+.pl-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 24px;
+}
+.pl-gate-code {
+  font-family: var(--pl-display);
+  font-weight: 600;
+  font-size: 2.25rem;
+  line-height: 1;
+}
+.pl-gate-q {
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+.pl-gate-how {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--pl-ink-2);
+  text-wrap: pretty;
+}
+.pl-aside {
+  margin-top: 48px;
+  max-width: 62ch;
+  font-size: 0.9375rem;
+  color: var(--pl-ink-2);
+}

@@ -1,0 +1,108 @@
+/* El pie: placa de características, enlaces y franja legal; también las tablas de Kimen. */
+
+.pl-foot {
+  padding-top: clamp(64px, 6.2vw, 92px);
+}
+.pl-foot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+  gap: 40px clamp(32px, 6vw, 96px);
+  align-items: start;
+}
+.pl-plate {
+  position: relative;
+  padding: 30px 34px 26px;
+  background: var(--pl-steel);
+  border: 1.5px solid var(--pl-ink-line);
+  border-radius: 4px;
+}
+.pl-rivet {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--pl-ink-line);
+  background: var(--pl-panel);
+}
+.pl-rivet-a {
+  left: 10px;
+  top: 10px;
+}
+.pl-rivet-b {
+  right: 10px;
+  top: 10px;
+}
+.pl-rivet-c {
+  left: 10px;
+  bottom: 10px;
+}
+.pl-rivet-d {
+  right: 10px;
+  bottom: 10px;
+}
+.pl-plate-name {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--pl-display);
+  font-weight: 600;
+  font-size: 2.75rem;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding-bottom: 14px;
+  border-bottom: 2px solid var(--pl-ink-line);
+}
+.pl-plate-mark {
+  width: 46px;
+  height: 46px;
+  flex: none;
+}
+.pl-plate-rows > div {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 9px;
+  border-bottom: 1px solid var(--pl-rule);
+  font-size: 0.9375rem;
+}
+.pl-plate-rows > div:last-child {
+  border-bottom: 0;
+}
+.pl-plate-rows dt {
+  color: var(--pl-ink-2);
+}
+.pl table {
+  font-variant-numeric: tabular-nums;
+}
+.pl-exhibit td:last-child {
+  white-space: normal;
+  min-width: 15rem;
+}
+.pl-plate-rows dd {
+  font-family: var(--pl-mono);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.pl-foot-side {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.pl-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin-top: 8px;
+}
+.pl-legal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 32px;
+  margin-top: clamp(48px, 4.4vw, 64px);
+  padding-block: 20px 32px;
+  border-top: 1px solid var(--pl-rule);
+  font-size: 0.875rem;
+  color: var(--pl-ink-2);
+}
