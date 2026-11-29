@@ -7,6 +7,8 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.26.0] - 2026-11-29
+
 ### Añadido
 
 - **`lictor run --new --branch <nombre>` reemplaza la ejecución de esa rama**: guarda antes su
@@ -1466,7 +1468,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.23.2...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/jmorenobl/lictor/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jmorenobl/lictor/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jmorenobl/lictor/compare/v0.23.2...v0.24.0
 [0.23.2]: https://github.com/jmorenobl/lictor/compare/v0.23.1...v0.23.2
