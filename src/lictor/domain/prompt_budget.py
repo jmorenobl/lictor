@@ -1,0 +1,57 @@
+"""Whether the driver's prompt still leaves the agent room to work (punto 3 of 0.26.0).
+
+The driver's prompt holds every scenario of `features/`, integrated milestones included, and the
+hints: it grows with the project, which can't make it smaller. In 0.25.0 it went in an argument of
+the backend's command and the first sign of its size was E2BIG; it now goes by the backend's
+input, where what bounds it is the model's context. `doctor` and a new run measure it at its
+worst, before any call, and warn while there is still time to act.
+"""
+
+import math
+from dataclasses import dataclass
+
+PROMPT_CHECK = "Prompt del driver"
+# Bytes per token, on the low side: Spanish prose and code run nearer 4. Underestimating the bytes
+# a token takes overestimates the tokens, so the warning comes early rather than late.
+BYTES_PER_TOKEN = 3
+# Past half of the context the agent has little room left for the files it reads and its own
+# turns: the warning comes there, not at the cap.
+WARN_SHARE = 0.5
+
+
+@dataclass(frozen=True)
+class PromptBudget:
+    """What bounds a prompt: the model's context, in tokens, and the medium it goes through."""
+
+    context_tokens: int
+    model: str
+    medium: str = "la entrada estándar del agente"
+
+
+def estimated_tokens(size_bytes: int) -> int:
+    """The tokens a prompt of this size takes, rounded up and on the high side."""
+    return math.ceil(size_bytes / BYTES_PER_TOKEN)
+
+
+def prompt_detail(size_bytes: int, budget: PromptBudget) -> str:
+    """What `doctor` tells of a prompt that fits: its size against the model's context."""
+    tokens = estimated_tokens(size_bytes)
+    share = round(100 * tokens / budget.context_tokens)
+    return (
+        f"en el peor caso, {size_bytes} bytes (unos {tokens} tokens, el {share} % de los "
+        f"{budget.context_tokens} de contexto de {budget.model}), por {budget.medium}"
+    )
+
+
+def prompt_warning(size_bytes: int, budget: PromptBudget) -> str | None:
+    """Warn when the prompt at its worst takes more than half the model's context."""
+    tokens = estimated_tokens(size_bytes)
+    if tokens <= budget.context_tokens * WARN_SHARE:
+        return None
+    return (
+        f"El prompt del driver ocupa, en el peor caso (todos los escenarios en verde y el error "
+        f"de un rechazo con `limits.error_max_chars` caracteres), {size_bytes} bytes: unos "
+        f"{tokens} tokens, más de la mitad de los {budget.context_tokens} de contexto de "
+        f"{budget.model}. Al agente le queda poco sitio para trabajar, y crece con cada "
+        "escenario de features/ y con `hints`: acórtalos, o usa un modelo de más contexto."
+    )

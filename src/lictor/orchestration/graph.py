@@ -41,7 +41,11 @@ from lictor.application.usecases.implement_scenario import (
     ImplementScenarioRequest,
 )
 from lictor.application.usecases.preconditions import CheckPreconditions, PreconditionsRequest
-from lictor.application.usecases.prepare_driver import PrepareDriver, PrepareDriverRequest
+from lictor.application.usecases.prepare_driver import (
+    PrepareDriver,
+    PrepareDriverRequest,
+    PrepareDriverResult,
+)
 from lictor.application.usecases.quarantine import (
     Quarantine,
     QuarantineReason,
@@ -109,6 +113,7 @@ from lictor.domain.rules import (
     MapLink,
     RedOracle,
     paths_only_a_person_can_change,
+    pause_reason,
     person_stop_reason,
     precondition_exit_code,
     run_outcome,
@@ -173,6 +178,7 @@ class GraphState(TypedDict, total=False):
     agent_failures: int
     last_agent_status: AgentStatus | None
     agent_detail: str
+    agent_status: AgentStatus | None  # of the last agent call, whatever its role
     totals: Annotated[dict[str, Any], reduce_totals]
     exit_code: int | None
     exit_reason: str
@@ -320,7 +326,6 @@ _SUSPICIOUS_DRIVER = (
     "lanzado desde el propio driver ({origin}), no desde la implementación. Revisa el driver; "
     "al cambiarlo y confirmarlo, la siguiente ejecución lo reconstruye y lo vuelve a validar."
 )
-_PAUSE_REASONS = {"rate_limited": "rate_limited", "blocked": "branch_blocked"}
 
 
 class _GraphNodes:
@@ -457,6 +462,7 @@ class _GraphNodes:
                 ],
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
+                "driver_prompt": list(report.prompt_warnings),
                 "conventions": _conventions_record(self.ctx.conventions),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
@@ -555,42 +561,46 @@ class _GraphNodes:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:
+        res = self.ctx.prepare_driver.execute(self.driver_request(state))
+        return self._driver_outcome(state, res)
+
+    def driver_request(self, state: GraphState) -> PrepareDriverRequest:
+        """What the driver's call is built from; `worst_driver_prompt` builds it the same way."""
         green_ids = [sid for sid, st in state.get("status", {}).items() if st == "green"]
-        res = self.ctx.prepare_driver.execute(
-            PrepareDriverRequest(
-                project_root=self.ctx.project_root,
-                run_id=state["run_id"],
-                model=self.ctx.model,
-                allowed_tools=self._agent_tools(),
-                max_turns=self.ctx.max_turns,
-                timeout_s=self.ctx.timeout_s,
-                paths_writable=self.ctx.paths_writable,
-                paths_driver=self.ctx.paths_driver,
-                paths_protected=self.ctx.paths_protected,
-                driver_hints=self.ctx.driver_hints,
-                hints=self.ctx.hints,
-                conventions=self.ctx.conventions,
-                interface_impostor=self.ctx.interface_impostor is not None,
-                declared_impostors=self.ctx.declared_impostors,
-                green_ids=green_ids,
-                reopened_ids=state.get("reopened", []),
-                retired_ids=state.get("retired", []),
-                driver_attempts=state.get("driver_attempts", 0),
-                last_error=state.get("last_error"),
-                failed_at=state.get("last_failed_at"),
-                agent_failures=state.get("agent_failures", 0),
-                forbidden_paths=self.ctx.forbidden_paths,
-                driver_exempt_paths=self.ctx.driver_exempt_paths,
-                max_driver_attempts=self.ctx.max_driver_attempts,
-                # Its commit passes the blocking controls before the seal (G3): it hears the fixes
-                # as the implementer does, after its checks.
-                check_commands=self._agent_commands().checks,
-                fixes=self._agent_commands().fixes,
-                suppressions=self.ctx.suppressions,
-                banned_patterns=self.ctx.banned_patterns,
-            )
+        return PrepareDriverRequest(
+            project_root=self.ctx.project_root,
+            run_id=state["run_id"],
+            model=self.ctx.model,
+            allowed_tools=self._agent_tools(),
+            max_turns=self.ctx.max_turns,
+            timeout_s=self.ctx.timeout_s,
+            paths_writable=self.ctx.paths_writable,
+            paths_driver=self.ctx.paths_driver,
+            paths_protected=self.ctx.paths_protected,
+            driver_hints=self.ctx.driver_hints,
+            hints=self.ctx.hints,
+            conventions=self.ctx.conventions,
+            interface_impostor=self.ctx.interface_impostor is not None,
+            declared_impostors=self.ctx.declared_impostors,
+            green_ids=green_ids,
+            reopened_ids=state.get("reopened", []),
+            retired_ids=state.get("retired", []),
+            driver_attempts=state.get("driver_attempts", 0),
+            last_error=state.get("last_error"),
+            failed_at=state.get("last_failed_at"),
+            agent_failures=state.get("agent_failures", 0),
+            forbidden_paths=self.ctx.forbidden_paths,
+            driver_exempt_paths=self.ctx.driver_exempt_paths,
+            max_driver_attempts=self.ctx.max_driver_attempts,
+            # Its commit passes the blocking controls before the seal (G3): it hears the fixes
+            # as the implementer does, after its checks.
+            check_commands=self._agent_commands().checks,
+            fixes=self._agent_commands().fixes,
+            suppressions=self.ctx.suppressions,
+            banned_patterns=self.ctx.banned_patterns,
         )
 
+    def _driver_outcome(self, state: GraphState, res: PrepareDriverResult) -> dict[str, Any]:
         rejected: dict[str, Any] = {}
         if res.agent_signal == "rejected":
             rejected["last_error"] = res.error
@@ -606,6 +616,7 @@ class _GraphNodes:
             "agent_signal": res.agent_signal,
             "agent_failures": res.agent_failures,
             "agent_detail": res.agent_result.text,
+            "agent_status": res.agent_result.status,
             "totals": _agent_totals(res.agent_result),
             "resume_to": "build_driver",
         }
@@ -753,6 +764,7 @@ class _GraphNodes:
             "agent_signal": res.agent_signal,
             "agent_failures": res.agent_failures,
             "agent_detail": res.agent_result.text,
+            "agent_status": res.agent_result.status,
             "last_agent_status": res.agent_result.status,
             "spec_conflict": res.agent_result.spec_conflict,
             "totals": _agent_totals(res.agent_result),
@@ -946,6 +958,7 @@ class _GraphNodes:
             "agent_signal": res.agent_signal,
             "agent_failures": res.agent_failures,
             "agent_detail": res.agent_result.text,
+            "agent_status": res.agent_result.status,
             "refactor_outcome": None,
             "totals": _agent_totals(res.agent_result),
             "resume_to": "refactor",
@@ -1128,7 +1141,7 @@ class _GraphNodes:
         }
 
     def pause(self, state: GraphState) -> dict[str, Any]:
-        reason = _PAUSE_REASONS.get(state.get("agent_signal") or "", "agent_unavailable")
+        reason = pause_reason(state.get("agent_signal"), state.get("agent_status"))
         interrupt(
             {
                 "reason": reason,
@@ -1136,7 +1149,7 @@ class _GraphNodes:
                 "detail": state.get("agent_detail", ""),
             }
         )
-        return {"agent_failures": 0, "agent_signal": None}
+        return {"agent_failures": 0, "agent_signal": None, "agent_status": None}
 
     def report(self, state: GraphState) -> dict[str, Any]:
         exit_val = state.get("exit_code")
@@ -1320,6 +1333,22 @@ def _holding_checkpoint_writes(
         return run
 
     return holding
+
+
+def worst_driver_prompt(ctx: GraphContext) -> str:
+    """The driver's prompt at its biggest: every scenario green, and a rejection's error at its
+    cap (`error_max_chars`), as a retry would get it.
+
+    `doctor` and a new run measure it before any call (0.25.0 learned its size from E2BIG).
+    """
+    ids = [s.id.value for s in ctx.spec_source.load(ctx.project_root / "features")]
+    state = GraphState(
+        run_id="doctor",
+        status=dict.fromkeys(ids, "green"),
+        driver_attempts=1,
+        last_error="x" * ctx.error_max_chars,
+    )
+    return ctx.prepare_driver.prompt(_GraphNodes(ctx).driver_request(state))
 
 
 def create_graph(

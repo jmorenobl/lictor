@@ -4,7 +4,6 @@ import json
 import shutil
 import sys
 from collections.abc import Callable, Collection, Iterable, Sequence
-from contextlib import closing
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, assert_never
@@ -14,8 +13,7 @@ import typer
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
-from lictor import __version__
-from lictor.application.anchor import observe_anchor
+from lictor import __version__, resumption
 from lictor.application.events import new_event
 from lictor.application.ports import Clock, Worktrees
 from lictor.application.run_files import (
@@ -27,6 +25,7 @@ from lictor.application.run_files import (
     aside_dir,
     exclusive_run,
     holding_project,
+    lock_held,
     prune_runs,
     recover_aside,
     relative_to_project,
@@ -108,9 +107,6 @@ from lictor.domain.results import (
     from_failed_run,
 )
 from lictor.domain.rules import (
-    anchor_from_older_version,
-    anchor_problems,
-    baseline_head_accepted,
     describe_score,
     precondition_exit_code,
     retired_name,
@@ -124,10 +120,17 @@ from lictor.domain.run_branches import (
 )
 from lictor.domain.run_standing import (
     LeftoversKnown,
+    Resumption,
     WorktreeFacts,
     counts_for_resume,
     foreign_leftovers,
+    foreign_target,
     leftovers_problem,
+    nothing_to_resume,
+    refusal_text,
+    replace_refusal,
+    replaced_line,
+    retire_refusal,
     run_standing,
     standing_note,
     unlinked_note,
@@ -138,8 +141,8 @@ from lictor.orchestration.graph import (
     DURABILITY,
     create_graph,
     get_sqlite_saver,
-    read_only_sqlite_saver,
 )
+from lictor.resumption import current_run_id, resume_refusal
 
 app = typer.Typer(
     name="lictor",
@@ -197,9 +200,6 @@ def _main(
     ] = False,
 ) -> None:
     """Implementa escenarios Gherkin con un agente y los verifica de forma determinista."""
-
-
-_UNDO_OR_START_OVER = "Si fuiste tú, deshazlo y relanza, o empieza de nuevo con `lictor run --new`."
 
 
 def _gitignore_line(res: InitProjectResult) -> str:
@@ -765,6 +765,16 @@ def run(
             help="Nombre de la ejecución: trabaja en la rama lictor/<nombre>, o la reanuda",
         ),
     ] = None,
+    replace: Annotated[
+        bool,
+        typer.Option(
+            "--replace",
+            help=(
+                "Con --new y --branch: reemplazar la ejecución de esa rama aunque tenga commits "
+                "que ninguna otra rama tiene, que se descartan"
+            ),
+        ),
+    ] = False,
     cwd: Annotated[
         Path,
         typer.Option(
@@ -782,11 +792,19 @@ def run(
     """
 
     def _execute() -> int:
+        if replace and not (new and branch):
+            typer.echo(
+                "Error: `--replace` reemplaza la ejecución de una rama por una nueva: va con "
+                "`--new` y `--branch <nombre>`.",
+                err=True,
+            )
+            return int(ExitCode.PRECONDITION)
         return _execute_run(
             cwd,
             force_new=new,
             progress=None if quiet else _progress_printer(),
             branch=branch,
+            replace=replace,
         )
 
     _safe_run(_execute)
@@ -834,87 +852,6 @@ def _refuse_resume(runtime: BootstrapResult, run_id: str, code: int, reason: str
     return code
 
 
-def _anchor_problems(
-    runtime: BootstrapResult, resolved_cwd: Path, values: Any, pending_node: str | None
-) -> list[str]:
-    """Compare the repository with the run's record, allowing what a crash can leave behind."""
-    anchor = values.get("anchor") or {}
-    observed = observe_anchor(runtime.vcs, resolved_cwd)
-    accepted = {anchor.get("head")}
-    # A red check registers greens with an empty commit; repeating it tests them all again.
-    if (
-        anchor.get("head")
-        and observed["head"] != anchor["head"]
-        and baseline_head_accepted(
-            pending_node=pending_node,
-            head_parent=runtime.vcs.parent_of("HEAD"),
-            head_tree=runtime.vcs.get_tree("HEAD"),
-            anchored_head=anchor["head"],
-            anchored_tree=runtime.vcs.get_tree(anchor["head"]),
-        )
-    ):
-        accepted.add(observed["head"])
-    verified = (values.get("last_verify") or {}).get("candidate")
-    if verified:
-        accepted.add(verified["sha"])
-    # A driver commits inside its node: the checkpoint only knows the tree it was built from.
-    tree = values.get("attempt_tree")
-    if tree and not values.get("seal_ok") and runtime.vcs.get_tree("HEAD") == tree:
-        accepted.add(observed["head"])
-    return anchor_problems(anchor, observed, {sha for sha in accepted if sha})
-
-
-def _control_files_refusal(runtime: BootstrapResult, anchor: dict[str, str]) -> str | None:
-    """Compare the control files, read without git, with what the anchor recorded."""
-    if anchor_from_older_version(anchor):
-        return (
-            "esta ejecución la empezó una versión anterior de Lictor, que anclaba el repositorio "
-            "de otra forma, y no se puede reanudar con esta. No se ha tocado nada: empieza de "
-            "nuevo con `lictor run --new`."
-        )
-    if anchor.get("repo") and runtime.vcs.fingerprint() != anchor["repo"]:
-        return (
-            "cambiaron los ficheros de control de .git (config, hooks o info) a mitad de "
-            f"ejecución, y no se ha ejecutado git con ellos. {_UNDO_OR_START_OVER}"
-        )
-    return None
-
-
-def _integrity_refusal(
-    runtime: BootstrapResult, resolved_cwd: Path, values: Any, pending_node: str | None = None
-) -> str | None:
-    """Say why this run can't go on. Control files come first: they are read without git."""
-    refusal = _control_files_refusal(runtime, values.get("anchor") or {})
-    if refusal is not None:
-        return refusal
-
-    saved_cfg_hash = values.get("config_hash")
-    if saved_cfg_hash and runtime.config_hash != saved_cfg_hash:
-        return (
-            "la configuración cambió a mitad de ejecución: "
-            f"lictor.json, el perfil o los ficheros del perfil. {_UNDO_OR_START_OVER}"
-        )
-
-    problems = _anchor_problems(runtime, resolved_cwd, values, pending_node)
-    if problems:
-        return f"{'; '.join(problems)}. {_UNDO_OR_START_OVER}"
-
-    if values.get("seal_ok") and not runtime.spec_source.verify_seal(
-        resolved_cwd, runtime.graph_context.paths_driver
-    ):
-        return (
-            f"la especificación o el driver cambiaron a mitad de ejecución. {_UNDO_OR_START_OVER}"
-        )
-
-    changed = runtime.vcs.status()
-    if changed:
-        return (
-            f"hay cambios sin confirmar: {', '.join(changed)}. No se ha tocado nada: "
-            "confírmalos o descártalos y vuelve a lanzar `lictor run`."
-        )
-    return None
-
-
 def _check_resume_guard(
     runtime: BootstrapResult,
     resolved_cwd: Path,
@@ -922,8 +859,9 @@ def _check_resume_guard(
     state_snapshot: Any,
 ) -> int | None:
     pending_node = state_snapshot.next[0] if state_snapshot.next else None
-    reason = _integrity_refusal(runtime, resolved_cwd, state_snapshot.values, pending_node)
-    if reason is not None:
+    refusal = resume_refusal(runtime, resolved_cwd, state_snapshot.values, pending_node)
+    if refusal is not None:
+        reason = refusal_text(refusal, _run_name(resolved_cwd))
         return _refuse_resume(runtime, run_id, int(ExitCode.PRECONDITION), reason)
 
     # The tree was checked above, with what a crash may leave; the environment is the run's own.
@@ -952,7 +890,14 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
         typer.echo(reason, err=True)
         _record_stop(runtime, run_id, code, reason)
         return code
-    if pause_reason == "agent_unavailable":
+    if pause_reason == "agent_not_started":
+        code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
+        reason = (
+            "Ejecución detenida: no se pudo lanzar el proceso del agente, así que no se llamó a "
+            "ningún modelo ni se penalizó ningún escenario. Relanzar repetirá el fallo hasta que "
+            "se corrija su causa, que el sistema dio así:"
+        )
+    elif pause_reason == "agent_unavailable":
         code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
         reason = (
             "Ejecución detenida: el agente no está disponible, sin penalizar ningún escenario. "
@@ -1076,6 +1021,7 @@ def _execute_run(
     force_new: bool,
     progress: Callable[[Event], None] | None = None,
     branch: str | None = None,
+    replace: bool = False,
 ) -> int:
     """Run or resume in a worktree of its own, never in the person's checkout (ADR-0005).
 
@@ -1100,7 +1046,7 @@ def _execute_run(
             lambda: _run_here(resolved_cwd, force_new, progress),
         )
 
-    target = _run_target(resolved_cwd, force_new=force_new, branch=branch)
+    target = _run_target(resolved_cwd, force_new=force_new, branch=branch, replace=replace)
     if isinstance(target, int):
         return target
     typer.echo(f"Ejecución en la rama {target.branch}, en {target.worktree}", err=True)
@@ -1114,6 +1060,15 @@ def _execute_run(
         raise RunInProgressError(
             f"{err} Para lanzar otra en paralelo, dale un nombre: `lictor run --branch <nombre>`."
         ) from err
+
+
+def _run_name(worktree: Path) -> str | None:
+    """The name `--branch` gives the run of this worktree, when the checkout's index has it."""
+    repository = checkout_repository(worktree)
+    if not repository.is_linked_worktree():
+        return None
+    found = _indexed(repository.main_checkout(), worktree)
+    return None if found is None else found.branch.removeprefix(RUN_BRANCH_PREFIX)
 
 
 def _indexed(main_root: Path, worktree: Path) -> RunEntry | None:
@@ -1149,7 +1104,7 @@ def _keep_evidence(target: RunEntry, main_root: Path) -> None:
     with it: what is in the checkout stays. A copy that fails is told, never the end of the run.
     """
     worktree = Path(target.worktree)
-    run_id = _current_run_id(worktree) or target.run_id
+    run_id = current_run_id(worktree) or target.run_id
     if run_id is None:
         return
     name = target.branch.removeprefix(RUN_BRANCH_PREFIX)
@@ -1169,18 +1124,14 @@ def _keep_evidence(target: RunEntry, main_root: Path) -> None:
         )
 
 
-def _current_run_id(worktree: Path) -> str | None:
-    """The run `current_run` names in a worktree, or None when it names none."""
-    try:
-        return (worktree / ".lictor" / "current_run").read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
-
-
-def _run_target(main_root: Path, *, force_new: bool, branch: str | None) -> RunEntry | int:
+def _run_target(
+    main_root: Path, *, force_new: bool, branch: str | None, replace: bool = False
+) -> RunEntry | int:
     """Pick the run to resume, or create the worktree of a new one, holding the main checkout.
 
-    The lock is held only for this: the run itself holds its worktree's own.
+    `--new` with the name of a run of the index replaces it (0.26.0): that is how a run that
+    can't go on is started over. The lock is held only for this: the run itself holds its
+    worktree's own.
     """
     wanted = None
     if branch is not None:
@@ -1195,8 +1146,38 @@ def _run_target(main_root: Path, *, force_new: bool, branch: str | None) -> RunE
         refused = _unusable_runs(main_root, runs, facts, wanted)
         if refused is not None:
             return refused
-        resumed = None if force_new else _resumed_run(main_root, runs, facts, wanted)
-        return _new_run_target(main_root, wanted) if resumed is None else resumed
+        if not force_new and (resumed := _resumed_run(main_root, runs, facts, wanted)):
+            return resumed
+        indexed = next(((run, facts[run.branch]) for run in runs if run.branch == wanted), None)
+        return _new_or_replacing(main_root, indexed, wanted, force_new=force_new, replace=replace)
+
+
+def _new_or_replacing(
+    main_root: Path,
+    indexed: tuple[RunEntry, WorktreeFacts] | None,
+    wanted: str | None,
+    *,
+    force_new: bool,
+    replace: bool,
+) -> RunEntry | int:
+    """Create the worktree of a new run, first replacing the run of the index with its name."""
+    if indexed is not None:
+        refused = _take_name(main_root, *indexed, force_new, replace)
+        if refused is not None:
+            return refused
+    return _new_run_target(main_root, wanted)
+
+
+def _take_name(
+    main_root: Path, run: RunEntry, facts: WorktreeFacts, force_new: bool, replace: bool
+) -> int | None:
+    """A run of the index has the name a new one wants: only `--new` replaces it."""
+    if force_new:
+        return _replace_run(main_root, run, facts, replace=replace)
+    name = run.branch.removeprefix(RUN_BRANCH_PREFIX)
+    verdict = resumption.resumption(run, facts)
+    typer.echo(f"Error: {nothing_to_resume(verdict, name=name)}", err=True)
+    return int(ExitCode.PRECONDITION)
 
 
 def _resumed_run(
@@ -1217,7 +1198,45 @@ def _resumed_run(
     if note is not None:
         typer.echo(f"Error: {note}", err=True)
         return int(ExitCode.PRECONDITION)
+    verdict = resumption.resumption(pending[chosen], facts[chosen])
+    if verdict.refusal is not None:
+        name = chosen.removeprefix(RUN_BRANCH_PREFIX)
+        typer.echo(
+            f"Error: la ejecución de la rama {chosen} no se puede reanudar: "
+            f"{refusal_text(verdict.refusal, name)}",
+            err=True,
+        )
+        return int(ExitCode.PRECONDITION)
     return pending[chosen]
+
+
+def _replace_run(
+    main_root: Path, run: RunEntry, facts: WorktreeFacts, *, replace: bool
+) -> int | None:
+    """Make room for a new run on a name the index already has, or refuse having touched nothing.
+
+    What the old run did is kept: its evidence goes to `.lictor/retired/` first, as `retire` does.
+    A branch with commits no other branch holds would lose them: only `--replace` takes them.
+    A worktree with uncommitted changes is never replaced: they may be the person's.
+    """
+    name = run.branch.removeprefix(RUN_BRANCH_PREFIX)
+    repository = checkout_repository(main_root)
+    own = repository.own_commits(run.branch) if repository.branch_exists(run.branch) else 0
+    verdict = resumption.resumption(run, facts)
+    if own and not replace:
+        typer.echo(f"Error: {replace_refusal(verdict, name=name, own=own)}", err=True)
+        return int(ExitCode.PRECONDITION)
+    tip = repository.branch_tip(run.branch) if own else ""
+    refused = _remove_run_worktree(run, name, main_root, abandon=True, quiet=True)
+    if refused is not None:
+        return refused
+    remove_from_run_index(main_root, run.branch)
+    if repository.branch_exists(run.branch):
+        repository.discard_branch(run.branch)
+    kept = aside_dir(main_root, RETIRED_DIR) / retired_name(name, run.run_id)
+    shown = f"{relative_to_project(kept, main_root)}/" if kept.is_dir() else None
+    typer.echo(replaced_line(verdict, name=name, own=own, tip=tip, kept=shown), err=True)
+    return None
 
 
 def _unusable_runs(
@@ -1269,9 +1288,7 @@ def _new_run_target(main_root: Path, wanted: str | None) -> RunEntry | int:
     worktree = run_worktree(main_root, branch)
     if repository.branch_exists(branch) or worktree.exists():
         typer.echo(
-            f"Error: ya existe la rama {branch} o el directorio de su worktree ({worktree}), y "
-            "no es de una ejecución que se pueda reanudar. No se ha tocado nada: elige otro "
-            "nombre con `--branch`, o retira la que ya no quieras.",
+            f"Error: {foreign_target(branch, str(worktree), repository.branch_exists(branch))}",
             err=True,
         )
         return int(ExitCode.PRECONDITION)
@@ -1282,17 +1299,6 @@ def _new_run_target(main_root: Path, wanted: str | None) -> RunEntry | int:
     add_to_run_index(main_root, entry)
     repository.add_worktree(worktree, branch)
     return entry
-
-
-def _read_only_state(project_root: Path, run_id: str) -> Any:
-    """Read a run's checkpoint without writing it: a run in progress guards it (F13)."""
-    saver = read_only_sqlite_saver(project_root / ".lictor" / "checkpoints.sqlite")
-    if saver is None:
-        return None
-    with closing(saver.conn):
-        graph = create_graph(bootstrap_runtime(project_root).graph_context, checkpointer=saver)
-        chk_config: RunnableConfig = {"configurable": {"thread_id": run_id}}
-        return graph.get_state(config=chk_config)
 
 
 def _run_here(
@@ -1436,6 +1442,13 @@ def retire(
             help="Borrar también la rama, solo si ya está integrada (git branch -d)",
         ),
     ] = False,
+    abandon: Annotated[
+        bool,
+        typer.Option(
+            "--abandon",
+            help="Retirarla aunque no haya terminado, guardando su evidencia",
+        ),
+    ] = False,
     cwd: Annotated[
         Path,
         typer.Option(
@@ -1448,7 +1461,7 @@ def retire(
     """Retira el worktree de una ejecución, después de integrar su rama.
 
     Nunca borra la rama sin que lo pidas, y se niega si el worktree tiene cambios sin confirmar o
-    una ejecución que se puede reanudar.
+    una ejecución sin terminar, salvo que la abandones con --abandon.
     """
 
     def _execute() -> int:
@@ -1457,7 +1470,7 @@ def retire(
         if isinstance(found, int):
             return found
         with exclusive_run(main_root, "lictor retire"):
-            refused = _remove_run_worktree(found, name, main_root)
+            refused = _remove_run_worktree(found, name, main_root, abandon=abandon)
             if refused is not None:
                 return refused
             remove_from_run_index(main_root, found.branch)
@@ -1466,28 +1479,33 @@ def retire(
     _safe_run(_execute)
 
 
-def _remove_run_worktree(run: RunEntry, name: str, main_root: Path) -> int | None:
+def _remove_run_worktree(
+    run: RunEntry, name: str, main_root: Path, *, abandon: bool = False, quiet: bool = False
+) -> int | None:
     """Take the worktree away, holding it, unless something in it could still be lost.
 
     Its journal, report and evidence go to the checkout first: without them a retired run left
     nothing to measure or explain (F56). If they can't be copied, nothing is removed. Before the
     first removal the index records that the run is being retired, so whatever a failure leaves,
     the next `retire` knows it found the tree clean and finishes the job (G8 of 0.23.2).
+    A run that hasn't finished is retired only when abandoned; otherwise `retire` says whether
+    it can go on, as `run` would decide it, and never sends to a resume that would be refused.
+    `quiet` is for `run`, whose stdout is its result: it tells what it did in a line of its own.
     """
     worktree = Path(run.worktree)
     repository = checkout_repository(main_root)
     if not worktree.is_dir():
         _forget_in_git(repository, worktree)
-        _tell_evidence_of_gone(run, name, main_root)
+        if not quiet:
+            _tell_evidence_of_gone(run, name, main_root)
         return None
     with exclusive_run(worktree, "lictor retire"):
         facts = run_facts(main_root, run, probe_lock=False)
         match run_standing(facts):
-            case "goes_on":
+            case "goes_on" if not abandon:
+                verdict = resumption.resumption(run, facts)
                 typer.echo(
-                    f"Error: la ejecución de la rama {run.branch} se puede reanudar. No se ha "
-                    f"tocado nada: termínala con `lictor run --branch {name}` antes de retirarla.",
-                    err=True,
+                    f"Error: {retire_refusal(verdict, name=name, branch=run.branch)}", err=True
                 )
                 return int(ExitCode.PRECONDITION)
             case "unlinked":
@@ -1496,12 +1514,15 @@ def _remove_run_worktree(run: RunEntry, name: str, main_root: Path) -> int | Non
                 )
                 return int(ExitCode.PRECONDITION)
             case _ if facts.link == "linked":
-                refused = _retire_linked(run, name, main_root, archive=not run.retiring)
+                refused = _retire_linked(
+                    run, name, main_root, archive=not run.retiring, quiet=quiet
+                )
             case _:
                 refused = _retire_forgotten(run, name, main_root, facts)
     if refused is not None:
         return refused
-    typer.echo(f"Worktree retirado: {worktree}")
+    if not quiet:
+        typer.echo(f"Worktree retirado: {worktree}")
     return None
 
 
@@ -1520,7 +1541,9 @@ def _tell_evidence_of_gone(run: RunEntry, name: str, main_root: Path) -> None:
     )
 
 
-def _retire_linked(run: RunEntry, name: str, main_root: Path, *, archive: bool) -> int | None:
+def _retire_linked(
+    run: RunEntry, name: str, main_root: Path, *, archive: bool, quiet: bool = False
+) -> int | None:
     """Retire a worktree git still has: clean tree, evidence kept, the mark, then git removes it."""
     worktree = Path(run.worktree)
     changed = checkout_repository(worktree).status()
@@ -1533,7 +1556,7 @@ def _retire_linked(run: RunEntry, name: str, main_root: Path, *, archive: bool) 
         )
         return int(ExitCode.PRECONDITION)
     if archive:
-        refused = _archive(run, name, main_root)
+        refused = _archive(run, name, main_root, quiet=quiet)
         if refused is not None:
             return refused
     mark_retiring(main_root, run.branch)
@@ -1600,7 +1623,7 @@ def _leftovers_known(run: RunEntry, tracked: set[str] | None) -> LeftoversKnown:
     return "no_branch" if run.retiring else "unmarked"
 
 
-def _archive(run: RunEntry, name: str, main_root: Path) -> int | None:
+def _archive(run: RunEntry, name: str, main_root: Path, *, quiet: bool = False) -> int | None:
     """Keep the run's evidence in the checkout, or refuse with 40 having removed nothing.
 
     It replaces the copy each exit of the run left: what came after it (a resume inside the
@@ -1622,7 +1645,7 @@ def _archive(run: RunEntry, name: str, main_root: Path) -> int | None:
             err=True,
         )
         return int(ExitCode.ENVIRONMENT_UNAVAILABLE)
-    if kept is not None:
+    if kept is not None and not quiet:
         typer.echo(f"Evidencia guardada en {kept.relative_to(main_root)}/")
     return None
 
@@ -1732,7 +1755,7 @@ def status(
             return 0
 
         run_id = current_run_file.read_text(encoding="utf-8").strip()
-        view, by_hand = _status_view(resolved_cwd, run_id)
+        view, by_hand = _status_view(resolved_cwd, run_id, name=_run_name(resolved_cwd))
         if as_json:
             typer.echo(json.dumps(_status_payload(view, by_hand), indent=2))
         else:
@@ -1778,7 +1801,9 @@ def _show_indexed_runs(main_root: Path, runs: list[RunEntry], *, as_json: bool) 
             typer.echo(f"Rama {run.branch} · {run.worktree}")
             typer.echo(note[0].upper() + note[1:])
             continue
-        view, by_hand = _status_view(Path(run.worktree), run.run_id)
+        verdict = resumption.resumption(run, facts) if run_standing(facts) == "goes_on" else None
+        name = run.branch.removeprefix(RUN_BRANCH_PREFIX)
+        view, by_hand = _status_view(Path(run.worktree), run.run_id, verdict, name)
         if as_json:
             payloads.append(
                 {"branch": run.branch, "worktree": run.worktree, **_status_payload(view, by_hand)}
@@ -1793,12 +1818,29 @@ def _show_indexed_runs(main_root: Path, runs: list[RunEntry], *, as_json: bool) 
         typer.echo(json.dumps({"runs": payloads}, indent=2))
 
 
-def _status_view(project_root: Path, run_id: str) -> tuple[StatusView, list[str]]:
-    """Fold a run's checkpoint and journal, reading both without writing either."""
+def _status_view(
+    project_root: Path,
+    run_id: str,
+    verdict: Resumption | None = None,
+    name: str | None = None,
+) -> tuple[StatusView, list[str]]:
+    """Fold a run's checkpoint and journal, reading both without writing either.
+
+    Whether an unfinished run can go on is `run`'s decision: a run of the index brings it
+    (`resumption`), and one in this checkout is asked to the same guard here.
+    """
     runtime = bootstrap_runtime(project_root)
-    state_snapshot = _read_only_state(project_root, run_id)
+    state_snapshot = resumption.read_only_state(project_root, run_id, runtime)
     state_vals = state_snapshot.values if state_snapshot else {}
     next_nodes = list(state_snapshot.next) if state_snapshot else []
+    if verdict is None and next_nodes:
+        verdict = (
+            Resumption("goes_on", held=True)
+            if lock_held(project_root)
+            else Resumption(
+                "goes_on", resume_refusal(runtime, project_root, state_vals, next_nodes[0])
+            )
+        )
 
     progress = RunProgress()
     for event in runtime.event_log.events(run_id=run_id):
@@ -1815,6 +1857,8 @@ def _status_view(project_root: Path, run_id: str) -> tuple[StatusView, list[str]
         by_hand=frozenset(by_hand),
         max_attempts=runtime.config.limits.max_attempts,
         max_driver_attempts=runtime.config.limits.max_driver_attempts,
+        resumption=verdict,
+        name=name,
     )
     return view, by_hand
 
@@ -1853,6 +1897,17 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
         },
         "registered_by_hand": by_hand,
         "proof": proof_record(progress.proof) if progress.proof is not None else None,
+        **_resumption_payload(view),
+    }
+
+
+def _resumption_payload(view: StatusView) -> dict[str, Any]:
+    """Whether an unfinished run can go on, and why not: None for one that isn't unfinished."""
+    verdict = view.resumption if view.next_nodes else None
+    refusal = verdict.refusal if verdict is not None else None
+    return {
+        "resumable": verdict.resumable if verdict is not None else None,
+        "resume_refusal": refusal_text(refusal, view.name) if refusal is not None else None,
     }
 
 

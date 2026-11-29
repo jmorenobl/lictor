@@ -1,5 +1,6 @@
 """Unit tests for CommandRunner implementations: SubprocessRunner and FakeRunner."""
 
+import errno
 import json
 import re
 import sys
@@ -149,6 +150,42 @@ def test_subprocess_runner_gives_the_command_no_input(tmp_path: Path) -> None:
 
     assert out.timed_out is False, "con una entrada heredada, read() se queda esperando"
     assert (out.returncode, out.stdout.strip()) == (0, "''")
+
+
+def test_subprocess_runner_passes_an_input_bigger_than_any_argument(tmp_path: Path) -> None:
+    """Linux refuses an argument over 128 KiB with E2BIG: a prompt that grows goes by stdin."""
+    text = "ñ" * (300 << 10)
+    code = (
+        "import sys; data = sys.stdin.buffer.read(); "
+        "print(len(data), data == ('ñ' * 307200).encode())"
+    )
+
+    out = SubprocessRunner().run(
+        [sys.executable, "-c", code], cwd=tmp_path, timeout_s=60, stdin=text
+    )
+
+    assert (out.returncode, out.stdout.split()) == (0, [str(len(text.encode())), "True"])
+
+
+def test_subprocess_runner_input_never_blocks_a_command_that_doesnt_read_it(
+    tmp_path: Path,
+) -> None:
+    code = "print('x' * (1 << 20))"
+
+    out = SubprocessRunner().run(
+        [sys.executable, "-c", code], cwd=tmp_path, timeout_s=30, stdin="y" * (4 << 20)
+    )
+
+    assert out.timed_out is False
+    assert out.returncode == 0
+    assert len(out.stdout.strip()) == 1 << 20
+
+
+def test_subprocess_runner_says_the_errno_of_a_command_that_couldnt_start(tmp_path: Path) -> None:
+    out = SubprocessRunner().run(["/no/existe/lictor-x"], cwd=tmp_path, timeout_s=5)
+
+    assert out.started is False
+    assert out.errno == errno.ENOENT
 
 
 def test_subprocess_runner_honours_the_timeout_after_the_pipes_close(tmp_path: Path) -> None:

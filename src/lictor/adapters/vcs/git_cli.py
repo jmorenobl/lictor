@@ -287,6 +287,30 @@ class GitCli(Vcs, Worktrees, TextSearch):
         if deleted.returncode != 0:
             raise CandidateError(f"No se ha borrado la rama {branch}: {deleted.stderr.strip()}")
 
+    def own_commits(self, branch: str) -> int:
+        """`rev-list` of the branch without every other branch: what only it reaches.
+
+        `--exclude` before `--branches` takes the name without `refs/heads/`: with it, it would
+        exclude nothing and the branch would hide its own commits.
+        """
+        ref, others = f"refs/heads/{branch}", ["--not", f"--exclude={branch}", "--branches"]
+        listed = self._run_git(["rev-list", "--count", ref, *others], check=False)
+        if listed.returncode != 0:
+            raise CandidateError(
+                f"No se pudo contar los commits de la rama {branch}: {listed.stderr.strip()}"
+            )
+        return int(listed.stdout.strip())
+
+    def branch_tip(self, branch: str) -> str:
+        tip = self._run_git(["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"])
+        return tip.stdout.strip()
+
+    def discard_branch(self, branch: str) -> None:
+        """`-D`: the caller counted what it loses, and the person asked for it."""
+        deleted = self._run_git(["branch", "-D", branch], check=False)
+        if deleted.returncode != 0:
+            raise CandidateError(f"No se ha borrado la rama {branch}: {deleted.stderr.strip()}")
+
     def fingerprint(self) -> str:
         """Hash the control files, read as bytes, and of the config only what Lictor guards.
 

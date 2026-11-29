@@ -117,6 +117,18 @@ class Worktrees(Protocol):
         """Delete a branch only if it is integrated into HEAD, as `git branch -d` does."""
         ...
 
+    def own_commits(self, branch: str) -> int:
+        """Count the commits of `branch` no other local branch holds: what deleting it loses."""
+        ...
+
+    def branch_tip(self, branch: str) -> str:
+        """The commit a local branch points to."""
+        ...
+
+    def discard_branch(self, branch: str) -> None:
+        """Delete a branch whatever it holds; only after `own_commits` said what that is."""
+        ...
+
 
 class TextSearch(Protocol):
     """Where a word is written in the committed project: `report.md` says where a broken public
@@ -281,6 +293,29 @@ class CommandRunner(Protocol):
         env: Mapping[str, str] | None = None,
     ) -> CommandOutput:
         """Execute a command synchronously; `env` replaces what it would inherit, if given."""
+        ...
+
+
+@runtime_checkable
+class InputCommandRunner(CommandRunner, Protocol):
+    """A `CommandRunner` that can also give a command its input: what the agent's backend needs.
+
+    Verification commands never read one, so only the backend's runner has to offer it.
+    """
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> CommandOutput:
+        """As `CommandRunner.run`; `stdin` is what the command reads, whatever its size.
+
+        Without it the command reads nothing. A text that grows with the project goes here, never
+        in an argument: Linux caps each argument at 128 KiB (`MAX_ARG_STRLEN`).
+        """
         ...
 
 

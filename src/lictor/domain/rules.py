@@ -791,8 +791,24 @@ def count_agent_failures(status: AgentStatus, failures: int) -> int:
 
 
 def is_agent_unavailable(status: AgentStatus, failures: int) -> bool:
-    """Tell whether the backend is at fault, so that no scenario should pay for it."""
-    return status == "auth" or failures >= AGENT_FAILURE_LIMIT
+    """Tell whether the backend is at fault, so that no scenario should pay for it.
+
+    A process that couldn't be launched stops at once: another call would fail the same way, and
+    before 0.26.0 the driver's retry repeated it.
+    """
+    return status in ("auth", "not_started") or failures >= AGENT_FAILURE_LIMIT
+
+
+PauseReason = Literal["rate_limited", "branch_blocked", "agent_unavailable", "agent_not_started"]
+
+
+def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
+    """Why a run pauses, from the last call's signal and status: what its exit will say."""
+    if signal == "rate_limited":
+        return "rate_limited"
+    if signal == "blocked":
+        return "branch_blocked"
+    return "agent_not_started" if status == "not_started" else "agent_unavailable"
 
 
 def classify_agent(

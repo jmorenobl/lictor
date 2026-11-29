@@ -1070,6 +1070,27 @@ def test_delete_branch_keeps_one_that_isnt_integrated(git_repo: Path, tmp_path: 
     assert not cli.branch_exists("lictor/iva")
 
 
+def test_own_commits_counts_what_no_other_branch_holds(git_repo: Path, tmp_path: Path) -> None:
+    """What `run --new --branch` would lose by replacing a run's branch (0.26.0)."""
+    cli = GitCli(repo_dir=git_repo)
+    dest = tmp_path.with_name(f"{tmp_path.name}-run") / "iva"
+    cli.add_worktree(dest, "lictor/iva")
+    assert cli.own_commits("lictor/iva") == 0
+
+    for message in ("uno", "dos"):
+        subprocess.run([GIT_BIN, "commit", "--allow-empty", "-qm", message], cwd=dest, check=True)
+    assert cli.own_commits("lictor/iva") == 2, "the branch itself must not hide its commits"
+    tip = cli.branch_tip("lictor/iva")
+
+    subprocess.run([GIT_BIN, "branch", "copia", "lictor/iva"], cwd=git_repo, check=True)
+    assert cli.own_commits("lictor/iva") == 0
+    cli.remove_worktree(dest)
+    subprocess.run([GIT_BIN, "branch", "-D", "copia"], cwd=git_repo, check=True)
+    cli.discard_branch("lictor/iva")
+    assert not cli.branch_exists("lictor/iva")
+    assert len(tip) == 40
+
+
 def test_cited_in_names_the_committed_files_with_the_whole_word(git_repo: Path) -> None:
     """ADR-0017: where a broken public name is still cited, read from HEAD, not the disk."""
     (git_repo / "docs").mkdir()

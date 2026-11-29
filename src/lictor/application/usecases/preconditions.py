@@ -44,7 +44,7 @@ from lictor.domain.controls import (
     unrunnable_by_agent,
 )
 from lictor.domain.conventions import CONVENTIONS_CHECK
-from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError
+from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.head_controls import (
     blocking_on_head,
     head_api_broken,
@@ -54,6 +54,12 @@ from lictor.domain.head_controls import (
     not_measured_yet,
 )
 from lictor.domain.model import CommandOutput, PreconditionProblem
+from lictor.domain.prompt_budget import (
+    PROMPT_CHECK,
+    PromptBudget,
+    prompt_detail,
+    prompt_warning,
+)
 from lictor.domain.proof_level import (
     ProofDefences,
     ProofLevel,
@@ -99,6 +105,7 @@ NO_CODE_YET = (
     "no comprobado: aún no hay código en code_paths; lo juzga L0-alcance en el primer refactor"
 )
 AGENT_COMMANDS = "Órdenes del agente"
+SCENARIOS_UNLOADED = "no comprobado: los escenarios no cargan"
 
 
 @dataclass(frozen=True)
@@ -172,6 +179,11 @@ class PreconditionsReport:
         """What «Dependencias de la verificación» warned of, which a new run tells too."""
         return tuple(w for c in self.checks if c.name == DEPENDENCIES for w in c.warnings)
 
+    @property
+    def prompt_warnings(self) -> tuple[str, ...]:
+        """What «Prompt del driver» warned of, which a new run tells before its first call."""
+        return tuple(w for c in self.checks if c.name == PROMPT_CHECK for w in c.warnings)
+
 
 # What checking on the environment just built gives: its checks, the blind spots, and HEAD's API
 # against its base.
@@ -225,6 +237,9 @@ class CheckPreconditions:
     env_prepared: bool = True
     acceptance_run: str = ""
     agent_tools: Sequence[str] = ()
+    # The driver's prompt at its worst, and what bounds it: measured before any call (0.26.0).
+    driver_prompt: Callable[[], str] | None = None
+    prompt_budget: PromptBudget | None = None
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         has_commits = self.vcs.has_commits()
@@ -232,6 +247,8 @@ class CheckPreconditions:
         checks.append(self._identity())
         executor, cli_version = self._executor()
         checks.append(executor)
+        if (prompt := self._driver_prompt()) is not None:
+            checks.append(prompt)
         scratch = self._scratch()
         checks.append(scratch)
         environment = self.environment
@@ -276,6 +293,25 @@ class CheckPreconditions:
         if req.check_stage and self.check_stage_ids:
             checks.append(self._check_stage())
         return checks
+
+    def _driver_prompt(self) -> PreconditionCheck | None:
+        """How big the driver's prompt gets, against the model's context: a warning, never a stop.
+
+        Scenarios that don't load are told by «Escenarios»; without them there is nothing to
+        measure.
+        """
+        if self.driver_prompt is None or self.prompt_budget is None:
+            return None
+        try:
+            size = len(self.driver_prompt().encode("utf-8"))
+        except SpecError:
+            return PreconditionCheck(
+                PROMPT_CHECK, skipped="no comprobado: los escenarios no cargan"
+            )
+        warning = prompt_warning(size, self.prompt_budget)
+        if warning is not None:
+            return PreconditionCheck(PROMPT_CHECK, warnings=(warning,))
+        return PreconditionCheck(PROMPT_CHECK, detail=prompt_detail(size, self.prompt_budget))
 
     def _code_left(self) -> PreconditionCheck:
         """Whether `code_exclude` leaves any code of HEAD for `L0-alcance` to guard."""

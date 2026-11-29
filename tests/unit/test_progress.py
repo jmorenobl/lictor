@@ -19,6 +19,7 @@ from lictor.domain.progress import (
     status_text,
 )
 from lictor.domain.results import VERIFY_FINISHED
+from lictor.domain.run_standing import ResumeRefusal, Resumption
 
 
 def _verified(
@@ -463,6 +464,35 @@ def test_status_while_the_driver_is_written_gives_its_attempt() -> None:
     assert not any(line.startswith("Escenario en curso") for line in lines)
 
 
+def test_status_tells_whether_an_unfinished_run_can_go_on_and_the_command() -> None:
+    def lines(verdict: Resumption) -> list[str]:
+        return describe_status(
+            StatusView(
+                run_id="R1",
+                next_nodes=["pause"],
+                values={"status": {}},
+                progress=RunProgress(),
+                by_hand=frozenset(),
+                max_attempts=3,
+                max_driver_attempts=2,
+                resumption=verdict,
+                name="uno",
+            )
+        )
+
+    refused = lines(Resumption("goes_on", ResumeRefusal("cambió", "undo_or_start_over")))
+
+    assert lines(Resumption("goes_on"))[1:3] == [
+        "Estado: sin terminar, se puede reanudar; siguiente paso: pausa.",
+        "Para seguir: sigue con `lictor run --branch uno`.",
+    ]
+    assert refused[1:3] == [
+        "Estado: sin terminar, no se puede reanudar: cambió; siguiente paso: pausa.",
+        "Para seguir: si fuiste tú, deshazlo y relanza, o empieza de nuevo con "
+        "`lictor run --new --branch uno`.",
+    ]
+
+
 def test_status_of_a_red_check_gives_the_driver_attempt_being_checked() -> None:
     lines = _status(["red_check"], {"driver_attempts": 1, "status": {}})
 
@@ -786,6 +816,15 @@ def test_the_start_tells_what_the_verification_lacks_of_its_dependencies() -> No
         "⚠ Dependencias de la verificación: Sin metadata.",
     ]
     assert _lines(RunProgress(), _event("run.started", dependencies="no")) == [
+        "Entorno de verificación listo."
+    ]
+
+
+def test_the_start_warns_of_a_drivers_prompt_near_the_context() -> None:
+    lines = _lines(RunProgress(), _event("run.started", driver_prompt=["Ocupa mucho.", None]))
+
+    assert lines == ["Entorno de verificación listo.", "⚠ Prompt del driver: Ocupa mucho."]
+    assert _lines(RunProgress(), _event("run.started", driver_prompt="no")) == [
         "Entorno de verificación listo."
     ]
 

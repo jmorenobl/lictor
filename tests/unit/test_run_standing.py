@@ -3,12 +3,24 @@
 import pytest
 
 from lictor.domain.run_standing import (
+    Remedy,
+    ResumeRefusal,
+    Resumption,
     Standing,
     WorktreeFacts,
     broken_reason,
     counts_for_resume,
     foreign_leftovers,
+    foreign_target,
     leftovers_problem,
+    nothing_to_resume,
+    refusal_advice,
+    refusal_text,
+    replace_refusal,
+    replaced_line,
+    resumption_lines,
+    retire_refusal,
+    run_command,
     run_standing,
     standing_note,
     unlinked_note,
@@ -171,3 +183,191 @@ def test_a_lictor_dir_is_lictors_only_by_its_whole_name() -> None:
 def test_a_directory_holding_only_directories_of_the_branch_is_the_branchs() -> None:
     entries = [("a", "dir"), ("a/b", "dir"), ("a/b/c", "dir"), ("a/b/c/d.go", "file")]
     assert foreign_leftovers(entries, {"a/b/c/d.go"}) == []
+
+
+CONFIG = ResumeRefusal("la configuración cambió", "undo_or_start_over")
+OLDER = ResumeRefusal("la empezó una versión anterior", "start_over")
+DIRTY = ResumeRefusal("hay cambios sin confirmar: a.py", "commit_or_discard")
+
+
+@pytest.mark.parametrize(
+    ("verdict", "resumable"),
+    [
+        (Resumption("goes_on"), True),
+        (Resumption("not_started"), True),
+        (Resumption("goes_on", CONFIG), False),
+        (Resumption("goes_on", held=True), False),
+        (Resumption("finished"), False),
+        (Resumption("gone"), False),
+        (Resumption("broken"), False),
+    ],
+)
+def test_only_a_run_that_goes_on_unheld_and_unrefused_is_resumable(
+    verdict: Resumption, resumable: bool
+) -> None:
+    assert verdict.resumable is resumable
+
+
+@pytest.mark.parametrize(
+    ("name", "new", "command"),
+    [
+        (None, False, "`lictor run`"),
+        ("uno", False, "`lictor run --branch uno`"),
+        (None, True, "`lictor run --new`"),
+        ("uno", True, "`lictor run --new --branch uno`"),
+    ],
+)
+def test_the_run_command_names_the_run_when_it_has_a_name(
+    name: str | None, new: bool, command: str
+) -> None:
+    assert run_command(name, new=new) == command
+
+
+@pytest.mark.parametrize(
+    ("remedy", "text"),
+    [
+        (
+            "undo_or_start_over",
+            "x. Si fuiste tú, deshazlo y relanza, o empieza de nuevo con "
+            "`lictor run --new --branch uno`.",
+        ),
+        (
+            "start_over",
+            "x. No se ha tocado nada: empieza de nuevo con `lictor run --new --branch uno`.",
+        ),
+        (
+            "commit_or_discard",
+            "x. No se ha tocado nada: confírmalos o descártalos y vuelve a lanzar "
+            "`lictor run --branch uno`.",
+        ),
+    ],
+)
+def test_a_refusal_says_its_cause_and_what_lifts_it(remedy: Remedy, text: str) -> None:
+    assert refusal_text(ResumeRefusal("x", remedy), "uno") == text
+
+
+def test_without_a_name_the_refusal_is_what_it_was_before_0_26_0() -> None:
+    assert refusal_text(CONFIG, None) == (
+        "la configuración cambió. Si fuiste tú, deshazlo y relanza, o empieza de nuevo con "
+        "`lictor run --new`."
+    )
+    assert refusal_advice(OLDER, None) == "empieza de nuevo con `lictor run --new`"
+
+
+def test_retire_sends_a_resumable_run_to_its_resume_or_to_abandon() -> None:
+    text = retire_refusal(Resumption("goes_on"), name="uno", branch="lictor/uno")
+
+    assert text == (
+        "la ejecución de la rama lictor/uno no ha terminado y se puede reanudar. No se ha tocado "
+        "nada: termínala con `lictor run --branch uno`, o abandónala con "
+        "`lictor retire uno --abandon`, que guarda su evidencia."
+    )
+
+
+def test_retire_never_sends_a_refused_run_to_its_resume() -> None:
+    text = retire_refusal(Resumption("goes_on", CONFIG), name="uno", branch="lictor/uno")
+
+    assert text == (
+        "la ejecución de la rama lictor/uno no ha terminado y no se puede reanudar: la "
+        "configuración cambió. No se ha tocado nada: abandónala con `lictor retire uno --abandon`, "
+        "que guarda su evidencia, o reemplázala por una nueva con `lictor run --new --branch uno`."
+    )
+    assert "`lictor run --branch uno`" not in text
+
+
+def test_retire_of_a_run_with_uncommitted_changes_asks_for_a_decision_on_them() -> None:
+    text = retire_refusal(Resumption("goes_on", DIRTY), name="uno", branch="lictor/uno")
+
+    assert "su worktree tiene cambios sin confirmar (hay cambios sin confirmar: a.py)" in text
+    assert "--abandon" not in text
+
+
+@pytest.mark.parametrize(
+    ("verdict", "state", "follow"),
+    [
+        (
+            Resumption("goes_on"),
+            "sin terminar, se puede reanudar",
+            "sigue con `lictor run --branch uno`",
+        ),
+        (
+            Resumption("goes_on", OLDER),
+            "sin terminar, no se puede reanudar: la empezó una versión anterior",
+            "empieza de nuevo con `lictor run --new --branch uno`",
+        ),
+        (
+            Resumption("goes_on", held=True),
+            "sin terminar, en curso en otro proceso",
+            "espera a que termine",
+        ),
+    ],
+)
+def test_status_names_an_unfinished_run_and_what_follows(
+    verdict: Resumption, state: str, follow: str
+) -> None:
+    assert resumption_lines(verdict, "uno") == (state, follow)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "where"),
+    [
+        (Resumption("finished"), "ha terminado"),
+        (Resumption("not_started"), "no llegó a empezar"),
+        (Resumption("gone"), "ya no tiene worktree"),
+        (Resumption("goes_on", held=True), "está en curso en otro proceso"),
+        (
+            Resumption("goes_on", CONFIG),
+            "no ha terminado y no se puede reanudar (la configuración cambió)",
+        ),
+        (
+            Resumption("goes_on"),
+            "no ha terminado y se puede reanudar con `lictor run --branch uno`",
+        ),
+    ],
+)
+def test_a_replaced_run_is_told_by_where_it_stood(verdict: Resumption, where: str) -> None:
+    line = replaced_line(verdict, name="uno", own=0, tip="", kept=".lictor/retired/uno-r1/")
+
+    assert line == (
+        f"Reemplazada la ejecución anterior de la rama lictor/uno, que {where}; su evidencia está "
+        "en .lictor/retired/uno-r1/."
+    )
+
+
+def test_a_replaced_branch_says_the_commits_it_lost_and_how_to_get_them_back() -> None:
+    line = replaced_line(Resumption("finished"), name="uno", own=3, tip="a" * 40, kept=None)
+
+    assert line == (
+        "Reemplazada la ejecución anterior de la rama lictor/uno, que ha terminado. Se descartan "
+        f"sus 3 commits propios: el último era {'a' * 12}, y `git branch <nombre> {'a' * 12}` lo "
+        "recupera mientras git no lo recoja."
+    )
+
+
+@pytest.mark.parametrize(("own", "said"), [(1, "1 commit que"), (2, "2 commits que")])
+def test_a_branch_with_commits_of_its_own_needs_replace(own: int, said: str) -> None:
+    text = replace_refusal(Resumption("finished"), name="uno", own=own)
+
+    assert text == (
+        f"la rama lictor/uno es de una ejecución que ha terminado, y tiene {said} ninguna otra "
+        "rama tiene. No se ha tocado nada: intégralos y vuelve a lanzar, o reemplázala con "
+        "`lictor run --new --branch uno --replace`, que los descarta (su evidencia se guarda "
+        "antes)."
+    )
+
+
+def test_a_run_with_nothing_to_resume_says_how_to_start_over_or_retire() -> None:
+    assert nothing_to_resume(Resumption("finished"), name="uno") == (
+        "la ejecución de la rama lictor/uno ha terminado, y no hay nada que reanudar. No se ha "
+        "tocado nada: empieza otra en su lugar con `lictor run --new --branch uno`, que la "
+        "reemplaza guardando su evidencia, o retírala con `lictor retire uno`."
+    )
+
+
+def test_a_name_taken_by_something_that_isnt_a_run_says_what_was_found() -> None:
+    branch = foreign_target("lictor/x", "/w/x", True)
+    directory = foreign_target("lictor/x", "/w/x", False)
+
+    assert branch.startswith("ya existe la rama lictor/x, y no es de ninguna ejecución")
+    assert "`git branch -d lictor/x`" in branch
+    assert directory.startswith("ya existe el directorio /w/x, que no es el worktree de ninguna")

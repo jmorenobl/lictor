@@ -52,6 +52,7 @@ from lictor.domain.rules import (
     mutation_score,
     path_within,
     paths_only_a_person_can_change,
+    pause_reason,
     person_only_reason,
     person_stop_reason,
     precondition_exit_code,
@@ -2000,3 +2001,27 @@ def test_a_project_is_unstarted_only_with_scenarios_none_green_and_the_whole_his
 ) -> None:
     told = project_unstarted(specified=specified, any_green=any_green, shallow=shallow)
     assert told is unstarted
+
+
+def test_a_backend_that_couldnt_start_is_unavailable_on_its_first_call() -> None:
+    """Another call would fail the same way: 0.25.0's driver retried it."""
+    assert classify_agent("not_started", count_agent_failures("not_started", 0)) == "unavailable"
+    assert count_agent_failures("not_started", 0) == 0
+    assert keeps_attempt("unavailable", 0)
+
+
+@pytest.mark.parametrize(
+    ("signal", "status", "reason"),
+    [
+        ("rate_limited", "rate_limited", "rate_limited"),
+        ("blocked", None, "branch_blocked"),
+        ("unavailable", "not_started", "agent_not_started"),
+        ("unavailable", "auth", "agent_unavailable"),
+        ("unavailable", "error", "agent_unavailable"),
+        (None, None, "agent_unavailable"),
+    ],
+)
+def test_a_pause_is_named_by_the_signal_and_a_process_that_never_started(
+    signal: str | None, status: AgentStatus | None, reason: str
+) -> None:
+    assert pause_reason(signal, status) == reason

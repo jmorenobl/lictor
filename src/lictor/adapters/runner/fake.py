@@ -3,11 +3,11 @@
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from lictor.application.ports import CommandRunner
+from lictor.application.ports import InputCommandRunner
 from lictor.domain.model import CommandOutput
 
 
-class FakeRunner(CommandRunner):
+class FakeRunner(InputCommandRunner):
     """Configurable fake command runner."""
 
     def __init__(
@@ -38,6 +38,7 @@ class FakeRunner(CommandRunner):
         cwd: Path,
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
     ) -> CommandOutput:
         """Record the call and return a canned or queued response."""
         self.calls.append(
@@ -46,6 +47,7 @@ class FakeRunner(CommandRunner):
                 "cwd": cwd,
                 "timeout_s": timeout_s,
                 "env": env,
+                "stdin": stdin,
             }
         )
 
