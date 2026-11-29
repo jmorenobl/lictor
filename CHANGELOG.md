@@ -7,7 +7,38 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.26.0] - 2026-11-29
+
+### Añadido
+
+- **`lictor run --new --branch <nombre>` reemplaza la ejecución de esa rama**: guarda antes su
+  evidencia en `.lictor/retired/` y lo dice en una línea. Si su rama tiene commits que ninguna otra
+  rama tiene, se niega salvo con `--replace`, que los descarta y dice el commit con que
+  recuperarlos; un worktree con cambios sin confirmar nunca se reemplaza. Así sale de una ejecución
+  que ya no se puede reanudar (un `lictor.json` arreglado en otro commit, una versión nueva de
+  Lictor) sin pasos a mano.
+- **`lictor retire <nombre> --abandon`** retira una ejecución sin terminar, guardando su evidencia.
+- **`lictor doctor` y un run nuevo miden el prompt del driver** antes de la primera llamada, en el
+  peor caso (todos los escenarios en verde y el error de un rechazo a `limits.error_max_chars`), y
+  avisan si pasa de la mitad del contexto del modelo.
+
+### Cambiado
+
+- **Una sola decisión dice si una ejecución se puede reanudar**, la misma guarda que aplica la
+  reanudación, y la usan `run`, `run --new`, `retire` y `status`. `status` distingue «sin
+  terminar, se puede reanudar» de «sin terminar, no se puede reanudar: <causa>» y dice la orden que
+  sigue (también en `--json`: `resumable`, `resume_refusal`); `retire` ya no remite a
+  `lictor run --branch` cuando esa reanudación se va a rechazar.
+- **Un agente cuyo proceso no llega a arrancar** detiene la ejecución (salida 40) diciendo el error
+  del sistema, y con `E2BIG` los tamaños de la línea de órdenes y del prompt. Ya no se reintenta:
+  el reintento fallaba igual.
+
 ### Corregido
+
+- **El prompt llega al CLI del agente por la entrada estándar**, no como argumento de `claude -p`.
+  Linux no admite un argumento de más de 128 KiB, y el prompt del driver lleva todas las
+  características de `features/`: un proyecto con varios hitos integrados salía con 40 en la
+  primera llamada («Argument list too long»), sin gastar nada.
 
 - **`lictor conventions --reviewed` ya no reescribe `lictor.json` entero**: cambia solo el valor de
   `conventions.reviewed`, o lo añade tras el último miembro, y deja el resto como lo escribió la
@@ -1437,7 +1468,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.23.2...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/jmorenobl/lictor/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jmorenobl/lictor/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jmorenobl/lictor/compare/v0.23.2...v0.24.0
 [0.23.2]: https://github.com/jmorenobl/lictor/compare/v0.23.1...v0.23.2

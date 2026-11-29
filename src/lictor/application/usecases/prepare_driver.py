@@ -172,6 +172,12 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     return discarded
 
 
+def _template(request: PrepareDriverRequest) -> str:
+    if request.prompt_template is not None:
+        return request.prompt_template
+    return importlib.resources.files("lictor.prompts").joinpath("driver.md").read_text("utf-8")
+
+
 class PrepareDriver:
     """Use case to call agent for building or extending acceptance driver."""
 
@@ -189,61 +195,9 @@ class PrepareDriver:
 
     def execute(self, request: PrepareDriverRequest) -> PrepareDriverResult:
         """Run the agent on a copy of HEAD with integrity snapshot and keep what L0 allows."""
-        raw_template = (
-            request.prompt_template
-            if request.prompt_template is not None
-            else importlib.resources.files("lictor.prompts")
-            .joinpath("driver.md")
-            .read_text(encoding="utf-8")
-        )
+        raw_template = _template(request)
         prompt_sha = f"sha256:{hashlib.sha256(raw_template.encode('utf-8')).hexdigest()}"
-
-        all_features = _collect_features_text(request.project_root / "features")
-
-        # protected without driver paths
-        driver_set = set(request.paths_driver)
-        protected_without_driver = [p for p in request.paths_protected if p not in driver_set]
-
-        # error block if attempt > 0 and last_error exists
-        if request.driver_attempts > 0 and request.last_error:
-            error = error_for_agent(request.failed_at, request.last_error)
-            error_block = f"El intento anterior falló:\n{error}"
-        else:
-            error_block = ""
-
-        replacements = {
-            "{repo}": request.project_root.name,
-            "{ya_cumplido}": already_met_line(request.interface_impostor),
-            "{features}": all_features,
-            "{driver_paths}": ", ".join(request.paths_driver),
-            "{writable}": ", ".join(request.paths_writable),
-            "{regla_protegidas}": protected_rule(protected_without_driver),
-            "{regla_prohibidas}": forbidden_rule(
-                request.forbidden_paths,
-                "driver",
-                request.driver_exempt_paths,
-                request.paths_driver,
-            ),
-            "{regla_supresiones}": suppressions_rule(
-                request.suppressions,
-                "driver",
-                gated=bool(request.suppressions or request.banned_patterns),
-            ),
-            "{regla_stubs}": declared_stubs_rule(request.declared_impostors),
-            # The driver's call has no copy of the profile's files: what names them can't run.
-            **_command_lines(request),
-            "{regla_verdes}": greens_rule(request.green_ids, "driver"),
-            # The reopened and the retired, each on its line; nothing without either (S23).
-            "{reabiertos}": _changed_lines(request),
-            "{driver_hints}": request.driver_hints,
-            "{hints}": request.hints,
-            "{bloque_de_error}": error_block,
-            # Last: the person's text mustn't be read as a placeholder.
-            "{conventions}": conventions_block(request.conventions, "driver"),
-        }
-        prompt = raw_template
-        for k, v in replacements.items():
-            prompt = prompt.replace(k, v)
+        prompt = self.prompt(request)
 
         prefix = attempt_prefix(
             request.project_root, request.run_id, DRIVER_OWNER, request.driver_attempts + 1
@@ -321,6 +275,62 @@ class PrepareDriver:
             error=outcome.error if agent_signal == "rejected" else None,
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
         )
+
+    @staticmethod
+    def prompt(request: PrepareDriverRequest) -> str:
+        """The prompt the call gets, which `doctor` also measures at its worst.
+
+        It holds every scenario of `features/`, the rules, the hints, the greens and, after a
+        rejection, the error: it grows with the project.
+        """
+        raw_template = _template(request)
+        all_features = _collect_features_text(request.project_root / "features")
+
+        # protected without driver paths
+        driver_set = set(request.paths_driver)
+        protected_without_driver = [p for p in request.paths_protected if p not in driver_set]
+
+        # error block if attempt > 0 and last_error exists
+        if request.driver_attempts > 0 and request.last_error:
+            error = error_for_agent(request.failed_at, request.last_error)
+            error_block = f"El intento anterior falló:\n{error}"
+        else:
+            error_block = ""
+
+        replacements = {
+            "{repo}": request.project_root.name,
+            "{ya_cumplido}": already_met_line(request.interface_impostor),
+            "{features}": all_features,
+            "{driver_paths}": ", ".join(request.paths_driver),
+            "{writable}": ", ".join(request.paths_writable),
+            "{regla_protegidas}": protected_rule(protected_without_driver),
+            "{regla_prohibidas}": forbidden_rule(
+                request.forbidden_paths,
+                "driver",
+                request.driver_exempt_paths,
+                request.paths_driver,
+            ),
+            "{regla_supresiones}": suppressions_rule(
+                request.suppressions,
+                "driver",
+                gated=bool(request.suppressions or request.banned_patterns),
+            ),
+            "{regla_stubs}": declared_stubs_rule(request.declared_impostors),
+            # The driver's call has no copy of the profile's files: what names them can't run.
+            **_command_lines(request),
+            "{regla_verdes}": greens_rule(request.green_ids, "driver"),
+            # The reopened and the retired, each on its line; nothing without either (S23).
+            "{reabiertos}": _changed_lines(request),
+            "{driver_hints}": request.driver_hints,
+            "{hints}": request.hints,
+            "{bloque_de_error}": error_block,
+            # Last: the person's text mustn't be read as a placeholder.
+            "{conventions}": conventions_block(request.conventions, "driver"),
+        }
+        prompt = raw_template
+        for k, v in replacements.items():
+            prompt = prompt.replace(k, v)
+        return prompt
 
     def _run_in_copy(self, task: AgentTask, request: PrepareDriverRequest) -> AgentCopyOutcome:
         lictor_dir = request.project_root / ".lictor"

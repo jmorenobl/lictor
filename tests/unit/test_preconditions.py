@@ -26,8 +26,9 @@ from lictor.domain.api import ApiBase
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.conventions import TreeEntry
-from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError
+from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.model import CommandOutput, Health, PreconditionProblem
+from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol
@@ -192,6 +193,44 @@ def test_without_a_message_the_executor_gives_its_auth_status(
     parts.executor.health.return_value = Health(ok=False, cli_version="", auth_status="none")
 
     assert parts.check()[0].message == "el ejecutor no está disponible: none"
+
+
+@pytest.mark.parametrize(
+    ("size", "warned"), [(143_291, False), (300_001, True)], ids=["cabe", "pasa-de-la-mitad"]
+)
+def test_the_drivers_prompt_is_measured_against_the_context_and_only_warns(
+    tmp_path: Path, bin_dir: Path, size: int, warned: bool
+) -> None:
+    """0.25.0 learned the prompt's size from E2BIG, on the first call of a milestone."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_prompt = lambda: "x" * size
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    report = parts.use_case.execute(RUN)
+
+    [check] = [c for c in report.checks if c.name == PROMPT_CHECK]
+    assert report.problems == []
+    assert bool(check.warnings) is warned
+    assert report.prompt_warnings == check.warnings
+    assert (check.detail is None) is warned
+    if not warned:
+        assert check.detail is not None
+        assert check.detail.startswith(f"en el peor caso, {size} bytes")
+
+
+def test_scenarios_that_dont_load_leave_the_prompt_unmeasured(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    def broken() -> str:
+        raise SpecError("features/a.feature: no se puede leer")
+
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_prompt = broken
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
+
+    assert check.skipped == "no comprobado: los escenarios no cargan"
 
 
 def test_a_temporary_directory_that_isnt_private_stops_the_build(

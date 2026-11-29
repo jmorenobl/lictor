@@ -98,6 +98,164 @@ def counts_for_resume(facts: WorktreeFacts) -> bool:
     return standing in ("goes_on", "not_started")
 
 
+Remedy = Literal["undo_or_start_over", "start_over", "commit_or_discard"]
+"""What lifts a refusal to resume: undoing what changed (or starting over), only starting over,
+or deciding on what isn't committed."""
+
+
+@dataclass(frozen=True)
+class ResumeRefusal:
+    """Why a run whose checkpoint is open can't go on: what changed under it, and what lifts it."""
+
+    cause: str
+    remedy: Remedy
+
+
+@dataclass(frozen=True)
+class Resumption:
+    """Whether a run can go on: where it stands, and what the resume guard objects (0.26.0).
+
+    Before 0.26.0 `run`, `run --new`, `retire` and `status` each decided it their own way, and sent
+    the person from one to the other: `retire` called resumable a run the guard would refuse.
+    """
+
+    standing: Standing
+    refusal: ResumeRefusal | None = None
+    held: bool = False  # another process runs it now
+
+    @property
+    def resumable(self) -> bool:
+        return self.standing in ("goes_on", "not_started") and not self.held and not self.refusal
+
+
+def run_command(name: str | None, *, new: bool = False) -> str:
+    """The `lictor run` that resumes this run, or starts one over it, as the person types it."""
+    flags = (" --new" if new else "") + (f" --branch {name}" if name else "")
+    return f"`lictor run{flags}`"
+
+
+def refusal_advice(refusal: ResumeRefusal, name: str | None) -> str:
+    """What lifts a refusal, naming the run when it has a name; lowercase, without a stop."""
+    start_over = run_command(name, new=True)
+    if refusal.remedy == "undo_or_start_over":
+        return f"si fuiste tú, deshazlo y relanza, o empieza de nuevo con {start_over}"
+    if refusal.remedy == "start_over":
+        return f"empieza de nuevo con {start_over}"
+    return f"confírmalos o descártalos y vuelve a lanzar {run_command(name)}"
+
+
+def refusal_text(refusal: ResumeRefusal, name: str | None) -> str:
+    """Why a resume is refused, and what to do: what `lictor run` says when it refuses."""
+    advice = refusal_advice(refusal, name)
+    if refusal.remedy == "undo_or_start_over":
+        return f"{refusal.cause}. {advice[0].upper()}{advice[1:]}."
+    return f"{refusal.cause}. No se ha tocado nada: {advice}."
+
+
+def retire_refusal(verdict: Resumption, *, name: str, branch: str) -> str:
+    """Why `retire` leaves a run that hasn't finished, never sending to a resume that fails."""
+    if verdict.refusal is None:
+        return (
+            f"la ejecución de la rama {branch} no ha terminado y se puede reanudar. No se ha "
+            f"tocado nada: termínala con {run_command(name)}, o abandónala con "
+            f"`lictor retire {name} --abandon`, que guarda su evidencia."
+        )
+    if verdict.refusal.remedy == "commit_or_discard":
+        return (
+            f"la ejecución de la rama {branch} no ha terminado y su worktree tiene cambios sin "
+            f"confirmar ({verdict.refusal.cause}). No se ha tocado nada: confírmalos o "
+            "descártalos allí y vuelve a lanzar."
+        )
+    return (
+        f"la ejecución de la rama {branch} no ha terminado y no se puede reanudar: "
+        f"{verdict.refusal.cause}. No se ha tocado nada: abandónala con "
+        f"`lictor retire {name} --abandon`, que guarda su evidencia, o reemplázala por una nueva "
+        f"con {run_command(name, new=True)}."
+    )
+
+
+def _where(verdict: Resumption, name: str) -> str:
+    """Where a run of the index stands, as a clause: «que …»."""
+    if verdict.held:
+        return "está en curso en otro proceso"
+    if verdict.standing == "finished":
+        return "ha terminado"
+    if verdict.standing == "not_started":
+        return "no llegó a empezar"
+    if verdict.standing == "gone":
+        return "ya no tiene worktree"
+    if verdict.refusal is not None:
+        return f"no ha terminado y no se puede reanudar ({verdict.refusal.cause})"
+    return f"no ha terminado y se puede reanudar con {run_command(name)}"
+
+
+def nothing_to_resume(verdict: Resumption, *, name: str) -> str:
+    """What `run --branch` says of a run of the index it can't resume: finished, or gone."""
+    return (
+        f"la ejecución de la rama {RUN_BRANCH_PREFIX}{name} {_where(verdict, name)}, y no hay "
+        f"nada que reanudar. No se ha tocado nada: empieza otra en su lugar con "
+        f"{run_command(name, new=True)}, que la reemplaza guardando su evidencia, o retírala "
+        f"con `lictor retire {name}`."
+    )
+
+
+def replace_refusal(verdict: Resumption, *, name: str, own: int) -> str:
+    """Why `run --new --branch` doesn't replace a run whose branch holds commits of its own."""
+    commits = (
+        "1 commit que ninguna otra rama tiene"
+        if own == 1
+        else (f"{own} commits que ninguna otra rama tiene")
+    )
+    return (
+        f"la rama {RUN_BRANCH_PREFIX}{name} es de una ejecución que {_where(verdict, name)}, y "
+        f"tiene {commits}. No se ha tocado nada: intégralos y vuelve a lanzar, o reemplázala "
+        f"con `lictor run --new --branch {name} --replace`, que los descarta (su evidencia se "
+        "guarda antes)."
+    )
+
+
+def replaced_line(verdict: Resumption, *, name: str, own: int, tip: str, kept: str | None) -> str:
+    """The one line `run --new --branch` says when it replaces a run of the index."""
+    where = f"; su evidencia está en {kept}" if kept else ""
+    lost = (
+        f" Se descartan sus {own} commits propios: el último era {tip[:12]}, y "
+        f"`git branch <nombre> {tip[:12]}` lo recupera mientras git no lo recoja."
+        if own
+        else ""
+    )
+    return (
+        f"Reemplazada la ejecución anterior de la rama {RUN_BRANCH_PREFIX}{name}, que "
+        f"{_where(verdict, name)}{where}.{lost}"
+    )
+
+
+def foreign_target(branch: str, worktree: str, branch_exists: bool) -> str:
+    """Why a new run can't take a name: something there isn't any run of this checkout's."""
+    if branch_exists:
+        return (
+            f"ya existe la rama {branch}, y no es de ninguna ejecución de este checkout. No se ha "
+            "tocado nada: elige otro nombre con `--branch`, o bórrala tú si ya no la quieres "
+            f"(`git branch -d {branch}`)."
+        )
+    return (
+        f"ya existe el directorio {worktree}, que no es el worktree de ninguna ejecución de este "
+        "checkout. No se ha tocado nada: elige otro nombre con `--branch`, o quítalo tú si ya no "
+        "lo quieres."
+    )
+
+
+def resumption_lines(verdict: Resumption, name: str | None) -> tuple[str, str]:
+    """How `status` names an unfinished run, and the command that follows."""
+    if verdict.held:
+        return "sin terminar, en curso en otro proceso", "espera a que termine"
+    if verdict.refusal is not None:
+        return (
+            f"sin terminar, no se puede reanudar: {verdict.refusal.cause}",
+            refusal_advice(verdict.refusal, name),
+        )
+    return "sin terminar, se puede reanudar", f"sigue con {run_command(name)}"
+
+
 def broken_reason(facts: WorktreeFacts) -> str:
     """Why a run can't go on, in one phrase."""
     if facts.link == "orphan":

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lictor import __version__
-from lictor.adapters.agents.claude_cli import ClaudeCLI
+from lictor.adapters.agents.claude_cli import ClaudeCLI, context_tokens
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.ci.yaml_ci import YamlCiReader
 from lictor.adapters.config.loader import (
@@ -82,12 +82,13 @@ from lictor.domain.conventions import (
 )
 from lictor.domain.errors import ConfigError
 from lictor.domain.model import Event
+from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.rules import NO_COMMITS, RedOracle, control_label
 from lictor.domain.run_standing import WorktreeFacts
 from lictor.domain.stages import ATTEMPT, CHECK
-from lictor.orchestration.graph import GraphContext, checkpoint_state
+from lictor.orchestration.graph import GraphContext, checkpoint_state, worst_driver_prompt
 
 
 @dataclass(frozen=True)
@@ -473,6 +474,11 @@ def bootstrap_runtime(
         acceptance_run=active_config.acceptance.run,
         agent_tools=active_config.agent_tools,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
+        # From the graph's own context, defined below: it measures the prompt a call would get.
+        driver_prompt=lambda: worst_driver_prompt(graph_context),
+        prompt_budget=PromptBudget(
+            context_tokens(active_config.backend.model), active_config.backend.model
+        ),
     )
 
     graph_context = GraphContext(

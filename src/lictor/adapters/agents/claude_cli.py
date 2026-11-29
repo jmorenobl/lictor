@@ -1,16 +1,19 @@
 """Claude CLI adapter executing claude -p non-interactively."""
 
+import errno
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from lictor.application.ports import CommandRunner
+from lictor.application.ports import InputCommandRunner
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
     AgentTask,
+    CommandOutput,
     CostKind,
     Health,
     PermissionDenial,
@@ -23,6 +26,8 @@ _HTTP_UNAUTHORIZED = 401
 _HTTP_TOO_MANY_REQUESTS = 429
 _AUTH_CHECK_TIMEOUT_S = 10
 _VERSION_TIMEOUT_S = 10
+# Linux's cap on one argument (`MAX_ARG_STRLEN`, 32 pages): above it `execve` fails with E2BIG.
+MAX_ARG_STRLEN = 131_072
 _DEFAULT_BASE_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
 _DEFAULT_DISALLOWED_TOOLS = (
     "Bash(git:*)",
@@ -59,12 +64,50 @@ def _project_skills(loaded: tuple[str, ...], cwd: Path) -> tuple[str, ...]:
     return tuple(name for name in loaded if (cwd / ".claude" / "skills" / name).is_dir())
 
 
+# The context the CLI gives a model, in tokens: 200 000 unless its name asks for the million
+# (`opus[1m]`). The models' own may be larger; this is what the CLI is known to grant by default.
+DEFAULT_CONTEXT_TOKENS = 200_000
+LONG_CONTEXT_TOKENS = 1_000_000
+_LONG_CONTEXT_SUFFIX = "[1m]"
+
+
+def context_tokens(model: str) -> int:
+    """The context, in tokens, the CLI gives `model`: what bounds a prompt passed by stdin."""
+    return LONG_CONTEXT_TOKENS if model.endswith(_LONG_CONTEXT_SUFFIX) else DEFAULT_CONTEXT_TOKENS
+
+
+def not_started_text(binary: str, out: CommandOutput, command: Sequence[str], prompt: str) -> str:
+    """Why the backend's process never started, with what the system said.
+
+    With E2BIG, the sizes that decide it: the command line and its longest argument against the
+    system's caps, and the prompt, which goes by stdin and counts for neither.
+    """
+    told = out.stderr.strip() or "sin detalle del sistema"
+    text = f"No se pudo lanzar el proceso del agente ({binary}): {told}."
+    if out.errno != errno.E2BIG:
+        return text
+    sizes = [len(os.fsencode(arg)) + 1 for arg in command]
+    return (
+        f"{text} La línea de órdenes ocupa {sum(sizes)} bytes y su argumento más largo "
+        f"{max(sizes)}; el sistema admite {_arg_max()} en total, entorno incluido, y "
+        f"{MAX_ARG_STRLEN} por argumento. El prompt ({len(prompt.encode('utf-8'))} bytes) va "
+        "por la entrada estándar y no cuenta para ninguno."
+    )
+
+
+def _arg_max() -> int | str:
+    try:
+        return os.sysconf("SC_ARG_MAX")
+    except (OSError, ValueError):
+        return "lo que diga ARG_MAX"
+
+
 class ClaudeCLI:
     """Executes Claude Code CLI commands non-interactively through a command runner."""
 
     def __init__(
         self,
-        runner: CommandRunner,
+        runner: InputCommandRunner,
         auth: AuthKind = "subscription",
         cli_binary: str = "claude",
     ) -> None:
@@ -148,10 +191,11 @@ class ClaudeCLI:
         # `--tools` takes names, not rules: `Bash(cmd:*)` makes Bash available, the rule limits it.
         available = list(dict.fromkeys(tool.split("(", 1)[0] for tool in tools))
 
+        # The prompt goes by stdin (`run`): it holds every scenario of `features/` and grows with
+        # the project, and Linux refuses any argument over 128 KiB with E2BIG.
         return [
             self.cli_binary,
             "-p",
-            task.prompt,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -341,11 +385,13 @@ class ClaudeCLI:
 
     def run(self, task: AgentTask) -> AgentResult:
         """Run claude -p for the given task and map the output to AgentResult."""
+        command = self._build_command(task)
         out = self.runner.run(
-            self._build_command(task),
+            command,
             cwd=task.cwd,
             timeout_s=task.timeout_s,
             env=self._prepare_env(),
+            stdin=task.prompt,
         )
 
         task.raw_path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,6 +407,13 @@ class ClaudeCLI:
             "cli_version": stream.cli_version,
             "project_skills": _project_skills(stream.skills, task.cwd),
         }
+        if not out.started:
+            return AgentResult(
+                status="not_started",
+                text=not_started_text(self.cli_binary, out, command, task.prompt),
+                exit_code=None,
+                **common,
+            )
         if out.timed_out:
             return self._timed_out(task, stream, common)
 

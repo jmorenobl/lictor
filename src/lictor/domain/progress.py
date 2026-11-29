@@ -12,6 +12,7 @@ from typing import Any, Final
 from lictor.domain.basic_stub_proof import seal_warning
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.model import Event
+from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
     ENV_UNHASHED,
     ProofLevel,
@@ -31,6 +32,7 @@ from lictor.domain.results import (
     recorded_controls,
     recorded_duration,
 )
+from lictor.domain.run_standing import Resumption, resumption_lines
 
 DRIVER_OWNER: Final[str] = "driver"
 
@@ -385,6 +387,7 @@ class RunProgress:
                 f"⚠ Lo que los controles no ven: {line}"
                 for line in blind_spot_lines(event.data.get("blind_spots")) or []
             ),
+            *(f"⚠ {PROMPT_CHECK}: {line}" for line in _strings(event.data.get("driver_prompt"))),
         ]
 
     def _verify_finished(self, event: Event) -> list[str]:
@@ -490,6 +493,9 @@ class StatusView:
     by_hand: frozenset[str]  # greens whose commit lacks `Lictor-Run`
     max_attempts: int
     max_driver_attempts: int
+    # Whether the run can go on, decided as `run` would, and the name `--branch` gives it.
+    resumption: Resumption | None = None
+    name: str | None = None
 
 
 _SCENARIO_NODES: Final[frozenset[str]] = frozenset(
@@ -522,7 +528,11 @@ def _green_kind(view: StatusView, sid: str) -> str:
 def _state_line(view: StatusView) -> list[str]:
     values = view.values
     if view.next_nodes:
-        return [f"Estado: sin terminar; siguiente paso: {node_text(view.next_nodes[0])}."]
+        step = node_text(view.next_nodes[0])
+        if view.resumption is None:
+            return [f"Estado: sin terminar; siguiente paso: {step}."]
+        state, follow = resumption_lines(view.resumption, view.name)
+        return [f"Estado: {state}; siguiente paso: {step}.", f"Para seguir: {follow}."]
     code = values.get("exit_code")
     if code is None:
         return ["Estado: sin empezar."]
@@ -712,3 +722,8 @@ def api_start_names(record: object) -> frozenset[str]:
     if not isinstance(names, list):
         return frozenset()
     return frozenset(name for name in names if isinstance(name, str))
+
+
+def _strings(value: object) -> list[str]:
+    """The strings of a list read from the journal; nothing from anything else."""
+    return [line for line in value if isinstance(line, str)] if isinstance(value, list) else []

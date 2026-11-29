@@ -1,6 +1,6 @@
 [project]
 name = "lictor"
-version = "0.25.0"
+version = "0.26.0"
 description = "Implementa escenarios Gherkin con un agente y los verifica de forma determinista."
 readme = "README.md"
 authors = [
@@ -163,6 +163,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_spec_rules.py",
     "tests/unit/test_run_branches.py",
     "tests/unit/test_run_standing.py",
+    "tests/unit/test_prompt_budget.py",
     "tests/unit/test_stages.py",
     "tests/unit/test_gitignore.py",
     "tests/unit/test_scores.py",

@@ -24,6 +24,8 @@ from lictor.application.usecases.preconditions import (
 from lictor.bootstrap import BootstrapResult
 from lictor.domain.model import Event, PreconditionProblem
 from lictor.domain.rules import ANCHOR_FORMAT
+from lictor.domain.run_standing import refusal_text
+from lictor.resumption import resume_refusal
 
 HEAD = "a" * 40
 MOVED = "b" * 40
@@ -112,10 +114,15 @@ def _values(**changes: Any) -> dict[str, Any]:
     return {"anchor": _anchor(), "config_hash": "config-0", **changes}
 
 
+UNDO_OR_START_OVER = "Si fuiste tú, deshazlo y relanza, o empieza de nuevo con `lictor run --new`."
+
+
 def _refusal(
     runtime: _Runtime, root: Path, values: dict[str, Any], pending: str | None = None
 ) -> str | None:
-    return cli._integrity_refusal(runtime.as_bootstrap(), root, values, pending)
+    """What `lictor run` says when it refuses, for a run launched inside its worktree."""
+    refusal = resume_refusal(runtime.as_bootstrap(), root, values, pending)
+    return None if refusal is None else refusal_text(refusal, None)
 
 
 def test_a_run_that_nothing_touched_resumes(tmp_path: Path) -> None:
@@ -151,7 +158,7 @@ def test_changed_control_files_come_first_whatever_else_changed(tmp_path: Path) 
 
     assert reason is not None
     assert reason.startswith("cambiaron los ficheros de control de .git")
-    assert cli._UNDO_OR_START_OVER in reason
+    assert UNDO_OR_START_OVER in reason
 
 
 def test_a_changed_configuration_refuses_before_the_repository(tmp_path: Path) -> None:
@@ -168,8 +175,7 @@ def test_a_moved_head_is_refused_naming_both_commits(tmp_path: Path) -> None:
     reason = _refusal(_Runtime(vcs=_Vcs(head=MOVED)), tmp_path, _values())
 
     assert reason == (
-        f"HEAD está en {MOVED[:12]} y la ejecución lo dejó en {HEAD[:12]}. "
-        f"{cli._UNDO_OR_START_OVER}"
+        f"HEAD está en {MOVED[:12]} y la ejecución lo dejó en {HEAD[:12]}. {UNDO_OR_START_OVER}"
     )
 
 
@@ -326,6 +332,7 @@ def test_a_run_without_interrupts_has_no_pause_code() -> None:
     [
         ("branch_blocked", 10, "Ejecución detenida antes de avanzar la rama"),
         ("agent_unavailable", 40, "el agente no está disponible"),
+        ("agent_not_started", 40, "no se pudo lanzar el proceso del agente"),
         ("rate_limited", 50, "pausada por límite de cuota"),
         (None, 50, "pausada por límite de cuota"),
     ],

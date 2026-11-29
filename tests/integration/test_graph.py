@@ -11,6 +11,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
@@ -50,6 +51,7 @@ from lictor.orchestration.graph import (
     _holding_checkpoint_writes,
     create_graph,
     get_sqlite_saver,
+    worst_driver_prompt,
 )
 from tests.environments import PlainEnvironment
 from tests.readers import all_readers
@@ -681,6 +683,46 @@ def test_a_driver_call_that_fails_is_retried_without_judging_its_tree(tmp_path: 
     driver_calls = [e.data for e in events if e.type == "lictor.agent.finished.v1"][:2]
     assert [(d["signal"], d["attempt"]) for d in driver_calls] == [("error", 0), ("ok", 1)]
     assert not (tmp_path / ".lictor" / "runs" / run_id / "driver" / "000-red").exists()
+
+
+def test_the_worst_drivers_prompt_has_every_scenario_green_and_a_full_error(
+    tmp_path: Path,
+) -> None:
+    context = _setup_test_environment(tmp_path, FakeExecutor(mode="good"))
+
+    prompt = worst_driver_prompt(context)
+
+    assert "@IVA-001" in prompt
+    assert "x" * context.error_max_chars in prompt
+    assert "IVA-001" in prompt.split("x" * context.error_max_chars)[0]
+    request = _GraphNodes(context).driver_request({"run_id": "r", "status": {}})
+    assert len(context.prepare_driver.prompt(request)) < len(prompt)
+
+
+def test_a_driver_whose_process_couldnt_start_pauses_without_a_retry(tmp_path: Path) -> None:
+    """0.25.0 retried it (`001-driver-r1`), and the retry failed the same way: E2BIG."""
+
+    def never_starts(task: AgentTask, _sid: str | None, _calls: int) -> AgentStatus | None:
+        return "not_started" if task.role == "driver" else None
+
+    executor = FakeExecutor(mode="good", effect=never_starts)
+    context = _setup_test_environment(tmp_path, executor)
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    run_id = "20261129-150000-0001"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+
+    graph.invoke(
+        {"run_id": run_id, "config_hash": "h", "driver_fresh": True, "driver_attempts": 0},
+        config=config,
+        durability=DURABILITY,
+    )
+
+    [interrupt] = graph.get_state(config).tasks[0].interrupts
+    assert interrupt.value["reason"] == "agent_not_started"
+    assert executor.calls.count("driver") == 1
+    assert graph.get_state(config).values.get("driver_attempts") == 0
 
 
 @pytest.mark.parametrize("cause", ["sucio", "sin_ejecutor"])

@@ -180,6 +180,10 @@ ejecutar, y el run lo salta.
    `lictor retire <nombre>` retira el worktree. Retira antes de borrar la rama: una pull
    request integrada con `--delete-branch` puede llevarse el worktree. La evidencia del run queda
    además en `.lictor/retired/` desde que termina.
+   Si una ejecución a medias ya no se puede reanudar (`lictor status` dice por qué: un
+   `lictor.json` cambiado, una versión nueva de Lictor), `lictor run --new --branch <nombre>` la
+   reemplaza por una nueva guardando su evidencia; con commits propios en su rama, solo con
+   `--replace`, que los descarta. `lictor retire <nombre> --abandon` la retira sin más.
 
 ## 4. Diagnosticar
 
@@ -203,8 +207,8 @@ ejecutar, y el run lo salta.
 | Código | Significa | Qué hacer |
 |---|---|---|
 | 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre |
-| 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime: árbol sucio en el worktree, una rama que ya existe, varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
+| 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
 | 11 | El agente declaró un conflicto de especificación | Leer el motivo en el informe y revisar los escenarios con la persona |
 | 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver |
-| 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario |
+| 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si no se pudo lanzar el proceso del agente, el motivo trae el error del sistema: relanzar lo repite hasta corregirlo |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |

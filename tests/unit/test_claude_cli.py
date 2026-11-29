@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from lictor.adapters.agents.claude_cli import ClaudeCLI
+from lictor.adapters.agents.claude_cli import ClaudeCLI, context_tokens
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
@@ -531,6 +531,81 @@ def test_a_real_process_with_bad_bytes_and_an_orphan_does_not_hang_the_call(
     assert res.cli_version == "2.1.316"
 
 
+ECHO_PROMPT_CLAUDE = """#!{python}
+import json, sys
+prompt = sys.stdin.read()
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+    "result": str(len(prompt.encode())), "argv": max(len(a) for a in sys.argv)}}))
+"""
+
+
+def test_a_prompt_bigger_than_any_argument_reaches_the_backend_by_stdin(tmp_path: Path) -> None:
+    """A prompt of 143 KB failed with E2BIG as an argument of `-p` (0.25.0): every scenario of
+    `features/` goes in it, and the project can't make it smaller."""
+    binary = tmp_path / "claude.py"
+    binary.write_text(ECHO_PROMPT_CLAUDE.format(python=sys.executable))
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    prompt = "Escenario: ñandú\n" * (300 << 10 >> 4)
+    task = _sample_task(tmp_path, tmp_path / "raw.json", prompt=prompt)
+
+    res = ClaudeCLI(SubprocessRunner(), cli_binary=str(binary)).run(task)
+
+    assert len(prompt.encode()) > 256 << 10
+    assert res.status == "ok", res.text
+    assert res.text == str(len(prompt.encode()))
+
+
+@pytest.mark.parametrize("size", [10, 200_000, 2_000_000])
+def test_no_argument_of_the_command_depends_on_the_prompt(tmp_path: Path, size: int) -> None:
+    cli, runner = _cli(_output(_stream(_result())))
+
+    cli.run(_sample_task(tmp_path, tmp_path / "raw.json", prompt="x" * size))
+
+    call = runner.calls[0]
+    assert call["stdin"] == "x" * size
+    assert call["cmd"] == cli._build_command(_sample_task(tmp_path, tmp_path / "r.json", "y"))
+
+
+def test_a_backend_that_couldnt_start_is_not_started_with_the_systems_error(
+    tmp_path: Path,
+) -> None:
+    cli, _ = _cli(
+        _output(
+            returncode=1,
+            stderr="No se pudo iniciar el proceso: [Errno 2] No such file or directory: 'claude'",
+            started=False,
+            errno=2,
+        )
+    )
+
+    res = cli.run(_sample_task(tmp_path, tmp_path / "raw.json"))
+
+    assert res.status == "not_started"
+    assert res.text == (
+        "No se pudo lanzar el proceso del agente (claude): No se pudo iniciar el proceso: "
+        "[Errno 2] No such file or directory: 'claude'."
+    )
+
+
+def test_e2big_tells_the_sizes_of_the_command_line_and_the_prompt(tmp_path: Path) -> None:
+    cli, _ = _cli(
+        _output(
+            returncode=1,
+            stderr="No se pudo iniciar el proceso: [Errno 7] Argument list too long: 'claude'",
+            started=False,
+            errno=7,
+        )
+    )
+
+    res = cli.run(_sample_task(tmp_path, tmp_path / "raw.json", prompt="ñ" * 1000))
+
+    assert res.status == "not_started"
+    assert "[Errno 7] Argument list too long" in res.text
+    assert "La línea de órdenes ocupa " in res.text
+    assert "131072 por argumento" in res.text
+    assert "El prompt (2000 bytes) va por la entrada estándar" in res.text
+
+
 class TestProjectSkills:
     """The copy may hold the project's own skills; the agent must never load them."""
 
@@ -553,3 +628,13 @@ class TestProjectSkills:
         stdout = _stream({"type": "system", "subtype": "init", "skills": ["simplify"]}, _result())
 
         assert _run(tmp_path, stdout).project_skills == ()
+
+
+@pytest.mark.parametrize(
+    ("model", "tokens"),
+    [("opus", 200_000), ("claude-opus-5-5", 200_000), ("opus[1m]", 1_000_000), ("", 200_000)],
+)
+def test_the_context_is_the_clis_default_unless_the_model_asks_for_the_million(
+    model: str, tokens: int
+) -> None:
+    assert context_tokens(model) == tokens

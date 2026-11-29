@@ -5,13 +5,14 @@ import os
 import selectors
 import signal
 import subprocess
+import tempfile
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, cast
 
-from lictor.application.ports import CommandRunner
+from lictor.application.ports import InputCommandRunner
 from lictor.domain.model import CommandOutput
 
 # What survives of each stream: the first MiB and the last 15. The start says how a command began
@@ -70,7 +71,7 @@ def _kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
-class SubprocessRunner(CommandRunner):
+class SubprocessRunner(InputCommandRunner):
     """Synchronous command runner executing processes directly without shell.
 
     Every wait is bounded: the command by its timeout, and its output by a short grace once the
@@ -83,14 +84,43 @@ class SubprocessRunner(CommandRunner):
         cwd: Path,
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
     ) -> CommandOutput:
         """Execute a command list synchronously with process group timeout management."""
+        with self._input(stdin) as source:
+            return self._run(cmd, cwd, timeout_s, env, source)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _input(stdin: str | None) -> Iterator[int | IO[bytes]]:
+        """What the command reads: nothing, or the text from an unnamed file of its own.
+
+        A file, not a pipe: a pipe would have to be written while both outputs are read, and a
+        command that never reads its input would block the writer. Unnamed, nothing else in the
+        machine can open it, and it goes when it is closed.
+        """
+        if stdin is None:
+            yield subprocess.DEVNULL
+            return
+        with tempfile.TemporaryFile() as source:
+            source.write(stdin.encode("utf-8"))
+            source.seek(0)
+            yield source
+
+    def _run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None,
+        env: Mapping[str, str] | None,
+        source: int | IO[bytes],
+    ) -> CommandOutput:
         start_time = time.monotonic()
         try:
             proc = subprocess.Popen(
                 list(cmd),
                 cwd=str(cwd),
-                stdin=subprocess.DEVNULL,
+                stdin=source,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=None if env is None else dict(env),
@@ -103,6 +133,7 @@ class SubprocessRunner(CommandRunner):
                 stderr=f"No se pudo iniciar el proceso: {exc}",
                 duration_ms=int((time.monotonic() - start_time) * 1000),
                 started=False,
+                errno=exc.errno,
             )
 
         stdout, stderr, timed_out, left_open = self._collect(proc, start_time, timeout_s)

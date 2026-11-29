@@ -163,7 +163,8 @@ class AgentTask:
         object.__setattr__(self, "raw_path", Path(self.raw_path))
 
 
-AgentStatus = Literal["ok", "error", "auth", "max_turns", "rate_limited", "timeout"]
+# `not_started`: the backend's process couldn't be launched, so no model was ever called.
+AgentStatus = Literal["ok", "error", "auth", "max_turns", "rate_limited", "timeout", "not_started"]
 # What a call means for the run, once its status and what it left in the copy are read.
 AgentSignal = Literal["ok", "spec_conflict", "rate_limited", "unavailable", "error", "rejected"]
 CostKind = Literal["notional_subscription", "estimated"]
@@ -264,6 +265,7 @@ class CommandOutput:
     duration_ms: int = 0
     timed_out: bool = False  # killed for running out of time; the returncode says nothing then
     started: bool = True  # False when the command couldn't even start, e.g. it wasn't found
+    errno: int | None = None  # the system's error when it couldn't start (E2BIG, ENOENT...)
 
 
 # Properties a profile's runner may attach to each test case. Lictor names them, not the tool.

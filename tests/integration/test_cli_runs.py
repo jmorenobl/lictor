@@ -16,10 +16,11 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from lictor import bootstrap, cli
+from lictor import bootstrap, cli, resumption
 from lictor.application.run_index import RunEntry, read_run_index, run_worktree
 from lictor.cli import app
-from lictor.domain.errors import RunInProgressError
+from lictor.domain.errors import ConfigError, RunInProgressError
+from lictor.domain.rules import ANCHOR_FORMAT
 
 runner = CliRunner()
 
@@ -101,7 +102,7 @@ def _states(monkeypatch: pytest.MonkeyPatch, **by_worktree: Any) -> None:
             raise state
         return state
 
-    def read(project_root: Path, run_id: str) -> Any:
+    def read(project_root: Path, run_id: str, runtime: Any = None) -> Any:
         return state_of(project_root)
 
     def checkpoint(db_path: Path, run_id: str) -> tuple[str, str]:
@@ -113,7 +114,7 @@ def _states(monkeypatch: pytest.MonkeyPatch, **by_worktree: Any) -> None:
             return "none", ""
         return ("finished" if state.values.get("exit_code") is not None else "open"), ""
 
-    monkeypatch.setattr(cli, "_read_only_state", read)
+    monkeypatch.setattr(resumption, "read_only_state", read)
     monkeypatch.setattr(bootstrap, "checkpoint_state", checkpoint)
 
 
@@ -671,3 +672,268 @@ def test_register_refuses_while_a_run_can_be_resumed(
     assert result.exit_code == 10
     assert "hay una ejecución a medias y registrar movería la rama que ancló" in result.stderr
     assert git(project, "rev-parse", "HEAD") == head
+
+
+# One decision for whether a run can go on (0.26.0): what the resume guard objects, asked by `run`,
+# `run --new`, `retire` and `status` alike. Each cause is a checkpoint the guard refuses.
+CAUSES = {
+    "configuracion": (
+        {"config_hash": "la-de-antes"},
+        "la configuración cambió a mitad de ejecución",
+    ),
+    "ancla": (
+        {},  # `_refused` anchors it on a commit other than the worktree's HEAD
+        "y la ejecución lo dejó en ",
+    ),
+    "sello": ({"seal_ok": True}, "la especificación o el driver cambiaron a mitad de ejecución"),
+}
+
+
+def _refused(cause: str, project: Path) -> SimpleNamespace:
+    """A paused run's checkpoint the guard refuses for `cause`; an anchor on a commit of the
+    repository other than the worktree's HEAD, as a run leaves it when HEAD moves under it."""
+    values, _ = CAUSES[cause]
+    if cause == "ancla":
+        git(project, "commit", "-q", "--allow-empty", "-m", "chore: otro commit")
+        elsewhere = git(project, "rev-parse", "HEAD")
+        values = {"anchor": {"head": elsewhere, "seal": "", "format": ANCHOR_FORMAT}}
+    return SimpleNamespace(values={**PAUSED.values, **values}, next=PAUSED.next)
+
+
+@pytest.mark.parametrize("cause", list(CAUSES))
+def test_run_refuses_a_run_the_guard_refuses_and_names_the_command_that_replaces_it(
+    project: Path,
+    run_uno: RunEntry,
+    started: list[tuple[Path, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    _states(monkeypatch, uno=_refused(cause, project))
+
+    result = _run(project, "--branch", "uno")
+
+    assert result.exit_code == 10
+    assert "la ejecución de la rama lictor/uno no se puede reanudar: " in result.stderr
+    assert CAUSES[cause][1] in result.stderr
+    assert "`lictor run --new --branch uno`" in result.stderr
+    assert len(started) == 1, "nothing was resumed"
+
+
+@pytest.mark.parametrize("cause", list(CAUSES))
+def test_new_replaces_a_run_the_guard_refuses_keeping_its_evidence(
+    project: Path,
+    run_uno: RunEntry,
+    started: list[tuple[Path, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    _states(monkeypatch, uno=_refused(cause, project))
+    lictor = Path(run_uno.worktree) / ".lictor"
+    lictor.mkdir(exist_ok=True)
+    (lictor / "journal.jsonl").write_text('{"evento": 1}\n', encoding="utf-8")
+
+    result = _run(project, "--new", "--branch", "uno")
+
+    assert result.exit_code == 0, result.output
+    [entry] = read_run_index(project)
+    assert entry.branch == "lictor/uno"
+    assert entry.run_id != run_uno.run_id
+    assert started[-1] == (Path(entry.worktree), entry.run_id)
+    kept = project / ".lictor" / "retired" / f"uno-{run_uno.run_id}"
+    assert (kept / "journal.jsonl").is_file()
+    [line] = [line for line in result.stderr.splitlines() if line.startswith("Reemplazada")]
+    assert line.startswith(
+        "Reemplazada la ejecución anterior de la rama lictor/uno, que no ha terminado y no se "
+        "puede reanudar ("
+    )
+    assert CAUSES[cause][1] in line
+    assert line.endswith(f"; su evidencia está en .lictor/retired/uno-{run_uno.run_id}/.")
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("cause", list(CAUSES))
+def test_retire_never_sends_to_a_resume_the_guard_refuses(
+    project: Path, run_uno: RunEntry, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    _states(monkeypatch, uno=_refused(cause, project))
+    (Path(run_uno.worktree) / ".lictor").mkdir(exist_ok=True)
+    (Path(run_uno.worktree) / ".lictor" / "report.md").write_text("# Informe\n", "utf-8")
+
+    refused = _retire(project, "uno")
+
+    assert refused.exit_code == 10
+    assert "la ejecución de la rama lictor/uno no ha terminado y no se puede reanudar: " in (
+        refused.stderr
+    )
+    assert CAUSES[cause][1] in refused.stderr
+    assert "`lictor retire uno --abandon`" in refused.stderr
+    assert "`lictor run --new --branch uno`" in refused.stderr
+    assert "`lictor run --branch uno`" not in refused.stderr
+    assert Path(run_uno.worktree).is_dir()
+
+    abandoned = _retire(project, "uno", "--abandon")
+
+    assert abandoned.exit_code == 0, abandoned.output
+    assert not Path(run_uno.worktree).exists()
+    assert read_run_index(project) == []
+    assert (project / ".lictor" / "retired" / f"uno-{run_uno.run_id}").is_dir()
+
+
+@pytest.mark.parametrize("cause", list(CAUSES))
+def test_status_tells_an_unfinished_run_that_cant_go_on_and_what_follows(
+    project: Path, run_uno: RunEntry, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    _states(monkeypatch, uno=_refused(cause, project))
+
+    text = runner.invoke(app, ["status", "--cwd", str(project)])
+    raw = runner.invoke(app, ["status", "--json", "--cwd", str(project)])
+
+    assert text.exit_code == 0, text.output
+    [state] = [line for line in text.stdout.splitlines() if line.startswith("Estado:")]
+    assert state.startswith("Estado: sin terminar, no se puede reanudar: ")
+    assert CAUSES[cause][1] in state
+    assert state.endswith("; siguiente paso: pausa.")
+    [follow] = [line for line in text.stdout.splitlines() if line.startswith("Para seguir:")]
+    assert "`lictor run --new --branch uno`" in follow
+    [payload] = json.loads(raw.stdout)["runs"]
+    assert payload["resumable"] is False
+    assert CAUSES[cause][1] in payload["resume_refusal"]
+
+
+def test_status_and_retire_tell_a_run_that_can_go_on(
+    project: Path, run_uno: RunEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _states(monkeypatch, uno=PAUSED)
+
+    text = runner.invoke(app, ["status", "--cwd", str(project)])
+    raw = runner.invoke(app, ["status", "--json", "--cwd", str(project)])
+    retired = _retire(project, "uno")
+
+    assert "Estado: sin terminar, se puede reanudar; siguiente paso: pausa." in text.stdout
+    assert "Para seguir: sigue con `lictor run --branch uno`." in text.stdout
+    [payload] = json.loads(raw.stdout)["runs"]
+    assert (payload["resumable"], payload["resume_refusal"]) == (True, None)
+    assert retired.exit_code == 10
+    assert "no ha terminado y se puede reanudar" in retired.stderr
+    assert "`lictor run --branch uno`, o abandónala con `lictor retire uno --abandon`" in (
+        retired.stderr
+    )
+
+
+def test_a_paused_run_whose_fix_landed_on_the_checkout_starts_over_with_new(
+    project: Path,
+    run_uno: RunEntry,
+    started: list[tuple[Path, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The case of 0.25.0: a run stopped at its first call, the project fixed `lictor.json` in a
+    commit, and no command knew how to leave the run behind. Its branch has no commit of its
+    own, and `--new` with the same name starts over from the fix, with no step by hand."""
+    _states(monkeypatch, uno=PAUSED)
+    fixed = {**CONFIG, "hints": "detalle en docs/hints.md"}
+    (project / "lictor.json").write_text(json.dumps(fixed), encoding="utf-8")
+    git(project, "commit", "-q", "-am", "fix: hints más cortos")
+
+    result = _run(project, "--new", "--branch", "uno")
+
+    assert result.exit_code == 0, result.output
+    [entry] = read_run_index(project)
+    assert entry.run_id != run_uno.run_id
+    assert started[-1] == (Path(entry.worktree), entry.run_id)
+    worktree_config = json.loads((Path(entry.worktree) / "lictor.json").read_text("utf-8"))
+    assert worktree_config["hints"] == "detalle en docs/hints.md"
+    assert "Reemplazada la ejecución anterior de la rama lictor/uno, que no ha terminado y se " in (
+        result.stderr
+    )
+
+
+def test_a_run_whose_configuration_no_longer_loads_is_replaced_as_after_an_upgrade(
+    project: Path,
+    run_uno: RunEntry,
+    started: list[tuple[Path, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new version of Lictor may not load what the old one wrote: the run can't go on."""
+    _states(monkeypatch, uno=PAUSED)
+
+    def unloadable(_root: Path) -> Any:
+        raise ConfigError("el perfil python-uv@0.2 ya no existe en esta versión.")
+
+    monkeypatch.setattr(resumption, "bootstrap_runtime", unloadable)
+
+    retired = _retire(project, "uno")
+    replaced = _run(project, "--new", "--branch", "uno")
+
+    assert retired.exit_code == 10
+    assert "no se puede reanudar: su configuración ya no carga (el perfil python-uv@0.2 ya no " in (
+        retired.stderr
+    )
+    assert replaced.exit_code == 0, replaced.output
+    assert read_run_index(project)[0].run_id != run_uno.run_id
+
+
+def test_new_refuses_a_branch_with_commits_of_its_own_unless_replace(
+    project: Path,
+    run_uno: RunEntry,
+    started: list[tuple[Path, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _states(monkeypatch, uno=FINISHED)
+    git(Path(run_uno.worktree), "commit", "-q", "--allow-empty", "-m", "feat: un verde")
+    tip = git(Path(run_uno.worktree), "rev-parse", "HEAD")
+
+    refused = _run(project, "--new", "--branch", "uno")
+
+    assert refused.exit_code == 10
+    assert "la rama lictor/uno es de una ejecución que ha terminado, y tiene 1 commit que " in (
+        refused.stderr
+    )
+    assert "`lictor run --new --branch uno --replace`" in refused.stderr
+    assert read_run_index(project) == [run_uno]
+    assert git(project, "rev-parse", "lictor/uno") == tip
+
+    replaced = _run(project, "--new", "--branch", "uno", "--replace")
+
+    assert replaced.exit_code == 0, replaced.output
+    assert f"Se descartan sus 1 commits propios: el último era {tip[:12]}" in replaced.stderr
+    assert git(project, "rev-parse", "lictor/uno") == git(project, "rev-parse", "master")
+
+
+def test_new_never_replaces_a_worktree_with_uncommitted_changes(
+    project: Path, run_uno: RunEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _states(monkeypatch, uno=PAUSED)
+    (Path(run_uno.worktree) / "notas.txt").write_text("mías\n", encoding="utf-8")
+
+    result = _run(project, "--new", "--branch", "uno")
+
+    assert result.exit_code == 10
+    assert "tiene cambios sin confirmar: notas.txt" in result.stderr
+    assert Path(run_uno.worktree, "notas.txt").is_file()
+    assert read_run_index(project) == [run_uno]
+
+
+def test_without_new_a_finished_run_is_not_replaced_and_says_how(
+    project: Path, run_uno: RunEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _states(monkeypatch, uno=FINISHED)
+
+    result = _run(project, "--branch", "uno")
+
+    assert result.exit_code == 10
+    assert "la ejecución de la rama lictor/uno ha terminado, y no hay nada que reanudar" in (
+        result.stderr
+    )
+    assert "`lictor run --new --branch uno`" in result.stderr
+    assert read_run_index(project) == [run_uno]
+
+
+@pytest.mark.parametrize(
+    "args", [["--replace"], ["--replace", "--new"], ["--replace", "--branch", "x"]]
+)
+def test_replace_goes_only_with_new_and_a_name(project: Path, args: list[str]) -> None:
+    result = _run(project, *args)
+
+    assert result.exit_code == 10
+    assert "`--replace` reemplaza la ejecución de una rama" in result.stderr
+    assert read_run_index(project) == []
