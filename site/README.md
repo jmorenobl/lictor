@@ -41,6 +41,7 @@ de código son cadenas literales y se muestran tal cual, con su sangría.
 | `src/data/contenido.ts`             | Todo el contenido de la landing                                   |
 | `src/data/schema.ts`                | Los datos estructurados de schema.org (JSON-LD)                   |
 | `src/layouts/Base.astro`            | El documento: metadatos, hojas de Kimen, fuentes, tema y scripts  |
+| `src/analytics.ts`                  | La configuración de Umami, que el layout y los tests comparten    |
 | `src/styles/kimen-theme-planta.css` | **Planta**, el tema de Kimen de la web                            |
 | `src/styles/landing.css`            | Importa, en el orden de la cascada, las hojas de `landing/`       |
 | `src/styles/landing/`               | Una hoja por sección, las piezas de las figuras y sus animaciones |
@@ -65,7 +66,9 @@ Condensed para los titulares. Resuelve claro y oscuro con `light-dark()`, y la p
 preferencia del sistema.
 
 Las tres fuentes (Instrument Sans, Barlow Condensed y JetBrains Mono) se sirven desde la propia
-web: la página no hace ninguna petición a terceros.
+web. La única petición fuera de ella es la analítica: el script de [Umami](https://umami.is)
+(`src/analytics.ts`), sin cookies ni datos personales, que solo cuenta visitas en
+`lictor.dev` (`data-domains`). Los tests lo sirven vacío (`tests/fixtures.ts`), y `smoke.spec.ts` no admite ningún otro origen.
 
 ### Estilos y colores
 
@@ -122,9 +125,10 @@ npx playwright install chromium   # solo la primera vez
 npm test
 ```
 
-- **`smoke.spec.ts`:** carga sin errores ni peticiones a terceros; los componentes de Kimen se
-  registran; la versión es la de `pyproject.toml`; metadatos y ficheros públicos; enlaces de la
-  navegación y externos; pestañas y botón de copiar.
+- **`smoke.spec.ts`:** carga sin errores ni más peticiones fuera de la web que la de Umami, que
+  solo cuenta en `lictor.dev`; los componentes de Kimen se registran; la versión es la de
+  `pyproject.toml`; metadatos y ficheros públicos; enlaces de la navegación y externos; pestañas y
+  botón de copiar.
 - **`accessibility.spec.ts`:** axe con WCAG 2.2 AA en claro y oscuro, en escritorio y móvil, y en
   la 404; el enlace para saltar al contenido; las figuras desplazables con el teclado; las
   columnas de la tabla de atajos para lector de pantalla.

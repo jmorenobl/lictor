@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 for (const width of [320, 375, 768, 1024, 1440, 1920]) {
   test(`no se desborda en horizontal a ${width} px`, async ({ page }) => {
