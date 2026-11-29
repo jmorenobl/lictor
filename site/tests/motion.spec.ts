@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 test('con «reducir movimiento» no se anima nada', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });

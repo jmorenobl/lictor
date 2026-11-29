@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 const pyproject = readFileSync(new URL('../../pyproject.toml', import.meta.url), 'utf8');
 const version = pyproject.match(/^version\s*=\s*"([^"]+)"/m)?.[1];

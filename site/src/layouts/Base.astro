@@ -21,6 +21,7 @@ import '@fontsource/jetbrains-mono/latin-700.css';
 // El tema Planta va después de Kimen, y la página, al final.
 import '../styles/kimen-theme-planta.css';
 import '../styles/landing.css';
+import { analytics } from '../analytics';
 import { siteUrl } from '../site';
 
 interface Props {
@@ -68,6 +69,13 @@ const jsonLdText = jsonLd ? JSON.stringify(jsonLd).replace(/</g, '\\u003c') : un
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image:alt" content={ogImageAlt} />
     {jsonLdText && <script type="application/ld+json" set:html={jsonLdText} />}
+    <script
+      is:inline
+      defer
+      src={analytics.script}
+      data-website-id={analytics.websiteId}
+      data-domains={analytics.domains}
+    ></script>
   </head>
   <body>
     <slot />

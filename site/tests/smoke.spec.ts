@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
+import { analytics } from '../src/analytics';
 
 const KIMEN_TAGS = [
   'ki-badge',
@@ -17,7 +18,10 @@ const KIMEN_TAGS = [
 const pyproject = readFileSync(new URL('../../pyproject.toml', import.meta.url), 'utf8');
 const version = pyproject.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 
-test('carga sin errores y sin pedir nada fuera de la propia web', async ({ page, baseURL }) => {
+test('carga sin errores y sin pedir nada fuera de la propia web y de Umami', async ({
+  page,
+  baseURL,
+}) => {
   const problems: string[] = [];
   const origins = new Set<string>();
   page.on('console', (message) => {
@@ -34,7 +38,18 @@ test('carga sin errores y sin pedir nada fuera de la propia web', async ({ page,
   await page.waitForLoadState('networkidle');
 
   expect(problems).toEqual([]);
-  expect([...origins]).toEqual([new URL(baseURL ?? '').origin]);
+  expect([...origins].sort()).toEqual(
+    [new URL(baseURL ?? '').origin, new URL(analytics.script).origin].sort(),
+  );
+});
+
+test('Umami solo cuenta en el dominio publicado', async ({ page }) => {
+  await page.goto('/');
+
+  const umami = page.locator(`script[src="${analytics.script}"]`);
+  await expect(umami).toHaveAttribute('data-website-id', analytics.websiteId);
+  await expect(umami).toHaveAttribute('data-domains', 'lictor.dev');
+  await expect(umami).toHaveAttribute('defer', '');
 });
 
 test('registra los componentes de Kimen que usa', async ({ page }) => {

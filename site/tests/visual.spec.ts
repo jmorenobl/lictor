@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 // Regresión visual de la página entera: un cambio de Kimen, del tema o de los estilos que altere
 // el diseño falla aquí. Las capturas de referencia son de Linux, hechas en el contenedor de
