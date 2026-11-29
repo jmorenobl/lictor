@@ -918,3 +918,10 @@ def test_the_calls_are_split_by_every_role_that_had_any(
 ) -> None:
     """S24: «15 (driver: 1, refactor: 7)» left the implementer's 7 out of the split."""
     assert calls_by_role(driver=driver, implement=implement, refactor=refactor) == text
+
+
+def test_a_finished_run_without_a_reason_tells_none() -> None:
+    lines = _status([], {"exit_code": 0, "exit_reason": "", "status": {}})
+
+    assert "Estado: terminada con código 0." in lines
+    assert not any(line.startswith("Motivo:") for line in lines)

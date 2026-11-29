@@ -36,7 +36,13 @@ def test_the_warning_says_the_worst_case_the_size_and_what_to_do() -> None:
     assert "600000 bytes: unos 200000 tokens" in warning
     assert "más de la mitad de los 200000 de contexto de opus" in warning
     assert "`limits.error_max_chars`" in warning
-    assert "acórtalos, o usa un modelo de más contexto" in warning
+    assert warning == (
+        "El prompt del driver ocupa, en el peor caso (todos los escenarios en verde y el error de "
+        "un rechazo con `limits.error_max_chars` caracteres), 600000 bytes: unos 200000 tokens, "
+        "más de la mitad de los 200000 de contexto de opus. Al agente le queda poco sitio para "
+        "trabajar, y crece con cada escenario de features/ y con `hints`: acórtalos, o usa un "
+        "modelo de más contexto."
+    )
 
 
 def test_the_detail_tells_the_share_of_the_context_and_the_medium() -> None:
@@ -46,3 +52,7 @@ def test_the_detail_tells_the_share_of_the_context_and_the_medium() -> None:
         "en el peor caso, 143291 bytes (unos 47764 tokens, el 24 % de los 200000 de contexto "
         "de opus), por la entrada estándar del agente"
     )
+
+
+def test_the_share_is_a_percentage_of_the_context() -> None:
+    assert "el 75 % de los 200000" in prompt_detail(450_000, BUDGET)

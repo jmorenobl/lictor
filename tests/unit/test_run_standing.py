@@ -278,8 +278,11 @@ def test_retire_never_sends_a_refused_run_to_its_resume() -> None:
 def test_retire_of_a_run_with_uncommitted_changes_asks_for_a_decision_on_them() -> None:
     text = retire_refusal(Resumption("goes_on", DIRTY), name="uno", branch="lictor/uno")
 
-    assert "su worktree tiene cambios sin confirmar (hay cambios sin confirmar: a.py)" in text
-    assert "--abandon" not in text
+    assert text == (
+        "la ejecución de la rama lictor/uno no ha terminado y su worktree tiene cambios sin "
+        "confirmar (hay cambios sin confirmar: a.py). No se ha tocado nada: confírmalos o "
+        "descártalos allí y vuelve a lanzar."
+    )
 
 
 @pytest.mark.parametrize(
@@ -365,9 +368,24 @@ def test_a_run_with_nothing_to_resume_says_how_to_start_over_or_retire() -> None
 
 
 def test_a_name_taken_by_something_that_isnt_a_run_says_what_was_found() -> None:
-    branch = foreign_target("lictor/x", "/w/x", True)
-    directory = foreign_target("lictor/x", "/w/x", False)
+    assert foreign_target("lictor/x", "/w/x", True) == (
+        "ya existe la rama lictor/x, y no es de ninguna ejecución de este checkout. No se ha "
+        "tocado nada: elige otro nombre con `--branch`, o bórrala tú si ya no la quieres "
+        "(`git branch -d lictor/x`)."
+    )
+    assert foreign_target("lictor/x", "/w/x", False) == (
+        "ya existe el directorio /w/x, que no es el worktree de ninguna ejecución de este "
+        "checkout. No se ha tocado nada: elige otro nombre con `--branch`, o quítalo tú si ya no "
+        "lo quieres."
+    )
 
-    assert branch.startswith("ya existe la rama lictor/x, y no es de ninguna ejecución")
-    assert "`git branch -d lictor/x`" in branch
-    assert directory.startswith("ya existe el directorio /w/x, que no es el worktree de ninguna")
+
+def test_a_resumable_run_is_named_with_its_resume_wherever_it_is_told() -> None:
+    resumable = Resumption("goes_on")
+
+    assert "se puede reanudar con `lictor run --branch uno`, y no hay nada" in (
+        nothing_to_resume(resumable, name="uno")
+    )
+    assert "se puede reanudar con `lictor run --branch uno`, y tiene 2 commits" in (
+        replace_refusal(resumable, name="uno", own=2)
+    )
