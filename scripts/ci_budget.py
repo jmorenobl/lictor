@@ -99,11 +99,17 @@ def _time(value: str) -> datetime:
 
 
 def finished_jobs(payload: dict[str, object]) -> list[Job]:
-    """The jobs that ran to the end; the one reading them is still running, and is left out."""
+    """The jobs that ran to the end; the one reading them is still running, and is left out.
+
+    A skipped job ran nothing: one that only `site/` changes skips (`ci_changes.py`) would count
+    as a job of 0 minutes.
+    """
     raw = payload.get("jobs")
     jobs: list[Job] = []
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict) or not item.get("completed_at") or not item.get("started_at"):
+            continue
+        if item.get("conclusion") == "skipped":
             continue
         jobs.append(
             Job(

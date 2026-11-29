@@ -60,6 +60,10 @@ npx playwright test
 The visual baselines are made in the CI's Playwright container: rebuild them with
 `npm run test:visual:update`, never from a local browser.
 
+A pull request that touches only `site/` doesn't run the Python suite: `ci.yml` skips it, `CI
+passed` still reports, and `web.yml` builds and tests the site. Anything else in the same pull
+request, `pyproject.toml` included, runs the whole suite.
+
 ## Review and merge
 
 - A pull request needs the approval of a code owner ([.github/CODEOWNERS](.github/CODEOWNERS))

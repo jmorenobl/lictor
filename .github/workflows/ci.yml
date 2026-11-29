@@ -20,6 +20,26 @@ concurrency:
 # The `budget` job at the end is the alarm: it warns, and never fails.
 
 jobs:
+  # Whether the change needs the suite: one that touches only `site/` doesn't (web.yml tests it).
+  # The heavy jobs depend on it and skip when it says `suite=false`; `CI passed` still reports, and
+  # accepts their `skipped` only then. scripts/ci_changes.py fails towards the suite.
+  changes:
+    name: Cambios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      suite: ${{ steps.diff.outputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/ci_changes.py >> "$GITHUB_OUTPUT"
+
   # A pull request runs in layers. Everything small and medium runs on Linux with every Python and
   # on macOS with one: Python 3.12 on macOS is what a maintainer runs locally. The audit
   # reproduction cases (`repro`, each one a real project built with uv) run once on Linux and once
@@ -27,6 +47,8 @@ jobs:
   # and `repro` on every platform run in suite-completa.yml: every night, and before every release.
   gates:
     name: Puertas (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: changes
+    if: needs.changes.outputs.suite != 'false'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     strategy:
@@ -60,6 +82,8 @@ jobs:
 
   repro:
     name: Repro (${{ matrix.os }}, Python ${{ matrix.python }}, parte ${{ matrix.group }} de 3)
+    needs: changes
+    if: needs.changes.outputs.suite != 'false'
     runs-on: ${{ matrix.os }}
     # A part took 6-12 min on macOS. Three parts keep a Linux one (about 7 min) under a macOS one,
     # which sets the critical path; four would shorten nothing.
@@ -93,6 +117,8 @@ jobs:
   # (`LICTOR_REQUIRE_TOOLCHAINS`). Linux alone until the harness settles (D7 of 0.23.0).
   toolchains:
     name: "Cadenas: Go y Node (Node ${{ matrix.node }})"
+    needs: changes
+    if: needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -151,6 +177,8 @@ jobs:
   # skipped too: Lictor declares none, and test_config.py checks the two steps cover the rest.
   self-verification:
     name: Lictor se verifica a sí mismo
+    needs: changes
+    if: needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 17
     steps:
@@ -191,6 +219,8 @@ jobs:
   # with the domain. Its budget warns long before its cut; split it in shards at about 13 000.
   mutation:
     name: Mutación
+    needs: changes
+    if: needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -218,8 +248,9 @@ jobs:
 
   budget:
     name: Presupuesto
-    needs: [gates, repro, toolchains, supply-chain, self-verification, mutation]
-    if: always()
+    needs: [changes, gates, repro, toolchains, supply-chain, self-verification, mutation]
+    # Nothing to measure when the suite skipped: its jobs took no time.
+    if: always() && needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -242,20 +273,34 @@ jobs:
 
   # The one check the ruleset of master requires: the matrices' job names change with their cells,
   # so requiring each by name would break whenever a cell does. `budget` stays out: it never fails.
+  # `changes` and `supply-chain` must succeed always; the heavy jobs must succeed, or be skipped
+  # when `changes` said the change touches only `site/`. Any other result fails it.
   ci-passed:
     name: CI passed
-    needs: [gates, repro, toolchains, supply-chain, self-verification, mutation]
+    needs: [changes, gates, repro, toolchains, supply-chain, self-verification, mutation]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SUITE: ${{ needs.changes.outputs.suite }}
+          ALWAYS: ${{ needs.changes.result }} ${{ needs.supply-chain.result }}
+          HEAVY: >-
+            ${{ needs.gates.result }} ${{ needs.repro.result }} ${{ needs.toolchains.result }}
+            ${{ needs.self-verification.result }} ${{ needs.mutation.result }}
         run: |
-          for result in $RESULTS; do
+          expected=success
+          if [ "$SUITE" = "false" ]; then expected=skipped; fi
+          for result in $ALWAYS; do
             if [ "$result" != "success" ]; then
-              echo "::error::A required job ended as '$result': $RESULTS"
+              echo "::error::A job that always runs ended as '$result': $ALWAYS"
+              exit 1
+            fi
+          done
+          for result in $HEAVY; do
+            if [ "$result" != "$expected" ]; then
+              echo "::error::A job of the suite ended as '$result', not '$expected': $HEAVY"
               exit 1
             fi
           done
