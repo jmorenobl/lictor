@@ -17,8 +17,8 @@
   ],
   "acceptance": {"run": "uv run pytest tests/integration -n auto -q -m \"repro and not exhaustive\" --junitxml {out}", "timeout_s": 4500},
   "conventions": {"reviewed": {
-    "AGENTS.md": "e386ca6afb338d0137117e9f24e28f4e5fc4609dc4be6778a949fad9db70e94f",
+    "AGENTS.md": "64d98a722dd21df70cb9642ba211e70691c7615cb30e5baa30febebca6d05dd7",
     "CLAUDE.md": "48b1ee25b5257bb85d2704728bd17cc7dd3fb883e17490d4a47b49ec110b5ef1",
-    "CONTRIBUTING.md": "d3dfec60c49f84903a25f9568250fdb475651981cca301e18ab7599ef601403f"
+    "CONTRIBUTING.md": "6a076f87a3b15b4695f181491f520d65565b42b646cbc2050256384ed60cf35f"
   }}
 }
