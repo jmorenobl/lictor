@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FAKE_TOOL = """#!/bin/sh
@@ -503,3 +504,140 @@ def test_the_full_suite_steals_work_and_checks_its_budget() -> None:
     assert len(runs) == 4
     assert all("-n auto --dist worksteal" in line for line in runs), runs
     assert "ci_budget.py full-suite-jobs" in workflow
+
+
+# `ci_changes.py`: a change that touches only `site/` doesn't run the Python suite.
+
+
+@pytest.mark.parametrize(
+    ("paths", "suite"),
+    [
+        (["site/src/layouts/Base.astro", "site/README.md"], False),
+        (["site/src/a.ts", "src/lictor/cli.py"], True),
+        (["pyproject.toml"], True),
+        ([".github/workflows/web.yml"], True),
+        (["README.md"], True),
+        (["sitex/a.ts"], True),
+        (["site"], True),
+        ([], True),
+    ],
+)
+def test_only_paths_under_site_skip_the_suite(paths: list[str], suite: bool) -> None:
+    assert _load("ci_changes").needs_suite(paths) is suite
+
+
+@pytest.mark.parametrize(
+    ("event", "before", "compared"),
+    [
+        ("pull_request", "", ("HEAD^1", "HEAD")),
+        ("push", "a" * 40, ("a" * 40, "HEAD")),
+        ("push", "0" * 40, None),
+        ("push", "", None),
+        ("workflow_dispatch", "a" * 40, None),
+    ],
+)
+def test_a_pull_request_compares_its_merge_commit_and_a_push_its_before(
+    event: str, before: str, compared: tuple[str, str] | None
+) -> None:
+    assert _load("ci_changes").revisions(event, before) == compared
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def _repository(root: Path) -> Path:
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "master")
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+    (root / "site").mkdir()
+    (root / "site" / "a.ts").write_text("a\n", encoding="utf-8")
+    (root / "src.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "base")
+    return root
+
+
+def _suite(root: Path, event: str, before: str = "") -> tuple[int, str]:
+    out = subprocess.run(
+        # `-B`: with an exact environment its bytecode would land in the verification
+        # environment, which `L0-entorno` then finds changed (testing.md).
+        [sys.executable, "-I", "-B", str(REPO_ROOT / "scripts" / "ci_changes.py")],
+        cwd=root,
+        env={"EVENT": event, "BEFORE": before, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return out.returncode, out.stdout
+
+
+def test_a_push_that_touches_only_site_skips_the_suite(tmp_path: Path) -> None:
+    root = _repository(tmp_path / "repo")
+    before = _git(root, "rev-parse", "HEAD")
+    (root / "site" / "a.ts").write_text("b\n", encoding="utf-8")
+    _git(root, "commit", "-qam", "web")
+
+    assert _suite(root, "push", before) == (0, "suite=false\n")
+
+
+def test_moving_a_file_out_of_site_runs_the_suite(tmp_path: Path) -> None:
+    """A rename counts its source and its destination: `--no-renames`."""
+    root = _repository(tmp_path / "repo")
+    before = _git(root, "rev-parse", "HEAD")
+    _git(root, "mv", "site/a.ts", "a.ts")
+    _git(root, "commit", "-qm", "fuera")
+
+    assert _suite(root, "push", before) == (0, "suite=true\n")
+
+
+def test_a_pull_request_compares_the_merge_commit_with_its_base(tmp_path: Path) -> None:
+    """What `actions/checkout` checks out for a pull request: the branch merged on its base."""
+    root = _repository(tmp_path / "repo")
+    _git(root, "checkout", "-q", "-b", "rama")
+    (root / "site" / "a.ts").write_text("b\n", encoding="utf-8")
+    _git(root, "commit", "-qam", "web")
+    _git(root, "checkout", "-q", "master")
+    (root / "src.py").write_text("x = 2\n", encoding="utf-8")
+    _git(root, "commit", "-qam", "python en master, ya probado")
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge", "rama")
+
+    assert _suite(root, "pull_request") == (0, "suite=false\n")
+
+
+def test_a_before_git_cant_find_runs_the_suite(tmp_path: Path) -> None:
+    """A force-push leaves `before` out of the history: no diff, so the whole suite."""
+    root = _repository(tmp_path / "repo")
+
+    assert _suite(root, "push", "f" * 40) == (0, "suite=true\n")
+    assert _suite(root, "workflow_dispatch") == (0, "suite=true\n")
+
+
+def test_the_heavy_jobs_of_the_ci_depend_on_the_changes_and_ci_passed_on_all() -> None:
+    """A new heavy job without the condition would run on every web change; one missing from
+    `CI passed` could fail without blocking a merge."""
+    ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+    jobs = ci["jobs"]
+    always = {"changes", "supply-chain", "budget", "ci-passed"}
+    heavy = [name for name in jobs if name not in always]
+
+    assert heavy, "the suite's jobs"
+    for name in heavy:
+        assert jobs[name]["needs"] == "changes", name
+        assert jobs[name]["if"] == "needs.changes.outputs.suite != 'false'", name
+    assert set(jobs["ci-passed"]["needs"]) == set(jobs) - {"budget", "ci-passed"}
+    assert jobs["ci-passed"]["if"] == "always()"
+    step = jobs["ci-passed"]["steps"][0]["env"]
+    assert all(f"needs.{name}.result" in step["HEAVY"] for name in heavy)
+    assert step["ALWAYS"] == "${{ needs.changes.result }} ${{ needs.supply-chain.result }}"
+    assert jobs["changes"]["steps"][0]["with"]["fetch-depth"] == 0
+
+
+def test_a_skipped_job_doesnt_count_for_the_budget() -> None:
+    skipped = {**_job("Mutación", "00:00", "00:00", "00:00"), "conclusion": "skipped"}
+
+    jobs = _load("ci_budget").finished_jobs({"jobs": [skipped, JOBS["jobs"][0]]})
+
+    assert [job.name for job in jobs] == ["Puertas (ubuntu-24.04, Python 3.12)"]
