@@ -562,7 +562,9 @@ def _repository(root: Path) -> Path:
 
 def _suite(root: Path, event: str, before: str = "") -> tuple[int, str]:
     out = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "ci_changes.py")],
+        # `-B`: with an exact environment its bytecode would land in the verification
+        # environment, which `L0-entorno` then finds changed (testing.md).
+        [sys.executable, "-I", "-B", str(REPO_ROOT / "scripts" / "ci_changes.py")],
         cwd=root,
         env={"EVENT": event, "BEFORE": before, "PATH": "/usr/bin:/bin"},
         capture_output=True,
