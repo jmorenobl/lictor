@@ -242,11 +242,30 @@ def classify_scenarios(
 
 @dataclass(frozen=True)
 class RedOracle:
-    """What a red has to look like: the failure kinds that count, and where code may live."""
+    """What a red has to look like: the failure kinds that count, and where the interface lives.
+
+    A NotImplementedError counts only from the code (`code`, less `code_exclude`), never from the
+    agent's own tests, which `writable` also holds (S38); a profile without code paths takes all
+    of `writable` for code, and the driver's paths are never the interface.
+    """
 
     red_kinds: Sequence[str] = ()
     writable: Sequence[str] = ()
     driver: Sequence[str] = ()
+    code: Sequence[str] = ()
+    code_exclude: Sequence[str] = ()
+
+    @property
+    def interface(self) -> Sequence[str]:
+        """Where a stub of the interface may raise from."""
+        return self.code or self.writable
+
+    def in_interface(self, path: str) -> bool:
+        return (
+            _under(path, self.interface)
+            and not _under(path, self.driver)
+            and not any(fnmatch.fnmatchcase(path, glob) for glob in self.code_exclude)
+        )
 
 
 @dataclass(frozen=True)
@@ -276,12 +295,10 @@ def red_failure_problem(case: TestCaseResult, oracle: RedOracle) -> str | None:
     where = f" en {origin}" if origin else ""
     if kind not in oracle.red_kinds:
         return f"falla con {kind or 'un fallo sin clasificar'}{where}"
-    if kind == NOT_IMPLEMENTED and (
-        not _under(origin, oracle.writable) or _under(origin, oracle.driver)
-    ):
+    if kind == NOT_IMPLEMENTED and not oracle.in_interface(origin):
         return (
             f"lanza NotImplementedError desde {origin or 'fuera del proyecto'}, "
-            f"no desde la interfaz en {', '.join(oracle.writable)}"
+            f"no desde la interfaz en {', '.join(oracle.interface)}"
         )
     return None
 

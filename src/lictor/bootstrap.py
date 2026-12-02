@@ -528,6 +528,8 @@ def bootstrap_runtime(
             red_kinds=defences.red_kinds,
             writable=active_config.paths.writable,
             driver=active_config.paths.driver,
+            code=defences.code_paths,
+            code_exclude=defences.code_exclude,
         ),
         map_link=defences.map_link,
         impostors=defences.impostors,

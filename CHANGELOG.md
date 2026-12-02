@@ -17,6 +17,10 @@ en su significado se anota en «Cambiado».
   Sin ningún trabajador vivo, pytest acababa con el código 5 y `unit` lo contaba como una suite
   vacía: daba ✓ sin haber ejecutado nada, y solo un mínimo de `coverage` lo delataba. Cada
   trabajador que cae con un error es ahora un caso fallido del informe JUnit, con su causa.
+- **El rojo del driver solo acepta un `NotImplementedError` que sale del código** (`code_paths`,
+  sin `code_exclude`), no de cualquier ruta que el agente escribe: en `python-uv`, un ayudante de
+  `tests/unit/` que lo lanzara daba un rojo válido sin ninguna interfaz en `src/`. Un perfil sin
+  rutas de código sigue usando `paths.writable`.
 
 ## [0.26.0] - 2026-11-29
 

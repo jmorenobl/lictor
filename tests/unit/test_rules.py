@@ -937,6 +937,37 @@ def test_not_implemented_inside_a_driver_nested_in_writable_is_invalid() -> None
     assert red_failure_problem(_failed("not_implemented", "tests/acceptance/x.py"), oracle)
 
 
+# S38: `python-uv` lets the agent write its unit tests in `tests/unit/`; a helper there that raises
+# NotImplementedError is no interface, and the red it gives proves nothing of the code.
+CODE_ORACLE = RedOracle(
+    ("not_implemented",),
+    writable=("src/", "tests/unit/"),
+    driver=("tests/acceptance/",),
+    code=("src/",),
+)
+
+
+def test_not_implemented_from_the_agents_tests_is_no_valid_red() -> None:
+    problem = red_failure_problem(_failed("not_implemented", "tests/unit/helpers.py"), CODE_ORACLE)
+
+    assert problem == (
+        "lanza NotImplementedError desde tests/unit/helpers.py, no desde la interfaz en src/"
+    )
+
+
+def test_not_implemented_from_the_code_is_a_valid_red() -> None:
+    assert red_failure_problem(_failed("not_implemented", "src/iva/x.py"), CODE_ORACLE) is None
+
+
+def test_code_excluded_from_the_code_paths_is_no_interface() -> None:
+    oracle = RedOracle(
+        ("not_implemented",), writable=("pkg/",), code=("pkg/",), code_exclude=("*_test.go",)
+    )
+
+    assert red_failure_problem(_failed("not_implemented", "pkg/x_test.go"), oracle) is not None
+    assert red_failure_problem(_failed("not_implemented", "pkg/x.go"), oracle) is None
+
+
 def test_without_red_kinds_any_failure_is_a_red() -> None:
     assert red_failure_problem(_failed("error", "tests/acceptance/x.py"), RedOracle()) is None
 
