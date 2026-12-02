@@ -659,6 +659,8 @@ def test_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> None:
     assert "antes de terminar:\n  - `make test`\n" in prompt
     assert "un intérprete o un script" in prompt
     assert "Lee con Read, Grep y Glob" in prompt
+    # S31: the agent tried pipes and `;` first, and each denial cost turns.
+    assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in prompt
 
 
 _COVERAGE = ReaderControl(

@@ -590,6 +590,8 @@ def test_driver_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> No
     assert "lictor_files" not in prompt
     assert "un intérprete o un script" in prompt
     assert "Lee con Read, Grep y Glob" in prompt
+    # S31: the agent tried pipes and `;` first, and each denial cost turns.
+    assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in prompt
 
 
 def test_the_driver_hears_the_fixes_after_its_checks_since_its_commit_passes_them(

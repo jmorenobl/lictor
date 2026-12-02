@@ -18,7 +18,10 @@ Reglas:
 {regla_protegidas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
-  un intérprete o un script incluidos, se deniega y te cuesta turnos. El proyecto se comprueba con:
+  un intérprete o un script incluidos, se deniega y te cuesta turnos.
+- Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
+  permitida. Lee su salida entera, sin filtrarla.
+- El proyecto se comprueba con:
 {comprobaciones}
 {arreglos}- Cada test debe llevar el ID de su escenario en el nombre.
 - Toma los valores esperados del Gherkin, nunca de ejecutar el código: un test que copia lo que

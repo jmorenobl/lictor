@@ -70,6 +70,9 @@ en su significado se anota en «Cambiado».
   objetivo. `refactor_hints` de `python-uv` ya no manda sacar lo extraído a un módulo nuevo, y pide
   no añadir ayudantes de un solo uso ni capas que solo llaman a otra.
 
+- **Los prompts de los tres papeles dicen que Bash admite una orden por llamada**: una tubería,
+  `;` o `&&` se deniegan aunque cada parte esté permitida, y cada denegación gasta turnos.
+
 ### Corregido
 
 - **`doctor` rechaza un escenario o unos antecedentes que empiezan por `*`**, que pytest-bdd no
