@@ -642,6 +642,39 @@ def test_report_lists_skipped_controls_with_the_reason(tmp_path: Path) -> None:
     assert "lint" not in section
 
 
+def test_report_counts_the_skipped_cases_of_each_control_in_its_last_verification(
+    tmp_path: Path,
+) -> None:
+    """S33: a skipped test never fails, so the report says which ones a control left skipped."""
+    first = _executed(cases={"passed": 1, "skipped": 3})
+    last = _executed(
+        cases={"passed": 2, "skipped": 12},
+        skipped_cases=[
+            {"name": "test_tarifa", "reason": "no existe todavía"},
+            {"name": "test_recargo", "reason": None},
+        ],
+    )
+    events = [
+        _verify_event({"person": first, "lint": _executed()}),
+        _verify_event({"person": last}, attempt=2),
+    ]
+
+    section = _report(tmp_path, events).split("## Casos omitidos")[1].split("\n## ")[0]
+
+    assert "- **person** (IVA-001, intento 2): 12 casos omitidos" in section
+    assert "  - test_tarifa: no existe todavía" in section
+    assert "  - test_recargo\n" in section
+    assert "  - y 10 más" in section
+    assert "intento 1" not in section
+    assert "lint" not in section
+
+
+def test_report_says_when_no_case_was_skipped(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_verify_event({"lint": _executed()})])
+
+    assert "- *Ningún caso omitido.*" in report.split("## Casos omitidos")[1]
+
+
 def test_report_tells_a_control_that_tampered_from_one_that_failed(tmp_path: Path) -> None:
     """ADR-0009: a result with no verdict is no failure of the control."""
     tampered = {**_executed(mode="measure"), "judgement": "unjudged", "changes": ["seal.json"]}

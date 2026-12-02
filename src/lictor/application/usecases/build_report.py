@@ -305,6 +305,40 @@ def _api_section(
     return lines
 
 
+_SKIPPED_NOTE = (
+    "*Los tests que cada control JUnit dejó saltados en la última verificación que lo ejecutó: un "
+    "test saltado no falla nunca. Con `max_skipped`, `lictor check` no los admite.*"
+)
+
+
+def _note_skipped_cases(
+    last: dict[str, tuple[str, RecordedJudged]],
+    control_id: str,
+    where: str,
+    recorded: RecordedControl,
+) -> None:
+    """Keep a judged control's cases as its latest verification: its skipped ones are those."""
+    if isinstance(recorded, RecordedExecuted) and isinstance(recorded.judgement, RecordedJudged):
+        last[control_id] = (where, recorded.judgement)
+
+
+def _skipped_case_lines(last: Mapping[str, tuple[str, RecordedJudged]]) -> list[str]:
+    """The skipped cases of each control, as its last verification left them (S33)."""
+    lines: list[str] = []
+    for where, judged in last.values():
+        count = judged.cases.get("skipped", 0)
+        if not count:
+            continue
+        lines.append(f"- {where}: {count} casos omitidos")
+        lines += [
+            f"  - {case.name}: {case.reason}" if case.reason else f"  - {case.name}"
+            for case in judged.skipped
+        ]
+        if judged.skipped and count > len(judged.skipped):
+            lines.append(f"  - y {count - len(judged.skipped)} más")
+    return [_SKIPPED_NOTE, "", *lines] if lines else ["- *Ningún caso omitido.*"]
+
+
 def _blind_spot_section(info: dict[str, Any]) -> list[str]:
     """What the run saw at its start that no control sees (ADR-0015), one line each."""
     spots = info["blind_spots"]
@@ -873,6 +907,8 @@ class BuildReport:
             "measures": [],
             "scores": [],
             "skipped_controls": [],
+            # The skipped cases of each JUnit control in the last verification that ran it (S33).
+            "skipped_cases": {},
             "rejected_drivers": [],
             "driver_measures": [],
             "red_checks": [],
@@ -1133,6 +1169,7 @@ class BuildReport:
         for control_id, recorded in controls.items():
             where = f"**{control_id}** ({sid}, intento {attempt})"
             self._process_control(info, where, recorded, controls)
+            _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
         if ev.data.get("ok"):
             _note_api(info, controls)
 
@@ -1261,6 +1298,8 @@ class BuildReport:
 
         lines.extend(["", "## Controles omitidos"])
         lines.extend(info["skipped_controls"] or ["- *Ningún control omitido.*"])
+
+        lines.extend(["", "## Casos omitidos", *_skipped_case_lines(info["skipped_cases"])])
 
         lines.extend(["", "## Drivers rechazados"])
         lines.extend(info["rejected_drivers"] or ["- *Ningún driver rechazado.*"])

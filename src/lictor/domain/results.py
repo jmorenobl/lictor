@@ -405,6 +405,18 @@ class RecordedApi:
 
 
 @dataclass(frozen=True)
+class SkippedCase:
+    """A case a JUnit report skipped, and the reason it gave, if any."""
+
+    name: str
+    reason: str | None = None
+
+
+# How many skipped cases a control's record names: the count is in `cases` (S33).
+SKIPPED_KEPT = 10
+
+
+@dataclass(frozen=True)
 class RecordedJudged:
     passed: bool
     reason: str | None
@@ -413,6 +425,8 @@ class RecordedJudged:
     complexity: RecordedComplexity | None = None
     duplication: RecordedDuplication | None = None
     api: RecordedApi | None = None
+    # The first skipped cases of a JUnit report; a journal from before 0.27.0 has none (S33).
+    skipped: tuple[SkippedCase, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -454,6 +468,13 @@ def _case_counts(cases: Sequence[TestCaseResult]) -> dict[str, int]:
     return dict(Counter(case.status for case in cases))
 
 
+def _skipped_record(cases: Sequence[TestCaseResult]) -> dict[str, object]:
+    skipped = [case for case in cases if case.status == "skipped"][:SKIPPED_KEPT]
+    if not skipped:
+        return {}
+    return {"skipped_cases": [{"name": case.name, "reason": case.message} for case in skipped]}
+
+
 def _run_record(ran: Ran) -> dict[str, object]:
     return {
         "exit_code": ran.execution.exit_code,
@@ -483,6 +504,7 @@ def control_record(entry: ControlEntry) -> dict[str, object]:
                 "reason": verdict.reason if isinstance(verdict, Failed) else None,
                 "score": asdict(judged.score) if judged.score else None,
                 "cases": _case_counts(judged.cases),
+                **_skipped_record(judged.cases),
                 **_complexity_record(entry.control, judged.report),
                 **_duplication_record(judged.report),
                 **_api_record(judged.report),
@@ -683,10 +705,29 @@ def _judgement_from(raw: Mapping[str, object]) -> RecordedJudged | RecordedUnjud
     measured = _measured_from(raw)
     if measured is None:
         return None
+    skipped = _skipped_from(raw.get("skipped_cases", []))
+    if skipped is None:
+        return None
     score, complexity, duplication, api = measured
     return RecordedJudged(
-        was_passed, _text(raw, "reason"), score, cases, complexity, duplication, api
+        was_passed, _text(raw, "reason"), score, cases, complexity, duplication, api, skipped
     )
+
+
+def _skipped_from(raw: object) -> tuple[SkippedCase, ...] | None:
+    """The skipped cases a record names, or None if any is out of its shape."""
+    if not isinstance(raw, list):
+        return None
+    found = [_skipped_case(item) for item in raw]
+    return tuple(case for case in found if case is not None) if None not in found else None
+
+
+def _skipped_case(item: object) -> SkippedCase | None:
+    name = item.get("name") if isinstance(item, Mapping) else None
+    reason = item.get("reason") if isinstance(item, Mapping) else None
+    if isinstance(name, str) and (reason is None or isinstance(reason, str)):
+        return SkippedCase(name, reason)
+    return None
 
 
 type _Measured = tuple[

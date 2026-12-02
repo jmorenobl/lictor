@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from typing import cast
 
 import pytest
 
@@ -16,6 +17,7 @@ from lictor.domain.reports import (
 )
 from lictor.domain.results import (
     OLDER_EVENTS,
+    SKIPPED_KEPT,
     VERIFY_FINISHED,
     AcceptanceRun,
     Block,
@@ -42,6 +44,7 @@ from lictor.domain.results import (
     RecordedSkipped,
     RecordedUnjudged,
     Skipped,
+    SkippedCase,
     StateTampered,
     Unjudged,
     VerifyResult,
@@ -230,6 +233,45 @@ def test_a_control_record_reads_back_as_what_it_kept(
     assert control_from_record(json.loads(json.dumps(record))) == recorded
 
 
+# S33: the report names the skipped cases of a JUnit control, so the journal keeps them, bounded.
+def _skipped_case(n: int, reason: str | None = "no existe todavía") -> TestCaseResult:
+    return TestCaseResult(name=f"test_{n}", status="skipped", message=reason)
+
+
+def test_a_record_keeps_the_skipped_cases_and_their_reasons() -> None:
+    report = JUnitReport((_PASS, _skipped_case(1), _skipped_case(2, None)))
+    record = control_record(_entry(_judged(report, Passed())))
+
+    recorded = control_from_record(json.loads(json.dumps(record)))
+
+    assert isinstance(recorded, RecordedExecuted)
+    assert isinstance(recorded.judgement, RecordedJudged)
+    assert recorded.judgement.skipped == (
+        SkippedCase("test_1", "no existe todavía"),
+        SkippedCase("test_2", None),
+    )
+
+
+def test_a_record_keeps_only_the_first_skipped_cases() -> None:
+    report = JUnitReport(tuple(_skipped_case(n) for n in range(SKIPPED_KEPT + 3)))
+
+    record = control_record(_entry(_judged(report, Passed())))
+
+    assert record["cases"] == {"skipped": SKIPPED_KEPT + 3}
+    assert len(cast(list[object], record["skipped_cases"])) == SKIPPED_KEPT
+
+
+def test_a_record_from_before_the_skipped_cases_reads_with_none() -> None:
+    raw = _executed_record()
+    raw.pop("skipped_cases", None)
+
+    recorded = control_from_record(raw)
+
+    assert isinstance(recorded, RecordedExecuted)
+    assert isinstance(recorded.judgement, RecordedJudged)
+    assert recorded.judgement.skipped == ()
+
+
 def test_a_record_names_what_happened_to_the_control() -> None:
     assert control_record(_entry(Skipped("x")))["outcome"] == "skipped"
     assert control_record(_entry(NotExecuted("x")))["outcome"] == "not_executed"
@@ -275,6 +317,11 @@ def _executed_record(**changes: object) -> dict[str, object]:
         {"score": {"x": 1}},
         {"judgement": "unjudged", "changes": "seal.json"},
         {"judgement": "unjudged", "changes": [1]},
+        {"skipped_cases": "x"},
+        {"skipped_cases": [3]},
+        {"skipped_cases": [{"name": 1}]},
+        {"skipped_cases": [{"reason": "x"}]},
+        {"skipped_cases": [{"name": "t", "reason": 2}]},
     ],
 )
 def test_an_executed_record_with_a_field_out_of_its_shape_isnt_read(
