@@ -501,6 +501,7 @@ def doctor(
                 check_stage=True,
                 survey_dir=log_dir / "survey",
                 conventions=True,
+                config_advice=True,
             )
             report = preconditions.execute(request)
         return _echo_checks(report)

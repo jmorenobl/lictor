@@ -116,6 +116,23 @@ def driver_controls_note(control_ids: Sequence[str]) -> str:
     )
 
 
+def stub_tolerance_warning(control_ids: Sequence[str]) -> str:
+    """For the person, before a run: the controls they added that also judge the driver's commit,
+    whose stubs raise NotImplementedError (S39). A clash costs every driver attempt."""
+    names = ", ".join(f"'{cid}'" for cid in control_ids)
+    if len(control_ids) == 1:
+        return (
+            f"{names} bloquea cada intento y corre también sobre el commit del driver, cuyos "
+            'stubs lanzan NotImplementedError: tiene que tolerarlos, o escribe "driver": false '
+            "en él, y no comprobará nada del commit del driver."
+        )
+    return (
+        f"{names} bloquean cada intento y corren también sobre el commit del driver, cuyos stubs "
+        'lanzan NotImplementedError: tienen que tolerarlos, o escribe "driver": false en cada '
+        "uno, y no comprobarán nada del commit del driver."
+    )
+
+
 def not_measured_yet(control_ids: Sequence[str]) -> str:
     """What `doctor` tells of a coverage control with a minimum before the project has code."""
     names = ", ".join(f"'{cid}'" for cid in control_ids)

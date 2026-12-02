@@ -81,6 +81,7 @@ from lictor.domain.conventions import (
     reviewed_record,
 )
 from lictor.domain.errors import ConfigError
+from lictor.domain.head_controls import driver_controls
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
@@ -278,6 +279,18 @@ def proof_defences(defences: Defences, controls: Sequence[Control]) -> ProofDefe
         survey=defences.survey_run is not None,
         plugin_controls=tuple((c.id, c.when_plugin) for c in controls if c.when_plugin is not None),
     )
+
+
+def _guidance(config: LictorConfig) -> dict[str, str]:
+    """What every agent is told, by the field it comes from (S51)."""
+    return {"hints": config.hints or "", "conventions.text": config.conventions.text or ""}
+
+
+def _added_driver_controls(config: LictorConfig, controls: Sequence[Control]) -> tuple[str, ...]:
+    """The blocking controls the project added that the driver's commit passes (S39): the
+    profile's own are written to tolerate its stubs; a person's may not be."""
+    profiles = {control.id for control in load_profile(config.profile).controls}
+    return tuple(cid for cid in driver_controls(controls) if cid not in profiles)
 
 
 def _start_rules(config: LictorConfig, defences: Defences) -> StartRules:
@@ -480,6 +493,10 @@ def bootstrap_runtime(
         prompt_budget=PromptBudget(
             context_tokens(active_config.backend.model), active_config.backend.model
         ),
+        stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
+        guidance=_guidance(active_config),
+        suppressions=defences.suppressions,
+        banned_patterns=defences.banned_patterns,
     )
 
     graph_context = GraphContext(

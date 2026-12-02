@@ -38,6 +38,11 @@ en su significado se anota en «Cambiado».
   corto también casa con el largo. El test fallaría por un error de su propio paso, y Lictor lo
   tomaría por un driver defectuoso. Es un aviso, no bloquea.
 
+- **`doctor` avisa de lo que costaría intentos del driver**: los controles que bloquean y que
+  añadió la persona, que corren también sobre el commit del driver y tienen que tolerar sus stubs
+  (o llevar `"driver": false`); y lo que `hints` o `conventions.text` piden y el perfil prohíbe en
+  lo que escribe el agente (un `skipif`, un `# noqa`), que `L0-supresiones` rechazaría.
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el

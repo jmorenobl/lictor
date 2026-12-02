@@ -466,6 +466,45 @@ def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     assert report.problems == []
 
 
+def test_doctor_warns_of_controls_and_guidance_that_clash_with_the_driver(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S39 and S51: what a run would only find spending attempts, told before any call."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(
+        parts.use_case,
+        stub_checked_controls=("arquitectura",),
+        guidance={"hints": "Usa pytest.mark.skipif en ese test."},
+        banned_patterns=(r"pytest\.mark\.(skip|skipif|xfail)\b",),
+    )
+
+    assert "Controles sobre el commit del driver" not in [
+        c.name for c in parts.use_case.execute(RUN).checks
+    ]
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    named = {check.name: check for check in report.checks}
+    assert (
+        named["Controles sobre el commit del driver"]
+        .warnings[0]
+        .startswith("'arquitectura' bloquea cada intento")
+    )
+    assert named["Indicaciones"].warnings[0].startswith("hints pide algo que el perfil prohíbe")
+    assert report.problems == []
+
+
+def test_doctor_says_nothing_when_controls_and_guidance_agree(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    report = _parts(tmp_path, bin_dir).use_case.execute(
+        PreconditionsRequest(run_id="r1", config_advice=True)
+    )
+
+    names = [check.name for check in report.checks]
+    assert "Controles sobre el commit del driver" not in names
+    assert "Indicaciones" not in names
+
+
 def test_doctor_says_nothing_of_a_project_without_the_skill(tmp_path: Path, bin_dir: Path) -> None:
     report = _parts(tmp_path, bin_dir).use_case.execute(
         PreconditionsRequest(run_id="r1", skill=True)

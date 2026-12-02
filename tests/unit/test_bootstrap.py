@@ -6,7 +6,12 @@ from lictor.adapters.config.loader import load_config, resolve_defences
 from lictor.adapters.config.models import domain_controls
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
-from lictor.bootstrap import bootstrap_init, bootstrap_runtime, proof_defences
+from lictor.bootstrap import (
+    _added_driver_controls,
+    bootstrap_init,
+    bootstrap_runtime,
+    proof_defences,
+)
 from lictor.domain.controls import controls_of_stage
 from lictor.domain.proof_level import PROVED, proof_level
 from lictor.domain.stages import ATTEMPT
@@ -150,3 +155,21 @@ def test_python_uv_resolves_to_the_proved_level(tmp_path: Path) -> None:
     assert defences.plugin_controls == (("coverage", "pytest_cov.plugin"),)
     assert proof_level(defences, ("pytest_cov.plugin",)).level == PROVED
     assert proof_level(defences, ("pytest_cov.plugin",)).gaps == ()
+
+
+def test_doctor_names_only_the_blocking_controls_the_project_added_on_the_driver(
+    tmp_path: Path,
+) -> None:
+    """S39: the profile's controls tolerate its stubs; one exempt from the driver passes none."""
+    added = [
+        {"id": "arquitectura", "level": "L2", "run": "lint-imports", "report": "exit-code"},
+        {"id": "exenta", "level": "L2", "run": "x", "report": "exit-code", "driver": False},
+        {"id": "medida", "level": "L2", "run": "y", "report": "exit-code", "mode": "measure"},
+    ]
+    config_text = json.dumps({"profile": "python-uv@0.2", "controls": added})
+    (tmp_path / "lictor.json").write_text(config_text, encoding="utf-8")
+    config = load_config(tmp_path)
+
+    found = _added_driver_controls(config, controls_of_stage(domain_controls(config), ATTEMPT))
+
+    assert found == ("arquitectura",)

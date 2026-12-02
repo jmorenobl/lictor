@@ -746,6 +746,27 @@ def banned_matches(lines: Sequence[str], patterns: Sequence[str]) -> list[str]:
     )
 
 
+def guidance_conflicts(
+    texts: Mapping[str, str], suppressions: Sequence[str], patterns: Sequence[str]
+) -> list[str]:
+    """What the guidance the agent reads asks for that `L0-supresiones` refuses (S51).
+
+    `texts` maps each field (`hints`, `conventions.text`) to its text. An attempt that follows it
+    is rejected, so the clash costs attempts; it is told before any is spent.
+    """
+    found = [
+        (name, suppression_matches(text.splitlines(), suppressions, patterns))
+        for name, text in texts.items()
+    ]
+    return [
+        f"{name} pide algo que el perfil prohíbe en lo que escribe el agente "
+        f"({', '.join(f'`{match}`' for match in matches)}): el intento que lo escriba se rechaza "
+        "en L0-supresiones. Cambia la indicación, o deja ese código a una persona."
+        for name, matches in found
+        if matches
+    ]
+
+
 def suppression_matches(
     lines: Sequence[str], suppressions: Sequence[str], patterns: Sequence[str]
 ) -> list[str]:

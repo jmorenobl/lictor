@@ -41,6 +41,7 @@ from lictor.domain.rules import (
     describe_suppressions,
     error_for_agent,
     forbidden_paths,
+    guidance_conflicts,
     impostor_problem,
     impostor_source,
     is_agent_unavailable,
@@ -2083,3 +2084,21 @@ def test_a_pause_is_named_by_the_signal_and_a_process_that_never_started(
     signal: str | None, status: AgentStatus | None, reason: str
 ) -> None:
     assert pause_reason(signal, status) == reason
+
+
+def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
+    """S51: `hints` asked for a `skipif` the profile's patterns refuse in the agent's lines."""
+    texts = {
+        "hints": "Marca el test con pytest.mark.skipif(connection.vendor != 'sqlite').",
+        "conventions.text": "Sin supresiones.",
+    }
+
+    assert guidance_conflicts(texts, ["# noqa"], [r"pytest\.mark\.(skip|skipif|xfail)\b"]) == [
+        "hints pide algo que el perfil prohíbe en lo que escribe el agente "
+        "(`pytest\\.mark\\.(skip|skipif|xfail)\\b`): el intento que lo escriba se rechaza en "
+        "L0-supresiones. Cambia la indicación, o deja ese código a una persona."
+    ]
+    assert guidance_conflicts({"hints": "usa # noqa: E741"}, ["# noqa"], [])[0].startswith(
+        "hints pide algo que el perfil prohíbe en lo que escribe el agente (`# noqa`)"
+    )
+    assert guidance_conflicts({"hints": "nada"}, ["# noqa"], []) == []

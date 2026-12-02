@@ -52,6 +52,7 @@ from lictor.domain.head_controls import (
     head_not_started,
     head_tampered,
     not_measured_yet,
+    stub_tolerance_warning,
 )
 from lictor.domain.model import CommandOutput, PreconditionProblem
 from lictor.domain.prompt_budget import (
@@ -73,6 +74,7 @@ from lictor.domain.rules import (
     CHECK_STAGE_ONLY,
     NO_COMMITS,
     control_label,
+    guidance_conflicts,
     missing_executables,
     path_within,
     project_unstarted,
@@ -101,6 +103,8 @@ NO_NEEDS = "no comprobado: el perfil no declara qué necesita"
 UNPREPARED = "sin prepare: no se construye ni se vigila"
 PROOF_LEVEL = "Nivel de prueba"
 CODE_PATHS = "Rutas de código"
+STUB_CHECKED = "Controles sobre el commit del driver"
+GUIDANCE = "Indicaciones"
 NO_CODE_YET = (
     "no comprobado: aún no hay código en code_paths; lo juzga L0-alcance en el primer refactor"
 )
@@ -154,6 +158,8 @@ class PreconditionsRequest:
     # rebuilt for when it changes: the configuration's and HEAD's tree (G5).
     kept_dir: Path | None = None
     env_key: str = ""
+    # `doctor` tells what in the configuration would cost driver attempts (S39, S51).
+    config_advice: bool = False
 
 
 @dataclass(frozen=True)
@@ -240,6 +246,12 @@ class CheckPreconditions:
     # The driver's prompt at its worst, and what bounds it: measured before any call (0.26.0).
     driver_prompt: Callable[[], str] | None = None
     prompt_budget: PromptBudget | None = None
+    # The person's blocking controls the driver's commit passes, which meet its stubs (S39).
+    stub_checked_controls: Sequence[str] = ()
+    # What the agent is told (`hints`, `conventions.text`) and what it may not write (S51).
+    guidance: Mapping[str, str] = field(default_factory=dict)
+    suppressions: Sequence[str] = ()
+    banned_patterns: Sequence[str] = ()
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         has_commits = self.vcs.has_commits()
@@ -292,6 +304,20 @@ class CheckPreconditions:
             checks.append(rules)
         if req.check_stage and self.check_stage_ids:
             checks.append(self._check_stage())
+        if req.config_advice:
+            checks.extend(self._clashes())
+        return checks
+
+    def _clashes(self) -> list[PreconditionCheck]:
+        """What in the configuration a run would only find spending driver attempts: a check
+        each, and only when it has something to say."""
+        checks: list[PreconditionCheck] = []
+        if self.stub_checked_controls:
+            warning = stub_tolerance_warning(self.stub_checked_controls)
+            checks.append(PreconditionCheck(STUB_CHECKED, warnings=(warning,)))
+        clashes = guidance_conflicts(self.guidance, self.suppressions, self.banned_patterns)
+        if clashes:
+            checks.append(PreconditionCheck(GUIDANCE, warnings=tuple(clashes)))
         return checks
 
     def _driver_prompt(self) -> PreconditionCheck | None:
