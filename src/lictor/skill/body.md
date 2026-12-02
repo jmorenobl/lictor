@@ -49,6 +49,13 @@ Lo que funciona:
   "IMPORTE_NEGATIVO"`).
 - Los límites: el menor y el mayor valor válidos, y el primero inválido de cada lado.
 
+**El orden importa.** Un run toma los ficheros por ruta, en orden alfabético (`doctor` lo dice
+en «Escenarios»), y dentro de cada fichero los escenarios en su orden. El primer escenario de un
+fichero paga lo que su fichero necesita y los anteriores no dejaron construido. Si el primero no
+puede pedir menos que una pieza entera (un modelo con su servicio), casi todo el fichero sale
+después en verde colateral, sin rojo ni refactor propios: parte el fichero (uno mínimo con la pieza
+y su lectura, y otro con el resto) y nómbralos para que el mínimo vaya antes (`01-base.feature`).
+
 **`features/` acumula.** Es el contrato del proyecto, no la lista del run en curso: un escenario ya
 integrado se queda y se vuelve a ejecutar en cada intento (es su no regresión). Retirar un
 comportamiento es quitar su escenario en un commit de la persona: `doctor` lo avisa, y el

@@ -53,6 +53,9 @@ en su significado se anota en «Cambiado».
   origen ganó desde que empezó, y cómo incorporarlos (`--new --branch`). La skill explica qué ve
   una reanudación.
 
+- **`doctor` dice en qué orden un run toma los ficheros con escenarios pendientes**, en
+  «Escenarios»; la skill explica por qué importa y cómo partir un fichero.
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el

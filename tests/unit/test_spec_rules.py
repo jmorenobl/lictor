@@ -10,6 +10,7 @@ from lictor.domain.spec_rules import (
     TagSeen,
     blocking,
     describe_spec_problems,
+    pending_order,
     spec_problems,
 )
 
@@ -375,3 +376,15 @@ def test_steps_of_another_kind_or_equal_or_cut_mid_word_are_no_warning(other: St
     feature = replace(_file(_scenario()), steps=(_LONG, other))
 
     assert spec_problems([feature]) == []
+
+
+def test_doctor_says_in_which_order_a_run_takes_the_files_with_pending_scenarios() -> None:
+    """S47: the first call of each file costs by what the files before it built."""
+    files = [f"features/{n:02}.feature" for n in range(1, 11)]
+
+    assert pending_order(files[:2]) == (
+        "un run los implementa por ruta, y dentro de cada fichero en su orden: "
+        "features/01.feature, features/02.feature"
+    )
+    assert pending_order(files).endswith("features/08.feature y 2 más")
+    assert pending_order([]) is None

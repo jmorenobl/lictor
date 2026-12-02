@@ -300,6 +300,18 @@ def spec_problems(files: Sequence[FeatureFile]) -> list[SpecProblem]:
     return problems
 
 
+_ORDER_SHOWN = 8
+
+
+def pending_order(files: Sequence[str]) -> str | None:
+    """In which order a run takes the files with pending scenarios (S47), or None if none."""
+    if not files:
+        return None
+    shown = ", ".join(files[:_ORDER_SHOWN])
+    rest = f" y {len(files) - _ORDER_SHOWN} más" if len(files) > _ORDER_SHOWN else ""
+    return f"un run los implementa por ruta, y dentro de cada fichero en su orden: {shown}{rest}"
+
+
 def blocking(problems: Sequence[SpecProblem]) -> list[SpecProblem]:
     """The problems that keep the features from loading."""
     return [problem for problem in problems if problem.blocking]

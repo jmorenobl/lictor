@@ -81,6 +81,7 @@ from lictor.domain.rules import (
     retired_text,
 )
 from lictor.domain.run_branches import uncommitted_left_out
+from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
@@ -93,6 +94,7 @@ EnvironmentCheck = Literal["run", "throwaway", "kept", "none"]
 UNCONFIGURED = "no comprobado: la configuración no carga"
 DEPENDENCIES = "Dependencias de la verificación"
 BLIND_SPOTS = "Lo que los controles no ven"
+SCENARIO_ORDER = "Orden de los escenarios"
 HEAD_CONTROLS = "Los controles pasan en HEAD"
 API_BASE = "La API frente a su base"
 NONE_STARTS = (
@@ -296,7 +298,7 @@ class CheckPreconditions:
         if req.clean_tree and repository:
             checks.append(self._clean_tree(warn=req.uncommitted_warns))
         if req.features:
-            checks.append(self._features())
+            checks.extend(self._features())
         return [*checks, *self._advice(req, has_commits)]
 
     def _advice(self, req: PreconditionsRequest, has_commits: bool) -> list[PreconditionCheck]:
@@ -382,18 +384,29 @@ class CheckPreconditions:
         )
         return PreconditionCheck("Árbol git limpio", (PreconditionProblem("repository", message),))
 
-    def _features(self) -> PreconditionCheck:
+    def _features(self) -> list[PreconditionCheck]:
         """What `load_spec` would refuse, all of it, and what it would skip: the same rule."""
         if self.spec_source is None:
             raise InternalLictorError("Comprobar los escenarios necesita un SpecSource")
         problems = self.spec_source.problems(self.project_root / "features")
         blocking = tuple(PreconditionProblem("config", str(p)) for p in problems if p.blocking)
         warnings = tuple(str(p) for p in problems if not p.blocking)
-        if not blocking and self.vcs.has_commits():
-            current = {s.id.value for s in self.spec_source.load(self.project_root / "features")}
-            if retired := SpecHistory(self.vcs, self.spec_source).retired(current):
-                warnings = (*warnings, retired_text(retired))
-        return PreconditionCheck("Escenarios", blocking, warnings=warnings)
+        if blocking or not self.vcs.has_commits():
+            return [PreconditionCheck("Escenarios", blocking, warnings=warnings)]
+        retired, order = self._against_history(self.spec_source)
+        checks = [PreconditionCheck("Escenarios", (), warnings=(*warnings, *retired))]
+        return [*checks, PreconditionCheck(SCENARIO_ORDER, detail=order)] if order else checks
+
+    def _against_history(self, source: SpecSource) -> tuple[tuple[str, ...], str | None]:
+        """What git says of the scenarios: the green ones retired from `features/`, and in which
+        order a run takes the files with pending ones (S47)."""
+        scenarios = source.load(self.project_root / "features")
+        history = SpecHistory(self.vcs, source)
+        retired = history.retired({s.id.value for s in scenarios})
+        classes = history.classify({s.id.value: s.spec_hash for s in scenarios})
+        pending = [s.file for s in scenarios if classes.get(s.id.value) != "green"]
+        told = (retired_text(retired),) if retired else ()
+        return told, pending_order(list(dict.fromkeys(pending)))
 
     def _conventions(self) -> PreconditionCheck | None:
         """The rule files of HEAD not reviewed as they are now; nothing without any (F79)."""
