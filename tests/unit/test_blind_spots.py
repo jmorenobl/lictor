@@ -674,19 +674,25 @@ def test_a_check_of_the_ci_on_more_files_than_its_control_names_them() -> None:
     )
 
 
-def test_the_tests_the_ci_runs_are_left_to_the_tests_no_control_runs() -> None:
+def test_the_tests_only_the_ci_runs_are_told_apart_and_not_as_a_blind_spot() -> None:
+    """S58: tests that need a service of the CI are normal; nobody running them is a blind spot."""
     report = _report(
         ci=(_step(35, "uv run pytest", "pytest"),),
         tests=(
             SurveyedTests("tests/unit/test_a.py", 3, ("unit",), (0,)),
             SurveyedTests("tests/e2e/test_b.py", 2, (), (0,)),
+            SurveyedTests("tests/otros/test_c.py", 1, ()),
         ),
     )
 
     spots = blind_spots(report, RULES)
 
-    assert _kinds(spots) == {"sin_control": ("tests/e2e/test_b.py",)}
-    assert f"La CI sí los ejecuta: `uv run pytest` ({WORKFLOW}:35)." in spots.lines[0]
+    assert _kinds(spots) == {"sin_control": ("tests/otros/test_c.py",)}
+    assert spots.in_ci == (
+        f"Tests que solo ejecuta la CI: tests/e2e/test_b.py, 2 tests, con `uv run pytest` "
+        f"({WORKFLOW}:35). Lictor no los ejecuta: un cambio del agente puede romperlos y solo lo "
+        "verá la CI."
+    )
 
 
 def test_a_step_of_the_ci_is_accepted_by_file_and_command_never_by_file() -> None:

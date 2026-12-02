@@ -94,6 +94,7 @@ EnvironmentCheck = Literal["run", "throwaway", "kept", "none"]
 UNCONFIGURED = "no comprobado: la configuración no carga"
 DEPENDENCIES = "Dependencias de la verificación"
 BLIND_SPOTS = "Lo que los controles no ven"
+CI_TESTS = "Tests de la CI"
 SCENARIO_ORDER = "Orden de los escenarios"
 HEAD_CONTROLS = "Los controles pasan en HEAD"
 API_BASE = "La API frente a su base"
@@ -756,7 +757,15 @@ class CheckPreconditions:
                 dependencies,
                 PreconditionCheck(BLIND_SPOTS, skipped=spots.skipped),
             ], spots
-        return [*checks, dependencies, PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)], spots
+        return [*checks, dependencies, *_seen_checks(spots)], spots
+
+
+def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:
+    """What the controls don't see, and apart, what only the CI runs (S58)."""
+    seen = [PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)]
+    if spots.in_ci is not None:
+        seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci))
+    return seen
 
 
 def _env_id(req: PreconditionsRequest) -> str:

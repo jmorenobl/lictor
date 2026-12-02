@@ -61,6 +61,11 @@ en su significado se anota en «Cambiado».
   por escenario implementado. Avisa del fichero que sale casi entero colateral tras su primer
   escenario.
 
+- **`doctor` cuenta aparte los tests que solo ejecuta la CI** («Tests de la CI»), con la orden de
+  la CI que los ejecuta, en vez de darlos como un punto ciego que aceptar: lo que se verifica
+  fuera de Lictor (otro motor de base de datos, un servicio) es normal. Los que no ejecuta nadie
+  siguen siendo un aviso.
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el
