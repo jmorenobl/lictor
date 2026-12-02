@@ -107,6 +107,62 @@ def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> 
         info["cli_version"] = str(data.get("cli_version"))
 
 
+_FILE_KINDS = ("implementado", "colateral", "cuarentena", "pendiente")
+# A file this small tells nothing by its collaterals: one implemented and one along is normal.
+_FEW_SCENARIOS = 3
+
+
+def _file_kind(scenario: Mapping[str, Any]) -> str:
+    if scenario["status"] == "green":
+        return "colateral" if scenario["collateral"] or scenario["already_met"] else "implementado"
+    return "cuarentena" if scenario["status"] == "quarantined" else "pendiente"
+
+
+def _file_lines(info: Mapping[str, Any], total_cost: float) -> list[str]:
+    """What each feature file of this run got: implemented, collateral, quarantined, pending, and
+    its cost; and a warning where most came along after the first (S53)."""
+    by_file, cost = _by_file(info)
+    if not by_file:
+        return ["- *Ningún escenario en esta ejecución.*"]
+    lines = [
+        "| Fichero | Implementados | Colaterales | Cuarentena | Pendientes | Coste |",
+        "|---|---|---|---|---|---|",
+    ]
+    for file, counts in sorted(by_file.items()):
+        cells = " | ".join(str(counts[kind]) for kind in _FILE_KINDS)
+        lines.append(f"| {file} | {cells} | {cost_text(cost[file], _COST_DECIMALS)} |")
+    warnings = [line for file, counts in sorted(by_file.items()) if (line := _along(file, counts))]
+    implemented = sum(counts["implementado"] for counts in by_file.values())
+    per = cost_text(total_cost / implemented, _COST_DECIMALS) if implemented else "-"
+    return [*lines, "", *warnings, f"- **Coste por escenario implementado**: {per}"]
+
+
+def _by_file(info: Mapping[str, Any]) -> tuple[dict[str, Counter[str]], dict[str, float]]:
+    """This run's scenarios by feature file and kind, and what each file cost, refactors in."""
+    by_file: dict[str, Counter[str]] = {}
+    cost: dict[str, float] = {}
+    for sid, scenario in info["scenarios"].items():
+        if scenario.get("earlier"):
+            continue
+        file = scenario.get("file") or "-"
+        by_file.setdefault(file, Counter())[_file_kind(scenario)] += 1
+        refactor = info["refactors"].get(sid, {})
+        cost[file] = cost.get(file, 0.0) + scenario["cost_usd"] + refactor.get("cost_usd", 0.0)
+    return by_file, cost
+
+
+def _along(file: str, counts: Counter[str]) -> str:
+    """The warning of a file most of whose scenarios came along after its first, or ""."""
+    done = counts["implementado"] + counts["colateral"]
+    if done < _FEW_SCENARIOS or counts["colateral"] * 2 <= done:
+        return ""
+    return (
+        f"⚠ {file}: {counts['colateral']} de sus {done} escenarios salieron en verde colateral "
+        "tras el primero, sin rojo ni refactor propios. Si construyó casi todo el primero, parte "
+        "el fichero (la skill dice cómo)."
+    )
+
+
 def _not_started(info: Mapping[str, Any]) -> str:
     count = int(info["not_started"])
     return f", más {count} que no arrancaron" if count else ""
@@ -1033,7 +1089,11 @@ class BuildReport:
                 if isinstance(s, dict):
                     sid = str(s.get("id", ""))
                     if sid:
-                        info["scenarios"][sid] = {**_new_owner(), "name": str(s.get("name", ""))}
+                        info["scenarios"][sid] = {
+                            **_new_owner(),
+                            "name": str(s.get("name", "")),
+                            "file": str(s.get("file", "")),
+                        }
                         self._previous_green(sid, s.get("green"), info)
 
     def _previous_green(self, sid: str, green: object, info: dict[str, Any]) -> None:
@@ -1041,6 +1101,7 @@ class BuildReport:
         if not isinstance(green, dict):
             return
         commit = str(green.get("commit", "-"))
+        info["scenarios"][sid]["earlier"] = True
         info["scenarios"][sid]["status"] = "green"
         info["scenarios"][sid]["commit"] = commit
         if green.get("by_lictor") is False:
@@ -1295,6 +1356,8 @@ class BuildReport:
             "## Escenarios",
             *_scenario_table(info, owners, totals),
         ]
+
+        lines.extend(["", "## Por fichero", *_file_lines(info, float(totals["cost_usd"]))])
 
         lines.extend(["", "## Cuarentenas", *_quarantine_lines(info)])
 

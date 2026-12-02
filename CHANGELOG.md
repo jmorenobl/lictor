@@ -56,6 +56,11 @@ en su significado se anota en «Cambiado».
 - **`doctor` dice en qué orden un run toma los ficheros con escenarios pendientes**, en
   «Escenarios»; la skill explica por qué importa y cómo partir un fichero.
 
+- **`report.md` dice, por fichero `.feature`, cuántos escenarios se implementaron**, cuántos
+  salieron en verde colateral, en cuarentena o pendientes, y su coste («Por fichero»), con el coste
+  por escenario implementado. Avisa del fichero que sale casi entero colateral tras su primer
+  escenario.
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el

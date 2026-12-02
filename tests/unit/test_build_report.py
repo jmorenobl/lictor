@@ -993,6 +993,44 @@ def test_report_counts_apart_the_calls_that_never_started(tmp_path: Path) -> Non
     assert "- **Llamadas al agente**: 1 (driver: 1), más 2 que no arrancaron" in report
 
 
+def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along(
+    tmp_path: Path,
+) -> None:
+    """S53: the first scenario of a file built nearly all of it; the rest came as collaterals."""
+    scenarios = [
+        {"id": "A-001", "name": "Base", "file": "features/a.feature"},
+        {"id": "A-002", "name": "Dos", "file": "features/a.feature"},
+        {"id": "A-003", "name": "Tres", "file": "features/a.feature"},
+        {"id": "B-001", "name": "Otra", "file": "features/b.feature"},
+        {
+            "id": "V-001",
+            "name": "Vieja",
+            "file": "features/v.feature",
+            "green": {"commit": "e" * 40, "by_lictor": True},
+        },
+    ]
+    tokens = {"input": 1, "output": 1}
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _call("A-001", 1, 0.5, tokens),
+        _event("lictor.scenario.green.v1", {"commit": "a" * 40, "attempt": 1}, "A-001"),
+        _event("lictor.scenario.green.v1", {"commit": "b" * 40, "collateral": True}, "A-002"),
+        _event("lictor.scenario.green.v1", {"commit": "c" * 40, "collateral": True}, "A-003"),
+        _call("B-001", 1, 0.25, tokens),
+    ]
+
+    section = _report(tmp_path, events).split("## Por fichero")[1].split("\n## ")[0]
+
+    assert "| features/a.feature | 1 | 2 | 0 | 0 | 0,5000 $ |" in section
+    assert "| features/b.feature | 0 | 0 | 0 | 1 | 0,2500 $ |" in section
+    assert "v.feature" not in section
+    assert (
+        "⚠ features/a.feature: 2 de sus 3 escenarios salieron en verde colateral tras el "
+        "primero, sin rojo ni refactor propios."
+    ) in section
+    assert "- **Coste por escenario implementado**: 0,7500 $" in section
+
+
 def test_report_has_a_row_for_the_driver_and_one_for_the_total(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 
