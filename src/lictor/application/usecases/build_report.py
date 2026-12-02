@@ -96,6 +96,22 @@ def _owner_totals(owners: list[dict[str, Any]]) -> dict[str, int | float]:
     }
 
 
+def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> None:
+    """What a call says of the prompt, the model and the CLI it ran with."""
+    sha = data.get("prompt_sha")
+    if role and sha:
+        info["prompt_shas"][role] = str(sha)
+    if data.get("model"):
+        info["model"] = str(data.get("model"))
+    if data.get("cli_version"):
+        info["cli_version"] = str(data.get("cli_version"))
+
+
+def _not_started(info: Mapping[str, Any]) -> str:
+    count = int(info["not_started"])
+    return f", más {count} que no arrancaron" if count else ""
+
+
 def _seconds_between(start: str, end: str) -> int | None:
     """Milliseconds from one event to another, if both times can be read."""
     try:
@@ -879,8 +895,13 @@ class BuildReport:
         for ev in events:
             attempt = ev.data.get("attempt")
             evidence = ev.data.get("evidence")
-            # A step whose event can't hash it, because others still write there, names it.
-            where = evidence.get("path") if isinstance(evidence, dict) else ev.data.get("step")
+            # A step whose event can't hash it, because others still write there, names it; an
+            # agent call, its raw output, never reused: two calls of one attempt are two (S41).
+            where = (
+                evidence.get("path")
+                if isinstance(evidence, dict)
+                else ev.data.get("step") or ev.data.get("raw")
+            )
             key = (ev.type, ev.runid, ev.scenarioid, ev.data.get("role"), attempt, where)
             seen[key] = ev
         return list(seen.values())
@@ -935,6 +956,8 @@ class BuildReport:
             "measures": [],
             "scores": [],
             "skipped_controls": [],
+            # The agent calls whose process never started, which cost nothing (S41).
+            "not_started": 0,
             # The skipped cases of each JUnit control in the last verification that ran it (S33).
             "skipped_cases": {},
             "rejected_drivers": [],
@@ -1157,17 +1180,14 @@ class BuildReport:
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
-        sha = ev.data.get("prompt_sha")
-        if role and sha:
-            info["prompt_shas"][role] = str(sha)
-        if ev.data.get("model"):
-            info["model"] = str(ev.data.get("model"))
-        if ev.data.get("cli_version"):
-            info["cli_version"] = str(ev.data.get("cli_version"))
-
+        _note_versions(info, role, ev.data)
         sid = ev.scenarioid
         if sid is None:
             info["driver_seen"] = True
+        if ev.data.get("status") == "not_started":
+            # Its process never ran: no call of the agent, told apart so the journal adds up (S41).
+            info["not_started"] += 1
+            return
         scen = info["driver"] if sid is None else info["scenarios"].get(sid)
         if sid is not None and role == REFACTOR_ROLE:
             scen = _refactor_of(info, sid)
@@ -1267,7 +1287,7 @@ class BuildReport:
             f"- **Escenarios pendientes**: {pending}",
             f"- **Código de salida**: {info['exit_code']}",
             *([f"- **Motivo**: {info['exit_reason']}"] if info["exit_reason"] else []),
-            f"- **Llamadas al agente**: {totals['calls']}{split}",
+            f"- **Llamadas al agente**: {totals['calls']}{split}{_not_started(info)}",
             f"- **Coste total**: {cost_text(float(totals['cost_usd']), _COST_DECIMALS)}",
             f"- **Duración total**: {_total_duration(info)}",
             *_proof_summary(info["proof"]),

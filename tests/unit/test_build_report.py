@@ -955,6 +955,44 @@ def test_report_gives_the_calls_and_cost_of_the_whole_run(tmp_path: Path) -> Non
     assert "- **Duración total**: 2 min 7 s (agente 2 min 2 s, verificación 4 s)" in report
 
 
+def _driver_call(raw: str, status: str, cost: float) -> Event:
+    call = _call(None, 0, cost, {"input": 1, "output": 1})
+    return Event(
+        id=f"call-{raw}",
+        type=call.type,
+        source=call.source,
+        time=call.time,
+        runid=call.runid,
+        scenarioid=None,
+        data={**call.data, "status": status, "raw": raw},
+    )
+
+
+def test_report_counts_every_call_that_kept_its_attempt(tmp_path: Path) -> None:
+    """S41: two calls of the same attempt are two calls, not one event repeated."""
+    events = [
+        _driver_call(".lictor/runs/r/driver/a.jsonl", "rate_limited", 0.25),
+        _driver_call(".lictor/runs/r/driver/b.jsonl", "rate_limited", 0.5),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- **Llamadas al agente**: 2 (driver: 2)" in report
+    assert "- **Coste total**: 0,7500 $" in report
+
+
+def test_report_counts_apart_the_calls_that_never_started(tmp_path: Path) -> None:
+    events = [
+        _driver_call(".lictor/runs/r/driver/a.jsonl", "not_started", 0.0),
+        _driver_call(".lictor/runs/r/driver/b.jsonl", "not_started", 0.0),
+        _driver_call(".lictor/runs/r/driver/c.jsonl", "ok", 0.5),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- **Llamadas al agente**: 1 (driver: 1), más 2 que no arrancaron" in report
+
+
 def test_report_has_a_row_for_the_driver_and_one_for_the_total(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 
