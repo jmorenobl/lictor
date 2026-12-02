@@ -285,6 +285,7 @@ def _start_rules(config: LictorConfig, defences: Defences) -> StartRules:
     return StartRules(
         writable=config.paths.writable,
         driver=config.paths.driver,
+        protected=config.paths.protected,
         forbidden=defences.forbidden_paths,
         check_only=[c.id for c in controls_of_stage(domain_controls(config), CHECK)],
         accepted=config.blind_spots.accepted,

@@ -21,7 +21,13 @@ from typing import Literal
 from lictor.domain.ci import ci_entry_matches, is_ci_entry
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.model import PreconditionProblem
-from lictor.domain.rules import CHECK_STAGE_ONLY, control_label, forbidden_paths, path_within
+from lictor.domain.rules import (
+    CHECK_STAGE_ONLY,
+    agent_may_write,
+    control_label,
+    forbidden_paths,
+    path_within,
+)
 from lictor.domain.survey import (
     CoverageGate,
     LoadedFile,
@@ -63,6 +69,7 @@ class StartRules:
     writable: Sequence[str]
     driver: Sequence[str]
     forbidden: Sequence[str] = ()
+    protected: Sequence[str] = ()
     check_only: Collection[str] = ()
     accepted: Sequence[str] = ()
 
@@ -187,7 +194,9 @@ def program_problems(
 
 
 def _agent_writes(path: str, rules: StartRules) -> bool:
-    return path_within(path, rules.writable) and not forbidden_paths([path], rules.forbidden)
+    return agent_may_write(path, rules.writable, rules.protected) and not forbidden_paths(
+        [path], rules.forbidden
+    )
 
 
 def _grouped(paths: Sequence[str]) -> str:

@@ -34,6 +34,7 @@ from lictor.domain.prompt_lists import (
     suppressions_rule,
 )
 from lictor.domain.rules import (
+    agent_may_write,
     classify_agent,
     count_agent_failures,
     error_for_agent,
@@ -156,7 +157,6 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     and committed with the rest: instructions or settings for the next tool that opens the project
     would be as much a plant there as anywhere.
     """
-    allowed_paths = tuple(request.paths_driver) + tuple(request.paths_writable)
     changed = [change.path for change in changes]
     forbidden = set(forbidden_paths(changed, request.forbidden_paths))
     exempt = set(request.driver_exempt_paths)
@@ -167,9 +167,17 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     for change in changes:
         in_driver = path_within(change.path, request.paths_driver)
         rejected = change.path in not_exempt or (change.path in forbidden and not in_driver)
-        if change.is_link or rejected or not path_within(change.path, allowed_paths):
+        if change.is_link or rejected or not _drivers(change.path, request):
             discarded.append(change.path)
     return discarded
+
+
+def _drivers(path: str, request: PrepareDriverRequest) -> bool:
+    """Whether the driver may write `path`: its own paths, or the agent's but for the person's
+    files among them (S59)."""
+    return path_within(path, request.paths_driver) or agent_may_write(
+        path, request.paths_writable, request.paths_protected
+    )
 
 
 def _template(request: PrepareDriverRequest) -> str:

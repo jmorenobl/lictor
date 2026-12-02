@@ -1034,6 +1034,26 @@ def path_within(path: str, roots: Sequence[str]) -> bool:
     return False
 
 
+def carved_out(writable: Sequence[str], protected: Sequence[str]) -> tuple[str, ...]:
+    """The protected paths strictly inside a writable one: the person's files among the agent's.
+
+    A protected path elsewhere is already out of the agent's reach, and the driver writes its own,
+    which the profile protects from the implementer; one inside `writable` is a carve-out (S59).
+    """
+    return tuple(
+        path
+        for path in protected
+        if any(
+            path_within(path, (root,)) and path.strip("/") != root.strip("/") for root in writable
+        )
+    )
+
+
+def agent_may_write(path: str, writable: Sequence[str], protected: Sequence[str]) -> bool:
+    """Whether the agent may change `path`: inside `writable`, and in none of its carve-outs."""
+    return path_within(path, writable) and not path_within(path, carved_out(writable, protected))
+
+
 _MUTATION_COUNTS = ("killed", "survived", "timeout", "no_tests", "suspicious", "segfault")
 
 

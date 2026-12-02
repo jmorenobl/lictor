@@ -24,11 +24,13 @@ from lictor.domain.rules import (
     ScenarioClass,
     acceptance_failure,
     acceptance_pending,
+    agent_may_write,
     ambiguous_with_sealed_driver,
     anchor_from_older_version,
     anchor_problems,
     banned_matches,
     baseline_head_accepted,
+    carved_out,
     classify_agent,
     classify_scenarios,
     collateral_greens,
@@ -1207,6 +1209,31 @@ def test_map_by_scenario_tells_ids_apart_by_their_letters() -> None:
         map_test_cases_to_scenarios([first, other], IDS, link="scenario", files=FILES)["IVA-002"]
         is other
     )
+
+
+# S59: a file of the person inside what the agent writes, as a migration only another database runs.
+@pytest.mark.parametrize(
+    ("path", "may"),
+    [
+        ("src/app/models.py", True),
+        ("src/app/migrations/0003_triggers.py", False),
+        ("src/app/migrations/0003_triggers.py/x", False),
+        ("src/app/migrations/0004_otra.py", True),
+        ("features/a.feature", False),
+        ("tests/acceptance/test_a.py", False),
+    ],
+)
+def test_the_agent_may_write_inside_writable_except_what_is_protected_there(
+    path: str, may: bool
+) -> None:
+    writable = ("src/", "tests/unit/")
+    protected = ("features/", "tests/acceptance/", "src/app/migrations/0003_triggers.py")
+
+    assert agent_may_write(path, writable, protected) is may
+
+
+def test_a_protected_path_inside_writable_is_carved_out_of_it() -> None:
+    assert carved_out(("src/",), ("features/", "src/a.py", "src/")) == ("src/a.py",)
 
 
 def test_under_keeps_every_character_of_the_root_but_its_slashes() -> None:

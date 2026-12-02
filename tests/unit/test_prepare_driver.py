@@ -388,6 +388,44 @@ def test_prepare_driver_reverts_forbidden_paths_in_project_code(tmp_path: Path) 
     )
 
 
+def test_prepare_driver_discards_a_protected_file_inside_writable(tmp_path: Path) -> None:
+    """S59: the driver writes its stubs in the agent's paths, never the person's files there."""
+    (tmp_path / "features").mkdir()
+    vcs = MagicMock(spec=Vcs)
+    vcs.changes.return_value = [
+        _changed("src/app/servicios.py"),
+        _changed("src/app/migrations/0003_triggers.py"),
+        _changed("tests/acceptance/test_a.py"),
+    ]
+    executor = MagicMock(spec=Executor)
+    executor.run.return_value = AgentResult(status="ok")
+    use_case = PrepareDriver(
+        vcs=vcs, executor=executor, event_log=MagicMock(spec=EventLog), clock=MagicMock(spec=Clock)
+    )
+
+    result = use_case.execute(
+        PrepareDriverRequest(
+            project_root=tmp_path,
+            run_id="R",
+            model="m",
+            allowed_tools=[],
+            max_turns=1,
+            timeout_s=1,
+            paths_writable=["src/"],
+            paths_driver=["tests/acceptance/"],
+            paths_protected=["tests/acceptance/", "src/app/migrations/0003_triggers.py"],
+            driver_hints="",
+            hints="",
+            green_ids=[],
+            driver_attempts=0,
+            forbidden_paths=[],
+            driver_exempt_paths=[],
+        )
+    )
+
+    assert result.reverted_files == ("src/app/migrations/0003_triggers.py",)
+
+
 def test_prepare_driver_discards_links_even_in_its_own_paths(tmp_path: Path) -> None:
     (tmp_path / "features").mkdir()
     vcs = MagicMock(spec=Vcs)

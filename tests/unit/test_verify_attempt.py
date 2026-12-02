@@ -196,6 +196,36 @@ def test_verify_attempt_l0_routes_reverts_and_fails(tmp_path: Path) -> None:
     assert "forbidden/exploit.py" in result.reverted_files
 
 
+@pytest.mark.parametrize("role", ["implement", "refactor"])
+def test_l0_routes_refuses_a_protected_file_inside_writable(tmp_path: Path, role: str) -> None:
+    """S59: a file of the person among the agent's paths, which nothing else would notice."""
+    project_root, run_id = _setup_project(tmp_path)
+    vcs = FakeVcs(changed_files=["src/app/models.py", "src/app/migrations/0003_triggers.py"])
+    verifier = VerifyAttempt(
+        vcs=vcs,
+        environment=PlainEnvironment(FakeRunner()),
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        role=role,
+        paths_writable=("src/",),
+        paths_protected=("features/", "src/app/migrations/0003_triggers.py"),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+        refactor_of="c" * 40 if role == "refactor" else "",
+    )
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("src/app/migrations/0003_triggers.py",)
+
+
 def test_verify_attempt_l0_seal_tampered(tmp_path: Path) -> None:
     project_root, run_id = _setup_project(tmp_path, sealed=True, seal_tampered=True)
     vcs = FakeVcs(changed_files=["src/code.py"])

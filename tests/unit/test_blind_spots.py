@@ -158,6 +158,21 @@ def test_a_command_whose_reach_is_unknown_silences_what_it_might_see() -> None:
     assert spots.unknown[0] in spots.lines
 
 
+def test_a_protected_test_inside_writable_is_one_the_agent_cant_change() -> None:
+    """S59: a file of the person carved out of the agent's paths is out of its reach."""
+    rules = StartRules(
+        RULES.writable, RULES.driver, FORBIDDEN, protected=("tests/unit/test_persona.py",)
+    )
+    report = _report(
+        tests=(
+            SurveyedTests("tests/unit/test_persona.py", 2, ("unit",)),
+            SurveyedTests("tests/unit/test_ok.py", 4, ("unit",)),
+        ),
+    )
+
+    assert _kinds(blind_spots(report, rules)) == {"sin_cambiar": ("tests/unit/test_persona.py",)}
+
+
 def test_what_the_person_accepted_is_only_counted() -> None:
     rules = StartRules(
         RULES.writable, RULES.driver, FORBIDDEN, accepted=("tests/integration/", "examples/")

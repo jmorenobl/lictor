@@ -22,6 +22,12 @@ en su significado se anota en «Cambiado».
   cambia; la nota de los tests aceptados sin comprobar dice ahora que una implementación vacía
   también los cumple.
 
+- **Una ruta de `paths.protected` puede estar dentro de `paths.writable`**: un fichero de la
+  persona entre los del agente (una migración que solo hace algo en otro motor de base de datos),
+  que ningún papel puede cambiar. `L0-rutas` lo rechaza en cada intento y en el refactor, el commit
+  del driver lo descarta, y «Lo que los controles no ven» lo cuenta como de la persona. Antes
+  `lictor.json` no cargaba con ese solape.
+
 ### Corregido
 
 - **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de

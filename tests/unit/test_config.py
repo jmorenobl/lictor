@@ -358,11 +358,21 @@ def test_paths_allows_driver_inside_protected() -> None:
     assert "tests/acceptance/" in paths.protected
 
 
+def test_paths_allows_a_protected_path_inside_writable() -> None:
+    """S59: a file of the person among the agent's, which the agent may not change."""
+    paths = PathsConfig(
+        writable=["src/"],
+        driver=["tests/acceptance/"],
+        protected=["src/app/migrations/0003_triggers.py", "tests/acceptance/"],
+    )
+
+    assert paths.protected[0] == "src/app/migrations/0003_triggers.py"
+
+
 @pytest.mark.parametrize(
     ("writable", "driver", "protected"),
     [
         (["src/", "features/"], ["tests/acceptance/"], ["features/", "tests/acceptance/"]),
-        (["src/"], ["tests/acceptance/"], ["src/internal/", "tests/acceptance/"]),
         (["src/sub/"], ["tests/acceptance/"], ["src/", "tests/acceptance/"]),
         (["src/", "tests/acceptance/"], ["tests/acceptance/"], ["tests/acceptance/"]),
         (["tests/"], ["tests/acceptance/"], ["features/", "tests/acceptance/"]),
