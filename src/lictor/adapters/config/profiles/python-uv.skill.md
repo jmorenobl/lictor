@@ -118,6 +118,9 @@ pyproject.toml"`. No uses `uv run --directory src`: mete `src` delante de las de
 - **Otro `run` de `unit`.** Si la persona lo cambia (otro directorio, `-n auto`), `coverage` lee
   esa ejecución igual, y tiene que seguir siendo de pytest. Se escribe también el `agent_run` de
   `coverage` con los mismos argumentos, o `null`: si no, `lictor.json` no carga.
+- **Con pytest-xdist (`-n auto`)**, cada trabajador encuentra `src` antes que cualquier otro
+  plugin, y un trabajador que cae es un test fallido, nunca una suite «sin tests». Si `unit` falla
+  con «El proceso gw0 de pytest-xdist cayó», la causa va en su mensaje.
 - **Para medir otra cosa, el `adds` completo.** Se escribe entero, y lo que no se escriba no se
   añade: `{"id": "coverage", "adds": "--cov=src/mipaquete --cov-branch --cov-fail-under=0
   --cov-report=json:{out}"}`. Quitar `--cov-fail-under=0` vuelve a aplicar el `fail_under` del

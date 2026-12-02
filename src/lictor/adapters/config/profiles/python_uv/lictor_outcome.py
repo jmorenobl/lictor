@@ -16,7 +16,7 @@ import os
 import sys
 import tokenize
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 
@@ -37,6 +37,8 @@ STATEMENT = "lictor.statement"
 # one first. The report records them only for that same exception: the hook also sees an `xfail`
 # raised in a step, which fails nothing.
 _STEP_ERROR = pytest.StashKey[tuple[BaseException, str, tuple[Any, ...]]]()
+# The errors of the pytest-xdist workers already reported as a case.
+_WORKERS_DOWN = pytest.StashKey[set[str]]()
 
 
 def _relative(path: object, root: Path) -> str:
@@ -99,6 +101,52 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
 def pytest_timeout_cancel_timer(item: pytest.Item) -> bool | None:
     """The timer set above, which is none, is cancelled as none: pytest-timeout's stays idle."""
     return True if _in_the_acceptance() else None
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: Any) -> None:
+    """A pytest-xdist worker that went down with an error is a failed case of the suite (S66).
+
+    Called in the main process. A worker that dies before collecting leaves nothing in the
+    report, and pytest ends as if there were no tests: with the code a profile counts as an empty
+    run, the control would pass having run nothing, whatever killed the workers. The case is
+    reported as pytest-xdist reports a test that took its worker down, so pytest's own exit code,
+    the JUnit report and its readers all see it. pytest-xdist starts a new worker for each one
+    that died, so the same error is one case, not one per worker; a worker that went down cleanly
+    carries no error.
+    """
+    if error is None:
+        return
+    seen = node.config.stash.setdefault(_WORKERS_DOWN, set())
+    text = str(error)
+    if text in seen:
+        return
+    seen.add(text)
+    worker = str(getattr(getattr(node, "gateway", None), "id", "") or "?")
+    failed = f"El proceso {worker} de pytest-xdist cayó:\n{text}"
+    _log_case(node.config, worker, "call", failed, [])
+    # The JUnit report writes a case's properties with its teardown.
+    _log_case(node.config, worker, "teardown", None, [(FAILURE, "error"), (ORIGIN, "")])
+
+
+def _log_case(
+    config: pytest.Config,
+    worker: str,
+    when: Literal["call", "teardown"],
+    failed: str | None,
+    properties: list[tuple[str, object]],
+) -> None:
+    config.hook.pytest_runtest_logreport(
+        report=pytest.TestReport(
+            nodeid=f"pytest-xdist::{worker}",
+            location=("pytest-xdist", None, worker),
+            keywords={},
+            outcome="passed" if failed is None else "failed",
+            longrepr=failed,
+            when=when,
+            user_properties=properties,
+        )
+    )
 
 
 @pytest.hookimpl(optionalhook=True)

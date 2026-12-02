@@ -14,6 +14,7 @@ from lictor.adapters.readers.junit import JUnitReader
 from lictor.domain.model import TestCaseResult
 from lictor.domain.reports import JUnitReport
 from lictor.domain.rules import ACCEPTANCE_VARIABLE
+from lictor.domain.verdicts import Execution, Failed, junit_verdict
 
 TESTS = """
 from types import SimpleNamespace
@@ -529,3 +530,42 @@ def test_pytest_timeout_sets_no_timer_in_the_acceptance(
 
 def test_the_plugin_and_lictor_name_the_acceptance_with_one_variable() -> None:
     assert lictor_outcome.ACCEPTANCE_VARIABLE == ACCEPTANCE_VARIABLE
+
+
+# A conftest that only a pytest-xdist worker can't import: the main process collects nothing of
+# its own, and every worker goes down before it runs a test (S66).
+WORKER_CRASH = """\
+import os
+
+if os.environ.get("PYTEST_XDIST_WORKER"):
+    raise ImportError("el trabajador no encuentra el proyecto")
+"""
+
+
+def test_a_worker_that_went_down_is_a_failed_case_not_an_empty_run(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text(WORKER_CRASH, encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "LICTOR_"))},
+        "PYTHONPATH": str(DEFAULT_PROFILES_DIR / "python_uv"),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
+    report = tmp_path / "out.xml"
+    command = [sys.executable, "-B", "-m", "pytest", "-p", "lictor_outcome", "-p", "xdist.plugin"]
+    command += ["-p", "no:cacheprovider", "-q", "-n", "2", "tests", "--junitxml", str(report)]
+
+    done = subprocess.run(
+        command, cwd=tmp_path, env=env, capture_output=True, text=True, check=False, timeout=120
+    )
+
+    result = JUnitReader().read(report)
+    assert isinstance(result, JUnitReport), result
+    down = [case for case in result.cases if case.status != "passed"]
+    assert len(down) == 1, done.stdout
+    assert all(case.properties.get(lictor_outcome.FAILURE) == "error" for case in down)
+    assert "el trabajador no encuentra el proyecto" in (down[0].details or "")
+    assert done.returncode not in (0, 5), done.stdout
+    verdict = junit_verdict(result, Execution(done.returncode, 60), empty_exit_codes=[5])
+    assert isinstance(verdict, Failed)

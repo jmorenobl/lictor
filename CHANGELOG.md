@@ -13,6 +13,10 @@ en su significado se anota en «Cambiado».
   `python-uv`: `lictor_project_path` añade `src` en un *wrapper* del primer hook, que corre antes
   que el `tryfirst` de un plugin de framework que importa los ajustes del proyecto. Cada
   trabajador heredaba la variable que un `conftest.py` pone, la importaba sin `src` y caía.
+- **Un control de pytest cuyos trabajadores de pytest-xdist caen ya no pasa como «sin tests».**
+  Sin ningún trabajador vivo, pytest acababa con el código 5 y `unit` lo contaba como una suite
+  vacía: daba ✓ sin haber ejecutado nada, y solo un mínimo de `coverage` lo delataba. Cada
+  trabajador que cae con un error es ahora un caso fallido del informe JUnit, con su causa.
 
 ## [0.26.0] - 2026-11-29
 
