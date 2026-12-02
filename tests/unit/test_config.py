@@ -617,7 +617,8 @@ def test_the_path_plugin_appends_the_sources_of_the_invocation(
     monkeypatch.setattr(sys, "path", ["primero"])
     config = SimpleNamespace(invocation_params=SimpleNamespace(dir=tmp_path), inipath=None)
 
-    pytest_load_initial_conftests(cast(pytest.Config, config))
+    # A hook wrapper: its work is done by the time it yields to the other implementations.
+    next(pytest_load_initial_conftests(cast(pytest.Config, config)))
 
     assert sys.path == ["primero", str(tmp_path / "src")]
 
@@ -655,7 +656,16 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
     [
         (
             lictor_project_path.__file__,
-            {"configparser", "importlib", "os", "pathlib", "pytest", "sys", "typing"},
+            {
+                "collections",
+                "configparser",
+                "importlib",
+                "os",
+                "pathlib",
+                "pytest",
+                "sys",
+                "typing",
+            },
         ),
         (lictor_metadata.__file__, {"ast", "importlib", "pathlib", "re", "typing"}),
         (

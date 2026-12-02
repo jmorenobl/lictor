@@ -7,6 +7,13 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de
+  `python-uv`: `lictor_project_path` añade `src` en un *wrapper* del primer hook, que corre antes
+  que el `tryfirst` de un plugin de framework que importa los ajustes del proyecto. Cada
+  trabajador heredaba la variable que un `conftest.py` pone, la importaba sin `src` y caía.
+
 ## [0.26.0] - 2026-11-29
 
 ### Añadido
