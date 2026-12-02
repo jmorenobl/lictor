@@ -665,6 +665,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
         res = self._run_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], check=False)
         return res.returncode == 0
 
+    def is_repository(self) -> bool:
+        """Ask for the git directory quietly: outside a repository, git fails."""
+        res = self._run_git(["rev-parse", "--git-dir"], check=False)
+        return res.returncode == 0
+
     def get_head_sha(self) -> str:
         """Return the commit sha of HEAD."""
         res = self._run_git(["rev-parse", "HEAD"])

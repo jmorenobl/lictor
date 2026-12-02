@@ -451,6 +451,29 @@ def test_no_commit_is_the_projects_problem_and_nothing_reads_head(
     parts.environment.throwaway.assert_not_called()
 
 
+def test_outside_a_git_repository_doctor_says_so_and_checks_the_rest(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S56: a copy made with `git archive` gave «Error interno» with git's command."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.is_repository.return_value = False
+    parts.vcs.has_commits.return_value = False
+    parts.vcs.status.side_effect = AssertionError("git status outside a repository")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", skill=True))
+
+    first = report.checks[0]
+    assert first.name == "Repositorio git"
+    assert first.problems == (
+        PreconditionProblem(
+            "repository",
+            f"{tmp_path} no es un repositorio git: Lictor trabaja sobre su historial. Ejecuta "
+            "doctor en un clon, o crea el repositorio con su primer commit.",
+        ),
+    )
+    assert "Árbol git limpio" not in [check.name for check in report.checks]
+
+
 def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     tmp_path: Path, bin_dir: Path
 ) -> None:

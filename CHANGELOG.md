@@ -75,6 +75,9 @@ en su significado se anota en «Cambiado».
 
 ### Corregido
 
+- **`lictor doctor` fuera de un repositorio git dice que no lo es**, en vez de «Error interno» con
+  la orden de git, y comprueba igual la configuración, los escenarios y lo demás que no necesita
+  git (por ejemplo, en una copia hecha con `git archive`).
 - **`doctor` rechaza un escenario o unos antecedentes que empiezan por `*`**, que pytest-bdd no
   carga, como ya hacía con «Y» y «Pero»: el primer paso tiene que ser un Dado, un Cuando o un
   Entonces.

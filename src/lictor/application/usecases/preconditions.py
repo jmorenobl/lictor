@@ -254,8 +254,9 @@ class CheckPreconditions:
     banned_patterns: Sequence[str] = ()
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
-        has_commits = self.vcs.has_commits()
-        checks = self._project_checks(req, has_commits)
+        repository = self.vcs.is_repository()
+        has_commits = repository and self.vcs.has_commits()
+        checks = self._project_checks(req, has_commits, repository=repository)
         checks.append(self._identity())
         executor, cli_version = self._executor()
         checks.append(executor)
@@ -279,17 +280,20 @@ class CheckPreconditions:
         return PreconditionsReport(tuple(checks), cli_version, spots, api_start, proof)
 
     def _project_checks(
-        self, req: PreconditionsRequest, has_commits: bool
+        self, req: PreconditionsRequest, has_commits: bool, *, repository: bool = True
     ) -> list[PreconditionCheck]:
-        """What is the project's own, before the machine: configuration, repository, rules."""
+        """What is the project's own, before the machine: configuration, repository, rules.
+
+        Outside a repository nothing of git can be asked; the rest is still checked (S56).
+        """
         checks: list[PreconditionCheck] = []
         if req.config_problem is not None:
             problem = PreconditionProblem("config", req.config_problem)
             checks.append(PreconditionCheck("Configuración", (problem,)))
-        checks.append(self._commits(has_commits))
+        checks.append(self._commits(has_commits) if repository else self._no_repository())
         if has_commits and self.code_paths.exclude:
             checks.append(self._code_left())
-        if req.clean_tree:
+        if req.clean_tree and repository:
             checks.append(self._clean_tree(warn=req.uncommitted_warns))
         if req.features:
             checks.append(self._features())
@@ -357,6 +361,14 @@ class CheckPreconditions:
         return PreconditionCheck(
             "Repositorio con commits", (PreconditionProblem("repository", NO_COMMITS),)
         )
+
+    def _no_repository(self) -> PreconditionCheck:
+        problem = PreconditionProblem(
+            "repository",
+            f"{self.project_root} no es un repositorio git: Lictor trabaja sobre su historial. "
+            "Ejecuta doctor en un clon, o crea el repositorio con su primer commit.",
+        )
+        return PreconditionCheck("Repositorio git", (problem,))
 
     def _clean_tree(self, *, warn: bool) -> PreconditionCheck:
         changed = self.vcs.status()
