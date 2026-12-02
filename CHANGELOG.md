@@ -28,6 +28,11 @@ en su significado se anota en «Cambiado».
   del driver lo descarta, y «Lo que los controles no ven» lo cuenta como de la persona. Antes
   `lictor.json` no cargaba con ese solape.
 
+- **`paths` en `lictor.json` se escribe clave a clave**: `"paths": {"protected":
+  ["tests/architecture/"]}` protege una ruta más sin copiar las del perfil. `protected` se suma a
+  la del perfil; `writable` y `driver`, si se escriben, la sustituyen. Una copia entera, como la
+  que pedía la skill, resuelve igual.
+
 ### Corregido
 
 - **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de

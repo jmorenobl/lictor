@@ -141,6 +141,24 @@ class PathsConfig(BaseModel):
         return self
 
 
+class PathsChange(BaseModel):
+    """`paths` tal como lo escribe la persona: cada clave escrita sobre la del perfil.
+
+    `writable` y `driver` sustituyen las del perfil; `protected` se suma a las suyas, porque solo
+    puede proteger más (S27). Un perfil sin `paths` necesita las tres.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    writable: list[str] | None = Field(default=None, min_length=1)
+    driver: list[str] | None = Field(default=None, min_length=1)
+    protected: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="Rutas que el agente no puede cambiar: se suman a las del perfil.",
+    )
+
+
 def driver_hints_message(profile: str) -> str:
     """Why `lictor.json` can't declare the driver's instructions when its profile does."""
     return (
@@ -1133,7 +1151,8 @@ class LictorFile(ProjectDefences):
     """lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.
 
     Una clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`
-    sobre los del perfil (`ControlChange`).
+    sobre los del perfil (`ControlChange`), y `paths`, que se escribe clave a clave
+    (`PathsChange`).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -1147,7 +1166,7 @@ class LictorFile(ProjectDefences):
     blind_spots: BlindSpotsConfig = Field(default_factory=BlindSpotsConfig)
     conventions: ConventionsConfig = Field(default_factory=ConventionsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
-    paths: PathsConfig | None = None
+    paths: PathsChange | None = None
     acceptance: AcceptanceConfig | None = None
     controls: list[ControlChange] = Field(default_factory=list)
     verification: ProjectVerification = Field(default_factory=ProjectVerification)

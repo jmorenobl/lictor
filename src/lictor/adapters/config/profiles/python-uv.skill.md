@@ -106,9 +106,14 @@ instalado, así que se lanza con el lanzador del perfil, que pone `src` al final
 pyproject.toml"`. No uses `uv run --directory src`: mete `src` delante de las dependencias.
 
 **Tests que vigilan al agente** (reglas de arquitectura como tests): en una ruta de la persona,
-`tests/architecture/` en `paths.protected`, con su control en cada intento (`"stage":
-"attempt"`, `"mode": "block"`), y el aviso de «Lo que los controles no ven» aceptado en
+`"paths": {"protected": ["tests/architecture/"]}` (se suma a las rutas protegidas del perfil; no
+hace falta copiar `writable` ni `driver`), con su control en cada intento (`"stage": "attempt"`,
+`"mode": "block"`), y el aviso de «Lo que los controles no ven» aceptado en
 `blind_spots.accepted`: el agente no puede relajarlos.
+
+**Un fichero de la persona entre los del agente** (una migración que solo hace algo en otro motor
+de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque esté dentro de
+`src/`. Ningún papel puede cambiarla: el intento que la toca se rechaza.
 
 **Cobertura con pytest:**
 

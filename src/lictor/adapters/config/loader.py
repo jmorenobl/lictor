@@ -18,6 +18,8 @@ from lictor.adapters.config.models import (
     LictorConfig,
     LictorFile,
     LimitsConfig,
+    PathsChange,
+    PathsConfig,
     Profile,
     ProfileAcceptance,
     ProfileOracle,
@@ -394,12 +396,41 @@ def _merge_profile_defaults(
     for key in _PROFILE_FALLBACK_KEYS:
         if key not in merged and profile_dump[key] is not None:
             merged[key] = profile_dump[key]
+    if written.paths is not None:
+        merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
 
     acc = merged.get("acceptance")
     if isinstance(acc, dict) and inherited is not None:
         merged["acceptance"] = {"failure_exit_codes": inherited["failure_exit_codes"], **acc}
     return merged
+
+
+def _resolve_paths(
+    written: PathsChange, profile: PathsConfig | None, profile_name: str
+) -> dict[str, list[str]]:
+    """The project's `paths` over the profile's (S27): `writable` and `driver` replace, and
+    `protected` joins the profile's, in that order and without repeating, since it only protects
+    more. Without the profile's, every key is the project's to write."""
+    if profile is None:
+        missing = [
+            f"paths.{key}"
+            for key in ("writable", "driver", "protected")
+            if getattr(written, key) is None
+        ]
+        if missing:
+            raise ConfigError(
+                f"El perfil {profile_name} no declara paths: escribe en lictor.json "
+                f"{' y '.join(missing)}."
+            )
+        return written.model_dump()
+    protected = list(profile.protected)
+    protected += [path for path in written.protected or [] if path not in protected]
+    return {
+        "writable": written.writable or list(profile.writable),
+        "driver": written.driver or list(profile.driver),
+        "protected": protected,
+    }
 
 
 # The fields of a run of its own, which a reader doesn't have (ADR-0008, point 2).
