@@ -267,7 +267,7 @@ class CheckProject:
             return self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s), ()
 
         evidence = partial(self._evidence, req)
-        judging = Judging(self.readers, req.api_base)
+        judging = Judging(self.readers, req.api_base, closed_work=True)
         return run_control(step, judging, evidence, execute, readings)
 
     def _judge_turn(

@@ -344,6 +344,22 @@ def test_a_control_the_person_exempts_from_the_driver_reaches_the_domain(tmp_pat
     assert checks["types"] is True
 
 
+def test_the_skipped_cases_a_profile_control_admits_reach_the_domain(tmp_path: Path) -> None:
+    """S33: `max_skipped` on the profile's `unit`, changed by its `id`."""
+    config = load_config(
+        _write(tmp_path, profile="python-uv@0.2", controls=[{"id": "unit", "max_skipped": 0}])
+    )
+
+    admitted = {
+        control.id: control.max_skipped
+        for control in domain_controls(config)
+        if isinstance(control, CommandControl)
+    }
+
+    assert admitted["unit"] == 0
+    assert admitted["lint"] is None
+
+
 def test_a_control_whose_check_the_person_keeps_from_the_agent_reaches_the_domain(
     tmp_path: Path,
 ) -> None:

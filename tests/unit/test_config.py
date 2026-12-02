@@ -46,6 +46,7 @@ from lictor.adapters.config.models import (
     RetentionConfig,
     SurveyConfig,
     agent_run_problems,
+    domain_control,
     domain_controls,
 )
 from lictor.adapters.config.profiles.python_uv import (
@@ -1488,6 +1489,17 @@ def test_min_score_belongs_to_a_control_with_a_score() -> None:
     assert CommandControlConfig(**coverage, min_score=80).min_score == 80
     with pytest.raises(ValidationError, match="solo vale con report='mutation' o 'coverage'"):
         CommandControlConfig(id="l", level="L1", run="lint", report="exit-code", min_score=95)
+
+
+def test_max_skipped_belongs_to_a_junit_control() -> None:
+    junit = {"id": "u", "level": "L2", "run": "x {out}", "report": "junit"}
+    assert domain_control(CommandControlConfig(**junit, max_skipped=0)) == replace(
+        domain_control(CommandControlConfig(**junit)), max_skipped=0
+    )
+    with pytest.raises(ValidationError, match="max_skipped, que solo vale con report='junit'"):
+        CommandControlConfig(id="l", level="L1", run="lint", report="exit-code", max_skipped=0)
+    with pytest.raises(ValidationError):
+        CommandControlConfig(**junit, max_skipped=-1)
 
 
 @pytest.mark.parametrize("minimum", [-1, 100.5])

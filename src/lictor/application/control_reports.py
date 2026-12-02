@@ -48,6 +48,7 @@ from lictor.domain.verdicts import (
     complexity_verdict,
     coverage_verdict,
     duplication_verdict,
+    enforce_max_skipped,
     enforce_min_score,
     exit_code_verdict,
     junit_verdict,
@@ -108,11 +109,13 @@ def _judge_the_code(
 
 @dataclass(frozen=True)
 class Judging:
-    """What judges what a control left: a reader per format, and the base an API report is
-    compared with in this verification (ADR-0017), if there is one."""
+    """What judges what a control left: a reader per format, the base an API report is compared
+    with in this verification (ADR-0017), if there is one, and whether it judges the closed work,
+    as `lictor check` does: only then does a control's `max_skipped` apply (S33)."""
 
     readers: ReportReaders
     api_base: ApiBase | None = None
+    closed_work: bool = False
 
 
 @dataclass(frozen=True)
@@ -217,6 +220,8 @@ def run_control(
         readers, control.verdict_rule, evidence.report, output, judging.api_base
     )
     verdict = enforce_min_score(judged.verdict, judged.score, control.min_score)
+    if judging.closed_work:
+        verdict = enforce_max_skipped(verdict, judged.report, control.max_skipped)
     judgement = Judged(judged.report, verdict)
     if step.read_by is not None:
         coverage = readers.coverage.read(evidence_of(step.read_by.id).report)

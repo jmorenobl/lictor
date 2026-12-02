@@ -531,6 +531,19 @@ def _check_min_score(control_id: str, report: str, min_score: float | None) -> N
         raise ValueError(msg)
 
 
+MAX_SKIPPED_DESCRIPTION = (
+    "Los casos saltados que `lictor check` admite en el informe JUnit de este control; los "
+    "intentos de un run admiten cualquiera. Para un control cuyos tests se saltan mientras no "
+    "existe lo que comprueban: al cerrar el hito, ninguno puede seguir saltado (0)."
+)
+
+
+def _check_max_skipped(control_id: str, report: str, max_skipped: int | None) -> None:
+    if max_skipped is not None and report != "junit":
+        msg = f"El control '{control_id}' declara max_skipped, que solo vale con report='junit'"
+        raise ValueError(msg)
+
+
 LIMIT_DESCRIPTION = (
     "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con "
     "report='complexity' (ADR-0013)."
@@ -585,6 +598,7 @@ class CommandControlConfig(BaseModel):
     agent_run: str | None = Field(default=None, min_length=1, description=AGENT_RUN_DESCRIPTION)
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
+    max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -598,6 +612,7 @@ class CommandControlConfig(BaseModel):
             msg = f"El control '{self.id}' con report='{self.report}' debe incluir '{{out}}' en run"
             raise ValueError(msg)
         _check_min_score(self.id, self.report, self.min_score)
+        _check_max_skipped(self.id, self.report, self.max_skipped)
         if (self.report == "complexity") != (self.limit is not None):
             raise ValueError(complexity_limit_message(self.id, self.report))
         return self
@@ -709,6 +724,7 @@ def domain_control(control: CommandControlConfig | ReaderControlConfig) -> Contr
         agent_fix=control.agent_fix,
         limit=control.limit,
         grants_agent=control.agent,
+        max_skipped=control.max_skipped,
         **_shared(control),
     )
 
@@ -830,6 +846,7 @@ class ControlChange(BaseModel):
     agent_run: str | None = Field(default=None, min_length=1, description=AGENT_RUN_DESCRIPTION)
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
+    max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod

@@ -295,6 +295,20 @@
           "default": null,
           "description": "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con report='complexity' (ADR-0013).",
           "title": "Limit"
+        },
+        "max_skipped": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Los casos saltados que `lictor check` admite en el informe JUnit de este control; los intentos de un run admiten cualquiera. Para un control cuyos tests se saltan mientras no existe lo que comprueban: al cerrar el hito, ninguno puede seguir saltado (0).",
+          "title": "Max Skipped"
         }
       },
       "required": [

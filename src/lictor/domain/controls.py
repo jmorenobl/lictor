@@ -55,6 +55,8 @@ class CommandControl:
     checks_driver: bool = True
     # Whether its check is granted to the agent by an exact rule, without `agent_tools` (S17).
     grants_agent: bool = True
+    # The skipped cases `lictor check` admits of a JUnit report; an attempt admits any (S33).
+    max_skipped: int | None = None
 
     def __post_init__(self) -> None:
         if (self.report == "complexity") != (self.limit is not None):

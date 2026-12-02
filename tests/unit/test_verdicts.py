@@ -24,6 +24,7 @@ from lictor.domain.verdicts import (
     VerdictRule,
     acceptance_check_verdict,
     coverage_verdict,
+    enforce_max_skipped,
     exit_code_verdict,
     junit_verdict,
     mutation_verdict,
@@ -278,3 +279,52 @@ def test_a_verdict_rule_says_how_a_control_is_judged() -> None:
     rule = VerdictRule("junit", 30, (5,))
     assert (rule.report, rule.timeout_s, rule.empty_exit_codes) == ("junit", 30, (5,))
     assert VerdictRule("exit-code", 10).empty_exit_codes == ()
+
+
+# S33: a control that skips its tests while the piece they check doesn't exist yet can say that,
+# when the work is closed, none may be skipped.
+def _skipped(name: str, reason: str | None) -> TestCaseResult:
+    return TestCaseResult(name=name, status="skipped", message=reason)
+
+
+_WITH_SKIPPED = JUnitReport(
+    (
+        _PASSED,
+        _skipped("test_tarifa", "no existe todavía"),
+        _skipped("test_recargo", None),
+    )
+)
+
+
+def test_more_skipped_cases_than_allowed_fail_naming_them() -> None:
+    verdict = enforce_max_skipped(Passed(), _WITH_SKIPPED, 0)
+
+    assert verdict == Failed(
+        "Se saltaron 2 casos y el control admite 0:\n"
+        "  - test_tarifa: no existe todavía\n"
+        "  - test_recargo"
+    )
+
+
+@pytest.mark.parametrize("maximum", [None, 2, 3])
+def test_skipped_cases_within_the_maximum_leave_the_verdict(maximum: int | None) -> None:
+    assert enforce_max_skipped(Passed(), _WITH_SKIPPED, maximum) == Passed()
+
+
+def test_a_verdict_that_failed_already_is_kept() -> None:
+    assert enforce_max_skipped(Failed("antes"), _WITH_SKIPPED, 0) == Failed("antes")
+
+
+def test_a_report_that_isnt_junit_has_no_skipped_cases() -> None:
+    assert enforce_max_skipped(Passed(), MissingReport(), 0) == Passed()
+
+
+def test_the_list_of_skipped_cases_is_bounded() -> None:
+    many = JUnitReport(tuple(_skipped(f"test_{n}", None) for n in range(12)))
+
+    verdict = enforce_max_skipped(Passed(), many, 1)
+
+    assert isinstance(verdict, Failed)
+    assert verdict.reason.splitlines()[0] == "Se saltaron 12 casos y el control admite 1:"
+    assert verdict.reason.splitlines()[-1] == "  - y 2 más"
+    assert len(verdict.reason.splitlines()) == 12

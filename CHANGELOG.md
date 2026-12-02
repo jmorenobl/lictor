@@ -7,6 +7,13 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`max_skipped` en un control JUnit**: los casos saltados que `lictor check` admite. Un test
+  que se salta mientras no existe la pieza que comprueba no falla nunca: si la pieza no llega, el
+  control daba verde hasta el final. Con `"max_skipped": 0`, `lictor check` falla y nombra cada
+  test saltado con su motivo; los intentos de un run siguen admitiendo cualquiera.
+
 ### Corregido
 
 - **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de

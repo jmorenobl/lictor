@@ -345,6 +345,32 @@ def acceptance_check_verdict(trusted: Trust) -> Verdict:
             assert_never(trusted)
 
 
+# How many skipped cases a failure names before it counts the rest.
+_SKIPPED_SHOWN = 10
+
+
+def enforce_max_skipped(verdict: Verdict, report: Report | None, maximum: int | None) -> Verdict:
+    """Fail a JUnit control that skipped more cases than it admits (S33).
+
+    A test skipped while the piece it checks doesn't exist never fails: if the piece never comes,
+    the control passes to the end. Whoever judges the closed work (`lictor check`) applies it; an
+    attempt, where such a test is expected to skip, doesn't. A verdict that failed is kept.
+    """
+    if maximum is None or isinstance(verdict, Failed) or not isinstance(report, JUnitReport):
+        return verdict
+    skipped = [case for case in report.cases if case.status == "skipped"]
+    if len(skipped) <= maximum:
+        return verdict
+    lines = [f"Se saltaron {len(skipped)} casos y el control admite {maximum}:"]
+    lines += [
+        f"  - {case.name}: {case.message}" if case.message else f"  - {case.name}"
+        for case in skipped[:_SKIPPED_SHOWN]
+    ]
+    if len(skipped) > _SKIPPED_SHOWN:
+        lines.append(f"  - y {len(skipped) - _SKIPPED_SHOWN} más")
+    return Failed("\n".join(lines))
+
+
 def enforce_min_score(verdict: Verdict, score: Score | None, minimum: float | None) -> Verdict:
     """Fail a control whose score is below the minimum it declares.
 
