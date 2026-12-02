@@ -48,6 +48,21 @@ Lo que funciona:
   el mensaje se traduce, un código de error del dominio (`Entonces se rechaza con el código
   "IMPORTE_NEGATIVO"`).
 - Los límites: el menor y el mayor valor válidos, y el primero inválido de cada lado.
+- Un paso, un valor entre comillas, o textos que no empiecen por el entero de otro paso del mismo
+  tipo: con los valores como huecos, `el margen es del "X" %` también casa con `el margen es del
+  "X" % y su recargo del "Y" %`. `doctor` lo avisa.
+- Lo que el escenario busca dentro de un resultado («el del escenario "ABC-006"») lo elige el
+  Entonces, no el Cuando: el Cuando solo llama a la interfaz y guarda lo que devuelve. Con los
+  stubs, ese elemento no existe, y si el Cuando falla al buscarlo el driver se rechaza.
+- Un Entonces negativo («ninguna entrada contiene…», «sigue igual») comprueba en el mismo
+  Entonces algo que la acción sí cambia o que sí está, con un dato del escenario (cuántos hay).
+  Sin eso, una implementación que no hace nada lo cumple, y el informe lo marca en «Tests que
+  prueba un solo valor» o «Tests aceptados sin comprobar».
+- El dato de un Dado no coincide con el valor por defecto del parámetro que alimenta (o al menos
+  un escenario usa otro): si coincide, el Dado no tiene efecto visible, y una implementación que
+  ignora el parámetro pasa igual.
+- Una tabla de decisión cerrada (todos los pares prohibidos de una máquina de estados) es un
+  escenario con una tabla que los enumera, no una regla en `hints`.
 
 **El orden importa.** Un run toma los ficheros por ruta, en orden alfabético (`doctor` lo dice
 en «Escenarios»), y dentro de cada fichero los escenarios en su orden. El primer escenario de un
@@ -71,6 +86,22 @@ cargar.
   («nunca termina el proceso») puede incumplirse sin que nada lo detecte. Si importa, que sea un
   escenario.
 - En el Gherkin no va interfaz: ni módulos ni funciones.
+- Si `hints` remite a un fichero de indicaciones (lo que ese fichero diga vale como si estuviera
+  aquí), en `hints` va solo dónde está y qué hito es: nunca una decisión que el fichero también
+  tome. Si se contradicen, el agente recibe los dos sin saber cuál manda.
+- Lo que `hints` deja como opcional («puede pasar a…») no se hace: el refactor trabaja solo en lo
+  que cambió su escenario. Lo que se quiera, como escenario o como regla obligatoria.
+
+**Lo que ningún escenario prueba**, y queda para la revisión de la persona o para sus propios
+tests en una ruta protegida, con su control:
+
+- La capa que no se prueba con escenarios (vistas, formularios, permisos en la vista): tests de la
+  persona en `paths.protected` que el agente tiene que hacer pasar. Si no existen aún las piezas,
+  esos tests se saltan; con `"max_skipped": 0` en su control, `lictor check` no admite que sigan
+  saltados al cerrar el hito.
+- Una transacción: solo se prueba haciendo fallar lo que va después dentro de ella, y cada test ya
+  corre dentro de una. Si un servicio escribe más de una fila, que lo diga `hints`, y que lo pruebe
+  un test de la persona que haga fallar la segunda escritura.
 
 **Lo que no es un escenario:** si algo solo se cumple cambiando una ruta que solo puede tocar una
 persona (una pipeline, una dependencia, la configuración de una herramienta), díselo:

@@ -90,6 +90,14 @@ en su significado se anota en «Cambiado».
 - **Los prompts de los tres papeles dicen que Bash admite una orden por llamada**: una tubería,
   `;` o `&&` se deniegan aunque cada parte esté permitida, y cada denegación gasta turnos.
 
+- **La skill cuenta lo que un proyecto real tuvo que descubrir gastando intentos**: un paso, un
+  valor; el Cuando no busca dentro del resultado; un Entonces negativo comprueba también algo que
+  cambia; el dato de un Dado no es el valor por defecto; `hints` no repite lo que dice su fichero;
+  lo opcional no se hace; lo que ningún escenario prueba (la capa sin escenarios, una
+  transacción). En `python-uv`: ruff y los `.md`, los controles que corren sobre los stubs del
+  driver (`"driver": false`), los valores que prueban el driver, proyectos con ORM, tests de un solo
+  motor de base de datos y qué control va en cada etapa.
+
 ### Corregido
 
 - **`lictor doctor` fuera de un repositorio git dice que no lo es**, en vez de «Error interno» con
