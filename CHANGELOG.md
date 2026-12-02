@@ -53,6 +53,12 @@ en su significado se anota en «Cambiado».
   del último, y la nota de `"driver": false` sale si un control rechazó cualquiera de ellos. Antes
   solo salía si el último fallaba por un control.
 
+- **El prompt del driver nombra los `.feature` integrados en vez de llevarlos enteros**: un fichero
+  con todos sus escenarios en verde, y ninguno reabierto, va en una línea con su ruta y dónde
+  están ya sus pasos. Con varios hitos integrados el prompt pasaba de la mitad del contexto del
+  modelo. `doctor` mide ahora el prompt del próximo driver, con los escenarios como están en git, y
+  su aviso ya no pide acortar los escenarios.
+
 ### Corregido
 
 - **`doctor` rechaza un escenario o unos antecedentes que empiezan por `*`**, que pytest-bdd no

@@ -84,6 +84,9 @@ class PrepareDriverRequest:
     # Whether each stub carries its constants, for a profile without a plugin (ADR-0021).
     declared_impostors: bool = False
 
+    # The feature files whose every scenario is green and none reopened: named, not whole (S65).
+    integrated_files: Sequence[str] = ()
+
 
 @dataclass(frozen=True)
 class PrepareDriverResult:
@@ -140,13 +143,29 @@ def _reopened_line(reopened_ids: Sequence[str]) -> str:
     )
 
 
-def _collect_features_text(features_dir: Path) -> str:
+def _collect_features_text(request: PrepareDriverRequest) -> str:
+    """Every feature file in order: whole, or one line for each integrated one (S65)."""
+    features_dir = request.project_root / "features"
     if not features_dir.is_dir():
         return ""
+    integrated = set(request.integrated_files)
     feature_texts: list[str] = []
     for feat_file in sorted(features_dir.rglob("*.feature")):
-        feature_texts.append(feat_file.read_text(encoding="utf-8").strip())
+        relative = feat_file.relative_to(request.project_root).as_posix()
+        if relative in integrated:
+            feature_texts.append(_integrated_line(relative, request.paths_driver))
+        else:
+            feature_texts.append(feat_file.read_text(encoding="utf-8").strip())
     return "\n\n".join(feature_texts)
+
+
+def _integrated_line(file: str, driver: Sequence[str]) -> str:
+    """What the driver reads of a feature it writes nothing for: where it is, and its steps."""
+    return (
+        f"# {file}: integrado, con todos sus escenarios en verde y su driver sellado; no escribas "
+        f"nada para él. Sus pasos ya existen en {', '.join(driver)}: léelo si vas a reutilizar "
+        "el texto de alguno."
+    )
 
 
 def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverRequest) -> list[str]:
@@ -289,11 +308,11 @@ class PrepareDriver:
     def prompt(request: PrepareDriverRequest) -> str:
         """The prompt the call gets, which `doctor` also measures at its worst.
 
-        It holds every scenario of `features/`, the rules, the hints, the greens and, after a
-        rejection, the error: it grows with the project.
+        It holds every feature file of `features/` but the integrated ones, which it names in a
+        line each (S65), the rules, the hints, the greens and, after a rejection, the error.
         """
         raw_template = _template(request)
-        all_features = _collect_features_text(request.project_root / "features")
+        all_features = _collect_features_text(request)
 
         # protected without driver paths
         driver_set = set(request.paths_driver)

@@ -747,7 +747,7 @@ def test_a_driver_call_that_fails_is_retried_without_judging_its_tree(tmp_path: 
     assert not (tmp_path / ".lictor" / "runs" / run_id / "driver" / "000-red").exists()
 
 
-def test_the_worst_drivers_prompt_has_every_scenario_green_and_a_full_error(
+def test_the_worst_drivers_prompt_is_the_next_drivers_with_a_full_error(
     tmp_path: Path,
 ) -> None:
     context = _setup_test_environment(tmp_path, FakeExecutor(mode="good"))
@@ -756,9 +756,23 @@ def test_the_worst_drivers_prompt_has_every_scenario_green_and_a_full_error(
 
     assert "@IVA-001" in prompt
     assert "x" * context.error_max_chars in prompt
-    assert "IVA-001" in prompt.split("x" * context.error_max_chars)[0]
     request = _GraphNodes(context).driver_request({"run_id": "r", "status": {}})
     assert len(context.prepare_driver.prompt(request)) < len(prompt)
+
+
+def test_the_worst_drivers_prompt_names_a_feature_whose_scenarios_are_all_green(
+    tmp_path: Path,
+) -> None:
+    """S65: as git leaves them, an integrated feature is a line, not the whole file."""
+    context = _setup_test_environment(tmp_path, FakeExecutor(mode="good"))
+    history = MagicMock(wraps=context.spec_history)
+    history.classify.side_effect = lambda hashes: dict.fromkeys(hashes, "green")
+
+    prompt = worst_driver_prompt(replace(context, spec_history=history))
+
+    assert "@IVA-001" not in prompt
+    assert "integrado, con todos sus escenarios en verde" in prompt
+    assert "IVA-001" in prompt.split("x" * context.error_max_chars)[0]
 
 
 def test_a_driver_whose_process_couldnt_start_pauses_without_a_retry(tmp_path: Path) -> None:

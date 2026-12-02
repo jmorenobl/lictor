@@ -44,6 +44,7 @@ from lictor.domain.rules import (
     guidance_conflicts,
     impostor_problem,
     impostor_source,
+    integrated_files,
     is_agent_unavailable,
     judge_red,
     keeps_attempt,
@@ -2102,3 +2103,17 @@ def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
         "hints pide algo que el perfil prohíbe en lo que escribe el agente (`# noqa`)"
     )
     assert guidance_conflicts({"hints": "nada"}, ["# noqa"], []) == []
+
+
+def test_a_feature_file_is_integrated_when_every_scenario_in_it_is_green() -> None:
+    """S65: the driver gets those as one line each, not whole: their drivers are sealed."""
+    files = {
+        "A-1": "features/a.feature",
+        "A-2": "features/a.feature",
+        "B-1": "features/b.feature",
+        "B-2": "features/b.feature",
+        "C-1": "features/c.feature",
+    }
+    status = {"A-1": "green", "A-2": "green", "B-1": "green", "B-2": "pending", "C-1": "green"}
+
+    assert integrated_files(files, status, reopened=["C-1"]) == ("features/a.feature",)

@@ -119,6 +119,7 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    integrated_files,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
@@ -594,6 +595,9 @@ class _GraphNodes:
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
             retired_ids=state.get("retired", []),
+            integrated_files=integrated_files(
+                _scenario_files(state), state.get("status", {}), state.get("reopened", [])
+            ),
             driver_attempts=state.get("driver_attempts", 0),
             last_error=state.get("last_error"),
             failed_at=state.get("last_failed_at"),
@@ -1376,15 +1380,20 @@ def _holding_checkpoint_writes(
 
 
 def worst_driver_prompt(ctx: GraphContext) -> str:
-    """The driver's prompt at its biggest: every scenario green, and a rejection's error at its
-    cap (`error_max_chars`), as a retry would get it.
+    """The next driver's prompt at its biggest: the scenarios as git leaves them, and a
+    rejection's error at its cap (`error_max_chars`), as a retry would get it.
 
     `doctor` and a new run measure it before any call (0.25.0 learned its size from E2BIG).
+    Every scenario green was the worst case while each feature went whole; an integrated one is
+    now a line (S65), so the next driver's is the one that counts.
     """
-    ids = [s.id.value for s in ctx.spec_source.load(ctx.project_root / "features")]
+    scenarios = ctx.spec_source.load(ctx.project_root / "features")
+    classes = ctx.spec_history.classify({s.id.value: s.spec_hash for s in scenarios})
     state = GraphState(
         run_id="doctor",
-        status=dict.fromkeys(ids, "green"),
+        scenarios=[{"id": s.id.value, "file": s.file} for s in scenarios],
+        status={sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()},
+        reopened=[sid for sid, cls in classes.items() if cls == "reopened"],
         driver_attempts=1,
         last_error="x" * ctx.error_max_chars,
     )

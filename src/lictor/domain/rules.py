@@ -1055,6 +1055,26 @@ def path_within(path: str, roots: Sequence[str]) -> bool:
     return False
 
 
+def integrated_files(
+    files: Mapping[str, str], status: Mapping[str, str], reopened: Collection[str]
+) -> tuple[str, ...]:
+    """The feature files whose every scenario is green and none reopened (S65).
+
+    Their drivers are sealed and the next driver writes nothing for them: its prompt names them
+    instead of carrying them whole, which grew with every milestone integrated.
+    """
+    by_file: dict[str, list[str]] = {}
+    for sid, file in files.items():
+        by_file.setdefault(file, []).append(sid)
+    return tuple(
+        sorted(
+            file
+            for file, ids in by_file.items()
+            if all(status.get(sid) == "green" and sid not in reopened for sid in ids)
+        )
+    )
+
+
 def carved_out(writable: Sequence[str], protected: Sequence[str]) -> tuple[str, ...]:
     """The protected paths strictly inside a writable one: the person's files among the agent's.
 

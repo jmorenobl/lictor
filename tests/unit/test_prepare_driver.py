@@ -492,6 +492,30 @@ def test_driver_prompt_names_greens_and_reopened_scenarios(tmp_path: Path) -> No
     ]
 
 
+def test_driver_prompt_names_an_integrated_feature_and_carries_the_rest_whole(
+    tmp_path: Path,
+) -> None:
+    """S65: an integrated feature's driver is sealed; whole, it filled half the context."""
+    features = tmp_path / "features"
+    (features / "hito1").mkdir(parents=True)
+    integrated = "Característica: Hecha\n  @A-001\n  Escenario: Uno\n    Dado algo antiguo\n"
+    (features / "hito1" / "hecha.feature").write_text(integrated, encoding="utf-8")
+    (features / "nueva.feature").write_text("Característica: Nueva\n", encoding="utf-8")
+    request = replace(_driver_request(tmp_path), integrated_files=["features/hito1/hecha.feature"])
+
+    prompt = PrepareDriver(
+        vcs=MagicMock(), executor=MagicMock(), event_log=MagicMock(), clock=MagicMock()
+    ).prompt(request)
+
+    assert "Característica: Nueva" in prompt
+    assert "Dado algo antiguo" not in prompt
+    assert (
+        "# features/hito1/hecha.feature: integrado, con todos sus escenarios en verde y su driver "
+        "sellado; no escribas nada para él. Sus pasos ya existen en tests/acceptance/: léelo si "
+        "vas a reutilizar el texto de alguno."
+    ) in prompt
+
+
 def test_driver_prompt_without_reopened_scenarios_says_nothing_of_them(tmp_path: Path) -> None:
     _, executor, _ = _execute_driver(tmp_path, AgentResult(status="ok"))
     prompt = _prompt(executor)

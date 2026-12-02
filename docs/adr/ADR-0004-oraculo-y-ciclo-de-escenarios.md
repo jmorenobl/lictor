@@ -63,3 +63,13 @@ error, which pointed at the red, not at the control (S36, S37).
 **Consequences.** A clash between the profile's red and a person's control costs one driver call,
 not all of them. The person reads the cause of each attempt. A conflict declared by a driver that
 *can* be sealed changes nothing, as with the implementer.
+
+**The driver's prompt names what is integrated (S65).** It carried every `.feature` whole, the
+integrated ones too, whose drivers are sealed and for which the next driver writes nothing. After a
+few milestones it went past half the model's context, and the warning's advice («shorten them») was
+impossible: removing an integrated scenario retires its behaviour. Now a feature file whose every
+scenario is green, with none reopened, goes in as one line: its path, that its driver is sealed, and
+where its steps already are, to read them before reusing a step's text. Files with new, pending or
+reopened scenarios still go whole. The seal still hashes all of `features/`. The risk is a driver
+that writes a pattern an integrated step already has; the line asks it to read those steps first,
+and the red check rejects a duplicated pattern as before.

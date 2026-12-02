@@ -49,9 +49,10 @@ def prompt_warning(size_bytes: int, budget: PromptBudget) -> str | None:
     if tokens <= budget.context_tokens * WARN_SHARE:
         return None
     return (
-        f"El prompt del driver ocupa, en el peor caso (todos los escenarios en verde y el error "
-        f"de un rechazo con `limits.error_max_chars` caracteres), {size_bytes} bytes: unos "
-        f"{tokens} tokens, más de la mitad de los {budget.context_tokens} de contexto de "
-        f"{budget.model}. Al agente le queda poco sitio para trabajar, y crece con cada "
-        "escenario de features/ y con `hints`: acórtalos, o usa un modelo de más contexto."
+        f"El prompt del próximo driver ocupa, en el peor caso (el error de un rechazo con "
+        f"`limits.error_max_chars` caracteres), {size_bytes} bytes: unos {tokens} tokens, más "
+        f"de la mitad de los {budget.context_tokens} de contexto de {budget.model}. Al agente le "
+        "queda poco sitio para trabajar. Lo integrado va en una línea por fichero: pesan los "
+        "escenarios nuevos y `hints`. Confirma los .feature del hito en varias tandas, lleva el "
+        "detalle de `hints` a un fichero que el agente lea, o usa un modelo de más contexto."
     )
