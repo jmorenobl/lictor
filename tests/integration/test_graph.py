@@ -35,7 +35,9 @@ from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.controls import CommandControl
+from lictor.domain.errors import ExitCode
 from lictor.domain.model import (
+    AgentResult,
     AgentStatus,
     AgentTask,
     CommandOutput,
@@ -593,6 +595,66 @@ def test_graph_a_declared_conflict_whose_attempt_fails_is_quarantined_at_once(
     assert final_state.get("reasons", {}).get("IVA-001") == "spec_conflict"
     # The conflict stands because the attempt failed: no attempt left is spent on it.
     assert executor.calls.count("IVA-001") == 1
+
+
+_DRIVER_CONFLICT = "los stubs rompen el control 'arquitectura' (tests/architecture/test_capas.py)"
+
+
+class _ConflictingDriver(FakeExecutor):
+    """A driver that declares a conflict between two rules, whatever it writes."""
+
+    def run(self, task: AgentTask) -> AgentResult:
+        result = super().run(task)
+        return replace(result, spec_conflict=_DRIVER_CONFLICT) if task.role == "driver" else result
+
+
+def _driver_conflict_run(
+    tmp_path: Path, driver_test: str, run_id: str
+) -> tuple[dict[str, Any], FakeExecutor]:
+    executor = _ConflictingDriver(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": driver_test},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    saver = get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    graph = create_graph(context, checkpointer=saver)
+    state = {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+    config = {"configurable": {"thread_id": run_id}}
+    return graph.invoke(state, config=config, durability=DURABILITY), executor
+
+
+def test_a_driver_that_declares_a_conflict_and_cant_be_sealed_stops_with_11(
+    tmp_path: Path,
+) -> None:
+    """S37: no attempt left is spent working around two rules the driver says clash."""
+    final_state, executor = _driver_conflict_run(
+        tmp_path, DRIVER_TEST_CODE + "\nX = 1  # noqa\n", "20261030-150000-0011"
+    )
+
+    assert final_state.get("exit_code") == ExitCode.SPEC_CONFLICT
+    assert final_state["exit_reason"].startswith(
+        "El driver declara un conflicto: los stubs rompen el control 'arquitectura'"
+    )
+    assert executor.calls.count("driver") == 1
+
+
+def test_a_driver_that_declares_a_conflict_and_can_be_sealed_is_sealed(tmp_path: Path) -> None:
+    final_state, _ = _driver_conflict_run(tmp_path, DRIVER_TEST_CODE, "20261030-150000-0012")
+
+    assert final_state.get("exit_code") == 0
 
 
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:

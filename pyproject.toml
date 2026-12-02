@@ -169,6 +169,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_scores.py",
     "tests/unit/test_progress.py",
     "tests/unit/test_head_controls.py",
+    "tests/unit/test_driver_rejections.py",
     "tests/unit/test_unexecuted.py",
     "tests/unit/test_implement_scenario.py",
     "tests/unit/test_prepare_driver.py",

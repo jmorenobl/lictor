@@ -69,6 +69,13 @@ from lictor.domain.controls import (
     agent_commands,
     granted_tools,
 )
+from lictor.domain.driver_rejections import (
+    DriverRejection,
+    driver_conflict_reason,
+    driver_exhausted_reason,
+    rejections_from_record,
+    rejections_record,
+)
 from lictor.domain.errors import (
     CandidateError,
     DriverError,
@@ -166,6 +173,8 @@ class GraphState(TypedDict, total=False):
     reasons: Annotated[dict[str, str], merge_dict]
     driver_fresh: bool
     driver_attempts: int
+    # What rejected each attempt of the fresh driver, told together once they run out (S36).
+    driver_rejections: list[dict[str, Any]]
     current: str | None
     attempt: int
     attempt_slot: int
@@ -605,8 +614,11 @@ class _GraphNodes:
         if res.agent_signal == "rejected":
             rejected["last_error"] = res.error
             rejected["last_failed_at"] = res.failed_at
+            current = DriverRejection(res.driver_attempts, res.failed_at or "rechazado")
+            rejections = (*rejections_from_record(state.get("driver_rejections")), current)
+            rejected["driver_rejections"] = rejections_record(rejections)
             if res.driver_attempts >= self.ctx.max_driver_attempts:
-                reason = f"Driver rechazado tras {res.driver_attempts} intentos: {res.error}"
+                reason = driver_exhausted_reason(res.driver_attempts, rejections, res.error or "")
                 rejected.update(self._finish(state, int(ExitCode.PRECONDITION), reason))
 
         return {
@@ -617,6 +629,7 @@ class _GraphNodes:
             "agent_failures": res.agent_failures,
             "agent_detail": res.agent_result.text,
             "agent_status": res.agent_result.status,
+            "spec_conflict": res.agent_result.spec_conflict,
             "totals": _agent_totals(res.agent_result),
             "resume_to": "build_driver",
         }
@@ -651,9 +664,12 @@ class _GraphNodes:
                     interface_impostor=self.ctx.interface_impostor,
                     suppressions=self.ctx.suppressions,
                     banned_patterns=self.ctx.banned_patterns,
+                    earlier_rejections=rejections_from_record(state.get("driver_rejections")),
                 )
             )
         except DriverError as exc:
+            if self._declared_conflict(state):
+                return {**self._conflict_stop(state, str(exc)), "last_verify": {"ok": False}}
             return {
                 **self._finish(state, int(ExitCode.PRECONDITION), str(exc)),
                 "last_verify": {"ok": False},
@@ -671,11 +687,33 @@ class _GraphNodes:
                 "agent_signal": None,
                 "anchor": self._anchor(),
             }
+        if self._declared_conflict(state):
+            return {
+                **self._conflict_stop(state, res.last_error or ""),
+                "last_verify": {"ok": False},
+            }
+        rejections = rejections_from_record(state.get("driver_rejections"))
         return {
             "last_verify": {"ok": False},
             "last_error": res.last_error,
             "last_failed_at": res.failed_at,
+            "driver_rejections": rejections_record(
+                (*rejections, *([res.rejection] if res.rejection else []))
+            ),
         }
+
+    @staticmethod
+    def _declared_conflict(state: GraphState) -> bool:
+        """A fresh driver whose call declared a conflict: judged by its attempt, as the
+        implementer's (S37)."""
+        return state.get("driver_fresh", True) and state.get("agent_signal") == "spec_conflict"
+
+    def _conflict_stop(self, state: GraphState, error: str) -> dict[str, Any]:
+        """The driver declared a conflict and its attempt can't be sealed: the person decides,
+        and no attempt left is spent working around it."""
+        conflict = state.get("spec_conflict") or ""
+        reason = driver_conflict_reason(conflict, error)
+        return self._finish(state, int(ExitCode.SPEC_CONFLICT), reason)
 
     def pick_next(self, state: GraphState) -> dict[str, Any]:
         status = state.get("status", {})

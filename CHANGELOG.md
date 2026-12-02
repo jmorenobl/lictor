@@ -33,6 +33,16 @@ en su significado se anota en «Cambiado».
   la del perfil; `writable` y `driver`, si se escriben, la sustituyen. Una copia entera, como la
   que pedía la skill, resuelve igual.
 
+### Cambiado
+
+- **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el
+  implementador: si su intento no se puede sellar, la ejecución sale con **11** a la primera, con
+  el conflicto, sin gastar los intentos que quedan. El código 11 tiene así una fuente nueva; su
+  significado no cambia.
+- **Un driver que agota sus intentos sale con 10 diciendo la causa de cada intento**, no solo la
+  del último, y la nota de `"driver": false` sale si un control rechazó cualquiera de ellos. Antes
+  solo salía si el último fallaba por un control.
+
 ### Corregido
 
 - **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de

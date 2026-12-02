@@ -208,7 +208,7 @@ ejecutar, y el run lo salta.
 |---|---|---|
 | 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre |
 | 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
-| 11 | El agente declaró un conflicto de especificación | Leer el motivo en el informe y revisar los escenarios con la persona |
+| 11 | El agente declaró un conflicto de especificación, o el driver uno entre dos reglas que no puede cumplir a la vez | Leer el motivo en el informe y revisar con la persona los escenarios, o las dos reglas que nombra el driver |
 | 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver |
 | 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si no se pudo lanzar el proceso del agente, el motivo trae el error del sistema: relanzar lo repite hasta corregirlo |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |

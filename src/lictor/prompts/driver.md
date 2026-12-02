@@ -29,4 +29,12 @@ Instrucciones del perfil: {driver_hints}
 
 {conventions}Contexto del proyecto: {hints}
 
+Si dos reglas que te dan no se pueden cumplir a la vez (por ejemplo, la forma de los stubs y un
+control del proyecto que bloquea), no las rodees ni inventes un apaño: declara el conflicto
+terminando tu respuesta con una línea que empiece así, seguida de las dos reglas, los ficheros y
+por qué chocan:
+LICTOR: SPEC_CONFLICT <las dos reglas, los ficheros y por qué chocan>
+Escribe esa línea solo para declarar un conflicto. Lictor comprueba tu driver igualmente: si se
+puede sellar, se sella; si no, la ejecución se detiene con tu conflicto para que lo vea una persona.
+
 {bloque_de_error}

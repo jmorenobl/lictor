@@ -251,6 +251,7 @@ class PrepareDriver:
         agent_signal = classify_agent(
             agent_result.status,
             agent_failures,
+            spec_conflict=bool(agent_result.spec_conflict),
             tampered=bool(outcome.tampered),
             unreadable=outcome.unreadable is not None,
         )
