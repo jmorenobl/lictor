@@ -10,6 +10,7 @@ from lictor.domain.driver_measures import (
     RedMeasure,
     StubMeasure,
     interface_measures,
+    lone_catches,
     measures_from_record,
     measures_record,
     red_check_phase,
@@ -442,3 +443,14 @@ def test_a_record_of_the_driver_s_constants_that_doesn_t_follow_reads_as_none(
 )
 def test_each_variant_is_said_in_one_word(fact: VariantFact | None, word: str) -> None:
     assert variant_word(fact) == word
+
+
+# S50: a test that only one constant catches in a Then is proved by a single assertion's reach.
+def test_a_test_only_one_constant_catches_is_named_with_that_constant() -> None:
+    stubs = {
+        "UNO": StubMeasure({"None": "no_aserta", "EMPTY": "entonces", "ONE": "pasa"}, "probado"),
+        "DOS": StubMeasure({"None": "entonces", "EMPTY": "entonces"}, "probado"),
+        "INT": StubMeasure({"None": "pasa", "True": "pasa"}, "a_la_interfaz", "probado"),
+    }
+
+    assert lone_catches(stubs) == {"UNO": "EMPTY"}

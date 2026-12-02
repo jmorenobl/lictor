@@ -23,6 +23,7 @@ from lictor.domain.driver_measures import (
     DriverMeasures,
     InterfaceMeasure,
     StubMeasure,
+    lone_catches,
     measures_from_record,
 )
 from lictor.domain.duplication import describe_duplication
@@ -491,6 +492,33 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "## Tests aceptados sin comprobar",
         *([_unchecked_text(info)] if info["stub_unchecked"] else [_none_unchecked(info)]),
         *_exempt_lines(info),
+        "",
+        "## Tests que prueba un solo valor",
+        *_lone_catch_lines(info["driver_measures"]),
+    ]
+
+
+_LONE_CATCH_NOTE = (
+    "*Solo uno de los valores que Lictor pone en lugar de los stubs hace fallar una aserción de su "
+    "Entonces, en la última comprobación del rojo: si esa aserción cambia, o los valores, el test "
+    "puede dejar de probar nada. En un Entonces negativo («ninguno contiene…»), compara también "
+    "un dato del escenario que sí esté, como el número de elementos.*"
+)
+
+
+def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
+    """The tests one constant alone proved in the last red check that ran the stubs (S50)."""
+    measured = [(attempt, step, m.stubs) for attempt, step, m in entries if m.stubs is not None]
+    if not measured:
+        return ["- *Ninguno.*"]
+    *_, stubs = max(measured, key=lambda entry: entry[:2])
+    lone = lone_catches(stubs)
+    if not lone:
+        return ["- *Ninguno.*"]
+    return [
+        _LONE_CATCH_NOTE,
+        "",
+        *(f"- **{sid}**: solo con `{name}`" for sid, name in sorted(lone.items())),
     ]
 
 

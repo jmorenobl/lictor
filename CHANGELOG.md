@@ -16,6 +16,11 @@ en su significado se anota en «Cambiado».
 - **`report.md` cuenta los casos omitidos de cada control JUnit** («Casos omitidos»), en la última
   verificación que lo ejecutó, con el nombre y el motivo de los diez primeros. El diario los guarda
   en `skipped_cases`, un campo nuevo del registro de cada control; uno anterior se sigue leyendo.
+- **`report.md` avisa de los tests del driver que prueba un solo valor** («Tests que prueba un
+  solo valor»): los que solo uno de los valores que Lictor pone en lugar de los stubs hace fallar
+  en un Entonces, típico de un Entonces negativo salvado por una aserción auxiliar. El veredicto no
+  cambia; la nota de los tests aceptados sin comprobar dice ahora que una implementación vacía
+  también los cumple.
 
 ### Corregido
 

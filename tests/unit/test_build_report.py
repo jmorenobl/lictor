@@ -1145,6 +1145,28 @@ def test_report_names_the_tests_the_stubs_accepted_unchecked(tmp_path: Path) -> 
     assert "*Ninguno: cada test pendiente del driver se comprobó.*" in _report(tmp_path, [])
 
 
+def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> None:
+    """S50: the sealed driver's last red check, not an earlier one, says which."""
+    earlier = DriverMeasures(
+        red={}, stubs={"VIE-001": StubMeasure({"None": "entonces", "True": "pasa"}, "probado")}
+    )
+    last = DriverMeasures(
+        red={},
+        stubs={
+            "NEG-001": StubMeasure({"None": "no_aserta", "EMPTY": "entonces"}, "probado"),
+            "POS-001": StubMeasure({"None": "entonces", "EMPTY": "entonces"}, "probado"),
+        },
+    )
+
+    report = _report(tmp_path, [_measured(1, "", earlier), _measured(2, "", last)])
+
+    section = report.split("## Tests que prueba un solo valor")[1].split("\n## ")[0]
+    assert "- **NEG-001**: solo con `EMPTY`" in section
+    assert "POS-001" not in section
+    assert "VIE-001" not in section
+    assert "- *Ninguno.*" in _report(tmp_path, []).split("## Tests que prueba un solo valor")[1]
+
+
 def _measured(attempt: int, step: str, measures: DriverMeasures) -> Event:
     data: dict[str, object] = {"attempt": attempt, "step": step, **measures_record(measures)}
     return _event("lictor.driver.measured.v1", data)
