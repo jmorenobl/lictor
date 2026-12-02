@@ -49,6 +49,10 @@ en su significado se anota en «Cambiado».
   `lictor run` reanuda con otro presupuesto igual. Cambiar el presupuesto no impide reanudar
   (ADR-0023).
 
+- **`lictor run` avisa al reanudar de los commits que la ejecución no ve**: los que la rama de
+  origen ganó desde que empezó, y cómo incorporarlos (`--new --branch`). La skill explica qué ve
+  una reanudación.
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el

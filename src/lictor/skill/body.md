@@ -213,3 +213,9 @@ ejecutar, y el run lo salta.
 | 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si no se pudo lanzar el proceso del agente, el motivo trae el error del sistema: relanzar lo repite hasta corregirlo |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |
 | 60 | Presupuesto de la invocación (`--max-cost`, `--max-minutes`, `limits.budget`) | Volver a lanzar `lictor run`: reanuda con otro presupuesto igual |
+
+**Reanudar no ve lo que confirmes después.** La ejecución trabaja en su worktree, desde el commit en
+que empezó, y `lictor run` la reanuda ahí: un arreglo de la persona confirmado después en su rama
+(un `.feature`, `hints`, la configuración) no entra, y `run` avisa de cuántos commits no ve. Para
+incorporarlos, `lictor run --new --branch <nombre>` reemplaza la ejecución y guarda su evidencia.
+Un cambio en `features/` o en `lictor.json` impide además la reanudación, y el motivo lo dice.

@@ -55,6 +55,21 @@ def integration_hint(branch: str, worktree: str) -> str:
     )
 
 
+def unseen_commits_note(count: int, source: str, name: str) -> str:
+    """What a resume says of the commits its checkout's branch gained after the run started (S29).
+
+    The run works in a worktree of its own, from the commit it started on: a resume goes on there,
+    and taking a fix of the person means a new run, which `--new --branch` makes in one step.
+    """
+    commits = "1 commit" if count == 1 else f"{count} commits"
+    return (
+        f"la rama {source} tiene {commits} que la ejecución {RUN_BRANCH_PREFIX}{name} no ve: se "
+        "reanuda sobre el último commit que tenía al empezar. Si son arreglos que necesita, "
+        f"empieza otra con `lictor run --new --branch {name}`, que la reemplaza y guarda su "
+        "evidencia."
+    )
+
+
 def uncommitted_left_out(paths: Sequence[str]) -> str:
     """Warn that what isn't committed stays in the checkout: the run starts from the last commit."""
     shown = ", ".join(paths[:_LISTED_PATHS])

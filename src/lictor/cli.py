@@ -119,6 +119,7 @@ from lictor.domain.run_branches import (
     resume_choice,
     run_branch,
     uncommitted_left_out,
+    unseen_commits_note,
 )
 from lictor.domain.run_standing import (
     LeftoversKnown,
@@ -1259,7 +1260,18 @@ def _resumed_run(
             err=True,
         )
         return int(ExitCode.PRECONDITION)
+    _warn_unseen_commits(main_root, chosen)
     return pending[chosen]
+
+
+def _warn_unseen_commits(main_root: Path, branch: str) -> None:
+    """Say what the person committed after the run started, which its resume won't see (S29)."""
+    repository = checkout_repository(main_root)
+    unseen = repository.commits_not_in(branch)
+    if unseen:
+        source = repository.current_branch() or "HEAD"
+        name = branch.removeprefix(RUN_BRANCH_PREFIX)
+        typer.echo(f"Aviso: {unseen_commits_note(unseen, source, name)}", err=True)
 
 
 def _replace_run(
