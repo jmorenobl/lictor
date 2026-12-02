@@ -33,6 +33,11 @@ en su significado se anota en «Cambiado».
   la del perfil; `writable` y `driver`, si se escriben, la sustituyen. Una copia entera, como la
   que pedía la skill, resuelve igual.
 
+- **`doctor` avisa de dos pasos del mismo tipo cuyos patrones casan con la misma línea**: con los
+  valores entre comillas como huecos, el texto de uno es el principio del otro, y el patrón del
+  corto también casa con el largo. El test fallaría por un error de su propio paso, y Lictor lo
+  tomaría por un driver defectuoso. Es un aviso, no bloquea.
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el

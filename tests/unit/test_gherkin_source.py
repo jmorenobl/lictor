@@ -785,6 +785,26 @@ def test_load_lists_every_problem_not_only_the_first(tmp_path: Path) -> None:
     assert "features/a.feature:5: el escenario «Dos» no tiene ID" in str(exc_info.value)
 
 
+def test_a_step_whose_pattern_matches_another_of_its_kind_is_warned_where_it_is(
+    tmp_path: Path,
+) -> None:
+    """S9: «Y» takes the kind of the step before, so the long one is a Given like the short."""
+    features_dir = tmp_path / "features"
+    features_dir.mkdir()
+    (features_dir / "a.feature").write_text(
+        "# language: es\nCaracterística: A\n\n  Antecedentes:\n    Dado una factura\n"
+        '    Y el margen es del "5" % y su recargo del "2" %\n\n'
+        '  @IVA-001\n  Escenario: Uno\n    Dado el margen es del "8" %\n'
+        '    Cuando el margen es del "9" % y su recargo del "1" %\n    Entonces calculo\n',
+        encoding="utf-8",
+    )
+
+    problems = GherkinSource().problems(features_dir)
+
+    assert [(p.file, p.line, p.blocking) for p in problems] == [("features/a.feature", 6, False)]
+    assert "empieza como otro, de features/a.feature:10" in problems[0].message
+
+
 def test_a_first_step_of_no_kind_is_read_where_it_is(tmp_path: Path) -> None:
     """S28: `*` is of no kind for Gherkin, and pytest-bdd refuses it first as it does «Y»."""
     features_dir = tmp_path / "features"

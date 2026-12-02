@@ -1,9 +1,12 @@
 from dataclasses import replace
 
+import pytest
+
 from lictor.domain.spec_rules import (
     FeatureFile,
     ScenarioSeen,
     SpecProblem,
+    StepSeen,
     TagSeen,
     blocking,
     describe_spec_problems,
@@ -329,3 +332,46 @@ def test_the_blocking_ones_and_how_they_are_listed() -> None:
 
     assert blocking(problems) == [problems[1]]
     assert describe_spec_problems(problems[:2]) == f"- {problems[0]}\n- {problems[1]}"
+
+
+# S9: with the values in quotes as holes, the pattern of the shorter step also matches the longer.
+_SHORT = StepSeen("given", 'el margen del precio base es del "-8,10" %', 7)
+_LONG = StepSeen(
+    "given", 'el margen del precio base es del "41,04" % y su recargo del "69,60" %', 5
+)
+
+
+def test_a_step_whose_text_begins_another_of_its_kind_is_a_warning() -> None:
+    files = [
+        replace(_file(_scenario()), steps=(_LONG,)),
+        replace(
+            _file(_scenario("Dos", tags=("@ROM-002",)), file="features/b.feature"), steps=(_SHORT,)
+        ),
+    ]
+
+    (problem,) = spec_problems(files)
+
+    assert (problem.file, problem.line, problem.blocking) == ("features/a.feature", 5, False)
+    assert problem.message == (
+        'el Dado «el margen del precio base es del "41,04" % y su recargo del "69,60" %» empieza '
+        "como otro, de features/b.feature:7: con los valores entre comillas como huecos, el patrón "
+        "de ese también casa con este"
+    )
+    assert problem.fix == (
+        "Un valor por paso, o textos que no empiecen por el entero de otro del mismo tipo."
+    )
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        StepSeen("when", 'el margen del precio base es del "1" %', 9),
+        StepSeen("given", 'el margen del precio base es del "1" % y su recargo del "2" %', 9),
+        StepSeen("given", "el margen del precio", 9),
+    ],
+    ids=["otro tipo", "mismo texto", "sin hueco"],
+)
+def test_steps_of_another_kind_or_equal_or_cut_mid_word_are_no_warning(other: StepSeen) -> None:
+    feature = replace(_file(_scenario()), steps=(_LONG, other))
+
+    assert spec_problems([feature]) == []
