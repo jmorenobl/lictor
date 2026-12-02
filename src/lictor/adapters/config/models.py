@@ -904,6 +904,19 @@ class BackendConfig(BaseModel):
         return cleaned
 
 
+class BudgetConfig(BaseModel):
+    """Lo que puede gastar cada invocación de `lictor run` antes de pausarse (salida 60)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    cost_usd: float | None = Field(
+        default=None, gt=0, description="Dólares que puede gastar el agente en una invocación."
+    )
+    minutes: int | None = Field(
+        default=None, gt=0, description="Minutos que puede durar una invocación."
+    )
+
+
 class LimitsConfig(BaseModel):
     """Límites de intentos y tamaño de error."""
 
@@ -913,6 +926,14 @@ class LimitsConfig(BaseModel):
     max_driver_attempts: int = Field(default=2, gt=0)
     # Below this the reason and the first failed case no longer fit, and the agent retries blind.
     error_max_chars: int = Field(default=4000, ge=500)
+    # Checked between scenarios; outside the fingerprint, so changing it never blocks a resume.
+    budget: BudgetConfig = Field(
+        default_factory=BudgetConfig,
+        description=(
+            "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el "
+            "escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
+        ),
+    )
 
 
 class HintValue(BaseModel):

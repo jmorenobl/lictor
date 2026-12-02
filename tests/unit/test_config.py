@@ -1159,6 +1159,16 @@ def test_fingerprint_ignores_the_retention_which_only_a_new_run_reads(tmp_path: 
     assert _fingerprint(_project(tmp_path, retention={"keep_runs": 3})) == before
 
 
+def test_fingerprint_ignores_the_budget_which_each_invocation_brings(tmp_path: Path) -> None:
+    """S61: a run paused by its budget resumes with another one."""
+    root = _project(tmp_path)
+    before = _fingerprint(root)
+
+    budget = {"budget": {"cost_usd": 5.0, "minutes": 30}}
+    assert _fingerprint(_project(tmp_path, limits=budget)) == before
+    assert _fingerprint(_project(tmp_path, limits={"max_attempts": 4})) != before
+
+
 @pytest.mark.parametrize("keep", [0, -1])
 def test_at_least_one_run_is_kept(keep: int) -> None:
     with pytest.raises(ValidationError):

@@ -123,6 +123,42 @@
       "title": "BlindSpotsConfig",
       "type": "object"
     },
+    "BudgetConfig": {
+      "additionalProperties": false,
+      "description": "Lo que puede gastar cada invocación de `lictor run` antes de pausarse (salida 60).",
+      "properties": {
+        "cost_usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Dólares que puede gastar el agente en una invocación.",
+          "title": "Cost Usd"
+        },
+        "minutes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minutos que puede durar una invocación.",
+          "title": "Minutes"
+        }
+      },
+      "title": "BudgetConfig",
+      "type": "object"
+    },
     "ControlChange": {
       "additionalProperties": false,
       "description": "Un control escrito en lictor.json: cambia, quita o añade uno sobre los del perfil.\n\nCon el `id` de un control del perfil, cambia solo los campos escritos, y `enabled: false` lo\nquita. Con otro `id`, añade un control: uno que ejecuta necesita `level`, `report` y `run`, y\nuno que lee la ejecución de otro, `level`, `report: \"coverage\"`, `reads` y `adds`. `run`,\n`reads` y `adds` se escriben o no, pero nunca con null.",
@@ -358,6 +394,10 @@
           "minimum": 500,
           "title": "Error Max Chars",
           "type": "integer"
+        },
+        "budget": {
+          "$ref": "#/$defs/BudgetConfig",
+          "description": "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
         }
       },
       "title": "LimitsConfig",

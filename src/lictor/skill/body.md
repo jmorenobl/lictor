@@ -212,3 +212,4 @@ ejecutar, y el run lo salta.
 | 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver |
 | 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si no se pudo lanzar el proceso del agente, el motivo trae el error del sistema: relanzar lo repite hasta corregirlo |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |
+| 60 | Presupuesto de la invocación (`--max-cost`, `--max-minutes`, `limits.budget`) | Volver a lanzar `lictor run`: reanuda con otro presupuesto igual |

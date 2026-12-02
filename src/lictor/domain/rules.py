@@ -837,7 +837,9 @@ def is_agent_unavailable(status: AgentStatus, failures: int) -> bool:
     return status in ("auth", "not_started") or failures >= AGENT_FAILURE_LIMIT
 
 
-PauseReason = Literal["rate_limited", "branch_blocked", "agent_unavailable", "agent_not_started"]
+PauseReason = Literal[
+    "rate_limited", "branch_blocked", "agent_unavailable", "agent_not_started", "budget"
+]
 
 
 def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
@@ -846,6 +848,8 @@ def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
         return "rate_limited"
     if signal == "blocked":
         return "branch_blocked"
+    if signal == "budget":
+        return "budget"
     return "agent_not_started" if status == "not_started" else "agent_unavailable"
 
 

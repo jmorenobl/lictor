@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, TypedDict
 
@@ -62,6 +63,7 @@ from lictor.application.usecases.verify_attempt import (
 )
 from lictor.domain.api import UnresolvedBase
 from lictor.domain.blind_spots import blind_spots_record
+from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
     AgentCommands,
@@ -221,6 +223,20 @@ class GraphState(TypedDict, total=False):
     verified_step: str | None
 
 
+class Invocation:
+    """Where this invocation of `lictor run` started: what the run had spent, and when.
+
+    The command sets it before each invocation; the budget counts from it (S61).
+    """
+
+    def __init__(self) -> None:
+        self.cost_usd = 0.0
+        self.at: datetime | None = None
+
+    def begin(self, cost_usd: float, at: datetime) -> None:
+        self.cost_usd, self.at = cost_usd, at
+
+
 @dataclass(frozen=True)
 class GraphContext:
     """Dependency injection container for the LangGraph orchestration layer."""
@@ -287,6 +303,9 @@ class GraphContext:
     api_base_ref: str | None = None
     # What the run changed that no control executed, told once it ends (H2 of 0.20.0).
     unexecuted: UnexecutedSurvey | None = None
+    # What one invocation may spend, and where this one started (S61, ADR-0023).
+    budget: Budget = field(default_factory=Budget)
+    invocation: Invocation = field(default_factory=Invocation)
 
     @property
     def refactor(self) -> bool:
@@ -725,6 +744,13 @@ class _GraphNodes:
         for s in scenarios:
             sid = s["id"]
             if status.get(sid) == "pending" or sid not in status:
+                if (over := self._over_budget(state)) is not None:
+                    return {
+                        "current": None,
+                        "agent_signal": "budget",
+                        "agent_detail": over,
+                        "resume_to": "pick_next",
+                    }
                 return {
                     "current": sid,
                     "attempt": 0,
@@ -737,6 +763,14 @@ class _GraphNodes:
                     "refactor_outcome": None,
                 }
         return {"current": None}
+
+    def _over_budget(self, state: GraphState) -> str | None:
+        """Why this invocation stops before the next scenario, if it went past its budget."""
+        started = self.ctx.invocation.at
+        if started is None:
+            return None
+        spent = float(state.get("totals", {}).get("cost_usd", 0.0)) - self.ctx.invocation.cost_usd
+        return budget_exceeded(self.ctx.budget, spent, started, self.ctx.clock.now())
 
     def implement(self, state: GraphState) -> dict[str, Any]:
         current_id = state.get("current")
@@ -1416,6 +1450,8 @@ def create_graph(
         return route_implement(state, max_attempts=context.max_attempts)
 
     def route_pick_next_edge(state: GraphState) -> str:
+        if state.get("agent_signal") == "budget":
+            return "pause"
         if state.get("current") is None:
             return "report"
         return "implement"
@@ -1471,7 +1507,7 @@ def create_graph(
     builder.add_conditional_edges(
         "pick_next",
         route_pick_next_edge,
-        {"implement": "implement", "report": "report"},
+        {"implement": "implement", "report": "report", "pause": "pause"},
     )
     builder.add_conditional_edges(
         "implement",
@@ -1526,6 +1562,7 @@ def create_graph(
             "red_check": "red_check",
             "refactor": "refactor",
             "commit_refactor": "commit_refactor",
+            "pick_next": "pick_next",
         },
     )
     builder.add_edge("report", END)

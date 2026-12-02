@@ -1,12 +1,13 @@
 """Command Line Interface for Lictor."""
 
+import dataclasses
 import json
 import shutil
 import sys
 from collections.abc import Callable, Collection, Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, assert_never
+from typing import Annotated, Any, NamedTuple, assert_never
 from urllib.parse import unquote, urlparse
 
 import typer
@@ -74,6 +75,7 @@ from lictor.bootstrap import (
     unconfigured_preconditions,
 )
 from lictor.domain.api import API_ACCEPT_HINT, describe_api
+from lictor.domain.budget import Budget
 from lictor.domain.complexity import describe_over, over_limit
 from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ReaderControl
 from lictor.domain.duplication import describe_duplication
@@ -766,6 +768,25 @@ def run(
             help="Nombre de la ejecución: trabaja en la rama lictor/<nombre>, o la reanuda",
         ),
     ] = None,
+    max_cost: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost",
+            min=0.01,
+            help=(
+                "Dólares que puede gastar esta invocación: al pasarlos termina el escenario en "
+                "curso y se pausa (salida 60). Manda sobre limits.budget de lictor.json"
+            ),
+        ),
+    ] = None,
+    max_minutes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-minutes",
+            min=1,
+            help="Minutos que puede durar esta invocación, igual que --max-cost",
+        ),
+    ] = None,
     replace: Annotated[
         bool,
         typer.Option(
@@ -806,6 +827,7 @@ def run(
             progress=None if quiet else _progress_printer(),
             branch=branch,
             replace=replace,
+            budget=_RunBudget(max_cost, max_minutes),
         )
 
     _safe_run(_execute)
@@ -891,6 +913,16 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
         typer.echo(reason, err=True)
         _record_stop(runtime, run_id, code, reason)
         return code
+    if pause_reason == "budget":
+        code = int(ExitCode.BUDGET)
+        reason = (
+            "Ejecución pausada por presupuesto, sin penalizar ningún escenario: terminó el "
+            f"escenario en curso y {interrupts[0].value.get('detail', '')}. Vuelve a lanzar "
+            "`lictor run` para seguir, con otro presupuesto si hace falta."
+        )
+        typer.echo(reason, err=True)
+        _record_stop(runtime, run_id, code, reason)
+        return code
     if pause_reason == "agent_not_started":
         code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
         reason = (
@@ -950,6 +982,8 @@ def _resume_run(
     runtime.event_log.append(resumed_event)
 
     chk_config: RunnableConfig = {"configurable": {"thread_id": existing_run_id}}
+    spent = float(state_snapshot.values.get("totals", {}).get("cost_usd", 0.0))
+    runtime.graph_context.invocation.begin(spent, runtime.clock.now())
     has_interrupts = any(task.interrupts for task in state_snapshot.tasks)
     if has_interrupts:
         graph.invoke(Command(resume=True), config=chk_config, durability=DURABILITY)
@@ -1007,6 +1041,7 @@ def _start_new_run(
         "totals": {},
     }
     chk_config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    runtime.graph_context.invocation.begin(0.0, runtime.clock.now())
     graph.invoke(init_state, config=chk_config, durability=DURABILITY)
 
     final_state = graph.get_state(config=chk_config)
@@ -1017,12 +1052,26 @@ def _start_new_run(
     return _finished_exit_code(final_state.values)
 
 
+class _RunBudget(NamedTuple):
+    """What `--max-cost` and `--max-minutes` give this invocation, over `limits.budget` (S61)."""
+
+    cost_usd: float | None = None
+    minutes: int | None = None
+
+    def over(self, written: Budget) -> Budget:
+        return Budget(
+            self.cost_usd if self.cost_usd is not None else written.cost_usd,
+            self.minutes if self.minutes is not None else written.minutes,
+        )
+
+
 def _execute_run(
     cwd: Path,
     force_new: bool,
     progress: Callable[[Event], None] | None = None,
     branch: str | None = None,
     replace: bool = False,
+    budget: _RunBudget | None = None,
 ) -> int:
     """Run or resume in a worktree of its own, never in the person's checkout (ADR-0005).
 
@@ -1044,7 +1093,7 @@ def _execute_run(
         return _run_keeping(
             _indexed(main_root, resolved_cwd),
             main_root,
-            lambda: _run_here(resolved_cwd, force_new, progress),
+            lambda: _run_here(resolved_cwd, force_new, progress, budget=budget),
         )
 
     target = _run_target(resolved_cwd, force_new=force_new, branch=branch, replace=replace)
@@ -1055,7 +1104,9 @@ def _execute_run(
         return _run_keeping(
             target,
             resolved_cwd,
-            lambda: _run_here(Path(target.worktree), False, progress, run_id=target.run_id),
+            lambda: _run_here(
+                Path(target.worktree), False, progress, run_id=target.run_id, budget=budget
+            ),
         )
     except RunInProgressError as err:
         raise RunInProgressError(
@@ -1307,6 +1358,7 @@ def _run_here(
     force_new: bool,
     progress: Callable[[Event], None] | None = None,
     run_id: str | None = None,
+    budget: _RunBudget | None = None,
 ) -> int:
     """Run or resume in this checkout, holding it: another run would sweep its copy and clone.
 
@@ -1314,7 +1366,7 @@ def _run_here(
     would read any change to them as tampering.
     """
     with exclusive_run(resolved_cwd, "lictor run"):
-        return _run_holding_project(resolved_cwd, force_new, progress, run_id)
+        return _run_holding_project(resolved_cwd, force_new, progress, run_id, budget)
 
 
 def _run_holding_project(
@@ -1322,6 +1374,7 @@ def _run_holding_project(
     force_new: bool,
     progress: Callable[[Event], None] | None,
     run_id: str | None = None,
+    budget: _RunBudget | None = None,
 ) -> int:
     lictor_dir = resolved_cwd / ".lictor"
     current_run_file = lictor_dir / "current_run"
@@ -1330,7 +1383,12 @@ def _run_holding_project(
     journal = observed_journal(resolved_cwd, progress) if progress is not None else None
     runtime = bootstrap_runtime(resolved_cwd, event_log=journal)
     saver = get_sqlite_saver(db_path)
-    graph = create_graph(runtime.graph_context, checkpointer=saver)
+    given = budget or _RunBudget()
+    context = dataclasses.replace(
+        runtime.graph_context, budget=given.over(runtime.graph_context.budget)
+    )
+    runtime = dataclasses.replace(runtime, graph_context=context)
+    graph = create_graph(context, checkpointer=saver)
     sweep_scratch(resolved_cwd)
 
     resumable = None if force_new else _resumable_run(graph, current_run_file)

@@ -1002,9 +1002,15 @@ def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
     # Retention is read only when a run starts: changing it mustn't keep one from resuming.
     # So are the blind spots a person accepts: only the reports read them (ADR-0015), and the
     # rule files the person reviewed: only `doctor` reads them. The rules themselves count (F79).
+    # The budget is each invocation's own: a resume may bring another (S61).
     project = config.model_dump(
         mode="json",
-        exclude={"retention": True, "blind_spots": True, "conventions": {"reviewed"}},
+        exclude={
+            "retention": True,
+            "blind_spots": True,
+            "conventions": {"reviewed"},
+            "limits": {"budget"},
+        },
     )
     payload = {"config": project, "defences": resolved}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

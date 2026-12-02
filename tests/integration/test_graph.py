@@ -34,6 +34,7 @@ from lictor.application.usecases.prepare_driver import PrepareDriver
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.domain.budget import Budget
 from lictor.domain.controls import CommandControl
 from lictor.domain.errors import ExitCode
 from lictor.domain.model import (
@@ -655,6 +656,51 @@ def test_a_driver_that_declares_a_conflict_and_can_be_sealed_is_sealed(tmp_path:
     final_state, _ = _driver_conflict_run(tmp_path, DRIVER_TEST_CODE, "20261030-150000-0012")
 
     assert final_state.get("exit_code") == 0
+
+
+def test_a_run_past_its_budget_pauses_between_scenarios_and_resumes_with_another(
+    tmp_path: Path,
+) -> None:
+    """S61: the scenario that crosses the budget ends; the next waits for another invocation."""
+    executor = FakeExecutor(
+        mode="good",
+        cost_per_call=0.5,
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), budget=Budget(cost_usd=1.0))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    config = {"configurable": {"thread_id": "20261030-150000-0060"}}
+    state = {
+        "run_id": "20261030-150000-0060",
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+
+    context.invocation.begin(0.0, context.clock.now())
+    graph.invoke(state, config=config, durability=DURABILITY)
+    paused = graph.get_state(config=config)
+
+    (interrupt,) = [i for task in paused.tasks for i in task.interrupts]
+    assert interrupt.value["reason"] == "budget"
+    assert "esta invocación lleva 1,00 $ y su presupuesto es de 1,00 $" in interrupt.value["detail"]
+    assert paused.values["status"]["IVA-001"] == "green"
+    assert paused.values["status"]["IVA-002"] == "pending"
+
+    context.invocation.begin(paused.values["totals"]["cost_usd"], context.clock.now())
+    graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+
+    assert graph.get_state(config=config).values["status"]["IVA-002"] == "green"
 
 
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:

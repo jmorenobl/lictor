@@ -43,6 +43,12 @@ en su significado se anota en «Cambiado».
   (o llevar `"driver": false`); y lo que `hints` o `conventions.text` piden y el perfil prohíbe en
   lo que escribe el agente (un `skipif`, un `# noqa`), que `L0-supresiones` rechazaría.
 
+- **Un presupuesto por invocación de `lictor run`**: `limits.budget` en `lictor.json`
+  (`cost_usd`, `minutes`) y `--max-cost` y `--max-minutes` en la orden, que mandan sobre él. Al
+  pasarlo, el run termina el escenario en curso y se pausa con un código de salida nuevo, **60**;
+  `lictor run` reanuda con otro presupuesto igual. Cambiar el presupuesto no impide reanudar
+  (ADR-0023).
+
 ### Cambiado
 
 - **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el
