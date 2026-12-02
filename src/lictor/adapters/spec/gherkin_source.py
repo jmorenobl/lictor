@@ -306,9 +306,14 @@ def _read_file(path: Path, parser: Parser, root: Path) -> tuple[FeatureFile, Map
     return found, feature
 
 
+# The kinds a first step may have: an `And`/`But` (`Conjunction`) follows no step, and a `*`
+# (`Unknown`) says none, so a step runner may bind neither (S6 of 0.25.0, S28).
+_FIRST_STEP_KINDS = frozenset({"Context", "Action", "Outcome"})
+
+
 def _leading_conjunction(steps: Steps) -> int | None:
-    """The line of the first step when it is an `And`/`But`, which follows no step."""
-    if steps and str(steps[0].get("keywordType", "")) == "Conjunction":
+    """The line of the first step when it isn't a Given, a When or a Then."""
+    if steps and str(steps[0].get("keywordType", "")) not in _FIRST_STEP_KINDS:
         return int(steps[0].get("location", {}).get("line", 0))
     return None
 

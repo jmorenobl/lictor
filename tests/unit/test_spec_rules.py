@@ -116,13 +116,15 @@ def test_a_first_step_that_follows_nothing_is_refused_in_a_scenario_and_a_backgr
     assert [(p.line, p.message, p.fix, p.blocking) for p in problems] == [
         (
             2,
-            "el primer paso de unos antecedentes empieza por «Y» o «Pero», que siguen a otro paso",
+            "el primer paso de unos antecedentes empieza por «Y», «Pero» o «*», que no dicen si "
+            "es un Dado, un Cuando o un Entonces",
             "Empiézalo por Dado, Cuando o Entonces.",
             True,
         ),
         (
             5,
-            "el primer paso del escenario «Uno» empieza por «Y» o «Pero», que siguen a otro paso",
+            "el primer paso del escenario «Uno» empieza por «Y», «Pero» o «*», que no dicen si "
+            "es un Dado, un Cuando o un Entonces",
             "Empiézalo por Dado, Cuando o Entonces.",
             True,
         ),

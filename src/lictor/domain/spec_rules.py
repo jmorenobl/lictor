@@ -29,7 +29,7 @@ class ScenarioSeen:
     line: int
     tags: tuple[TagSeen, ...] = ()
     outline: bool = False
-    # The line of its first step when that step is an `And`/`But`, which follows nothing (S6).
+    # The line of its first step when it is an `And`/`But` or a `*`, of no kind (S6, S28).
     leading_conjunction: int | None = None
 
 
@@ -135,12 +135,14 @@ def _scenario_problem(file: str, scenario: ScenarioSeen) -> SpecProblem | None:
 
 
 def _leading_conjunction(file: str, line: int, of: str) -> SpecProblem:
-    """A first step that is an `And`/`But`: it follows no step, so Gherkin says nothing of its
-    kind, and a runner may refuse it (the profile's does, at collection) (S6 of 0.25.0)."""
+    """A first step that is an `And`/`But` or a `*`: it follows no step, or says no kind, so
+    Gherkin gives it none, and a runner may refuse it (the profile's does, at collection) (S6 of
+    0.25.0, S28)."""
     return SpecProblem(
         file,
         line,
-        f"el primer paso {of} empieza por «Y» o «Pero», que siguen a otro paso",
+        f"el primer paso {of} empieza por «Y», «Pero» o «*», que no dicen si es un Dado, un "
+        "Cuando o un Entonces",
         "Empiézalo por Dado, Cuando o Entonces.",
     )
 

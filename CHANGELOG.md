@@ -45,6 +45,9 @@ en su significado se anota en «Cambiado».
 
 ### Corregido
 
+- **`doctor` rechaza un escenario o unos antecedentes que empiezan por `*`**, que pytest-bdd no
+  carga, como ya hacía con «Y» y «Pero»: el primer paso tiene que ser un Dado, un Cuando o un
+  Entonces.
 - **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de
   `python-uv`: `lictor_project_path` añade `src` en un *wrapper* del primer hook, que corre antes
   que el `tryfirst` de un plugin de framework que importa los ajustes del proyecto. Cada

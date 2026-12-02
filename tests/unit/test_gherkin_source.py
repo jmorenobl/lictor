@@ -785,6 +785,26 @@ def test_load_lists_every_problem_not_only_the_first(tmp_path: Path) -> None:
     assert "features/a.feature:5: el escenario «Dos» no tiene ID" in str(exc_info.value)
 
 
+def test_a_first_step_of_no_kind_is_read_where_it_is(tmp_path: Path) -> None:
+    """S28: `*` is of no kind for Gherkin, and pytest-bdd refuses it first as it does «Y»."""
+    features_dir = tmp_path / "features"
+    features_dir.mkdir()
+    (features_dir / "estrella.feature").write_text(
+        "# language: es\nCaracterística: Estrella\n\n  Antecedentes:\n    * una factura\n\n"
+        "  @IVA-001\n  Escenario: Empieza por estrella\n    * una factura con importe 5\n"
+        "    Cuando calculo\n    Entonces el total es 6\n\n"
+        "  @IVA-002\n  Escenario: Bien\n    Dado algo\n    * nada más\n",
+        encoding="utf-8",
+    )
+
+    problems = GherkinSource().problems(features_dir)
+
+    assert [(p.line, p.message.split(" empieza")[0]) for p in problems] == [
+        (5, "el primer paso de unos antecedentes"),
+        (9, "el primer paso del escenario «Empieza por estrella»"),
+    ]
+
+
 def test_a_first_step_that_follows_nothing_is_read_where_it_is(tmp_path: Path) -> None:
     """S6: the background's own and the scenario's, by the keyword's type in any language."""
     features_dir = tmp_path / "features"
