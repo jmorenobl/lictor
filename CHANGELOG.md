@@ -65,6 +65,11 @@ en su significado se anota en «Cambiado».
   modelo. `doctor` mide ahora el prompt del próximo driver, con los escenarios como están en git, y
   su aviso ya no pide acortar los escenarios.
 
+- **El refactor ya no persigue los clones de datos declarativos**: su prompt pide quitar la lógica
+  repetida y dice que las tablas literales, los cuerpos de enumeraciones y las constantes no son un
+  objetivo. `refactor_hints` de `python-uv` ya no manda sacar lo extraído a un módulo nuevo, y pide
+  no añadir ayudantes de un solo uso ni capas que solo llaman a otra.
+
 ### Corregido
 
 - **`doctor` rechaza un escenario o unos antecedentes que empiezan por `*`**, que pytest-bdd no
