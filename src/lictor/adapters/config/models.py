@@ -122,10 +122,10 @@ class PathsConfig(BaseModel):
     def _validate_no_writable_overlap(self) -> Self:
         """A protected path may lie inside a writable one, as a file of the person among the
         agent's (S59); never the same path, nor a writable path inside a protected one."""
-        carved = set(carved_out(self.writable, self.protected))
         for w_path in self.writable:
             for p_path in self.protected:
-                if p_path not in carved and _paths_overlap(w_path, p_path):
+                inside = bool(carved_out((w_path,), (p_path,)))
+                if not inside and _paths_overlap(w_path, p_path):
                     msg = (
                         "paths.writable y paths.protected no pueden solaparse: "
                         f"'{w_path}' y '{p_path}'"

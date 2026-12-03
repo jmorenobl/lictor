@@ -377,6 +377,8 @@ def test_paths_allows_a_protected_path_inside_writable() -> None:
         (["src/", "tests/acceptance/"], ["tests/acceptance/"], ["tests/acceptance/"]),
         (["tests/"], ["tests/acceptance/"], ["features/", "tests/acceptance/"]),
         (["src/", "tests/acceptance/"], ["tests/acceptance/"], ["features/"]),
+        # A carve-out of one writable path doesn't open it to another inside it.
+        (["src/", "src/legacy/sub/"], ["tests/acceptance/"], ["src/legacy/", "tests/acceptance/"]),
     ],
 )
 def test_paths_rejects_overlap_between_writable_and_protected_or_driver(
