@@ -31,7 +31,9 @@ en su significado se anota en «Cambiado».
 - **`paths` en `lictor.json` se escribe clave a clave**: `"paths": {"protected":
   ["tests/architecture/"]}` protege una ruta más sin copiar las del perfil. `protected` se suma a
   la del perfil; `writable` y `driver`, si se escriben, la sustituyen. Una copia entera, como la
-  que pedía la skill, resuelve igual.
+  que pedía la skill, resuelve igual. Una ruta que protege el perfil ya no se puede quitar: dejarla
+  fuera de `protected` no la desprotege, y escribirla en `writable` sale con 10 y un mensaje que
+  nombra al perfil.
 
 - **`doctor` avisa de dos pasos del mismo tipo cuyos patrones casan con la misma línea**: con los
   valores entre comillas como huecos, el texto de uno es el principio del otro, y el patrón del

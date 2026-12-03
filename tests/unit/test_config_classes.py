@@ -200,6 +200,19 @@ def test_writable_and_driver_a_project_writes_replace_the_profiles(tmp_path: Pat
     assert config.paths.driver == ["tests/acceptance/"]
 
 
+def test_a_path_the_profile_protects_cant_be_made_writable(tmp_path: Path) -> None:
+    written = {
+        "writable": ["src/", "tests/unit/", "uv.lock"],
+        "protected": ["features/", "tests/acceptance/", "lictor.json", "pyproject.toml"],
+    }
+
+    message = _refused(_write(tmp_path, profile="python-uv@0.2", paths=written))
+
+    assert "'uv.lock' lo protege el perfil python-uv:" in message
+    assert "paths.protected solo añade rutas" in message
+    assert "solaparse" not in message
+
+
 def test_without_the_profiles_paths_every_key_is_needed(tmp_path: Path, profiles: Path) -> None:
     message = _refused(_bare(tmp_path, paths={"writable": ["iva/"]}), profiles)
 

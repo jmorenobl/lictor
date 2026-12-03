@@ -47,7 +47,7 @@ from lictor.domain.controls import complexity_limit_message
 from lictor.domain.errors import ConfigError, InternalLictorError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.refactor_scope import code_paths_problem
-from lictor.domain.rules import Impostors, MapLink, StubConstant
+from lictor.domain.rules import Impostors, MapLink, StubConstant, path_within
 
 CONFIG_FILENAME = "lictor.json"
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
@@ -424,6 +424,7 @@ def _resolve_paths(
                 f"{' y '.join(missing)}."
             )
         return written.model_dump()
+    _refuse_unprotecting(written.writable or [], profile, profile_name)
     protected = list(profile.protected)
     protected += [path for path in written.protected or [] if path not in protected]
     return {
@@ -431,6 +432,20 @@ def _resolve_paths(
         "driver": written.driver or list(profile.driver),
         "protected": protected,
     }
+
+
+def _refuse_unprotecting(writable: list[str], profile: PathsConfig, profile_name: str) -> None:
+    """A writable path the project writes at or under one the profile protects: `protected` only
+    joins the profile's, so leaving it out there doesn't open it, and the overlap would read as
+    the same path twice."""
+    for path in writable:
+        for guarded in profile.protected:
+            if path_within(path, (guarded,)):
+                raise ConfigError(
+                    f"paths.writable incluye '{path}', pero '{guarded}' lo protege el perfil "
+                    f"{profile_name}: paths.protected solo añade rutas a las del perfil, no las "
+                    "quita. Saca la ruta de paths.writable."
+                )
 
 
 # The fields of a run of its own, which a reader doesn't have (ADR-0008, point 2).
