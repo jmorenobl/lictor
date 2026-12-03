@@ -1096,14 +1096,16 @@ def test_check_red_a_test_that_doesn_t_depend_on_the_stubs_goes_to_the_interface
         assert (path.endswith("/src/iva.py"), lines) == (True, [2])
     step = runner.paths[0].parent
     assert (step / "stubs-interfaz-menos" / "acceptance.xml").is_file()
+    # S60: it passes with the stubs at a no-op, so what the interface proves of the code that
+    # already existed leaves it sealed unchecked, never accepted as proved.
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
-    assert sealed.data["stub_unchecked"] == []
+    assert sealed.data["stub_unchecked"] == ["IVA-002"]
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["stubs"]["IVA-002"] == {
         "by_constant": {"None": "pasa", "True": "pasa"},
         "outcome": "a_la_interfaz",
         "interface": "probado",
-        "verdict": "aceptado",
+        "verdict": "sin_comprobar",
     }
 
 

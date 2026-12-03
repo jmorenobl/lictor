@@ -15,6 +15,10 @@ en su significado se anota en «Cambiado».
   Ahora ese intento sigue el camino que tendría sin el conflicto: el implementador gasta el intento
   y, si se agotan, la cuarentena dice «intentos agotados»; el driver sale con 10, la causa de cada
   intento y el conflicto como no juzgado.
+- **Un test del driver que pasa con los stubs sin hacer nada ya no se da por probado.** Si su
+  Entonces leía código que ya existía, el impostor de la interfaz lo daba por probado, aunque una
+  implementación vacía también lo cumple (un escenario de «no pasa nada»). Ahora se sella como
+  aceptado sin comprobar, y `report.md` lo nombra en «Tests aceptados sin comprobar».
 
 ## [0.27.0] - 2026-12-03
 

@@ -10,7 +10,9 @@ A test that passes with the stubs at their first constant (a no-op: `return None
 on what they return, as one whose stub is an order whose effect only another rule will show. It
 goes to the impostor of the interface, over that same tree, which doesn't wrap the stubs: their
 value proves nothing, since no code that already exists returned it. So does a test that passes
-with every plain constant, which no double can tell from `r in (None, True)`.
+with every plain constant, which no double can tell from `r in (None, True)`. An implementation
+that does nothing meets such a test, so the interface can reject it or leave it unchecked, never
+prove it (S60): what its Then reads of the code that already existed says nothing of the new code.
 
 These rules judge what the runs reported; nothing here runs them.
 """
@@ -136,11 +138,10 @@ def stub_verdict(proof: StubProof, interface: InterfaceProof | None) -> StubVerd
         return "aceptado"
     if proof.outcome != "a_la_interfaz" or interface is None:
         return "rechazado"
-    if interface.proved:
-        return "aceptado"
-    # Nothing the agent could change makes either judgeable: what it got couldn't be altered, or
-    # its Then couldn't read it altered and the scenario gives it no value to weigh (F85).
-    unjudgeable = interface.outcome in ("sin_alterar", "ilegible")
+    # It passes with the stubs at a no-op, so an implementation that does nothing meets it: what
+    # its Then reads of the code that already existed proves nothing of the new code (S60). Nor
+    # does what couldn't be altered, or a Then that couldn't read it altered (F85).
+    unjudgeable = interface.proved or interface.outcome in ("sin_alterar", "ilegible")
     return "sin_comprobar" if unjudgeable else "rechazado"
 
 
@@ -232,9 +233,8 @@ STUB_LIMITS_NOTE = (
 def unchecked_note(ids: Sequence[str]) -> str:
     """Why these were sealed without a proof, for the person: the agent never reads it."""
     return (
-        f"Lictor aceptó {', '.join(ids)} sin comprobarlos: pasan aunque los stubs no estén "
-        "implementados, y lo que la interfaz les devuelve desde el Cuando y el Entonces no se "
-        "puede alterar, o su Entonces no pudo leerlo alterado: una implementación que no haga "
-        "nada también los cumple. Revisa que su Entonces compare con assert el valor del "
-        "escenario y, si dice que algo no cambia, también algo que el Cuando sí cambia."
+        f"Lictor aceptó {', '.join(ids)} sin comprobarlos: pasan aunque los stubs no hagan "
+        "nada, así que una implementación que no haga nada también los cumple, aunque su "
+        "Entonces lea el código que ya existía. Revisa que su Entonces compare con assert el "
+        "valor del escenario y, si dice que algo no cambia, también algo que el Cuando sí cambia."
     )

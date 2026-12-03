@@ -95,7 +95,7 @@ def test_the_stubs_say_how_each_constant_fared_and_what_was_decided() -> None:
     ("outcome", "interface", "verdict"),
     [
         ("probado", None, "aceptado"),
-        ("a_la_interfaz", "probado", "aceptado"),
+        ("a_la_interfaz", "probado", "sin_comprobar"),  # S60
         ("a_la_interfaz", "sin_alterar", "sin_comprobar"),
         ("a_la_interfaz", "sobrevive", "rechazado"),
         ("a_la_interfaz", None, "rechazado"),
