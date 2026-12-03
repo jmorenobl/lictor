@@ -13,6 +13,11 @@ from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.ports import AuditSink, Clock, EventLog
+from lictor.application.usecases.check_project import (
+    CheckProject,
+    CheckProjectRequest,
+    CheckProjectResult,
+)
 from lictor.application.usecases.check_working_tree import (
     CheckWorkingTree,
     CheckWorkingTreeRequest,
@@ -253,3 +258,18 @@ def test_a_base_without_an_api_control_still_resolves_and_says_the_api_isnt_comp
 
 def test_without_a_base_nothing_says_the_api_wasnt_compared(project: Path) -> None:
     assert not _use_case(project, FakeRunner()).execute(_request()).api_uncompared
+
+
+def test_check_closes_the_work_it_verifies(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[CheckProjectRequest] = []
+    execute = CheckProject.execute
+
+    def spy(self: CheckProject, request: CheckProjectRequest) -> CheckProjectResult:
+        seen.append(request)
+        return execute(self, request)
+
+    monkeypatch.setattr(CheckProject, "execute", spy)
+
+    _use_case(project, FakeRunner()).execute(_request())
+
+    assert [request.closed_work for request in seen] == [True]

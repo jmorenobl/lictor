@@ -12,7 +12,8 @@ en su significado se anota en «Cambiado».
 - **`max_skipped` en un control JUnit**: los casos saltados que `lictor check` admite. Un test
   que se salta mientras no existe la pieza que comprueba no falla nunca: si la pieza no llega, el
   control daba verde hasta el final. Con `"max_skipped": 0`, `lictor check` falla y nombra cada
-  test saltado con su motivo; los intentos de un run siguen admitiendo cualquiera.
+  test saltado con su motivo. Los intentos de un run, el commit del driver y la comprobación de
+  HEAD de `doctor` y de un run nuevo siguen admitiendo cualquiera.
 - **`report.md` cuenta los casos omitidos de cada control JUnit** («Casos omitidos»), en la última
   verificación que lo ejecutó, con el nombre y el motivo de los diez primeros. El diario los guarda
   en `skipped_cases`, un campo nuevo del registro de cada control; uno anterior se sigue leyendo.
