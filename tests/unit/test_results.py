@@ -620,3 +620,15 @@ def test_only_a_coverage_report_that_measured_nothing_is_nothing_to_measure() ->
     assert not nothing_to_measure(CommandEntry(command, Executed(ran, Judged(None, Passed()))))
     assert not nothing_to_measure(CommandEntry(command, Skipped("no")))
     assert not nothing_to_measure(ReaderEntry(reader, Skipped("no")))
+
+
+def test_an_attempt_is_judged_unless_the_environment_or_the_acceptance_left_it_unjudged() -> None:
+    """A declared conflict is judged by its attempt (F54): an environment that couldn't be built
+    or an acceptance that didn't end judged nothing, and so decide nothing about it."""
+    assert VerifyResult(ok=False, failed_at="lint").judged is True
+    assert VerifyResult(ok=True).judged is True
+    assert VerifyResult(ok=False, failed_at="L0-entorno").judged is False
+    crashed = AcceptanceRun(_RAN, Crashed("se cayó"))
+    assert VerifyResult(ok=False, failed_at="acceptance", acceptance=crashed).judged is False
+    reported = AcceptanceRun(_RAN, Reported(JUnitReport((_PASS,))))
+    assert VerifyResult(ok=False, failed_at="acceptance", acceptance=reported).judged is True

@@ -8,6 +8,19 @@ from lictor.domain.rules import keeps_attempt
 END: Final[str] = "__end__"
 
 
+def _is_judged(verify_obj: Any) -> bool:
+    if hasattr(verify_obj, "judged"):
+        return bool(verify_obj.judged)
+    if isinstance(verify_obj, Mapping):
+        return bool(verify_obj.get("judged", True))
+    return True
+
+
+def conflict_stands(state: Mapping[str, Any]) -> bool:
+    """A conflict the implementer declared, and an attempt that judged it (F54)."""
+    return state.get("agent_signal") == "spec_conflict" and _is_judged(state.get("last_verify"))
+
+
 def _is_verify_ok(verify_obj: Any) -> bool:
     if verify_obj is None:
         return False
@@ -82,7 +95,7 @@ def route_verify(state: Mapping[str, Any], max_attempts: int | None = None) -> s
     last_verify = state.get("last_verify")
     if _is_verify_ok(last_verify):
         return "commit"
-    if state.get("agent_signal") == "spec_conflict":
+    if conflict_stands(state):
         return "quarantine"
     return _retry_or_quarantine(state, max_attempts)
 

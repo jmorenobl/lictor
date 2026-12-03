@@ -13,7 +13,7 @@ codec lives here, so whoever writes and whoever reads use the same keys.
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Literal, assert_never
+from typing import Final, Literal, assert_never
 
 from lictor.domain.api import break_record, breaks_from_record
 from lictor.domain.complexity import over_limit
@@ -201,6 +201,16 @@ class AcceptanceRun:
     judgement: Unjudged | Crashed | Reported
 
 
+# What judged no attempt: an environment that couldn't be built, or an acceptance that didn't end.
+# A conflict the agent declares is judged by its attempt (F54, S37), so neither decides it.
+UNJUDGED_FAILURES: Final[frozenset[str]] = frozenset({"L0-entorno", "suite_caida"})
+
+
+def judges_conflict(failed_at: str | None) -> bool:
+    """Whether an attempt that failed there can judge the conflict its agent declared."""
+    return failed_at not in UNJUDGED_FAILURES
+
+
 @dataclass(frozen=True)
 class VerifyResult:
     """Aggregated result of all verification steps for an attempt."""
@@ -219,6 +229,13 @@ class VerifyResult:
     failure: tuple[str, str] | None = None  # kind and origin of the scenario's failed test
     # The scenario the sealed driver's report gave several cases, with their names (G1 of 0.23.2).
     ambiguous: tuple[str, tuple[str, ...]] | None = None
+
+    @property
+    def judged(self) -> bool:
+        """Whether the attempt was judged: an environment that couldn't be built or an acceptance
+        that didn't end proves nothing of it, and so decides nothing of a conflict it declared."""
+        crashed = self.acceptance is not None and isinstance(self.acceptance.judgement, Crashed)
+        return judges_conflict(self.failed_at) and not crashed
 
     def outcome(self, control_id: str) -> Outcome | None:
         """What the control with that id ended up with, if the verification reached it."""

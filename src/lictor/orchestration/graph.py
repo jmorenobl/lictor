@@ -77,10 +77,12 @@ from lictor.domain.driver_rejections import (
     driver_exhausted_reason,
     rejections_from_record,
     rejections_record,
+    unjudged_conflict_reason,
 )
 from lictor.domain.errors import (
     CandidateError,
     DriverError,
+    DriverExhaustedError,
     ExitCode,
     SealTamperedError,
     SpecError,
@@ -103,9 +105,11 @@ from lictor.domain.results import (
     VERIFY_FINISHED,
     VerifyResult,
     acceptance_record,
+    judges_conflict,
     verification_duration,
 )
 from lictor.domain.routing import (
+    conflict_stands,
     route_build_driver,
     route_commit,
     route_commit_refactor,
@@ -691,12 +695,7 @@ class _GraphNodes:
                 )
             )
         except DriverError as exc:
-            if self._declared_conflict(state):
-                return {**self._conflict_stop(state, str(exc)), "last_verify": {"ok": False}}
-            return {
-                **self._finish(state, int(ExitCode.PRECONDITION), str(exc)),
-                "last_verify": {"ok": False},
-            }
+            return {**self._driver_stop(state, exc), "last_verify": {"ok": False}}
         except CandidateError as exc:
             return {"agent_signal": "blocked", "agent_detail": str(exc), "resume_to": "red_check"}
 
@@ -710,7 +709,7 @@ class _GraphNodes:
                 "agent_signal": None,
                 "anchor": self._anchor(),
             }
-        if self._declared_conflict(state):
+        if self._judged_conflict(state, res.failed_at):
             return {
                 **self._conflict_stop(state, res.last_error or ""),
                 "last_verify": {"ok": False},
@@ -731,6 +730,22 @@ class _GraphNodes:
         implementer's (S37). Read from the call's own field, which a pause before the red check
         (a blocked branch) leaves, unlike the agent's signal."""
         return bool(state.get("driver_fresh", True) and state.get("spec_conflict"))
+
+    @classmethod
+    def _judged_conflict(cls, state: GraphState, failed_at: str | None) -> bool:
+        """A conflict the driver declared, and an attempt that failed where it judges it."""
+        return cls._declared_conflict(state) and judges_conflict(failed_at)
+
+    def _driver_stop(self, state: GraphState, exc: DriverError) -> dict[str, Any]:
+        """A driver that can't go on: with 11 if it declared a conflict its attempt judged, or
+        with 10 and the cause, the conflict said as not judged (amendment of ADR-0004)."""
+        kind = exc.kind if isinstance(exc, DriverExhaustedError) else None
+        if self._judged_conflict(state, kind):
+            return self._conflict_stop(state, str(exc))
+        reason = str(exc)
+        if self._declared_conflict(state):
+            reason = unjudged_conflict_reason(state.get("spec_conflict") or "", reason)
+        return self._finish(state, int(ExitCode.PRECONDITION), reason)
 
     def _conflict_stop(self, state: GraphState, error: str) -> dict[str, Any]:
         """The driver declared a conflict and its attempt can't be sealed: the person decides,
@@ -938,6 +953,7 @@ class _GraphNodes:
             "last_verify": {
                 "ok": res.ok,
                 "failed_at": res.failed_at,
+                "judged": res.judged,
                 "condensed_error": res.condensed_error,
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
@@ -1190,7 +1206,7 @@ class _GraphNodes:
         if not current_id:
             return {}
 
-        conflict = state.get("agent_signal") == "spec_conflict"
+        conflict = conflict_stands(state)
         failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
         reason: QuarantineReason = "intentos agotados"
         details = state.get("last_error") or ""

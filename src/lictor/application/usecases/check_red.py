@@ -62,7 +62,7 @@ from lictor.domain.driver_measures import (
     variant_word,
 )
 from lictor.domain.driver_rejections import DriverRejection, driver_exhausted_reason
-from lictor.domain.errors import AmbiguousMappingError, DriverError
+from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.head_controls import (
     driver_control_problem,
@@ -1377,12 +1377,13 @@ class CheckRed:
             raise DriverError(f"El driver sellado no es válido.\n{result.last_error}")
         if exhausted:
             current = DriverRejection(request.driver_attempts, rejection.kind, rejection.controls)
-            raise DriverError(
+            raise DriverExhaustedError(
                 driver_exhausted_reason(
                     request.driver_attempts,
                     (*request.earlier_rejections, current),
                     result.last_error or rejection.reason,
-                )
+                ),
+                rejection.kind,
             )
         return result
 

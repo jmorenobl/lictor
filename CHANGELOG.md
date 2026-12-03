@@ -7,6 +7,15 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Un conflicto declarado ya no se juzga con un intento que no se pudo verificar.** Si el entorno
+  de verificación no se pudo preparar o la aceptación no terminó, el driver que declaró un
+  conflicto salía con 11 y el implementador iba a cuarentena por el conflicto, ocultando la causa.
+  Ahora ese intento sigue el camino que tendría sin el conflicto: el implementador gasta el intento
+  y, si se agotan, la cuarentena dice «intentos agotados»; el driver sale con 10, la causa de cada
+  intento y el conflicto como no juzgado.
+
 ## [0.27.0] - 2026-12-03
 
 ### Añadido
