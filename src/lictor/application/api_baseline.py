@@ -56,6 +56,9 @@ class ApiBaseline:
     accepted: tuple[str, ...] = ()
     # `api.base`: where the work will be integrated (H4 of 0.20.0), or None for each run's start.
     ref: str | None = None
+    # Where each measure leaves its report and its log: a base's, unless it measures something
+    # else, as the commits of a sealed driver (S64).
+    files: tuple[str, str] = (REPORT_NAME, LOG_NAME)
     _measured: dict[str, ApiReport] = field(default_factory=dict)
 
     def base(
@@ -74,12 +77,13 @@ class ApiBaseline:
         self, sha: str, vcs: Vcs, project_root: Path, run_in: RunIn, evidence: Path
     ) -> ApiReport | str:
         evidence.mkdir(parents=True, exist_ok=True)
-        report = evidence / REPORT_NAME
+        report_name, log_name = self.files
+        report = evidence / report_name
         command = fill_report_paths([(self.run, report)])
         with verification_tree(vcs, sha, project_root) as tree:
             output, changed = run_in(command, tree, self.timeout_s)
-        save_output(evidence / LOG_NAME, command, output)
-        problem = _ended_badly(output, changed, self.timeout_s)
+        save_output(evidence / log_name, command, output)
+        problem = _ended_badly(output, changed, self.timeout_s, log_name)
         if problem is not None:
             return problem
         read = self.reader.read(report)
@@ -92,14 +96,16 @@ class ApiBaseline:
         )
 
 
-def _ended_badly(output: CommandOutput, changed: Sequence[str], timeout_s: int) -> str | None:
+def _ended_badly(
+    output: CommandOutput, changed: Sequence[str], timeout_s: int, log_name: str
+) -> str | None:
     """Why a measure of the base proves nothing, before its report is even read."""
     problems = (
         (bool(changed), f"su medida cambió el estado de la ejecución ({', '.join(changed)})"),
         (output.timed_out, f"la medida no terminó en {timeout_s} s"),
         (
             output.returncode != 0,
-            f"la medida terminó con el código {output.returncode} ({LOG_NAME})",
+            f"la medida terminó con el código {output.returncode} ({log_name})",
         ),
     )
     return next((problem for happened, problem in problems if happened), None)

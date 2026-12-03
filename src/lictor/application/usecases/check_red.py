@@ -1628,7 +1628,9 @@ class CheckRed:
         control = api_control(request.controls)
         if control is None:
             return None
-        api = ApiBaseline(control.run, control.timeout_s, self.readers.api)
+        api = ApiBaseline(
+            control.run, control.timeout_s, self.readers.api, files=("api.json", "api.log")
+        )
         run_in = isolated_run_in(self.environment, self.vcs, request.project_root)
         parent, driver = (
             api.base(sha, self.vcs, request.project_root, run_in, step_dir / "api" / side).found

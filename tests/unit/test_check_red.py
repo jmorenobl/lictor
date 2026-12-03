@@ -112,6 +112,9 @@ def _sealed_with_api(tmp_path: Path, parent: object, driver: object) -> Event:
         "padre_sha",
         "driver_commit_sha",
     ]
+    # Not a base: its files say what they are.
+    assert {p.name for p in tmp_path.rglob("api.*")} >= {"api.log"}
+    assert not list(tmp_path.rglob("api-base.*"))
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
     return sealed
 
