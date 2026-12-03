@@ -41,6 +41,42 @@ _FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 
 
 @dataclass(frozen=True)
+class Added:
+    """The public names and the modules of them a refactor adds: told, never judged (S42).
+
+    New names aren't a regression: an extraction that removes a clone adds one. Three refactors
+    that each add a module of helpers are what the person reviewing wants to see.
+    """
+
+    names: tuple[str, ...] = ()
+    modules: tuple[str, ...] = ()
+
+    def record(self) -> dict[str, object]:
+        """What `scenario.refactored` keeps."""
+        return {"names": list(self.names), "modules": list(self.modules)}
+
+    @staticmethod
+    def of(value: object) -> "Added":
+        """Read back what `record` wrote; a record of 0.27.0, or one that can't be read, adds
+        nothing."""
+        names = _strings_or_none(value.get("names")) if isinstance(value, Mapping) else None
+        modules = _strings_or_none(value.get("modules")) if isinstance(value, Mapping) else None
+        if names is None or modules is None:
+            return NOTHING_ADDED
+        return Added(names, modules)
+
+    def report_lines(self) -> list[str]:
+        """What `report.md` says under the refactor: one line for each kind with any."""
+        kinds = (("Nombres públicos nuevos", self.names), ("Módulos nuevos", self.modules))
+        return [
+            f"  - {what}: {', '.join(f'`{n}`' for n in found)}" for what, found in kinds if found
+        ]
+
+
+NOTHING_ADDED: Final = Added()
+
+
+@dataclass(frozen=True)
 class RefactorRecord:
     """What came of the refactor of a scenario, as `scenario.refactored` tells it."""
 
@@ -50,6 +86,7 @@ class RefactorRecord:
     commit: str | None = None  # the refactor's own commit, when it was applied
     failed_at: str | None = None  # where a discarded one failed
     collateral: tuple[str, ...] = ()  # pending scenarios its tree also turned green
+    added: Added = NOTHING_ADDED  # to the public interface (S42)
     # What an applied one rewrote that its scenario didn't write (S63, S43).
     rewritten: Rewritten = NOTHING_REWRITTEN
 
@@ -62,6 +99,7 @@ class RefactorRecord:
             "failed_at": self.failed_at,
             "collateral": list(self.collateral),
             "rewritten": self.rewritten.record(),
+            "added": self.added.record(),
         }
 
 
@@ -94,13 +132,15 @@ class Measure:
 
     A control that measures the code also keeps what it found, which the refactor's prompt names:
     the functions above a limit (ADR-0013) or the clones (ADR-0014). One of the API keeps what
-    breaks against the run's base (ADR-0017): a set, which a refactor may not add to.
+    breaks against the run's base (ADR-0017): a set, which a refactor may not add to; and every
+    public name, by file, which the report compares to say what a refactor adds (S42).
     """
 
     passed: int | None = None
     misses: tuple[tuple[MissKind, int], ...] | None = None
     findings: Findings | None = None
     breaks: frozenset[ApiBreak] | None = None
+    public: frozenset[tuple[str, str]] | None = None  # (file, name)
 
 
 _TESTED: Final[frozenset[MissKind]] = frozenset({"lines", "branches", "mutants"})
@@ -185,8 +225,13 @@ def _measure_of(entry: ControlEntry) -> Measure | None:
         return Measure(misses=duplication_misses(duplication), findings=duplication)
     if isinstance(judged.report, ApiComparison):
         # A base that couldn't be measured compares nothing: there is no set to keep.
-        return Measure(breaks=judged.report.breaks) if judged.report.problem is None else None
+        return _api_measure(judged.report) if judged.report.problem is None else None
     return _judged_measure(judged)
+
+
+def _api_measure(comparison: ApiComparison) -> Measure:
+    public = frozenset((s.file, s.name) for s in comparison.report.symbols)
+    return Measure(breaks=comparison.breaks, public=public)
 
 
 def _judged_measure(judged: Judged) -> Measure | None:
@@ -219,14 +264,35 @@ def measures_record(measures: Mapping[str, Measure]) -> dict[str, dict[str, obje
             "passed": m.passed,
             "misses": None if m.misses is None else dict(m.misses),
             **({} if m.findings is None else {"findings": _findings_record(m.findings)}),
-            **({} if m.breaks is None else {"api_breaks": _breaks_record(m.breaks)}),
+            **({} if m.breaks is None else _api_record(m.breaks, m.public)),
         }
         for cid, m in measures.items()
     }
 
 
-def _breaks_record(breaks: frozenset[ApiBreak]) -> list[dict[str, object]]:
-    return [break_record(b) for b in sorted(breaks, key=lambda b: (b.name, b.change, b.param))]
+def _api_record(
+    breaks: frozenset[ApiBreak], public: frozenset[tuple[str, str]] | None
+) -> dict[str, object]:
+    ordered = sorted(breaks, key=lambda b: (b.name, b.change, b.param))
+    return {
+        "api_breaks": [break_record(b) for b in ordered],
+        "api_public": [list(name) for name in sorted(public or ())],
+    }
+
+
+def _public_or_none(value: object) -> frozenset[tuple[str, str]] | None:
+    if not isinstance(value, list):
+        return None
+    pairs = [_pair_or_none(item) for item in value]
+    return None if None in pairs else frozenset(p for p in pairs if p is not None)
+
+
+def _pair_or_none(item: object) -> tuple[str, str] | None:
+    match item:
+        case [str(file), str(name)]:
+            return file, name
+        case _:
+            return None
 
 
 def _breaks_or_none(value: object) -> frozenset[ApiBreak] | None:
@@ -274,6 +340,7 @@ def measures_from_record(record: Mapping[str, Mapping[str, object]]) -> dict[str
             misses=_misses_or_none(fields),
             findings=_findings_or_none(fields.get("findings")),
             breaks=_breaks_or_none(fields.get("api_breaks")),
+            public=_public_or_none(fields.get("api_public")),
         )
         for cid, fields in record.items()
     }
@@ -475,3 +542,27 @@ def settled_without_verifying(
     if changed:
         return None
     return "unchanged" if status in _FINISHED_TURN else "discarded"
+
+
+def refactor_additions(baseline: Mapping[str, Measure], now: Mapping[str, Measure]) -> Added:
+    """The public names the refactor's tree has that its green's didn't, and the files of them
+    that held no public name before. Without an interface measured on both sides, nothing."""
+    before, after = _public(baseline), _public(now)
+    if before is None or after is None:
+        return NOTHING_ADDED
+    files = {file for file, _ in before}
+    return Added(
+        tuple(sorted({name for _, name in after - before})),
+        tuple(sorted({file for file, _ in after} - files)),
+    )
+
+
+def _public(measures: Mapping[str, Measure]) -> frozenset[tuple[str, str]] | None:
+    found = [m.public for m in measures.values() if m.public is not None]
+    return frozenset().union(*found) if found else None
+
+
+def _strings_or_none(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return None
+    return tuple(value)

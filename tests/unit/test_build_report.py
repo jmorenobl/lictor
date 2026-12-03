@@ -1197,9 +1197,15 @@ def test_a_refactor_says_what_it_rewrote_that_its_scenario_didnt_write(tmp_path:
         "earlier": {"src/prestamos.py": [[9, 12], [20, 20]]},
         "driver": {"src/tarifas.py": [[2, 2]]},
     }
-    run[-2] = replace(refactored, data={**refactored.data, "rewritten": rewritten})
+    added = {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
+    data = {**refactored.data, "rewritten": rewritten, "added": added}
+    run[-2] = replace(refactored, data=data)
 
     section = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert (
+        "  - Nombres públicos nuevos: `p.plazo`\n  - Módulos nuevos: `src/p/ayudas.py`" in section
+    )
 
     assert (
         "  - Reescribió código que su escenario no escribió: `src/prestamos.py` 9-12, 20"

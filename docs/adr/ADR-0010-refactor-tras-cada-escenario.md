@@ -326,7 +326,9 @@ the calls, and the person who undoes them.
    clone.
 2. **Function by function nothing is judged.** A refactor may move complexity from one function
    to another; the gate stays global, as points 5 of ADR-0013 and 4 of ADR-0014.
-3. The refactor's prompt says the rule with its green's total.
+3. The refactor's prompt says the rule with its green's total, and `report.md` names the public
+   names and the modules of them each refactor adds, when an api control measures both trees.
+   That doesn't block: counting names would discard the extraction of a real clone.
 4. **What a refactor rewrote outside its scenario is told, not judged.** The scope gate (F84)
    works by file, so a refactor may rewrite, inside a file its green changed, code reviewed in
    earlier runs (S63) or the lines the driver wrote as the interface (S43). The lines of its

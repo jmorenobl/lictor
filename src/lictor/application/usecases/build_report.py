@@ -47,7 +47,7 @@ from lictor.domain.proof_level import (
     proof_from_record,
     unchecked_lines,
 )
-from lictor.domain.refactor import REFACTORED
+from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added
 from lictor.domain.results import (
     OLDER_EVENTS,
     VERIFY_FINISHED,
@@ -283,7 +283,7 @@ _REFACTOR_TEXT: Final[Mapping[str, str]] = {
 def _refactor_of(info: dict[str, Any], sid: str) -> dict[str, Any]:
     """What the refactor of one scenario ended in and cost, made on first sight."""
     refactors: dict[str, dict[str, Any]] = info["refactors"]
-    blank = {"status": "", "failed_at": "", "rewritten": NOTHING_REWRITTEN}
+    blank = {"status": "", "failed_at": "", "rewritten": NOTHING_REWRITTEN, "added": NOTHING_ADDED}
     return refactors.setdefault(sid, {**_new_owner(), **blank})
 
 
@@ -305,7 +305,7 @@ def _refactor_lines(info: Mapping[str, Any]) -> list[str]:
             f"- **{sid}**: {_refactor_text(refactor)}{commit}; {calls_text(refactor['calls'])}, "
             f"{cost_text(refactor['cost_usd'], _COST_DECIMALS)}, {spent}"
         )
-        lines.extend(refactor["rewritten"].report_lines())
+        lines.extend([*refactor["added"].report_lines(), *refactor["rewritten"].report_lines()])
     return lines or ["- *Ningún refactor.*"]
 
 
@@ -1277,6 +1277,7 @@ class BuildReport:
             refactor["failed_at"] = str(ev.data.get("failed_at") or "")
             refactor["commit"] = str(ev.data.get("commit") or "-")
             refactor["rewritten"] = Rewritten.of(ev.data.get("rewritten"))
+            refactor["added"] = Added.of(ev.data.get("added"))
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")

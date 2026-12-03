@@ -9,6 +9,7 @@ from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.application.usecases.commit_refactor import CommitRefactor, CommitRefactorRequest
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event
+from lictor.domain.refactor import Added
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE, LineOrigin
 
 CANDIDATE = Candidate(sha="r0", tree="t1", parent="verde")
@@ -53,6 +54,7 @@ def test_it_moves_the_branch_and_records_the_refactor_only() -> None:
         "failed_at": None,
         "collateral": [],
         "rewritten": {"earlier": {}, "driver": {}},  # no green named, nothing to compare
+        "added": {"names": [], "modules": []},
     }
     vcs.line_origins.assert_not_called()
 
@@ -82,7 +84,8 @@ def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
         LineOrigin("src/tarifas.py", 2, "d" * 40, DRIVER_COMMIT_MESSAGE),
     ]
 
-    use_case.execute(replace(_request(), refactor_of="g" * 40))
+    added = Added(("p.plazo",), ("src/p/ayudas.py",))
+    use_case.execute(replace(_request(), refactor_of="g" * 40, added=added))
 
     vcs.line_origins.assert_called_once_with("verde", "r0")
     (event,) = _events(event_log)
@@ -90,6 +93,7 @@ def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
         "earlier": {"src/prestamos.py": [[9, 9]]},
         "driver": {"src/tarifas.py": [[2, 2]]},
     }
+    assert event.data["added"] == {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
 
 
 def test_after_a_crash_the_branch_is_already_there() -> None:

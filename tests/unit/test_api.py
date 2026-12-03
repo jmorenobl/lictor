@@ -708,7 +708,11 @@ def test_a_comparison_is_a_measure_of_its_breaks() -> None:
 
     measures = oracle_measures([_entry(_comparison(broken, accepted=(accepted,)), Failed("x"))])
 
-    assert measures == {"api": Measure(breaks=frozenset({broken, accepted}))}
+    assert measures == {
+        "api": Measure(
+            breaks=frozenset({broken, accepted}), public=frozenset({("src/p.py", "p.f")})
+        )
+    }
 
 
 def test_no_comparison_is_no_measure() -> None:
@@ -726,7 +730,22 @@ def test_the_checkpoint_keeps_the_breaks_and_reads_them_back() -> None:
     names = record["api"]["api_breaks"]
     assert isinstance(names, list)
     assert [b["name"] for b in names] == ["p.f", "p.g"]
-    assert measures_from_record(record) == {"api": Measure(breaks=breaks, misses=None)}
+    assert measures_from_record(record) == {
+        "api": Measure(breaks=breaks, misses=None, public=frozenset())
+    }
+
+
+def test_the_checkpoint_keeps_the_public_names_and_reads_them_back() -> None:
+    public = frozenset({("src/p/prestamos.py", "p.prestar"), ("src/p/socios.py", "p.Socio")})
+
+    record = measures_record({"api": Measure(breaks=frozenset(), public=public)})
+
+    assert record["api"]["api_public"] == [
+        ["src/p/prestamos.py", "p.prestar"],
+        ["src/p/socios.py", "p.Socio"],
+    ]
+    assert measures_from_record(record)["api"].public == public
+    assert measures_from_record({"api": {"api_public": [["x"]]}})["api"].public is None
 
 
 def test_a_checkpoint_without_breaks_reads_none() -> None:

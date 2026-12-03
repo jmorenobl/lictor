@@ -14,6 +14,7 @@ en su significado se anota en «Cambiado».
   escribió el driver, y ningún control lo ve. Nada se descarta por ello: `scenario.refactored`
   guarda `rewritten`, las líneas del padre que cambió o borró y que no escribió el commit del
   verde, separadas por si las escribió el driver, y `report.md` las nombra bajo el refactor.
+  Con un control de API, nombra también los nombres públicos y los módulos que añade.
 
 - **`report.md` nombra los datos de un Dado que no llegan a ningún código** («Datos de un Dado que
   no llegan al código»). Un Dado puede fijar un valor que ningún Cuando pasa a la interfaz, como el

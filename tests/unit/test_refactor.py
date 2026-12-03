@@ -14,6 +14,8 @@ from lictor.domain.model import (
     TestCaseResult,
 )
 from lictor.domain.refactor import (
+    NOTHING_ADDED,
+    Added,
     Measure,
     RefactorRecord,
     complexity_misses,
@@ -22,6 +24,7 @@ from lictor.domain.refactor import (
     measures_from_record,
     measures_record,
     oracle_measures,
+    refactor_additions,
     refactor_regressions,
     refactor_subject,
     regression_reason,
@@ -278,6 +281,45 @@ def test_the_total_goes_to_the_checkpoint_and_back() -> None:
     assert measures_from_record(record) == measures
 
 
+# What a refactor adds to the public interface: told, never judged (S42).
+
+
+def _api(*public: tuple[str, str]) -> Measure:
+    return Measure(breaks=frozenset(), public=frozenset(public))
+
+
+def test_a_refactor_says_the_public_names_and_modules_it_adds() -> None:
+    green = {"api": _api(("src/p/prestamos.py", "p.prestar"))}
+    now = {
+        "api": _api(
+            ("src/p/prestamos.py", "p.prestar"),
+            ("src/p/prestamos.py", "p.plazo"),
+            ("src/p/ayudas.py", "p.ayudas.dias"),
+            ("src/p/ayudas.py", "p.ayudas.tabla"),
+        )
+    }
+
+    added = refactor_additions(green, now)
+
+    assert added == Added(("p.ayudas.dias", "p.ayudas.tabla", "p.plazo"), ("src/p/ayudas.py",))
+    assert added.report_lines() == [
+        "  - Nombres públicos nuevos: `p.ayudas.dias`, `p.ayudas.tabla`, `p.plazo`",
+        "  - Módulos nuevos: `src/p/ayudas.py`",
+    ]
+    assert Added.of(added.record()) == added
+    assert refactor_additions(green, green) == NOTHING_ADDED
+    assert NOTHING_ADDED.report_lines() == []
+
+
+def test_without_an_interface_measured_on_both_sides_nothing_is_added() -> None:
+    green = {"api": _api(("src/p.py", "p.f"))}
+
+    assert refactor_additions({}, green) == NOTHING_ADDED
+    assert refactor_additions(green, {}) == NOTHING_ADDED
+    assert Added.of({"names": [1], "modules": []}) == NOTHING_ADDED
+    assert Added.of(None) == NOTHING_ADDED
+
+
 def test_the_reason_lists_each_regression() -> None:
     assert regression_reason(["a", "b"]) == (
         "El refactor deja peor que el verde lo que miden los controles:\n- a\n- b"
@@ -313,6 +355,7 @@ def test_a_record_carries_everything_but_the_scenario() -> None:
         "failed_at": None,
         "collateral": ["A-002"],
         "rewritten": {"earlier": {}, "driver": {}},
+        "added": {"names": [], "modules": []},
     }
 
 

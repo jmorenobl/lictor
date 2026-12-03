@@ -93,11 +93,13 @@ from lictor.domain.model import AgentResult, AgentStatus, Candidate, Scenario, S
 from lictor.domain.progress import api_start_record
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
+    Added,
     Measure,
     RefactorRecord,
     measures_from_record,
     measures_record,
     oracle_measures,
+    refactor_additions,
     settled_without_verifying,
 )
 from lictor.domain.refactor_scope import NO_CODE, CodePaths
@@ -1147,6 +1149,9 @@ class _GraphNodes:
                 "condensed_error": res.condensed_error,
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
+                "added": refactor_additions(
+                    _baseline(state), oracle_measures(res.controls)
+                ).record(),
             },
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
@@ -1171,6 +1176,7 @@ class _GraphNodes:
                     candidate=Candidate(**verified) if verified else None,
                     collateral=collateral,
                     refactor_of=state.get("refactor_of"),
+                    added=Added.of(last_verify.get("added")),
                 )
             )
         except CandidateError as exc:
