@@ -507,7 +507,9 @@ def test_the_refactor_hears_the_clones_of_its_scenario_and_how_to_measure() -> N
         "clon es un trozo de 50 tokens o más que se repite en dos sitios, con los nombres y los "
         "literales cambiados de forma coherente dentro de cada función):",
         "- a.py:1-6 y b.py:1-6: 80 tokens",
-        "Quita al menos uno; no hace falta quitarlos todos ahora.",
+        "Quita los que sean lógica repetida. Los datos declarativos (tablas literales, cuerpos de "
+        "enumeraciones, constantes) no son un objetivo: reescribirlos para que no se parezcan los "
+        "empeora. Si ninguno es lógica repetida, déjalos.",
         "La verificación descarta el refactor si deja más tokens en clones que el verde en todo el "
         "proyecto (270). El formato no cuenta, ni cambiar el nombre de una variable dentro de una "
         "función.",
@@ -521,7 +523,7 @@ def test_an_empty_scope_is_said_and_no_measure_says_nothing() -> None:
     for duplication in (duplication_of(_report()), duplication_of(_report(_BIG))):
         text = refactor_duplication_text(duplication, [], None)
         assert "- Ningún clon en lo que cambió este escenario." in text.splitlines()
-        assert "Quita al menos uno" not in text
+        assert "Quita los que sean lógica repetida" not in text
         assert "Mídelo" not in text
     assert refactor_duplication_text(None, [], "medir") == ""
 

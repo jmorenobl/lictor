@@ -1324,3 +1324,21 @@ def _keys_of(config: bytes) -> set[str]:
         check=True,
     ).stdout.decode()
     return {key for key, _ in config_entries(listed)}
+
+
+def test_the_commits_a_run_branch_doesnt_see_are_counted(git_repo: Path, tmp_path: Path) -> None:
+    """S29: the person committed a fix after the run started; its resume won't see it."""
+    cli = GitCli(repo_dir=git_repo)
+    dest = tmp_path.with_name(f"{tmp_path.name}-run") / "iva"
+    cli.add_worktree(dest, "lictor/iva")
+    assert cli.commits_not_in("lictor/iva") == 0
+
+    for message in ("arreglo", "otro"):
+        subprocess.run(
+            [GIT_BIN, "commit", "--allow-empty", "-qm", message], cwd=git_repo, check=True
+        )
+
+    assert cli.commits_not_in("lictor/iva") == 2
+    assert cli.commits_not_in("lictor/no-existe") is None
+    cli.remove_worktree(dest)
+    cli.discard_branch("lictor/iva")

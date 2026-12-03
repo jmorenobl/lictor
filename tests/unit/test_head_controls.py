@@ -12,6 +12,7 @@ from lictor.domain.head_controls import (
     head_not_started,
     head_tampered,
     not_measured_yet,
+    stub_tolerance_warning,
 )
 
 
@@ -92,3 +93,15 @@ def test_a_minimum_with_no_code_yet_is_told_not_failed() -> None:
         "que lo haya; desde el primer verde tendrá que llegar a su mínimo."
     )
     assert not_measured_yet(["a", "b"]).startswith("'a', 'b' no midió nada")
+
+
+def test_a_persons_control_on_the_drivers_commit_is_told_to_tolerate_stubs() -> None:
+    """S39: a control that checks the agent's functions fails on any stub, attempt after attempt."""
+    assert stub_tolerance_warning(["arquitectura", "dominio"]) == (
+        "'arquitectura', 'dominio' bloquean cada intento y corren también sobre el commit del "
+        "driver, cuyos stubs lanzan NotImplementedError: tienen que tolerarlos, o escribe "
+        '"driver": false en cada uno, y no comprobarán nada del commit del driver.'
+    )
+    assert stub_tolerance_warning(["arquitectura"]).startswith(
+        "'arquitectura' bloquea cada intento y corre también"
+    )

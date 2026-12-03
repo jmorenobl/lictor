@@ -27,6 +27,7 @@ from lictor.domain.controls import (
     reader_problems,
 )
 from lictor.domain.conventions import MAX_CONVENTIONS_CHARS, too_long_message
+from lictor.domain.rules import carved_out
 from lictor.domain.stages import ATTEMPT, Stage
 
 ControlLevel = Literal["L1", "L2", "L4", "L5"]
@@ -119,9 +120,12 @@ class PathsConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_no_writable_overlap(self) -> Self:
+        """A protected path may lie inside a writable one, as a file of the person among the
+        agent's (S59); never the same path, nor a writable path inside a protected one."""
         for w_path in self.writable:
             for p_path in self.protected:
-                if _paths_overlap(w_path, p_path):
+                inside = bool(carved_out((w_path,), (p_path,)))
+                if not inside and _paths_overlap(w_path, p_path):
                     msg = (
                         "paths.writable y paths.protected no pueden solaparse: "
                         f"'{w_path}' y '{p_path}'"
@@ -135,6 +139,24 @@ class PathsConfig(BaseModel):
                     )
                     raise ValueError(msg)
         return self
+
+
+class PathsChange(BaseModel):
+    """`paths` tal como lo escribe la persona: cada clave escrita sobre la del perfil.
+
+    `writable` y `driver` sustituyen las del perfil; `protected` se suma a las suyas, porque solo
+    puede proteger más (S27). Un perfil sin `paths` necesita las tres.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    writable: list[str] | None = Field(default=None, min_length=1)
+    driver: list[str] | None = Field(default=None, min_length=1)
+    protected: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="Rutas que el agente no puede cambiar: se suman a las del perfil.",
+    )
 
 
 def driver_hints_message(profile: str) -> str:
@@ -531,6 +553,19 @@ def _check_min_score(control_id: str, report: str, min_score: float | None) -> N
         raise ValueError(msg)
 
 
+MAX_SKIPPED_DESCRIPTION = (
+    "Los casos saltados que `lictor check` admite en el informe JUnit de este control; los "
+    "intentos de un run admiten cualquiera. Para un control cuyos tests se saltan mientras no "
+    "existe lo que comprueban: al cerrar el hito, ninguno puede seguir saltado (0)."
+)
+
+
+def _check_max_skipped(control_id: str, report: str, max_skipped: int | None) -> None:
+    if max_skipped is not None and report != "junit":
+        msg = f"El control '{control_id}' declara max_skipped, que solo vale con report='junit'"
+        raise ValueError(msg)
+
+
 LIMIT_DESCRIPTION = (
     "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con "
     "report='complexity' (ADR-0013)."
@@ -585,6 +620,7 @@ class CommandControlConfig(BaseModel):
     agent_run: str | None = Field(default=None, min_length=1, description=AGENT_RUN_DESCRIPTION)
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
+    max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -598,6 +634,7 @@ class CommandControlConfig(BaseModel):
             msg = f"El control '{self.id}' con report='{self.report}' debe incluir '{{out}}' en run"
             raise ValueError(msg)
         _check_min_score(self.id, self.report, self.min_score)
+        _check_max_skipped(self.id, self.report, self.max_skipped)
         if (self.report == "complexity") != (self.limit is not None):
             raise ValueError(complexity_limit_message(self.id, self.report))
         return self
@@ -709,6 +746,7 @@ def domain_control(control: CommandControlConfig | ReaderControlConfig) -> Contr
         agent_fix=control.agent_fix,
         limit=control.limit,
         grants_agent=control.agent,
+        max_skipped=control.max_skipped,
         **_shared(control),
     )
 
@@ -830,6 +868,7 @@ class ControlChange(BaseModel):
     agent_run: str | None = Field(default=None, min_length=1, description=AGENT_RUN_DESCRIPTION)
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
+    max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -865,6 +904,19 @@ class BackendConfig(BaseModel):
         return cleaned
 
 
+class BudgetConfig(BaseModel):
+    """Lo que puede gastar cada invocación de `lictor run` antes de pausarse (salida 60)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    cost_usd: float | None = Field(
+        default=None, gt=0, description="Dólares que puede gastar el agente en una invocación."
+    )
+    minutes: int | None = Field(
+        default=None, gt=0, description="Minutos que puede durar una invocación."
+    )
+
+
 class LimitsConfig(BaseModel):
     """Límites de intentos y tamaño de error."""
 
@@ -874,6 +926,14 @@ class LimitsConfig(BaseModel):
     max_driver_attempts: int = Field(default=2, gt=0)
     # Below this the reason and the first failed case no longer fit, and the agent retries blind.
     error_max_chars: int = Field(default=4000, ge=500)
+    # Checked between scenarios; outside the fingerprint, so changing it never blocks a resume.
+    budget: BudgetConfig = Field(
+        default_factory=BudgetConfig,
+        description=(
+            "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el "
+            "escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
+        ),
+    )
 
 
 class HintValue(BaseModel):
@@ -1112,7 +1172,8 @@ class LictorFile(ProjectDefences):
     """lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.
 
     Una clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`
-    sobre los del perfil (`ControlChange`).
+    sobre los del perfil (`ControlChange`), y `paths`, que se escribe clave a clave
+    (`PathsChange`).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -1126,7 +1187,7 @@ class LictorFile(ProjectDefences):
     blind_spots: BlindSpotsConfig = Field(default_factory=BlindSpotsConfig)
     conventions: ConventionsConfig = Field(default_factory=ConventionsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
-    paths: PathsConfig | None = None
+    paths: PathsChange | None = None
     acceptance: AcceptanceConfig | None = None
     controls: list[ControlChange] = Field(default_factory=list)
     verification: ProjectVerification = Field(default_factory=ProjectVerification)

@@ -78,7 +78,11 @@ def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str | None]]:
     calls: list[tuple[Path, str | None]] = []
 
     def run_here(
-        resolved_cwd: Path, force_new: bool, progress: Any = None, run_id: str | None = None
+        resolved_cwd: Path,
+        force_new: bool,
+        progress: Any = None,
+        run_id: str | None = None,
+        budget: Any = None,
     ) -> int:
         assert not force_new, "a new worktree never discards a run of its own"
         calls.append((resolved_cwd, run_id))

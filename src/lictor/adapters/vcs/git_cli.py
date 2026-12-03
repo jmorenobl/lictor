@@ -301,6 +301,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
             )
         return int(listed.stdout.strip())
 
+    def commits_not_in(self, branch: str) -> int | None:
+        """The commits of HEAD that the branch doesn't reach; None if it can't be counted."""
+        listed = self._run_git(["rev-list", "--count", f"refs/heads/{branch}..HEAD"], check=False)
+        return int(listed.stdout.strip()) if listed.returncode == 0 else None
+
     def branch_tip(self, branch: str) -> str:
         tip = self._run_git(["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"])
         return tip.stdout.strip()
@@ -663,6 +668,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
     def has_commits(self) -> bool:
         """Ask for HEAD's commit quietly: without one, git fails and says nothing."""
         res = self._run_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], check=False)
+        return res.returncode == 0
+
+    def is_repository(self) -> bool:
+        """Ask for the git directory quietly: outside a repository, git fails."""
+        res = self._run_git(["rev-parse", "--git-dir"], check=False)
         return res.returncode == 0
 
     def get_head_sha(self) -> str:

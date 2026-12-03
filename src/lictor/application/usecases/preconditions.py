@@ -52,6 +52,7 @@ from lictor.domain.head_controls import (
     head_not_started,
     head_tampered,
     not_measured_yet,
+    stub_tolerance_warning,
 )
 from lictor.domain.model import CommandOutput, PreconditionProblem
 from lictor.domain.prompt_budget import (
@@ -73,12 +74,14 @@ from lictor.domain.rules import (
     CHECK_STAGE_ONLY,
     NO_COMMITS,
     control_label,
+    guidance_conflicts,
     missing_executables,
     path_within,
     project_unstarted,
     retired_text,
 )
 from lictor.domain.run_branches import uncommitted_left_out
+from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
@@ -91,6 +94,8 @@ EnvironmentCheck = Literal["run", "throwaway", "kept", "none"]
 UNCONFIGURED = "no comprobado: la configuración no carga"
 DEPENDENCIES = "Dependencias de la verificación"
 BLIND_SPOTS = "Lo que los controles no ven"
+CI_TESTS = "Tests de la CI"
+SCENARIO_ORDER = "Orden de los escenarios"
 HEAD_CONTROLS = "Los controles pasan en HEAD"
 API_BASE = "La API frente a su base"
 NONE_STARTS = (
@@ -101,6 +106,8 @@ NO_NEEDS = "no comprobado: el perfil no declara qué necesita"
 UNPREPARED = "sin prepare: no se construye ni se vigila"
 PROOF_LEVEL = "Nivel de prueba"
 CODE_PATHS = "Rutas de código"
+STUB_CHECKED = "Controles sobre el commit del driver"
+GUIDANCE = "Indicaciones"
 NO_CODE_YET = (
     "no comprobado: aún no hay código en code_paths; lo juzga L0-alcance en el primer refactor"
 )
@@ -154,6 +161,8 @@ class PreconditionsRequest:
     # rebuilt for when it changes: the configuration's and HEAD's tree (G5).
     kept_dir: Path | None = None
     env_key: str = ""
+    # `doctor` tells what in the configuration would cost driver attempts (S39, S51).
+    config_advice: bool = False
 
 
 @dataclass(frozen=True)
@@ -240,10 +249,17 @@ class CheckPreconditions:
     # The driver's prompt at its worst, and what bounds it: measured before any call (0.26.0).
     driver_prompt: Callable[[], str] | None = None
     prompt_budget: PromptBudget | None = None
+    # The person's blocking controls the driver's commit passes, which meet its stubs (S39).
+    stub_checked_controls: Sequence[str] = ()
+    # What the agent is told (`hints`, `conventions.text`) and what it may not write (S51).
+    guidance: Mapping[str, str] = field(default_factory=dict)
+    suppressions: Sequence[str] = ()
+    banned_patterns: Sequence[str] = ()
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
-        has_commits = self.vcs.has_commits()
-        checks = self._project_checks(req, has_commits)
+        repository = self.vcs.is_repository()
+        has_commits = repository and self.vcs.has_commits()
+        checks = self._project_checks(req, has_commits, repository=repository)
         checks.append(self._identity())
         executor, cli_version = self._executor()
         checks.append(executor)
@@ -267,20 +283,23 @@ class CheckPreconditions:
         return PreconditionsReport(tuple(checks), cli_version, spots, api_start, proof)
 
     def _project_checks(
-        self, req: PreconditionsRequest, has_commits: bool
+        self, req: PreconditionsRequest, has_commits: bool, *, repository: bool = True
     ) -> list[PreconditionCheck]:
-        """What is the project's own, before the machine: configuration, repository, rules."""
+        """What is the project's own, before the machine: configuration, repository, rules.
+
+        Outside a repository nothing of git can be asked; the rest is still checked (S56).
+        """
         checks: list[PreconditionCheck] = []
         if req.config_problem is not None:
             problem = PreconditionProblem("config", req.config_problem)
             checks.append(PreconditionCheck("Configuración", (problem,)))
-        checks.append(self._commits(has_commits))
+        checks.append(self._commits(has_commits) if repository else self._no_repository())
         if has_commits and self.code_paths.exclude:
             checks.append(self._code_left())
-        if req.clean_tree:
+        if req.clean_tree and repository:
             checks.append(self._clean_tree(warn=req.uncommitted_warns))
         if req.features:
-            checks.append(self._features())
+            checks.extend(self._features())
         return [*checks, *self._advice(req, has_commits)]
 
     def _advice(self, req: PreconditionsRequest, has_commits: bool) -> list[PreconditionCheck]:
@@ -292,6 +311,20 @@ class CheckPreconditions:
             checks.append(rules)
         if req.check_stage and self.check_stage_ids:
             checks.append(self._check_stage())
+        if req.config_advice:
+            checks.extend(self._clashes())
+        return checks
+
+    def _clashes(self) -> list[PreconditionCheck]:
+        """What in the configuration a run would only find spending driver attempts: a check
+        each, and only when it has something to say."""
+        checks: list[PreconditionCheck] = []
+        if self.stub_checked_controls:
+            warning = stub_tolerance_warning(self.stub_checked_controls)
+            checks.append(PreconditionCheck(STUB_CHECKED, warnings=(warning,)))
+        clashes = guidance_conflicts(self.guidance, self.suppressions, self.banned_patterns)
+        if clashes:
+            checks.append(PreconditionCheck(GUIDANCE, warnings=tuple(clashes)))
         return checks
 
     def _driver_prompt(self) -> PreconditionCheck | None:
@@ -332,6 +365,14 @@ class CheckPreconditions:
             "Repositorio con commits", (PreconditionProblem("repository", NO_COMMITS),)
         )
 
+    def _no_repository(self) -> PreconditionCheck:
+        problem = PreconditionProblem(
+            "repository",
+            f"{self.project_root} no es un repositorio git: Lictor trabaja sobre su historial. "
+            "Ejecuta doctor en un clon, o crea el repositorio con su primer commit.",
+        )
+        return PreconditionCheck("Repositorio git", (problem,))
+
     def _clean_tree(self, *, warn: bool) -> PreconditionCheck:
         changed = self.vcs.status()
         if not changed:
@@ -344,18 +385,29 @@ class CheckPreconditions:
         )
         return PreconditionCheck("Árbol git limpio", (PreconditionProblem("repository", message),))
 
-    def _features(self) -> PreconditionCheck:
+    def _features(self) -> list[PreconditionCheck]:
         """What `load_spec` would refuse, all of it, and what it would skip: the same rule."""
         if self.spec_source is None:
             raise InternalLictorError("Comprobar los escenarios necesita un SpecSource")
         problems = self.spec_source.problems(self.project_root / "features")
         blocking = tuple(PreconditionProblem("config", str(p)) for p in problems if p.blocking)
         warnings = tuple(str(p) for p in problems if not p.blocking)
-        if not blocking and self.vcs.has_commits():
-            current = {s.id.value for s in self.spec_source.load(self.project_root / "features")}
-            if retired := SpecHistory(self.vcs, self.spec_source).retired(current):
-                warnings = (*warnings, retired_text(retired))
-        return PreconditionCheck("Escenarios", blocking, warnings=warnings)
+        if blocking or not self.vcs.has_commits():
+            return [PreconditionCheck("Escenarios", blocking, warnings=warnings)]
+        retired, order = self._against_history(self.spec_source)
+        checks = [PreconditionCheck("Escenarios", (), warnings=(*warnings, *retired))]
+        return [*checks, PreconditionCheck(SCENARIO_ORDER, detail=order)] if order else checks
+
+    def _against_history(self, source: SpecSource) -> tuple[tuple[str, ...], str | None]:
+        """What git says of the scenarios: the green ones retired from `features/`, and in which
+        order a run takes the files with pending ones (S47)."""
+        scenarios = source.load(self.project_root / "features")
+        history = SpecHistory(self.vcs, source)
+        retired = history.retired({s.id.value for s in scenarios})
+        classes = history.classify({s.id.value: s.spec_hash for s in scenarios})
+        pending = [s.file for s in scenarios if classes.get(s.id.value) != "green"]
+        told = (retired_text(retired),) if retired else ()
+        return told, pending_order(list(dict.fromkeys(pending)))
 
     def _conventions(self) -> PreconditionCheck | None:
         """The rule files of HEAD not reviewed as they are now; nothing without any (F79)."""
@@ -705,7 +757,15 @@ class CheckPreconditions:
                 dependencies,
                 PreconditionCheck(BLIND_SPOTS, skipped=spots.skipped),
             ], spots
-        return [*checks, dependencies, PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)], spots
+        return [*checks, dependencies, *_seen_checks(spots)], spots
+
+
+def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:
+    """What the controls don't see, and apart, what only the CI runs (S58)."""
+    seen = [PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)]
+    if spots.in_ci is not None:
+        seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci))
+    return seen
 
 
 def _env_id(req: PreconditionsRequest) -> str:

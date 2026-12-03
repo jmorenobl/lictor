@@ -15,6 +15,8 @@ Reglas:
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.
+- Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
+  permitida. Lee su salida entera, sin filtrarla.
 {regla_verdes}- Comprueba siempre tu trabajo con estas órdenes, y asegúrate de que todas pasen sin errores
   antes de terminar:
 {comprobaciones}

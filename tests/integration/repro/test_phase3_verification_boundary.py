@@ -639,7 +639,8 @@ def test_d22_each_evasion_is_rejected_on_its_own(
 
 
 def test_project_cannot_open_the_lock_to_the_agent(make_project: ProjectFactory) -> None:
-    """What the lock installs loads as a plugin: its defence can't depend on `paths`."""
+    """What the lock installs loads as a plugin: `paths.protected` only joins the profile's (S27),
+    so a project that leaves `uv.lock` out and makes it writable stops before any attempt."""
     root = make_project()
     config_path = root / "lictor.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -648,13 +649,14 @@ def test_project_cannot_open_the_lock_to_the_agent(make_project: ProjectFactory)
     config["paths"]["writable"].append("uv.lock")
     config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     git(root, "commit", "-qam", "chore: abrir el bloqueo")
+    agent = Agent(impl=good_impl)
 
-    def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        good_impl(task, scenario_id)
-        lock = task.cwd / "uv.lock"
-        lock.write_text(lock.read_text(encoding="utf-8") + "\n# editado\n", encoding="utf-8")
+    outcome = run_lictor(root, agent)
 
-    _assert_rejected_by(lambda: root, Agent(impl=impl), "L0-rutas")
+    assert isinstance(outcome.exception, ConfigError)
+    assert outcome.exception.exit_code == 10
+    assert "'uv.lock' lo protege el perfil" in str(outcome.exception)
+    assert agent.calls == []
 
 
 def test_symlink_out_of_the_tree_is_rejected(make_project: ProjectFactory) -> None:

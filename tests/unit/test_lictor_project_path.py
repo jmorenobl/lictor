@@ -136,6 +136,60 @@ def test_a_pythonpath_outside_the_project_stops_the_suite_saying_so(tmp_path: Pa
     assert "fuera del proyecto" in done.stdout + done.stderr
 
 
+# A framework's plugin that imports the project's settings as soon as it can: `tryfirst` in the
+# hook where `src` is added, from a variable a root conftest sets for the processes that come next.
+_EAGER_PLUGIN = """\
+import importlib
+import os
+
+import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config, parser, args):
+    name = os.environ.get("EAGER_SETTINGS", "{default}")
+    if name:
+        importlib.import_module(name)
+"""
+
+
+def _eager(root: Path, default: str) -> Path:
+    plugins = root / "plugins"
+    plugins.mkdir()
+    (plugins / "eager.py").write_text(_EAGER_PLUGIN.format(default=default), encoding="utf-8")
+    return plugins
+
+
+def test_a_plugin_that_imports_the_project_first_thing_finds_it(tmp_path: Path) -> None:
+    root = _project(tmp_path / "proyecto", None, "")
+    plugins = _eager(tmp_path, "pkg")
+
+    done = _pytest(root, plugins="lictor_project_path,eager", extra_path=plugins)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_xdist_workers_find_the_project_before_any_other_plugin_imports_it(
+    tmp_path: Path,
+) -> None:
+    # S66: the main process sets the variable after its own hook ran; its workers inherit it, and
+    # an eager plugin imported the settings before `src` was on the path, so every worker died.
+    root = _project(tmp_path / "proyecto", None, "")
+    (root / "conftest.py").write_text(
+        "import os\n\n\ndef pytest_configure(config):\n"
+        "    os.environ.setdefault('EAGER_SETTINGS', 'pkg')\n",
+        encoding="utf-8",
+    )
+    plugins = _eager(tmp_path, "")
+
+    done = _pytest(
+        root, "-n", "2", plugins="lictor_project_path,xdist.plugin,eager", extra_path=plugins
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 passed" in done.stdout
+
+
 def test_a_plugin_another_one_imported_first_is_rewritten_without_a_warning(
     tmp_path: Path,
 ) -> None:

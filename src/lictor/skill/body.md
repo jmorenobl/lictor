@@ -48,6 +48,28 @@ Lo que funciona:
   el mensaje se traduce, un código de error del dominio (`Entonces se rechaza con el código
   "IMPORTE_NEGATIVO"`).
 - Los límites: el menor y el mayor valor válidos, y el primero inválido de cada lado.
+- Un paso, un valor entre comillas, o textos que no empiecen por el entero de otro paso del mismo
+  tipo: con los valores como huecos, `el préstamo dura "X" días` también casa con `el préstamo dura
+  "X" días y su prórroga "Y" días`. `doctor` lo avisa.
+- Lo que el escenario busca dentro de un resultado («el del escenario "ABC-006"») lo elige el
+  Entonces, no el Cuando: el Cuando solo llama a la interfaz y guarda lo que devuelve. Con los
+  stubs, ese elemento no existe, y si el Cuando falla al buscarlo el driver se rechaza.
+- Un Entonces negativo («ninguna entrada contiene…», «sigue igual») comprueba en el mismo
+  Entonces algo que la acción sí cambia o que sí está, con un dato del escenario (cuántos hay).
+  Sin eso, una implementación que no hace nada lo cumple, y el informe lo marca en «Tests que
+  prueba un solo valor» o «Tests aceptados sin comprobar».
+- El dato de un Dado no coincide con el valor por defecto del parámetro que alimenta (o al menos
+  un escenario usa otro): si coincide, el Dado no tiene efecto visible, y una implementación que
+  ignora el parámetro pasa igual.
+- Una tabla de decisión cerrada (todos los pares prohibidos de una máquina de estados) es un
+  escenario con una tabla que los enumera, no una regla en `hints`.
+
+**El orden importa.** Un run toma los ficheros por ruta, en orden alfabético (`doctor` lo dice
+en «Escenarios»), y dentro de cada fichero los escenarios en su orden. El primer escenario de un
+fichero paga lo que su fichero necesita y los anteriores no dejaron construido. Si el primero no
+puede pedir menos que una pieza entera (un modelo con su servicio), casi todo el fichero sale
+después en verde colateral, sin rojo ni refactor propios: parte el fichero (uno mínimo con la pieza
+y su lectura, y otro con el resto) y nómbralos para que el mínimo vaya antes (`01-base.feature`).
 
 **`features/` acumula.** Es el contrato del proyecto, no la lista del run en curso: un escenario ya
 integrado se queda y se vuelve a ejecutar en cada intento (es su no regresión). Retirar un
@@ -64,6 +86,22 @@ cargar.
   («nunca termina el proceso») puede incumplirse sin que nada lo detecte. Si importa, que sea un
   escenario.
 - En el Gherkin no va interfaz: ni módulos ni funciones.
+- Si `hints` remite a un fichero de indicaciones (lo que ese fichero diga vale como si estuviera
+  aquí), en `hints` va solo dónde está y qué hito es: nunca una decisión que el fichero también
+  tome. Si se contradicen, el agente recibe los dos sin saber cuál manda.
+- Lo que `hints` deja como opcional («puede pasar a…») no se hace: el refactor trabaja solo en lo
+  que cambió su escenario. Lo que se quiera, como escenario o como regla obligatoria.
+
+**Lo que ningún escenario prueba**, y queda para la revisión de la persona o para sus propios
+tests en una ruta protegida, con su control:
+
+- La capa que no se prueba con escenarios (vistas, formularios, permisos en la vista): tests de la
+  persona en `paths.protected` que el agente tiene que hacer pasar. Si no existen aún las piezas,
+  esos tests se saltan; con `"max_skipped": 0` en su control, `lictor check` no admite que sigan
+  saltados al cerrar el hito.
+- Una transacción: solo se prueba haciendo fallar lo que va después dentro de ella, y cada test ya
+  corre dentro de una. Si un servicio escribe más de una fila, que lo diga `hints`, y que lo pruebe
+  un test de la persona que haga fallar la segunda escritura.
 
 **Lo que no es un escenario:** si algo solo se cumple cambiando una ruta que solo puede tocar una
 persona (una pipeline, una dependencia, la configuración de una herramienta), díselo:
@@ -208,7 +246,14 @@ ejecutar, y el run lo salta.
 |---|---|---|
 | 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre |
 | 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
-| 11 | El agente declaró un conflicto de especificación | Leer el motivo en el informe y revisar los escenarios con la persona |
+| 11 | El agente declaró un conflicto de especificación, o el driver uno entre dos reglas que no puede cumplir a la vez | Leer el motivo en el informe y revisar con la persona los escenarios, o las dos reglas que nombra el driver |
 | 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver |
 | 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si no se pudo lanzar el proceso del agente, el motivo trae el error del sistema: relanzar lo repite hasta corregirlo |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |
+| 60 | Presupuesto de la invocación (`--max-cost`, `--max-minutes`, `limits.budget`) | Volver a lanzar `lictor run`: reanuda con otro presupuesto igual |
+
+**Reanudar no ve lo que confirmes después.** La ejecución trabaja en su worktree, desde el commit en
+que empezó, y `lictor run` la reanuda ahí: un arreglo de la persona confirmado después en su rama
+(un `.feature`, `hints`, la configuración) no entra, y `run` avisa de cuántos commits no ve. Para
+incorporarlos, `lictor run --new --branch <nombre>` reemplaza la ejecución y guarda su evidencia.
+Un cambio en `features/` o en `lictor.json` impide además la reanudación, y el motivo lo dice.

@@ -22,6 +22,7 @@ from lictor.application.usecases.preconditions import (
     PreconditionsRequest,
 )
 from lictor.bootstrap import BootstrapResult
+from lictor.domain.budget import Budget
 from lictor.domain.model import Event, PreconditionProblem
 from lictor.domain.rules import ANCHOR_FORMAT
 from lictor.domain.run_standing import refusal_text
@@ -335,6 +336,7 @@ def test_a_run_without_interrupts_has_no_pause_code() -> None:
         ("agent_not_started", 40, "no se pudo lanzar el proceso del agente"),
         ("rate_limited", 50, "pausada por límite de cuota"),
         (None, 50, "pausada por límite de cuota"),
+        ("budget", 60, "Ejecución pausada por presupuesto"),
     ],
 )
 def test_a_paused_run_exits_by_why_it_stopped_and_records_it(
@@ -361,3 +363,12 @@ def test_a_blocked_branch_keeps_its_detail_in_the_recorded_reason() -> None:
     [stop] = runtime.stops()
     assert "README.md" in str(stop["reason"])
     assert "lo verificado se conserva" in str(stop["reason"])
+
+
+def test_the_commands_budget_goes_over_what_lictor_json_writes() -> None:
+    """S61: `--max-cost` and `--max-minutes` change only what they give."""
+    written = Budget(cost_usd=5.0, minutes=30)
+
+    assert cli._RunBudget(2.0).over(written) == Budget(2.0, 30)
+    assert cli._RunBudget(minutes=10).over(written) == Budget(5.0, 10)
+    assert cli._RunBudget().over(written) == written

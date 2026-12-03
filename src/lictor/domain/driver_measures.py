@@ -119,6 +119,21 @@ class DriverMeasures:
     declared: Mapping[str, DeclaredMeasure] | None = None
 
 
+def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
+    """The tests proved by one constant alone, with its name (S50).
+
+    Only that constant's run made an assertion of a Then fail: the test is proved, but by a single
+    assertion's reach, as a negative Then («ninguno contiene…») with a check that the result isn't
+    empty. Lose that assertion, or change the doubles, and nothing proves it any more.
+    """
+    lone: dict[str, str] = {}
+    for sid, measure in stubs.items():
+        catching = [name for name, how in measure.by_constant.items() if how == "entonces"]
+        if measure.outcome == "probado" and len(catching) == 1:
+            lone[sid] = catching[0]
+    return lone
+
+
 def red_measures(
     pending: Sequence[str], mapped: Mapping[str, TestCaseResult], driver: Sequence[str]
 ) -> dict[str, RedMeasure]:

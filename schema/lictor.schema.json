@@ -123,6 +123,42 @@
       "title": "BlindSpotsConfig",
       "type": "object"
     },
+    "BudgetConfig": {
+      "additionalProperties": false,
+      "description": "Lo que puede gastar cada invocación de `lictor run` antes de pausarse (salida 60).",
+      "properties": {
+        "cost_usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Dólares que puede gastar el agente en una invocación.",
+          "title": "Cost Usd"
+        },
+        "minutes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minutos que puede durar una invocación.",
+          "title": "Minutes"
+        }
+      },
+      "title": "BudgetConfig",
+      "type": "object"
+    },
     "ControlChange": {
       "additionalProperties": false,
       "description": "Un control escrito en lictor.json: cambia, quita o añade uno sobre los del perfil.\n\nCon el `id` de un control del perfil, cambia solo los campos escritos, y `enabled: false` lo\nquita. Con otro `id`, añade un control: uno que ejecuta necesita `level`, `report` y `run`, y\nuno que lee la ejecución de otro, `level`, `report: \"coverage\"`, `reads` y `adds`. `run`,\n`reads` y `adds` se escriben o no, pero nunca con null.",
@@ -295,6 +331,20 @@
           "default": null,
           "description": "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con report='complexity' (ADR-0013).",
           "title": "Limit"
+        },
+        "max_skipped": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Los casos saltados que `lictor check` admite en el informe JUnit de este control; los intentos de un run admiten cualquiera. Para un control cuyos tests se saltan mientras no existe lo que comprueban: al cerrar el hito, ninguno puede seguir saltado (0).",
+          "title": "Max Skipped"
         }
       },
       "required": [
@@ -344,46 +394,70 @@
           "minimum": 500,
           "title": "Error Max Chars",
           "type": "integer"
+        },
+        "budget": {
+          "$ref": "#/$defs/BudgetConfig",
+          "description": "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
         }
       },
       "title": "LimitsConfig",
       "type": "object"
     },
-    "PathsConfig": {
+    "PathsChange": {
       "additionalProperties": false,
-      "description": "Rutas escribibles, del driver y protegidas del proyecto.",
+      "description": "`paths` tal como lo escribe la persona: cada clave escrita sobre la del perfil.\n\n`writable` y `driver` sustituyen las del perfil; `protected` se suma a las suyas, porque solo\npuede proteger más (S27). Un perfil sin `paths` necesita las tres.",
       "properties": {
         "writable": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Writable",
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Writable"
         },
         "driver": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Driver",
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Driver"
         },
         "protected": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Protected",
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Rutas que el agente no puede cambiar: se suman a las del perfil.",
+          "title": "Protected"
         }
       },
-      "required": [
-        "writable",
-        "driver",
-        "protected"
-      ],
-      "title": "PathsConfig",
+      "title": "PathsChange",
       "type": "object"
     },
     "ProjectVerification": {
@@ -455,7 +529,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.\n\nUna clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`\nsobre los del perfil (`ControlChange`).",
+  "description": "lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.\n\nUna clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`\nsobre los del perfil (`ControlChange`), y `paths`, que se escribe clave a clave\n(`PathsChange`).",
   "properties": {
     "suppressions": {
       "items": {
@@ -526,7 +600,7 @@
     "paths": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PathsConfig"
+          "$ref": "#/$defs/PathsChange"
         },
         {
           "type": "null"

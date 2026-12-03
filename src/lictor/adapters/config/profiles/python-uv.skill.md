@@ -93,6 +93,36 @@ una sola vez. Solo mide si el proyecto tiene `pytest-cov`; sin él, `unit` corre
 muestra `coverage` como omitido, no como fallido. Si la persona quiere medir cobertura, o un
 mínimo, que lo añada antes del run con `uv add --dev pytest-cov`.
 
+**`lint` y `format` miran todo el proyecto**, también ficheros de la persona y los bloques de código
+de los `.md` (ruff los formatea). Si fallan en HEAD por un fichero fuera de `paths.writable`, solo
+la persona puede arreglarlo: formatéalo en un commit suyo, o déjalo fuera con `extend-exclude` en
+la configuración de ruff (`docs/`, `scripts/`).
+
+**Controles que miran el código del agente.** El commit del driver pasa los controles que bloquean
+en cada intento, y su código es de stubs que lanzan `NotImplementedError`. Un control de la persona
+que comprueba esas funciones tiene que tolerarlos, o llevar `"driver": false`: entonces no comprueba
+nada del commit del driver (tampoco sus datos), y los intentos lo siguen pasando. `doctor` avisa de
+los controles añadidos que corren sobre el driver. Un test unitario que fija la lista exacta de
+nombres públicos de un módulo rompe el commit del driver del hito que la amplíe: fija lo que no
+debe ser público, no la lista entera.
+
+**Los valores que prueban el driver.** Lictor sustituye cada stub por `None`, por `True` y por dos
+dobles (`ONE`: uno, verdadero, con un elemento; `EMPTY`: vacío, falso), y corre la aceptación con
+cada uno. Un test vale si alguno hace fallar una aserción de un Entonces: un resultado correcto igual
+a un sustituto no lo rechaza mientras otro lo haga fallar. Un `NotImplementedError` de un servicio
+llamado desde un Dado es un rojo válido.
+
+**Proyectos con ORM.** El driver escribe stubs de servicios, nunca modelos ni migraciones: no puede
+generarlas, y un control que compara modelos y migraciones lo rechazaría. Los Dado crean los datos
+con servicios de la interfaz (stubs en el commit del driver: su `NotImplementedError` es el rojo), y
+ningún paso pasa a una biblioteca lo que devolvió un stub. Si el agente escribe migraciones, revisa
+que sigan siendo las del generador: ningún control compara su forma. Una migración que escribe la
+persona, con su ruta exacta en `paths.protected`.
+
+**Tests que solo valen en un motor de base de datos**: `pytest.mark.skipif` está prohibido en lo que
+escribe el agente. Que la CI del otro motor los quite por nombre, o que los escriba la persona;
+`doctor` avisa si `hints` pide la marca.
+
 **Plugins de pytest:** cada plugin instalado en el grupo por defecto carga en todas las órdenes de
 pytest de la verificación, `unit` y la aceptación incluidas (no hay `PYTEST_ADDOPTS` que lo
 evite). Uno que cambia el orden o la semilla (`pytest-randomly`) va en un grupo que no se instala
@@ -106,9 +136,14 @@ instalado, así que se lanza con el lanzador del perfil, que pone `src` al final
 pyproject.toml"`. No uses `uv run --directory src`: mete `src` delante de las dependencias.
 
 **Tests que vigilan al agente** (reglas de arquitectura como tests): en una ruta de la persona,
-`tests/architecture/` en `paths.protected`, con su control en cada intento (`"stage":
-"attempt"`, `"mode": "block"`), y el aviso de «Lo que los controles no ven» aceptado en
+`"paths": {"protected": ["tests/architecture/"]}` (se suma a las rutas protegidas del perfil; no
+hace falta copiar `writable` ni `driver`), con su control en cada intento (`"stage": "attempt"`,
+`"mode": "block"`), y el aviso de «Lo que los controles no ven» aceptado en
 `blind_spots.accepted`: el agente no puede relajarlos.
+
+**Un fichero de la persona entre los del agente** (una migración que solo hace algo en otro motor
+de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque esté dentro de
+`src/`. Ningún papel puede cambiarla: el intento que la toca se rechaza.
 
 **Cobertura con pytest:**
 
@@ -118,6 +153,9 @@ pyproject.toml"`. No uses `uv run --directory src`: mete `src` delante de las de
 - **Otro `run` de `unit`.** Si la persona lo cambia (otro directorio, `-n auto`), `coverage` lee
   esa ejecución igual, y tiene que seguir siendo de pytest. Se escribe también el `agent_run` de
   `coverage` con los mismos argumentos, o `null`: si no, `lictor.json` no carga.
+- **Con pytest-xdist (`-n auto`)**, cada trabajador encuentra `src` antes que cualquier otro
+  plugin, y un trabajador que cae es un test fallido, nunca una suite «sin tests». Si `unit` falla
+  con «El proceso gw0 de pytest-xdist cayó», la causa va en su mensaje.
 - **Para medir otra cosa, el `adds` completo.** Se escribe entero, y lo que no se escriba no se
   añade: `{"id": "coverage", "adds": "--cov=src/mipaquete --cov-branch --cov-fail-under=0
   --cov-report=json:{out}"}`. Quitar `--cov-fail-under=0` vuelve a aplicar el `fail_under` del
@@ -138,6 +176,14 @@ pyproject.toml"`. No uses `uv run --directory src`: mete `src` delante de las de
   Conserva del perfil `mode: "measure"` y `when_plugin: "pytest_cov.plugin"`: si mide con otra
   herramienta, escribe también `"when_plugin": null`, o se saltará por un plugin que no usa. Solo
   tiene sentido si mide otra suite que `unit`.
+
+**Qué corre en cada etapa.** En cada intento, lo rápido que el agente puede arreglar: `lint`,
+`format`, `types`, `unit` y los tests de arquitectura de la persona; todo lo que corre ahí se
+multiplica por los intentos del hito (`report.md` da la duración de cada verificación). En
+`lictor check`, lo lento o lo que el agente no puede cambiar: mutación, auditoría de dependencias,
+`max_skipped` de los tests de la persona. Fuera de Lictor, en la CI: otros motores de base de datos y
+servicios (`doctor` los cuenta en «Tests de la CI»). Las versiones de las dependencias se actualizan
+entre hitos, en un commit de la persona, nunca durante un run.
 
 **Cuándo corre cada control:** los del perfil (`lint`, `format`, `types`, `unit` y `coverage`) van
 en cada intento. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice

@@ -7,6 +7,127 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.27.0] - 2026-12-03
+
+### Añadido
+
+- **`max_skipped` en un control JUnit**: los casos saltados que `lictor check` admite. Un test
+  que se salta mientras no existe la pieza que comprueba no falla nunca: si la pieza no llega, el
+  control daba verde hasta el final. Con `"max_skipped": 0`, `lictor check` falla y nombra cada
+  test saltado con su motivo. Los intentos de un run, el commit del driver y la comprobación de
+  HEAD de `doctor` y de un run nuevo siguen admitiendo cualquiera.
+- **`report.md` cuenta los casos omitidos de cada control JUnit** («Casos omitidos»), en la última
+  verificación que lo ejecutó, con el nombre y el motivo de los diez primeros. El diario los guarda
+  en `skipped_cases`, un campo nuevo del registro de cada control; uno anterior se sigue leyendo.
+- **`report.md` avisa de los tests del driver que prueba un solo valor** («Tests que prueba un
+  solo valor»): los que solo uno de los valores que Lictor pone en lugar de los stubs hace fallar
+  en un Entonces, típico de un Entonces negativo salvado por una aserción auxiliar. El veredicto no
+  cambia; la nota de los tests aceptados sin comprobar dice ahora que una implementación vacía
+  también los cumple.
+
+- **Una ruta de `paths.protected` puede estar dentro de `paths.writable`**: un fichero de la
+  persona entre los del agente (una migración que solo hace algo en otro motor de base de datos),
+  que ningún papel puede cambiar. `L0-rutas` lo rechaza en cada intento y en el refactor, el commit
+  del driver lo descarta, y «Lo que los controles no ven» lo cuenta como de la persona. Antes
+  `lictor.json` no cargaba con ese solape.
+
+- **`paths` en `lictor.json` se escribe clave a clave**: `"paths": {"protected":
+  ["tests/architecture/"]}` protege una ruta más sin copiar las del perfil. `protected` se suma a
+  la del perfil; `writable` y `driver`, si se escriben, la sustituyen. Una copia entera, como la
+  que pedía la skill, resuelve igual. Una ruta que protege el perfil ya no se puede quitar: dejarla
+  fuera de `protected` no la desprotege, y escribirla en `writable` sale con 10 y un mensaje que
+  nombra al perfil.
+
+- **`doctor` avisa de dos pasos del mismo tipo cuyos patrones casan con la misma línea**: con los
+  valores entre comillas como huecos, el texto de uno es el principio del otro, y el patrón del
+  corto también casa con el largo. El test fallaría por un error de su propio paso, y Lictor lo
+  tomaría por un driver defectuoso. Es un aviso, no bloquea.
+
+- **`doctor` avisa de lo que costaría intentos del driver**: los controles que bloquean y que
+  añadió la persona, que corren también sobre el commit del driver y tienen que tolerar sus stubs
+  (o llevar `"driver": false`); y lo que `hints` o `conventions.text` piden y el perfil prohíbe en
+  lo que escribe el agente (un `skipif`, un `# noqa`), que `L0-supresiones` rechazaría.
+
+- **Un presupuesto por invocación de `lictor run`**: `limits.budget` en `lictor.json`
+  (`cost_usd`, `minutes`) y `--max-cost` y `--max-minutes` en la orden, que mandan sobre él. Al
+  pasarlo, el run termina el escenario en curso y se pausa con un código de salida nuevo, **60**;
+  `lictor run` reanuda con otro presupuesto igual. Cambiar el presupuesto no impide reanudar
+  (ADR-0023).
+
+- **`lictor run` avisa al reanudar de los commits que la ejecución no ve**: los que la rama de
+  origen ganó desde que empezó, y cómo incorporarlos (`--new --branch`). La skill explica qué ve
+  una reanudación.
+
+- **`doctor` dice en qué orden un run toma los ficheros con escenarios pendientes**, en
+  «Escenarios»; la skill explica por qué importa y cómo partir un fichero.
+
+- **`report.md` dice, por fichero `.feature`, cuántos escenarios se implementaron**, cuántos
+  salieron en verde colateral, en cuarentena o pendientes, y su coste («Por fichero»), con el coste
+  por escenario implementado. Avisa del fichero que sale casi entero colateral tras su primer
+  escenario.
+
+- **`doctor` cuenta aparte los tests que solo ejecuta la CI** («Tests de la CI»), con la orden de
+  la CI que los ejecuta, en vez de darlos como un punto ciego que aceptar: lo que se verifica
+  fuera de Lictor (otro motor de base de datos, un servicio) es normal. Los que no ejecuta nadie
+  siguen siendo un aviso.
+
+### Cambiado
+
+- **El driver puede declarar un conflicto entre dos reglas** (`LICTOR: SPEC_CONFLICT`), como el
+  implementador: si su intento no se puede sellar, la ejecución sale con **11** a la primera, con
+  el conflicto, sin gastar los intentos que quedan. El código 11 tiene así una fuente nueva; su
+  significado no cambia.
+- **Un driver que agota sus intentos sale con 10 diciendo la causa de cada intento**, no solo la
+  del último, y la nota de `"driver": false` sale si un control rechazó cualquiera de ellos. Antes
+  solo salía si el último fallaba por un control.
+
+- **El prompt del driver nombra los `.feature` integrados en vez de llevarlos enteros**: un fichero
+  con todos sus escenarios en verde, y ninguno reabierto, va en una línea con su ruta y dónde
+  están ya sus pasos. Con varios hitos integrados el prompt pasaba de la mitad del contexto del
+  modelo. `doctor` mide ahora el prompt del próximo driver, con los escenarios como están en git, y
+  su aviso ya no pide acortar los escenarios.
+
+- **El refactor ya no persigue los clones de datos declarativos**: su prompt pide quitar la lógica
+  repetida y dice que las tablas literales, los cuerpos de enumeraciones y las constantes no son un
+  objetivo. `refactor_hints` de `python-uv` ya no manda sacar lo extraído a un módulo nuevo, y pide
+  no añadir ayudantes de un solo uso ni capas que solo llaman a otra.
+
+- **Los prompts de los tres papeles dicen que Bash admite una orden por llamada**: una tubería,
+  `;` o `&&` se deniegan aunque cada parte esté permitida, y cada denegación gasta turnos.
+
+- **La skill cuenta lo que un proyecto real tuvo que descubrir gastando intentos**: un paso, un
+  valor; el Cuando no busca dentro del resultado; un Entonces negativo comprueba también algo que
+  cambia; el dato de un Dado no es el valor por defecto; `hints` no repite lo que dice su fichero;
+  lo opcional no se hace; lo que ningún escenario prueba (la capa sin escenarios, una
+  transacción). En `python-uv`: ruff y los `.md`, los controles que corren sobre los stubs del
+  driver (`"driver": false`), los valores que prueban el driver, proyectos con ORM, tests de un solo
+  motor de base de datos y qué control va en cada etapa.
+
+### Corregido
+
+- **`lictor doctor` fuera de un repositorio git dice que no lo es**, en vez de «Error interno» con
+  la orden de git, y comprueba igual la configuración, los escenarios y lo demás que no necesita
+  git (por ejemplo, en una copia hecha con `git archive`).
+- **`doctor` rechaza un escenario o unos antecedentes que empiezan por `*`**, que pytest-bdd no
+  carga, como ya hacía con «Y» y «Pero»: el primer paso tiene que ser un Dado, un Cuando o un
+  Entonces.
+- **Los procesos de pytest-xdist encuentran el proyecto antes que cualquier otro plugin** de
+  `python-uv`: `lictor_project_path` añade `src` en un *wrapper* del primer hook, que corre antes
+  que el `tryfirst` de un plugin de framework que importa los ajustes del proyecto. Cada
+  trabajador heredaba la variable que un `conftest.py` pone, la importaba sin `src` y caía.
+- **Un control de pytest cuyos trabajadores de pytest-xdist caen ya no pasa como «sin tests».**
+  Sin ningún trabajador vivo, pytest acababa con el código 5 y `unit` lo contaba como una suite
+  vacía: daba ✓ sin haber ejecutado nada, y solo un mínimo de `coverage` lo delataba. Cada
+  trabajador que cae con un error es ahora un caso fallido del informe JUnit, con su causa.
+- **`report.md` cuenta cada llamada al agente, y su coste.** Dos llamadas del mismo intento que lo
+  conservan (un límite de uso, un error del agente) se tomaban por un mismo evento repetido: solo
+  contaba la última, con su coste. Las llamadas cuyo proceso no llegó a arrancar se cuentan
+  aparte en el informe («más 2 que no arrancaron»), y el terminal ya no las suma a las llamadas.
+- **El rojo del driver solo acepta un `NotImplementedError` que sale del código** (`code_paths`,
+  sin `code_exclude`), no de cualquier ruta que el agente escribe: en `python-uv`, un ayudante de
+  `tests/unit/` que lo lanzara daba un rojo válido sin ninguna interfaz en `src/`. Un perfil sin
+  rutas de código sigue usando `paths.writable`.
+
 ## [0.26.0] - 2026-11-29
 
 ### Añadido
@@ -1468,7 +1589,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.26.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/jmorenobl/lictor/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/jmorenobl/lictor/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jmorenobl/lictor/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jmorenobl/lictor/compare/v0.23.2...v0.24.0

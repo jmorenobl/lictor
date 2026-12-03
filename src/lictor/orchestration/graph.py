@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, TypedDict
 
@@ -62,12 +63,20 @@ from lictor.application.usecases.verify_attempt import (
 )
 from lictor.domain.api import UnresolvedBase
 from lictor.domain.blind_spots import blind_spots_record
+from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
     AgentCommands,
     Control,
     agent_commands,
     granted_tools,
+)
+from lictor.domain.driver_rejections import (
+    DriverRejection,
+    driver_conflict_reason,
+    driver_exhausted_reason,
+    rejections_from_record,
+    rejections_record,
 )
 from lictor.domain.errors import (
     CandidateError,
@@ -112,6 +121,7 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    integrated_files,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
@@ -166,6 +176,8 @@ class GraphState(TypedDict, total=False):
     reasons: Annotated[dict[str, str], merge_dict]
     driver_fresh: bool
     driver_attempts: int
+    # What rejected each attempt of the fresh driver, told together once they run out (S36).
+    driver_rejections: list[dict[str, Any]]
     current: str | None
     attempt: int
     attempt_slot: int
@@ -209,6 +221,20 @@ class GraphState(TypedDict, total=False):
     started_at: str | None
     # Where the last verification that passed left its reports: which test files each JUnit ran.
     verified_step: str | None
+
+
+class Invocation:
+    """Where this invocation of `lictor run` started: what the run had spent, and when.
+
+    The command sets it before each invocation; the budget counts from it (S61).
+    """
+
+    def __init__(self) -> None:
+        self.cost_usd = 0.0
+        self.at: datetime | None = None
+
+    def begin(self, cost_usd: float, at: datetime) -> None:
+        self.cost_usd, self.at = cost_usd, at
 
 
 @dataclass(frozen=True)
@@ -277,6 +303,9 @@ class GraphContext:
     api_base_ref: str | None = None
     # What the run changed that no control executed, told once it ends (H2 of 0.20.0).
     unexecuted: UnexecutedSurvey | None = None
+    # What one invocation may spend, and where this one started (S61, ADR-0023).
+    budget: Budget = field(default_factory=Budget)
+    invocation: Invocation = field(default_factory=Invocation)
 
     @property
     def refactor(self) -> bool:
@@ -585,6 +614,9 @@ class _GraphNodes:
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
             retired_ids=state.get("retired", []),
+            integrated_files=integrated_files(
+                _scenario_files(state), state.get("status", {}), state.get("reopened", [])
+            ),
             driver_attempts=state.get("driver_attempts", 0),
             last_error=state.get("last_error"),
             failed_at=state.get("last_failed_at"),
@@ -605,8 +637,11 @@ class _GraphNodes:
         if res.agent_signal == "rejected":
             rejected["last_error"] = res.error
             rejected["last_failed_at"] = res.failed_at
+            current = DriverRejection(res.driver_attempts, res.failed_at or "rechazado")
+            rejections = (*rejections_from_record(state.get("driver_rejections")), current)
+            rejected["driver_rejections"] = rejections_record(rejections)
             if res.driver_attempts >= self.ctx.max_driver_attempts:
-                reason = f"Driver rechazado tras {res.driver_attempts} intentos: {res.error}"
+                reason = driver_exhausted_reason(res.driver_attempts, rejections, res.error or "")
                 rejected.update(self._finish(state, int(ExitCode.PRECONDITION), reason))
 
         return {
@@ -617,6 +652,7 @@ class _GraphNodes:
             "agent_failures": res.agent_failures,
             "agent_detail": res.agent_result.text,
             "agent_status": res.agent_result.status,
+            "spec_conflict": res.agent_result.spec_conflict,
             "totals": _agent_totals(res.agent_result),
             "resume_to": "build_driver",
         }
@@ -651,9 +687,12 @@ class _GraphNodes:
                     interface_impostor=self.ctx.interface_impostor,
                     suppressions=self.ctx.suppressions,
                     banned_patterns=self.ctx.banned_patterns,
+                    earlier_rejections=rejections_from_record(state.get("driver_rejections")),
                 )
             )
         except DriverError as exc:
+            if self._declared_conflict(state):
+                return {**self._conflict_stop(state, str(exc)), "last_verify": {"ok": False}}
             return {
                 **self._finish(state, int(ExitCode.PRECONDITION), str(exc)),
                 "last_verify": {"ok": False},
@@ -671,11 +710,34 @@ class _GraphNodes:
                 "agent_signal": None,
                 "anchor": self._anchor(),
             }
+        if self._declared_conflict(state):
+            return {
+                **self._conflict_stop(state, res.last_error or ""),
+                "last_verify": {"ok": False},
+            }
+        rejections = rejections_from_record(state.get("driver_rejections"))
         return {
             "last_verify": {"ok": False},
             "last_error": res.last_error,
             "last_failed_at": res.failed_at,
+            "driver_rejections": rejections_record(
+                (*rejections, *([res.rejection] if res.rejection else []))
+            ),
         }
+
+    @staticmethod
+    def _declared_conflict(state: GraphState) -> bool:
+        """A fresh driver whose call declared a conflict: judged by its attempt, as the
+        implementer's (S37). Read from the call's own field, which a pause before the red check
+        (a blocked branch) leaves, unlike the agent's signal."""
+        return bool(state.get("driver_fresh", True) and state.get("spec_conflict"))
+
+    def _conflict_stop(self, state: GraphState, error: str) -> dict[str, Any]:
+        """The driver declared a conflict and its attempt can't be sealed: the person decides,
+        and no attempt left is spent working around it."""
+        conflict = state.get("spec_conflict") or ""
+        reason = driver_conflict_reason(conflict, error)
+        return self._finish(state, int(ExitCode.SPEC_CONFLICT), reason)
 
     def pick_next(self, state: GraphState) -> dict[str, Any]:
         status = state.get("status", {})
@@ -683,6 +745,13 @@ class _GraphNodes:
         for s in scenarios:
             sid = s["id"]
             if status.get(sid) == "pending" or sid not in status:
+                if (over := self._over_budget(state)) is not None:
+                    return {
+                        "current": None,
+                        "agent_signal": "budget",
+                        "agent_detail": over,
+                        "resume_to": "pick_next",
+                    }
                 return {
                     "current": sid,
                     "attempt": 0,
@@ -695,6 +764,14 @@ class _GraphNodes:
                     "refactor_outcome": None,
                 }
         return {"current": None}
+
+    def _over_budget(self, state: GraphState) -> str | None:
+        """Why this invocation stops before the next scenario, if it went past its budget."""
+        started = self.ctx.invocation.at
+        if started is None:
+            return None
+        spent = float(state.get("totals", {}).get("cost_usd", 0.0)) - self.ctx.invocation.cost_usd
+        return budget_exceeded(self.ctx.budget, spent, started, self.ctx.clock.now())
 
     def implement(self, state: GraphState) -> dict[str, Any]:
         current_id = state.get("current")
@@ -822,6 +899,7 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 role="implement",
                 paths_writable=self.ctx.paths_writable,
+                paths_protected=self.ctx.paths_protected,
                 paths_driver=self.ctx.paths_driver,
                 suppressions=self.ctx.suppressions,
                 controls=self.ctx.controls,
@@ -996,6 +1074,7 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 role="refactor",
                 paths_writable=self.ctx.paths_writable,
+                paths_protected=self.ctx.paths_protected,
                 paths_driver=self.ctx.paths_driver,
                 suppressions=self.ctx.suppressions,
                 controls=self.ctx.controls,
@@ -1336,15 +1415,20 @@ def _holding_checkpoint_writes(
 
 
 def worst_driver_prompt(ctx: GraphContext) -> str:
-    """The driver's prompt at its biggest: every scenario green, and a rejection's error at its
-    cap (`error_max_chars`), as a retry would get it.
+    """The next driver's prompt at its biggest: the scenarios as git leaves them, and a
+    rejection's error at its cap (`error_max_chars`), as a retry would get it.
 
     `doctor` and a new run measure it before any call (0.25.0 learned its size from E2BIG).
+    Every scenario green was the worst case while each feature went whole; an integrated one is
+    now a line (S65), so the next driver's is the one that counts.
     """
-    ids = [s.id.value for s in ctx.spec_source.load(ctx.project_root / "features")]
+    scenarios = ctx.spec_source.load(ctx.project_root / "features")
+    classes = ctx.spec_history.classify({s.id.value: s.spec_hash for s in scenarios})
     state = GraphState(
         run_id="doctor",
-        status=dict.fromkeys(ids, "green"),
+        scenarios=[{"id": s.id.value, "file": s.file} for s in scenarios],
+        status={sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()},
+        reopened=[sid for sid, cls in classes.items() if cls == "reopened"],
         driver_attempts=1,
         last_error="x" * ctx.error_max_chars,
     )
@@ -1367,6 +1451,8 @@ def create_graph(
         return route_implement(state, max_attempts=context.max_attempts)
 
     def route_pick_next_edge(state: GraphState) -> str:
+        if state.get("agent_signal") == "budget":
+            return "pause"
         if state.get("current") is None:
             return "report"
         return "implement"
@@ -1422,7 +1508,7 @@ def create_graph(
     builder.add_conditional_edges(
         "pick_next",
         route_pick_next_edge,
-        {"implement": "implement", "report": "report"},
+        {"implement": "implement", "report": "report", "pause": "pause"},
     )
     builder.add_conditional_edges(
         "implement",
@@ -1477,6 +1563,7 @@ def create_graph(
             "red_check": "red_check",
             "refactor": "refactor",
             "commit_refactor": "commit_refactor",
+            "pick_next": "pick_next",
         },
     )
     builder.add_edge("report", END)

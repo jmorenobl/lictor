@@ -24,11 +24,13 @@ from lictor.domain.rules import (
     ScenarioClass,
     acceptance_failure,
     acceptance_pending,
+    agent_may_write,
     ambiguous_with_sealed_driver,
     anchor_from_older_version,
     anchor_problems,
     banned_matches,
     baseline_head_accepted,
+    carved_out,
     classify_agent,
     classify_scenarios,
     collateral_greens,
@@ -39,8 +41,10 @@ from lictor.domain.rules import (
     describe_suppressions,
     error_for_agent,
     forbidden_paths,
+    guidance_conflicts,
     impostor_problem,
     impostor_source,
+    integrated_files,
     is_agent_unavailable,
     judge_red,
     keeps_attempt,
@@ -937,6 +941,37 @@ def test_not_implemented_inside_a_driver_nested_in_writable_is_invalid() -> None
     assert red_failure_problem(_failed("not_implemented", "tests/acceptance/x.py"), oracle)
 
 
+# S38: `python-uv` lets the agent write its unit tests in `tests/unit/`; a helper there that raises
+# NotImplementedError is no interface, and the red it gives proves nothing of the code.
+CODE_ORACLE = RedOracle(
+    ("not_implemented",),
+    writable=("src/", "tests/unit/"),
+    driver=("tests/acceptance/",),
+    code=("src/",),
+)
+
+
+def test_not_implemented_from_the_agents_tests_is_no_valid_red() -> None:
+    problem = red_failure_problem(_failed("not_implemented", "tests/unit/helpers.py"), CODE_ORACLE)
+
+    assert problem == (
+        "lanza NotImplementedError desde tests/unit/helpers.py, no desde la interfaz en src/"
+    )
+
+
+def test_not_implemented_from_the_code_is_a_valid_red() -> None:
+    assert red_failure_problem(_failed("not_implemented", "src/iva/x.py"), CODE_ORACLE) is None
+
+
+def test_code_excluded_from_the_code_paths_is_no_interface() -> None:
+    oracle = RedOracle(
+        ("not_implemented",), writable=("pkg/",), code=("pkg/",), code_exclude=("*_test.go",)
+    )
+
+    assert red_failure_problem(_failed("not_implemented", "pkg/x_test.go"), oracle) is not None
+    assert red_failure_problem(_failed("not_implemented", "pkg/x.go"), oracle) is None
+
+
 def test_without_red_kinds_any_failure_is_a_red() -> None:
     assert red_failure_problem(_failed("error", "tests/acceptance/x.py"), RedOracle()) is None
 
@@ -1176,6 +1211,31 @@ def test_map_by_scenario_tells_ids_apart_by_their_letters() -> None:
         map_test_cases_to_scenarios([first, other], IDS, link="scenario", files=FILES)["IVA-002"]
         is other
     )
+
+
+# S59: a file of the person inside what the agent writes, as a migration only another database runs.
+@pytest.mark.parametrize(
+    ("path", "may"),
+    [
+        ("src/app/models.py", True),
+        ("src/app/migrations/0003_triggers.py", False),
+        ("src/app/migrations/0003_triggers.py/x", False),
+        ("src/app/migrations/0004_otra.py", True),
+        ("features/a.feature", False),
+        ("tests/acceptance/test_a.py", False),
+    ],
+)
+def test_the_agent_may_write_inside_writable_except_what_is_protected_there(
+    path: str, may: bool
+) -> None:
+    writable = ("src/", "tests/unit/")
+    protected = ("features/", "tests/acceptance/", "src/app/migrations/0003_triggers.py")
+
+    assert agent_may_write(path, writable, protected) is may
+
+
+def test_a_protected_path_inside_writable_is_carved_out_of_it() -> None:
+    assert carved_out(("src/",), ("features/", "src/a.py", "src/")) == ("src/a.py",)
 
 
 def test_under_keeps_every_character_of_the_root_but_its_slashes() -> None:
@@ -2025,3 +2085,35 @@ def test_a_pause_is_named_by_the_signal_and_a_process_that_never_started(
     signal: str | None, status: AgentStatus | None, reason: str
 ) -> None:
     assert pause_reason(signal, status) == reason
+
+
+def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
+    """S51: `hints` asked for a `skipif` the profile's patterns refuse in the agent's lines."""
+    texts = {
+        "hints": "Marca el test con pytest.mark.skipif(connection.vendor != 'sqlite').",
+        "conventions.text": "Sin supresiones.",
+    }
+
+    assert guidance_conflicts(texts, ["# noqa"], [r"pytest\.mark\.(skip|skipif|xfail)\b"]) == [
+        "hints pide algo que el perfil prohíbe en lo que escribe el agente "
+        "(`pytest\\.mark\\.(skip|skipif|xfail)\\b`): el intento que lo escriba se rechaza en "
+        "L0-supresiones. Cambia la indicación, o deja ese código a una persona."
+    ]
+    assert guidance_conflicts({"hints": "usa # noqa: E741"}, ["# noqa"], [])[0].startswith(
+        "hints pide algo que el perfil prohíbe en lo que escribe el agente (`# noqa`)"
+    )
+    assert guidance_conflicts({"hints": "nada"}, ["# noqa"], []) == []
+
+
+def test_a_feature_file_is_integrated_when_every_scenario_in_it_is_green() -> None:
+    """S65: the driver gets those as one line each, not whole: their drivers are sealed."""
+    files = {
+        "A-1": "features/a.feature",
+        "A-2": "features/a.feature",
+        "B-1": "features/b.feature",
+        "B-2": "features/b.feature",
+        "C-1": "features/c.feature",
+    }
+    status = {"A-1": "green", "A-2": "green", "B-1": "green", "B-2": "pending", "C-1": "green"}
+
+    assert integrated_files(files, status, reopened=["C-1"]) == ("features/a.feature",)

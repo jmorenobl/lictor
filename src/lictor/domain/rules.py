@@ -242,11 +242,30 @@ def classify_scenarios(
 
 @dataclass(frozen=True)
 class RedOracle:
-    """What a red has to look like: the failure kinds that count, and where code may live."""
+    """What a red has to look like: the failure kinds that count, and where the interface lives.
+
+    A NotImplementedError counts only from the code (`code`, less `code_exclude`), never from the
+    agent's own tests, which `writable` also holds (S38); a profile without code paths takes all
+    of `writable` for code, and the driver's paths are never the interface.
+    """
 
     red_kinds: Sequence[str] = ()
     writable: Sequence[str] = ()
     driver: Sequence[str] = ()
+    code: Sequence[str] = ()
+    code_exclude: Sequence[str] = ()
+
+    @property
+    def interface(self) -> Sequence[str]:
+        """Where a stub of the interface may raise from."""
+        return self.code or self.writable
+
+    def in_interface(self, path: str) -> bool:
+        return (
+            _under(path, self.interface)
+            and not _under(path, self.driver)
+            and not any(fnmatch.fnmatchcase(path, glob) for glob in self.code_exclude)
+        )
 
 
 @dataclass(frozen=True)
@@ -276,12 +295,10 @@ def red_failure_problem(case: TestCaseResult, oracle: RedOracle) -> str | None:
     where = f" en {origin}" if origin else ""
     if kind not in oracle.red_kinds:
         return f"falla con {kind or 'un fallo sin clasificar'}{where}"
-    if kind == NOT_IMPLEMENTED and (
-        not _under(origin, oracle.writable) or _under(origin, oracle.driver)
-    ):
+    if kind == NOT_IMPLEMENTED and not oracle.in_interface(origin):
         return (
             f"lanza NotImplementedError desde {origin or 'fuera del proyecto'}, "
-            f"no desde la interfaz en {', '.join(oracle.writable)}"
+            f"no desde la interfaz en {', '.join(oracle.interface)}"
         )
     return None
 
@@ -729,6 +746,27 @@ def banned_matches(lines: Sequence[str], patterns: Sequence[str]) -> list[str]:
     )
 
 
+def guidance_conflicts(
+    texts: Mapping[str, str], suppressions: Sequence[str], patterns: Sequence[str]
+) -> list[str]:
+    """What the guidance the agent reads asks for that `L0-supresiones` refuses (S51).
+
+    `texts` maps each field (`hints`, `conventions.text`) to its text. An attempt that follows it
+    is rejected, so the clash costs attempts; it is told before any is spent.
+    """
+    found = [
+        (name, suppression_matches(text.splitlines(), suppressions, patterns))
+        for name, text in texts.items()
+    ]
+    return [
+        f"{name} pide algo que el perfil prohíbe en lo que escribe el agente "
+        f"({', '.join(f'`{match}`' for match in matches)}): el intento que lo escriba se rechaza "
+        "en L0-supresiones. Cambia la indicación, o deja ese código a una persona."
+        for name, matches in found
+        if matches
+    ]
+
+
 def suppression_matches(
     lines: Sequence[str], suppressions: Sequence[str], patterns: Sequence[str]
 ) -> list[str]:
@@ -799,7 +837,9 @@ def is_agent_unavailable(status: AgentStatus, failures: int) -> bool:
     return status in ("auth", "not_started") or failures >= AGENT_FAILURE_LIMIT
 
 
-PauseReason = Literal["rate_limited", "branch_blocked", "agent_unavailable", "agent_not_started"]
+PauseReason = Literal[
+    "rate_limited", "branch_blocked", "agent_unavailable", "agent_not_started", "budget"
+]
 
 
 def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
@@ -808,6 +848,8 @@ def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
         return "rate_limited"
     if signal == "blocked":
         return "branch_blocked"
+    if signal == "budget":
+        return "budget"
     return "agent_not_started" if status == "not_started" else "agent_unavailable"
 
 
@@ -1015,6 +1057,46 @@ def path_within(path: str, roots: Sequence[str]) -> bool:
         if target == base or target.is_relative_to(base):
             return True
     return False
+
+
+def integrated_files(
+    files: Mapping[str, str], status: Mapping[str, str], reopened: Collection[str]
+) -> tuple[str, ...]:
+    """The feature files whose every scenario is green and none reopened (S65).
+
+    Their drivers are sealed and the next driver writes nothing for them: its prompt names them
+    instead of carrying them whole, which grew with every milestone integrated.
+    """
+    by_file: dict[str, list[str]] = {}
+    for sid, file in files.items():
+        by_file.setdefault(file, []).append(sid)
+    return tuple(
+        sorted(
+            file
+            for file, ids in by_file.items()
+            if all(status.get(sid) == "green" and sid not in reopened for sid in ids)
+        )
+    )
+
+
+def carved_out(writable: Sequence[str], protected: Sequence[str]) -> tuple[str, ...]:
+    """The protected paths strictly inside a writable one: the person's files among the agent's.
+
+    A protected path elsewhere is already out of the agent's reach, and the driver writes its own,
+    which the profile protects from the implementer; one inside `writable` is a carve-out (S59).
+    """
+    return tuple(
+        path
+        for path in protected
+        if any(
+            path_within(path, (root,)) and path.strip("/") != root.strip("/") for root in writable
+        )
+    )
+
+
+def agent_may_write(path: str, writable: Sequence[str], protected: Sequence[str]) -> bool:
+    """Whether the agent may change `path`: inside `writable`, and in none of its carve-outs."""
+    return path_within(path, writable) and not path_within(path, carved_out(writable, protected))
 
 
 _MUTATION_COUNTS = ("killed", "survived", "timeout", "no_tests", "suspicious", "segfault")

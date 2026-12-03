@@ -18,6 +18,8 @@ from lictor.adapters.config.models import (
     LictorConfig,
     LictorFile,
     LimitsConfig,
+    PathsChange,
+    PathsConfig,
     Profile,
     ProfileAcceptance,
     ProfileOracle,
@@ -45,7 +47,7 @@ from lictor.domain.controls import complexity_limit_message
 from lictor.domain.errors import ConfigError, InternalLictorError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.refactor_scope import code_paths_problem
-from lictor.domain.rules import Impostors, MapLink, StubConstant
+from lictor.domain.rules import Impostors, MapLink, StubConstant, path_within
 
 CONFIG_FILENAME = "lictor.json"
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
@@ -394,6 +396,8 @@ def _merge_profile_defaults(
     for key in _PROFILE_FALLBACK_KEYS:
         if key not in merged and profile_dump[key] is not None:
             merged[key] = profile_dump[key]
+    if written.paths is not None:
+        merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
 
     acc = merged.get("acceptance")
@@ -402,9 +406,59 @@ def _merge_profile_defaults(
     return merged
 
 
+def _resolve_paths(
+    written: PathsChange, profile: PathsConfig | None, profile_name: str
+) -> dict[str, list[str]]:
+    """The project's `paths` over the profile's (S27): `writable` and `driver` replace, and
+    `protected` joins the profile's, in that order and without repeating, since it only protects
+    more. Without the profile's, every key is the project's to write."""
+    if profile is None:
+        missing = [
+            f"paths.{key}"
+            for key in ("writable", "driver", "protected")
+            if getattr(written, key) is None
+        ]
+        if missing:
+            raise ConfigError(
+                f"El perfil {profile_name} no declara paths: escribe en lictor.json "
+                f"{' y '.join(missing)}."
+            )
+        return written.model_dump()
+    _refuse_unprotecting(written.writable or [], profile, profile_name)
+    protected = list(profile.protected)
+    protected += [path for path in written.protected or [] if path not in protected]
+    return {
+        "writable": written.writable or list(profile.writable),
+        "driver": written.driver or list(profile.driver),
+        "protected": protected,
+    }
+
+
+def _refuse_unprotecting(writable: list[str], profile: PathsConfig, profile_name: str) -> None:
+    """A writable path the project writes at or under one the profile protects: `protected` only
+    joins the profile's, so leaving it out there doesn't open it, and the overlap would read as
+    the same path twice."""
+    for path in writable:
+        for guarded in profile.protected:
+            if path_within(path, (guarded,)):
+                raise ConfigError(
+                    f"paths.writable incluye '{path}', pero '{guarded}' lo protege el perfil "
+                    f"{profile_name}: paths.protected solo añade rutas a las del perfil, no las "
+                    "quita. Saca la ruta de paths.writable."
+                )
+
+
 # The fields of a run of its own, which a reader doesn't have (ADR-0008, point 2).
 # Fields of a run: a reader has none, so turning a control into one drops them (F83: agent_fix).
-RUN_FIELDS = ("empty_exit_codes", "timeout_s", "when_exists", "limit", "agent_fix", "agent")
+RUN_FIELDS = (
+    "empty_exit_codes",
+    "timeout_s",
+    "when_exists",
+    "limit",
+    "agent_fix",
+    "agent",
+    "max_skipped",
+)
 
 
 def _resolve_controls(
@@ -963,9 +1017,15 @@ def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
     # Retention is read only when a run starts: changing it mustn't keep one from resuming.
     # So are the blind spots a person accepts: only the reports read them (ADR-0015), and the
     # rule files the person reviewed: only `doctor` reads them. The rules themselves count (F79).
+    # The budget is each invocation's own: a resume may bring another (S61).
     project = config.model_dump(
         mode="json",
-        exclude={"retention": True, "blind_spots": True, "conventions": {"reviewed"}},
+        exclude={
+            "retention": True,
+            "blind_spots": True,
+            "conventions": {"reviewed"},
+            "limits": {"budget"},
+        },
     )
     payload = {"config": project, "defences": resolved}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

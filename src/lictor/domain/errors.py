@@ -12,6 +12,7 @@ class ExitCode(IntEnum):
     QUARANTINED = 30
     ENVIRONMENT_UNAVAILABLE = 40  # Could not run: fix the environment; no scenario is to blame
     RATE_LIMITED = 50
+    BUDGET = 60  # Paused by the budget of this invocation (S61): `lictor run` resumes it
 
 
 class LictorError(Exception):

@@ -1,6 +1,6 @@
 [project]
 name = "lictor"
-version = "0.26.0"
+version = "0.27.0"
 description = "Implementa escenarios Gherkin con un agente y los verifica de forma determinista."
 readme = "README.md"
 authors = [
@@ -84,6 +84,8 @@ max-complexity = 10
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "S603", "S607"]
 "src/lictor/adapters/**" = ["S603", "PLR0913"]
+# Each parameter of a typer command is an option of the command line, as an adapter's are.
+"src/lictor/cli.py" = ["PLR0913", "PLR0917"]
 "scripts/*.py" = ["S603", "S607"]
 
 [tool.mypy]
@@ -169,6 +171,8 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_scores.py",
     "tests/unit/test_progress.py",
     "tests/unit/test_head_controls.py",
+    "tests/unit/test_driver_rejections.py",
+    "tests/unit/test_budget.py",
     "tests/unit/test_unexecuted.py",
     "tests/unit/test_implement_scenario.py",
     "tests/unit/test_prepare_driver.py",

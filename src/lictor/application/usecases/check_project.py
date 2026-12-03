@@ -130,6 +130,9 @@ class CheckProjectRequest:
     # Nothing was ever green, and the whole history says so: a minimum of coverage with no code
     # to measure doesn't block yet (S18; `project_unstarted`). Never in an attempt.
     unstarted: bool = False
+    # The work is closed, as `lictor check` judges it: `max_skipped` applies (S33). HEAD before
+    # an attempt and the driver's commit still have work open, so they leave it False.
+    closed_work: bool = False
 
 
 @dataclass(frozen=True)
@@ -267,7 +270,7 @@ class CheckProject:
             return self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s), ()
 
         evidence = partial(self._evidence, req)
-        judging = Judging(self.readers, req.api_base)
+        judging = Judging(self.readers, req.api_base, closed_work=req.closed_work)
         return run_control(step, judging, evidence, execute, readings)
 
     def _judge_turn(

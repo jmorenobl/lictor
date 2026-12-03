@@ -125,6 +125,46 @@ def test_check_project_level_filter(tmp_path: Path) -> None:
     assert "acceptance" not in ids(res)
 
 
+_ONE_SKIPPED = (
+    '<testsuites><testsuite name="s"><testcase name="test_1"/>'
+    '<testcase name="test_pendiente"><skipped message="no existe todavía"/></testcase>'
+    "</testsuite></testsuites>"
+)
+
+
+@pytest.mark.parametrize(("max_skipped", "ok"), [(None, True), (1, True), (0, False)])
+def test_check_applies_the_skipped_cases_a_control_admits(
+    tmp_path: Path, max_skipped: int | None, ok: bool
+) -> None:
+    runner = ReportingRunner()
+    runner.set_report("suite", CommandOutput(returncode=0, stdout="", stderr=""), _ONE_SKIPPED)
+    control = CommandControl(
+        id="person", level="L2", run="suite {out}", report="junit", max_skipped=max_skipped
+    )
+    request = CheckProjectRequest(
+        project_root=tmp_path, controls=[control], installed_plugins=(), closed_work=True
+    )
+
+    result = CheckProject(runner=runner, readers=all_readers()).execute(request)
+
+    assert result.ok is ok
+    if not ok:
+        assert "test_pendiente: no existe todavía" in (result.condensed_error or "")
+
+
+def test_the_skipped_cases_dont_block_work_still_open(tmp_path: Path) -> None:
+    """HEAD before an attempt and the driver's commit still have skipped cases: the limit is
+    `lictor check`'s only, so neither the start contract nor the red check applies it."""
+    runner = ReportingRunner()
+    runner.set_report("suite", CommandOutput(returncode=0, stdout="", stderr=""), _ONE_SKIPPED)
+    control = CommandControl(
+        id="person", level="L2", run="suite {out}", report="junit", max_skipped=0
+    )
+    request = CheckProjectRequest(project_root=tmp_path, controls=[control], installed_plugins=())
+
+    assert CheckProject(runner=runner, readers=all_readers()).execute(request).ok is True
+
+
 def _project(tmp_path: Path, stdout: str, code: int) -> tuple[CheckProject, CheckProjectRequest]:
     runner = FakeRunner()
     runner.set_response("suite", CommandOutput(returncode=code, stdout=stdout, stderr="fallo"))

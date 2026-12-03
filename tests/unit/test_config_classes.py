@@ -152,6 +152,74 @@ def test_the_profiles_driver_hints_are_the_ones_the_driver_gets(tmp_path: Path) 
     assert defences.driver_hints.startswith("Usa pytest-bdd.")
 
 
+# S27: protecting one more path no longer copies the profile's whole `paths`.
+
+
+def test_protected_paths_a_project_writes_join_the_profiles(tmp_path: Path) -> None:
+    config = load_config(
+        _write(
+            tmp_path,
+            profile="python-uv@0.2",
+            paths={"protected": ["tests/architecture/", "lictor.json"]},
+        )
+    )
+
+    assert config.paths.writable == ["src/", "tests/unit/"]
+    assert config.paths.driver == ["tests/acceptance/"]
+    assert config.paths.protected == [
+        "features/",
+        "tests/acceptance/",
+        "lictor.json",
+        "pyproject.toml",
+        "uv.lock",
+        "tests/architecture/",
+    ]
+
+
+def test_a_full_copy_of_the_profiles_paths_resolves_the_same(tmp_path: Path) -> None:
+    profile = load_config(_write(tmp_path / "perfil", profile="python-uv@0.2")).paths
+    written = {
+        "writable": ["src/", "tests/unit/"],
+        "driver": ["tests/acceptance/"],
+        "protected": ["features/", "tests/acceptance/", "lictor.json", "pyproject.toml", "uv.lock"],
+    }
+
+    config = load_config(_write(tmp_path / "copia", profile="python-uv@0.2", paths=written))
+
+    assert config.paths == profile
+
+
+def test_writable_and_driver_a_project_writes_replace_the_profiles(tmp_path: Path) -> None:
+    config = load_config(
+        _write(
+            tmp_path, profile="python-uv@0.2", paths={"writable": ["src/", "tests/unit/", "lib/"]}
+        )
+    )
+
+    assert config.paths.writable == ["src/", "tests/unit/", "lib/"]
+    assert config.paths.driver == ["tests/acceptance/"]
+
+
+def test_a_path_the_profile_protects_cant_be_made_writable(tmp_path: Path) -> None:
+    written = {
+        "writable": ["src/", "tests/unit/", "uv.lock"],
+        "protected": ["features/", "tests/acceptance/", "lictor.json", "pyproject.toml"],
+    }
+
+    message = _refused(_write(tmp_path, profile="python-uv@0.2", paths=written))
+
+    assert "'uv.lock' lo protege el perfil python-uv:" in message
+    assert "paths.protected solo añade rutas" in message
+    assert "solaparse" not in message
+
+
+def test_without_the_profiles_paths_every_key_is_needed(tmp_path: Path, profiles: Path) -> None:
+    message = _refused(_bare(tmp_path, paths={"writable": ["iva/"]}), profiles)
+
+    assert "paths.driver" in message
+    assert "paths.protected" in message
+
+
 # What a profile that knows no layout leaves to the project.
 
 
@@ -342,6 +410,22 @@ def test_a_control_the_person_exempts_from_the_driver_reaches_the_domain(tmp_pat
     assert checks["lint"] is False
     assert checks["largo"] is False
     assert checks["types"] is True
+
+
+def test_the_skipped_cases_a_profile_control_admits_reach_the_domain(tmp_path: Path) -> None:
+    """S33: `max_skipped` on the profile's `unit`, changed by its `id`."""
+    config = load_config(
+        _write(tmp_path, profile="python-uv@0.2", controls=[{"id": "unit", "max_skipped": 0}])
+    )
+
+    admitted = {
+        control.id: control.max_skipped
+        for control in domain_controls(config)
+        if isinstance(control, CommandControl)
+    }
+
+    assert admitted["unit"] == 0
+    assert admitted["lint"] is None
 
 
 def test_a_control_whose_check_the_person_keeps_from_the_agent_reaches_the_domain(

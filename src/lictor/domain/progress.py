@@ -343,7 +343,8 @@ class RunProgress:
 
     def _agent_finished(self, event: Event) -> list[str]:
         spend = self._owner(event)
-        spend.calls += 1
+        # A call whose process never started reached no agent: the report counts it apart (S41).
+        spend.calls += int(event.data.get("status") != "not_started")
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
         owner = event.scenarioid or DRIVER_OWNER

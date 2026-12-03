@@ -91,6 +91,7 @@ from lictor.domain.rules import (
     MapLink,
     acceptance_failure,
     ambiguous_with_sealed_driver,
+    carved_out,
     collateral_greens,
     condense_error,
     control_path_status,
@@ -144,6 +145,8 @@ class VerifyAttemptRequest:
     tree: str | None = None
     link: MapLink = "name"
     # A refactor (ADR-0010): the green it starts from, and what its verification measured.
+    # The person's files among the writable paths, which no role may change (S59).
+    paths_protected: Sequence[str] = ()
     refactor_of: str = ""
     baseline: Mapping[str, Measure] = field(default_factory=dict)
     code_paths: CodePaths = NO_CODE  # where the code is: a refactor stays in its own (F84)
@@ -504,8 +507,11 @@ class VerifyAttempt:
         rejected = set(forbidden_paths(changed_files, req.forbidden_paths))
         # A link in the commit can point to what the commit leaves out.
         rejected.update(change.path for change in changes if change.is_link)
+        carved = carved_out(req.paths_writable, req.paths_protected)
         forbidden: list[str] = [
-            f for f in changed_files if f in rejected or not path_within(f, allowed)
+            f
+            for f in changed_files
+            if f in rejected or not path_within(f, allowed) or path_within(f, carved)
         ]
 
         if forbidden:

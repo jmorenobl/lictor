@@ -21,7 +21,13 @@ from typing import Literal
 from lictor.domain.ci import ci_entry_matches, is_ci_entry
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.model import PreconditionProblem
-from lictor.domain.rules import CHECK_STAGE_ONLY, control_label, forbidden_paths, path_within
+from lictor.domain.rules import (
+    CHECK_STAGE_ONLY,
+    agent_may_write,
+    control_label,
+    forbidden_paths,
+    path_within,
+)
 from lictor.domain.survey import (
     CoverageGate,
     LoadedFile,
@@ -63,6 +69,7 @@ class StartRules:
     writable: Sequence[str]
     driver: Sequence[str]
     forbidden: Sequence[str] = ()
+    protected: Sequence[str] = ()
     check_only: Collection[str] = ()
     accepted: Sequence[str] = ()
 
@@ -87,6 +94,8 @@ class BlindSpots:
     skipped: str | None = None
     accepted_ci: int = 0
     lines: tuple[str, ...] = field(default=(), compare=False)
+    # The tests no control runs and the CI does: told, never a blind spot (S58).
+    in_ci: str | None = None
 
 
 def _label(cid: str) -> str:
@@ -187,7 +196,9 @@ def program_problems(
 
 
 def _agent_writes(path: str, rules: StartRules) -> bool:
-    return path_within(path, rules.writable) and not forbidden_paths([path], rules.forbidden)
+    return agent_may_write(path, rules.writable, rules.protected) and not forbidden_paths(
+        [path], rules.forbidden
+    )
 
 
 def _grouped(paths: Sequence[str]) -> str:
@@ -223,6 +234,7 @@ class _Spots:
     accepted_paths: set[str] = field(default_factory=set)
     accepted_steps: set[str] = field(default_factory=set)
     spots: list[BlindSpot] = field(default_factory=list)
+    in_ci: str | None = None
 
     def keep(self, paths: Sequence[str]) -> list[str]:
         kept = []
@@ -259,28 +271,34 @@ def _out_of_reach(path: str, rules: StartRules) -> bool:
     return not path_within(path, rules.driver) and not _agent_writes(path, rules)
 
 
-def _ci_runs(
-    tests: Sequence[SurveyedTests], unrun: Collection[str], ci: Sequence[SurveyedCi]
-) -> str:
-    """Which steps of the CI run the tests no control runs, as a sentence; empty if none does."""
-    indexes = sorted({i for t in tests if t.path in unrun for i in t.ci_run_by if i < len(ci)})
-    if not indexes:
-        return ""
-    return f" La CI sí los ejecuta: {', '.join(_step(ci[i]) for i in indexes)}."
+def _ci_only(tests: Sequence[SurveyedTests], ci: Sequence[SurveyedCi]) -> str | None:
+    """The tests no control runs and the CI does, told with its steps; None without any (S58)."""
+    if not tests:
+        return None
+    count = sum(t.tests for t in tests)
+    indexes = sorted({i for t in tests for i in t.ci_run_by if i < len(ci)})
+    steps = ", ".join(_step(ci[i]) for i in indexes)
+    return (
+        f"Tests que solo ejecuta la CI: {_grouped([t.path for t in tests])}, {count} tests, con "
+        f"{steps}. Lictor no los ejecuta: un cambio del agente puede romperlos y solo lo verá "
+        "la CI."
+    )
 
 
 def _unrun_spots(
     tests: Sequence[SurveyedTests], found: _Spots, ci: Sequence[SurveyedCi] = ()
 ) -> None:
-    unrun = found.keep([t.path for t in tests if not t.run_by])
-    count = sum(t.tests for t in tests if t.path in unrun)
+    unrun = [t for t in tests if not t.run_by]
+    by_ci = [t for t in unrun if any(i < len(ci) for i in t.ci_run_by)]
+    found.in_ci = _ci_only(by_ci, ci)
+    nobody = found.keep([t.path for t in unrun if t not in by_ci])
+    count = sum(t.tests for t in unrun if t.path in nobody)
     found.add(
         "sin_control",
-        unrun,
-        f"Tests que ningún control ejecuta: {_grouped(unrun)}, {count} tests."
-        f"{_ci_runs(tests, set(unrun), ci)} Un cambio de la API puede romperlos sin que se vea. "
-        "Para que cuenten, amplía en lictor.json el run del control que ejecuta los tests y añade "
-        f"su directorio a paths.writable. {ACCEPT_HINT}",
+        nobody,
+        f"Tests que ningún control ejecuta: {_grouped(nobody)}, {count} tests. Un cambio de la "
+        "API puede romperlos sin que se vea. Para que cuenten, amplía en lictor.json el run del "
+        f"control que ejecuta los tests y añade su directorio a paths.writable. {ACCEPT_HINT}",
     )
 
 
@@ -473,7 +491,13 @@ def blind_spots(report: SurveyReport, rules: StartRules) -> BlindSpots:
     told = _told(spots, unknown_lines, notes, _ci_notes(report))
     lines = told + _accepted_line(accepted, accepted_ci)
     return BlindSpots(
-        spots, tuple(unknown_lines), notes, accepted, lines=lines, accepted_ci=accepted_ci
+        spots,
+        tuple(unknown_lines),
+        notes,
+        accepted,
+        lines=lines,
+        accepted_ci=accepted_ci,
+        in_ci=found.in_ci,
     )
 
 

@@ -189,3 +189,33 @@ La regla C lee la clase de cada fallo, su paso y su marco, que da el plugin de `
 perfil sin ellos (`generic`) usa otro impostor, en el que el driver declara las constantes de cada
 stub y el juicio solo mira si el test pasa con ellas: la ADR-0021. Esta ADR sigue valiendo entera
 para `python-uv`, y `oracle.impostors` sigue exigiendo `red_kinds`.
+
+
+## Amendment for 0.27.0 (2026-12-02): the interface is the code, and one constant alone is named
+
+Two gaps showed up when Lictor was used on a real web application.
+
+**The origin of a valid red.** `red_failure_problem` accepted a `NotImplementedError` raised from
+anywhere under `paths.writable`. In `python-uv` that also holds `tests/unit/`, so a helper there that
+raised it gave a valid red with no interface in `src/` at all, and the driver was sealed against a
+module that didn't exist (S38).
+
+**Decision:** the red's `NotImplementedError` must come from the code: the resolved `code_paths`,
+less `code_exclude`, never `paths.driver`. A profile without code paths (`generic`) keeps
+`paths.writable`. `RedOracle` carries both lists and `in_interface` decides it.
+
+**A test one constant alone proves.** Rule C accepts a test when some constant makes an assertion of
+a Then fail. A negative Then («no entry contains X») passes with both doubles. In the case seen, only
+`EMPTY` caught it, and only because of an auxiliary assertion («there is at least one entry») that
+the project's hints had asked for. Nothing recorded that dependency (S50).
+
+**Decision:** the verdict doesn't change. A single catch is still a proof, and rejecting it would
+reject a correct test whose result happens to equal the other constants. Instead, `report.md` lists,
+under «Tests que prueba un solo valor», every test of the sealed driver's last red check that a
+single constant caught, with that constant's name (`lone_catches`, from the `by_constant` the
+journal already keeps). No journal field is added. The skill recommends, for a negative Then, a
+positive check of a value the scenario gives.
+
+**Limit:** a When that does nothing while its Then reads another stub is still accepted (S60), and
+the value of a Given is still not weighed (S55). Both would need an impostor over the arguments the
+stubs receive, which this amendment leaves out.

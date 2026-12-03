@@ -642,6 +642,39 @@ def test_report_lists_skipped_controls_with_the_reason(tmp_path: Path) -> None:
     assert "lint" not in section
 
 
+def test_report_counts_the_skipped_cases_of_each_control_in_its_last_verification(
+    tmp_path: Path,
+) -> None:
+    """S33: a skipped test never fails, so the report says which ones a control left skipped."""
+    first = _executed(cases={"passed": 1, "skipped": 3})
+    last = _executed(
+        cases={"passed": 2, "skipped": 12},
+        skipped_cases=[
+            {"name": "test_prestamo", "reason": "no existe todavía"},
+            {"name": "test_prorroga", "reason": None},
+        ],
+    )
+    events = [
+        _verify_event({"person": first, "lint": _executed()}),
+        _verify_event({"person": last}, attempt=2),
+    ]
+
+    section = _report(tmp_path, events).split("## Casos omitidos")[1].split("\n## ")[0]
+
+    assert "- **person** (IVA-001, intento 2): 12 casos omitidos" in section
+    assert "  - test_prestamo: no existe todavía" in section
+    assert "  - test_prorroga\n" in section
+    assert "  - y 10 más" in section
+    assert "intento 1" not in section
+    assert "lint" not in section
+
+
+def test_report_says_when_no_case_was_skipped(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_verify_event({"lint": _executed()})])
+
+    assert "- *Ningún caso omitido.*" in report.split("## Casos omitidos")[1]
+
+
 def test_report_tells_a_control_that_tampered_from_one_that_failed(tmp_path: Path) -> None:
     """ADR-0009: a result with no verdict is no failure of the control."""
     tampered = {**_executed(mode="measure"), "judgement": "unjudged", "changes": ["seal.json"]}
@@ -922,6 +955,82 @@ def test_report_gives_the_calls_and_cost_of_the_whole_run(tmp_path: Path) -> Non
     assert "- **Duración total**: 2 min 7 s (agente 2 min 2 s, verificación 4 s)" in report
 
 
+def _driver_call(raw: str, status: str, cost: float) -> Event:
+    call = _call(None, 0, cost, {"input": 1, "output": 1})
+    return Event(
+        id=f"call-{raw}",
+        type=call.type,
+        source=call.source,
+        time=call.time,
+        runid=call.runid,
+        scenarioid=None,
+        data={**call.data, "status": status, "raw": raw},
+    )
+
+
+def test_report_counts_every_call_that_kept_its_attempt(tmp_path: Path) -> None:
+    """S41: two calls of the same attempt are two calls, not one event repeated."""
+    events = [
+        _driver_call(".lictor/runs/r/driver/a.jsonl", "rate_limited", 0.25),
+        _driver_call(".lictor/runs/r/driver/b.jsonl", "rate_limited", 0.5),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- **Llamadas al agente**: 2 (driver: 2)" in report
+    assert "- **Coste total**: 0,7500 $" in report
+
+
+def test_report_counts_apart_the_calls_that_never_started(tmp_path: Path) -> None:
+    events = [
+        _driver_call(".lictor/runs/r/driver/a.jsonl", "not_started", 0.0),
+        _driver_call(".lictor/runs/r/driver/b.jsonl", "not_started", 0.0),
+        _driver_call(".lictor/runs/r/driver/c.jsonl", "ok", 0.5),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- **Llamadas al agente**: 1 (driver: 1), más 2 que no arrancaron" in report
+
+
+def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along(
+    tmp_path: Path,
+) -> None:
+    """S53: the first scenario of a file built nearly all of it; the rest came as collaterals."""
+    scenarios = [
+        {"id": "A-001", "name": "Base", "file": "features/a.feature"},
+        {"id": "A-002", "name": "Dos", "file": "features/a.feature"},
+        {"id": "A-003", "name": "Tres", "file": "features/a.feature"},
+        {"id": "B-001", "name": "Otra", "file": "features/b.feature"},
+        {
+            "id": "V-001",
+            "name": "Vieja",
+            "file": "features/v.feature",
+            "green": {"commit": "e" * 40, "by_lictor": True},
+        },
+    ]
+    tokens = {"input": 1, "output": 1}
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _call("A-001", 1, 0.5, tokens),
+        _event("lictor.scenario.green.v1", {"commit": "a" * 40, "attempt": 1}, "A-001"),
+        _event("lictor.scenario.green.v1", {"commit": "b" * 40, "collateral": True}, "A-002"),
+        _event("lictor.scenario.green.v1", {"commit": "c" * 40, "collateral": True}, "A-003"),
+        _call("B-001", 1, 0.25, tokens),
+    ]
+
+    section = _report(tmp_path, events).split("## Por fichero")[1].split("\n## ")[0]
+
+    assert "| features/a.feature | 1 | 2 | 0 | 0 | 0,5000 $ |" in section
+    assert "| features/b.feature | 0 | 0 | 0 | 1 | 0,2500 $ |" in section
+    assert "v.feature" not in section
+    assert (
+        "⚠ features/a.feature: 2 de sus 3 escenarios salieron en verde colateral tras el "
+        "primero, sin rojo ni refactor propios."
+    ) in section
+    assert "- **Coste por escenario implementado**: 0,7500 $" in section
+
+
 def test_report_has_a_row_for_the_driver_and_one_for_the_total(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 
@@ -1110,6 +1219,28 @@ def test_report_names_the_tests_the_stubs_accepted_unchecked(tmp_path: Path) -> 
     section = report.split("## Tests aceptados sin comprobar")[1].split("##")[0]
     assert "Lictor aceptó MUL-006 sin comprobarlos" in section
     assert "*Ninguno: cada test pendiente del driver se comprobó.*" in _report(tmp_path, [])
+
+
+def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> None:
+    """S50: the sealed driver's last red check, not an earlier one, says which."""
+    earlier = DriverMeasures(
+        red={}, stubs={"VIE-001": StubMeasure({"None": "entonces", "True": "pasa"}, "probado")}
+    )
+    last = DriverMeasures(
+        red={},
+        stubs={
+            "NEG-001": StubMeasure({"None": "no_aserta", "EMPTY": "entonces"}, "probado"),
+            "POS-001": StubMeasure({"None": "entonces", "EMPTY": "entonces"}, "probado"),
+        },
+    )
+
+    report = _report(tmp_path, [_measured(1, "", earlier), _measured(2, "", last)])
+
+    section = report.split("## Tests que prueba un solo valor")[1].split("\n## ")[0]
+    assert "- **NEG-001**: solo con `EMPTY`" in section
+    assert "POS-001" not in section
+    assert "VIE-001" not in section
+    assert "- *Ninguno.*" in _report(tmp_path, []).split("## Tests que prueba un solo valor")[1]
 
 
 def _measured(attempt: int, step: str, measures: DriverMeasures) -> Event:

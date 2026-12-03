@@ -93,6 +93,7 @@ def test_the_prompt_names_the_scenario_its_commit_and_the_profiles_goals(tmp_pat
     assert SCENARIO_TEXT in task.prompt
     assert "El commit de ese escenario cambió: src/iva.py, tests/unit/test_iva.py." in task.prompt
     assert "- Funciones cortas." in task.prompt
+    assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in task.prompt
     assert "deben seguir funcionando: IVA-001" in task.prompt
     assert "{" not in task.prompt.replace("{out}", "")
     vcs.changed_paths.assert_called_once_with("padre", "verde")

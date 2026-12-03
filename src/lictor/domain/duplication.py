@@ -90,7 +90,9 @@ def refactor_duplication_text(
         "Código repetido en lo que cambió este escenario, medido en la verificación del verde "
         f"({_definition(duplication.min_tokens)}):",
         named_clones(named),
-        "Quita al menos uno; no hace falta quitarlos todos ahora.",
+        "Quita los que sean lógica repetida. Los datos declarativos (tablas literales, cuerpos "
+        "de enumeraciones, constantes) no son un objetivo: reescribirlos para que no se parezcan "
+        "los empeora. Si ninguno es lógica repetida, déjalos.",
         "- Ningún clon en lo que cambió este escenario.",
         f"La verificación descarta el refactor si deja más tokens en clones que el verde en todo "
         f"el proyecto ({duplication.in_clones}). El formato no cuenta, ni cambiar el nombre de "

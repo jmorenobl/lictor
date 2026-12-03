@@ -8,6 +8,7 @@ from lictor.domain.run_branches import (
     resume_choice,
     run_branch,
     uncommitted_left_out,
+    unseen_commits_note,
 )
 
 
@@ -77,3 +78,13 @@ def test_the_warning_lists_a_few_paths_and_counts_the_rest() -> None:
 def test_the_warning_with_few_paths_lists_them_all() -> None:
     assert uncommitted_left_out(["a", "b"]).endswith(": a, b.")
     assert uncommitted_left_out([f"f{i}" for i in range(5)]).endswith("f4.")
+
+
+def test_a_resume_says_what_the_branch_it_started_from_gained_since() -> None:
+    """S29: a fix committed after the run started stays out of its resume."""
+    assert unseen_commits_note(3, "main", "iva") == (
+        "la rama main tiene 3 commits que la ejecución lictor/iva no ve: se reanuda sobre el "
+        "último commit que tenía al empezar. Si son arreglos que necesita, empieza otra con "
+        "`lictor run --new --branch iva`, que la reemplaza y guarda su evidencia."
+    )
+    assert "tiene 1 commit que" in unseen_commits_note(1, "main", "iva")

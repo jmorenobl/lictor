@@ -268,6 +268,10 @@ class Vcs(Protocol):
         """Tell whether HEAD names a commit: a repository just created has none."""
         ...
 
+    def is_repository(self) -> bool:
+        """Tell whether the project is inside a git repository at all (S56)."""
+        ...
+
     def is_shallow(self) -> bool:
         """Tell whether the clone lacks part of its history: a shallow one, as a CI makes."""
         ...

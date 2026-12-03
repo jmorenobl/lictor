@@ -37,11 +37,12 @@ def test_the_warning_says_the_worst_case_the_size_and_what_to_do() -> None:
     assert "más de la mitad de los 200000 de contexto de opus" in warning
     assert "`limits.error_max_chars`" in warning
     assert warning == (
-        "El prompt del driver ocupa, en el peor caso (todos los escenarios en verde y el error de "
-        "un rechazo con `limits.error_max_chars` caracteres), 600000 bytes: unos 200000 tokens, "
-        "más de la mitad de los 200000 de contexto de opus. Al agente le queda poco sitio para "
-        "trabajar, y crece con cada escenario de features/ y con `hints`: acórtalos, o usa un "
-        "modelo de más contexto."
+        "El prompt del próximo driver ocupa, en el peor caso (el error de un rechazo con "
+        "`limits.error_max_chars` caracteres), 600000 bytes: unos 200000 tokens, más de la mitad "
+        "de los 200000 de contexto de opus. Al agente le queda poco sitio para trabajar. Lo "
+        "integrado va en una línea por fichero: pesan los escenarios nuevos y `hints`. Confirma "
+        "los .feature del hito en varias tandas, lleva el detalle de `hints` a un fichero que el "
+        "agente lea, o usa un modelo de más contexto."
     )
 
 

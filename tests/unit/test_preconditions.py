@@ -451,6 +451,29 @@ def test_no_commit_is_the_projects_problem_and_nothing_reads_head(
     parts.environment.throwaway.assert_not_called()
 
 
+def test_outside_a_git_repository_doctor_says_so_and_checks_the_rest(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S56: a copy made with `git archive` gave «Error interno» with git's command."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.is_repository.return_value = False
+    parts.vcs.has_commits.return_value = False
+    parts.vcs.status.side_effect = AssertionError("git status outside a repository")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", skill=True))
+
+    first = report.checks[0]
+    assert first.name == "Repositorio git"
+    assert first.problems == (
+        PreconditionProblem(
+            "repository",
+            f"{tmp_path} no es un repositorio git: Lictor trabaja sobre su historial. Ejecuta "
+            "doctor en un clon, o crea el repositorio con su primer commit.",
+        ),
+    )
+    assert "Árbol git limpio" not in [check.name for check in report.checks]
+
+
 def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     tmp_path: Path, bin_dir: Path
 ) -> None:
@@ -464,6 +487,45 @@ def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     assert skill.problems == ()
     assert "ejecuta `lictor skill`" in skill.warnings[0]
     assert report.problems == []
+
+
+def test_doctor_warns_of_controls_and_guidance_that_clash_with_the_driver(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S39 and S51: what a run would only find spending attempts, told before any call."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(
+        parts.use_case,
+        stub_checked_controls=("arquitectura",),
+        guidance={"hints": "Usa pytest.mark.skipif en ese test."},
+        banned_patterns=(r"pytest\.mark\.(skip|skipif|xfail)\b",),
+    )
+
+    assert "Controles sobre el commit del driver" not in [
+        c.name for c in parts.use_case.execute(RUN).checks
+    ]
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    named = {check.name: check for check in report.checks}
+    assert (
+        named["Controles sobre el commit del driver"]
+        .warnings[0]
+        .startswith("'arquitectura' bloquea cada intento")
+    )
+    assert named["Indicaciones"].warnings[0].startswith("hints pide algo que el perfil prohíbe")
+    assert report.problems == []
+
+
+def test_doctor_says_nothing_when_controls_and_guidance_agree(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    report = _parts(tmp_path, bin_dir).use_case.execute(
+        PreconditionsRequest(run_id="r1", config_advice=True)
+    )
+
+    names = [check.name for check in report.checks]
+    assert "Controles sobre el commit del driver" not in names
+    assert "Indicaciones" not in names
 
 
 def test_doctor_says_nothing_of_a_project_without_the_skill(tmp_path: Path, bin_dir: Path) -> None:

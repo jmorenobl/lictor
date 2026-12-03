@@ -419,10 +419,11 @@ Diseñados para integrarse de forma predecible en pipelines de CI/CD y scripts d
 | **`0`** | `OK` | Todos los escenarios (o controles en `lictor check`) pasaron en verde. |
 | **`1`** | `INTERNAL_ERROR` | Error interno inesperado del runtime. |
 | **`10`** | `PRECONDITION` | Hay que cambiar algo del proyecto: árbol `git` sucio, configuración inválida o un comando vacío, spec/driver inválido o sello alterado (`SealTamperedError`). En `lictor check`, un control bloqueante que falla. |
-| **`11`** | `SPEC_CONFLICT` | Al menos un escenario entró en cuarentena porque el agente declaró contradicción o imposibilidad (`LICTOR: SPEC_CONFLICT`). |
+| **`11`** | `SPEC_CONFLICT` | El agente declaró contradicción o imposibilidad (`LICTOR: SPEC_CONFLICT`): un escenario entró en cuarentena por ello, o el driver la declaró y la ejecución paró sin gastar los intentos restantes. |
 | **`30`** | `QUARANTINED` | Al menos un escenario quedó en cuarentena tras agotar `max_attempts`. Si todos sus intentos fallaron por un error del propio driver, el motivo es `driver_sospechoso`. |
 | **`40`** | `ENVIRONMENT_UNAVAILABLE` | No se pudo ejecutar por el entorno, al arrancar o a mitad de ejecución: el agente no tiene sesión o no responde, git no tiene identidad para los commits, falta un programa de los controles o de la aceptación, el directorio temporal no es privado, o no se pudo preparar el entorno de verificación. No es un fallo del trabajo y no penaliza escenarios: no gasta intentos ni pone nada en cuarentena. Arregla el entorno y relanza `lictor run`; `lictor doctor` dice qué falla. |
 | **`50`** | `RATE_LIMITED` | Ejecución pausada en checkpoint por límite de cuota de la suscripción/API. Reanudable ejecutando `lictor run`. |
+| **`60`** | `BUDGET` | Ejecución pausada entre escenarios porque esta invocación agotó su presupuesto (`--max-cost`, `--max-minutes` o `limits.budget`). Reanudable ejecutando `lictor run`, con un presupuesto nuevo. |
 
 ---
 
@@ -455,7 +456,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 
 > [!IMPORTANT]
 > - **ID de modelo explícito:** `backend.model` exige el identificador completo con versión (p. ej. `claude-sonnet-5-5`) y rechaza alias mutables como `sonnet` o `latest`.
-> - **Fronteras disjuntas:** `paths.writable` nunca puede solaparse con `paths.protected` ni con `paths.driver`.
+> - **Fronteras disjuntas:** `paths.writable` nunca puede solaparse con `paths.driver`, ni con `paths.protected` salvo en un caso: una ruta protegida estrictamente dentro de una escribible, un fichero tuyo entre los del agente, que `L0-rutas` rechaza si cambia.
 > - **Marcador JUnit:** Todo control o suite de aceptación con `"report": "junit"` debe incluir `{out}` en su comando `run`.
 
 <details>
@@ -582,7 +583,7 @@ lictor run
 
 `Scenario Outline` no se admite: `lictor run` lo rechaza al cargar la especificación (exit 10). Cada escenario necesita exactamente un test, y un esquema genera uno por fila de sus ejemplos.
 
-**`paths.protected` es decisión del proyecto.** `lictor init` escribe la lista del perfil como punto de partida, pero `paths` sustituye a ese valor, así que un `lictor.json` puede quitar entradas. `uv.lock` es la excepción: lo que el bloqueo instala es lo que entra en el entorno de verificación, y un plugin instalado se carga, así que también está en `forbidden_paths` y el agente no puede cambiarlo aunque el proyecto lo quite de esa lista. `forbidden_paths` y `IntegritySnapshot` cubren parte del resto, pero no sustituyen a `paths.protected`.
+**`paths` se escribe clave a clave.** `writable` y `driver`, si los escribes, sustituyen a los del perfil; `protected` se suma al del perfil, así que basta con escribir las rutas que quieres proteger además. Lo que protege el perfil no se puede quitar: dejarlo fuera de `protected` no lo desprotege, y escribirlo en `writable` sale con exit 10. `uv.lock` está además en `forbidden_paths`, porque lo que el bloqueo instala entra en el entorno de verificación y un plugin instalado se carga. `forbidden_paths` y `IntegritySnapshot` cubren parte del resto, pero no sustituyen a `paths.protected`.
 
 **Por qué `UV_*` está reservado.** Esas variables deciden dónde se instala el entorno, si `uv` puede sincronizarlo y de dónde baja código. Un proyecto que las fijase podría deshacer lo que el perfil garantiza, de modo que nombrar una da exit 10.
 

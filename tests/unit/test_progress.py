@@ -158,6 +158,16 @@ def test_a_sealed_driver_says_its_calls_and_cost() -> None:
     assert lines == ["driver: sellado (2 llamadas, 0,07 $)."]
 
 
+def test_a_call_that_never_started_is_no_call_of_the_agent() -> None:
+    """S41: as the report counts it, so the terminal and the report add up the same."""
+    progress = RunProgress()
+    never = _event("agent.finished", None, role="driver", attempt=0, status="not_started")
+
+    lines = _lines(progress, never, _finished(None, 0.03, 1000), _event("driver.sealed"))
+
+    assert lines == ["driver: sellado (1 llamada, 0,03 $)."]
+
+
 _TIMED = {
     "duration_ms": 75_000,
     "phases": {

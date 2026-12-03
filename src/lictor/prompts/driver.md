@@ -18,7 +18,10 @@ Reglas:
 {regla_protegidas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
-  un intérprete o un script incluidos, se deniega y te cuesta turnos. El proyecto se comprueba con:
+  un intérprete o un script incluidos, se deniega y te cuesta turnos.
+- Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
+  permitida. Lee su salida entera, sin filtrarla.
+- El proyecto se comprueba con:
 {comprobaciones}
 {arreglos}- Cada test debe llevar el ID de su escenario en el nombre.
 - Toma los valores esperados del Gherkin, nunca de ejecutar el código: un test que copia lo que
@@ -28,5 +31,13 @@ Reglas:
 Instrucciones del perfil: {driver_hints}
 
 {conventions}Contexto del proyecto: {hints}
+
+Si dos reglas que te dan no se pueden cumplir a la vez (por ejemplo, la forma de los stubs y un
+control del proyecto que bloquea), no las rodees ni inventes un apaño: declara el conflicto
+terminando tu respuesta con una línea que empiece así, seguida de las dos reglas, los ficheros y
+por qué chocan:
+LICTOR: SPEC_CONFLICT <las dos reglas, los ficheros y por qué chocan>
+Escribe esa línea solo para declarar un conflicto. Lictor comprueba tu driver igualmente: si se
+puede sellar, se sella; si no, la ejecución se detiene con tu conflicto para que lo vea una persona.
 
 {bloque_de_error}

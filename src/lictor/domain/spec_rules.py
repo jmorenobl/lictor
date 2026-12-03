@@ -5,6 +5,7 @@ module decides what is wrong, where, and what to do about it. Every problem is l
 the first, so a person fixes them all in one pass.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -29,8 +30,18 @@ class ScenarioSeen:
     line: int
     tags: tuple[TagSeen, ...] = ()
     outline: bool = False
-    # The line of its first step when that step is an `And`/`But`, which follows nothing (S6).
+    # The line of its first step when it is an `And`/`But` or a `*`, of no kind (S6, S28).
     leading_conjunction: int | None = None
+
+
+@dataclass(frozen=True)
+class StepSeen:
+    """A step as written: its kind once «Y»/«Pero» take the one before (`given`, `when` or
+    `then`), its text without the keyword, and its line."""
+
+    kind: str
+    text: str
+    line: int
 
 
 @dataclass(frozen=True)
@@ -50,6 +61,8 @@ class FeatureFile:
     scenarios: tuple[ScenarioSeen, ...] = ()
     # The lines of the backgrounds whose first step is an `And`/`But` (S6).
     leading_background_conjunctions: tuple[int, ...] = ()
+    # Every step of its backgrounds and scenarios, whatever kind it is (S9).
+    steps: tuple[StepSeen, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -135,12 +148,14 @@ def _scenario_problem(file: str, scenario: ScenarioSeen) -> SpecProblem | None:
 
 
 def _leading_conjunction(file: str, line: int, of: str) -> SpecProblem:
-    """A first step that is an `And`/`But`: it follows no step, so Gherkin says nothing of its
-    kind, and a runner may refuse it (the profile's does, at collection) (S6 of 0.25.0)."""
+    """A first step that is an `And`/`But` or a `*`: it follows no step, or says no kind, so
+    Gherkin gives it none, and a runner may refuse it (the profile's does, at collection) (S6 of
+    0.25.0, S28)."""
     return SpecProblem(
         file,
         line,
-        f"el primer paso {of} empieza por «Y» o «Pero», que siguen a otro paso",
+        f"el primer paso {of} empieza por «Y», «Pero» o «*», que no dicen si es un Dado, un "
+        "Cuando o un Entonces",
         "Empiézalo por Dado, Cuando o Entonces.",
     )
 
@@ -202,10 +217,77 @@ def _file_problems(feature: FeatureFile, seen: dict[str, tuple[str, int]]) -> li
     return problems
 
 
+_QUOTED = re.compile(r'"[^"]*"')
+_HOLE = '"…"'
+_KIND_WORD = {"given": "Dado", "when": "Cuando", "then": "Entonces"}
+
+
+def _pattern(text: str) -> str:
+    """A step's text with each value in quotes as a hole, as a step's pattern reads it."""
+    return _QUOTED.sub(_HOLE, text)
+
+
+def step_overlaps(files: Sequence[FeatureFile]) -> list[SpecProblem]:
+    """The steps whose text, with the values in quotes as holes, begins with another's of the
+    same kind (S9).
+
+    A pattern with a hole matches a longer line that starts as it does: the hole takes the rest.
+    If the shorter step's pattern wins, the test fails by an error of its own step, not by an
+    assertion, and Lictor reads it as a faulty driver. A warning: two steps can be meant so.
+    """
+    shorter = _patterns_with_holes(files)
+    return [
+        _overlap(feature.file, step, begun)
+        for feature in files
+        for step in feature.steps
+        if (begun := _begun_by(step, shorter)) is not None
+    ]
+
+
+type _Patterns = dict[tuple[str, str], tuple[str, int]]
+
+
+def _patterns_with_holes(files: Sequence[FeatureFile]) -> _Patterns:
+    """Each kind and pattern with a hole, and where it is first written."""
+    found: _Patterns = {}
+    for feature in files:
+        for step in feature.steps:
+            pattern = _pattern(step.text)
+            if _HOLE in pattern:
+                found.setdefault((step.kind, pattern), (feature.file, step.line))
+    return found
+
+
+def _begun_by(step: StepSeen, shorter: _Patterns) -> tuple[str, int] | None:
+    """Where a shorter pattern of the step's kind that it begins with is written, if any."""
+    pattern = _pattern(step.text)
+    return next(
+        (
+            where
+            for (kind, short), where in shorter.items()
+            if kind == step.kind and short != pattern and pattern.startswith(short)
+        ),
+        None,
+    )
+
+
+def _overlap(file: str, step: StepSeen, begun: tuple[str, int]) -> SpecProblem:
+    kind = _KIND_WORD.get(step.kind, "paso")
+    return SpecProblem(
+        file,
+        step.line,
+        f"el {kind} «{step.text}» empieza como otro, de {begun[0]}:{begun[1]}: con los valores "
+        "entre comillas como huecos, el patrón de ese también casa con este",
+        "Un valor por paso, o textos que no empiecen por el entero de otro del mismo tipo.",
+        blocking=False,
+    )
+
+
 def spec_problems(files: Sequence[FeatureFile]) -> list[SpecProblem]:
     """Everything that keeps these features from loading, file by file and in order."""
     seen: dict[str, tuple[str, int]] = {}
     problems = [problem for feature in files for problem in _file_problems(feature, seen)]
+    problems.extend(step_overlaps(files))
     if not any(feature.scenarios or feature.error for feature in files):
         problems.append(
             SpecProblem(
@@ -216,6 +298,18 @@ def spec_problems(files: Sequence[FeatureFile]) -> list[SpecProblem]:
             )
         )
     return problems
+
+
+_ORDER_SHOWN = 8
+
+
+def pending_order(files: Sequence[str]) -> str | None:
+    """In which order a run takes the files with pending scenarios (S47), or None if none."""
+    if not files:
+        return None
+    shown = ", ".join(files[:_ORDER_SHOWN])
+    rest = f" y {len(files) - _ORDER_SHOWN} más" if len(files) > _ORDER_SHOWN else ""
+    return f"un run los implementa por ruta, y dentro de cada fichero en su orden: {shown}{rest}"
 
 
 def blocking(problems: Sequence[SpecProblem]) -> list[SpecProblem]:

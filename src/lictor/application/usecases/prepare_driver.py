@@ -34,6 +34,7 @@ from lictor.domain.prompt_lists import (
     suppressions_rule,
 )
 from lictor.domain.rules import (
+    agent_may_write,
     classify_agent,
     count_agent_failures,
     error_for_agent,
@@ -82,6 +83,9 @@ class PrepareDriverRequest:
     interface_impostor: bool = False
     # Whether each stub carries its constants, for a profile without a plugin (ADR-0021).
     declared_impostors: bool = False
+
+    # The feature files whose every scenario is green and none reopened: named, not whole (S65).
+    integrated_files: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -139,13 +143,29 @@ def _reopened_line(reopened_ids: Sequence[str]) -> str:
     )
 
 
-def _collect_features_text(features_dir: Path) -> str:
+def _collect_features_text(request: PrepareDriverRequest) -> str:
+    """Every feature file in order: whole, or one line for each integrated one (S65)."""
+    features_dir = request.project_root / "features"
     if not features_dir.is_dir():
         return ""
+    integrated = set(request.integrated_files)
     feature_texts: list[str] = []
     for feat_file in sorted(features_dir.rglob("*.feature")):
-        feature_texts.append(feat_file.read_text(encoding="utf-8").strip())
+        relative = feat_file.relative_to(request.project_root).as_posix()
+        if relative in integrated:
+            feature_texts.append(_integrated_line(relative, request.paths_driver))
+        else:
+            feature_texts.append(feat_file.read_text(encoding="utf-8").strip())
     return "\n\n".join(feature_texts)
+
+
+def _integrated_line(file: str, driver: Sequence[str]) -> str:
+    """What the driver reads of a feature it writes nothing for: where it is, and its steps."""
+    return (
+        f"# {file}: integrado, con todos sus escenarios en verde y su driver sellado; no escribas "
+        f"nada para él. Sus pasos ya existen en {', '.join(driver)}: léelo si vas a reutilizar "
+        "el texto de alguno."
+    )
 
 
 def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverRequest) -> list[str]:
@@ -156,7 +176,6 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     and committed with the rest: instructions or settings for the next tool that opens the project
     would be as much a plant there as anywhere.
     """
-    allowed_paths = tuple(request.paths_driver) + tuple(request.paths_writable)
     changed = [change.path for change in changes]
     forbidden = set(forbidden_paths(changed, request.forbidden_paths))
     exempt = set(request.driver_exempt_paths)
@@ -167,9 +186,17 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     for change in changes:
         in_driver = path_within(change.path, request.paths_driver)
         rejected = change.path in not_exempt or (change.path in forbidden and not in_driver)
-        if change.is_link or rejected or not path_within(change.path, allowed_paths):
+        if change.is_link or rejected or not _drivers(change.path, request):
             discarded.append(change.path)
     return discarded
+
+
+def _drivers(path: str, request: PrepareDriverRequest) -> bool:
+    """Whether the driver may write `path`: its own paths, or the agent's but for the person's
+    files among them (S59)."""
+    return path_within(path, request.paths_driver) or agent_may_write(
+        path, request.paths_writable, request.paths_protected
+    )
 
 
 def _template(request: PrepareDriverRequest) -> str:
@@ -243,6 +270,7 @@ class PrepareDriver:
         agent_signal = classify_agent(
             agent_result.status,
             agent_failures,
+            spec_conflict=bool(agent_result.spec_conflict),
             tampered=bool(outcome.tampered),
             unreadable=outcome.unreadable is not None,
         )
@@ -280,11 +308,11 @@ class PrepareDriver:
     def prompt(request: PrepareDriverRequest) -> str:
         """The prompt the call gets, which `doctor` also measures at its worst.
 
-        It holds every scenario of `features/`, the rules, the hints, the greens and, after a
-        rejection, the error: it grows with the project.
+        It holds every feature file of `features/` but the integrated ones, which it names in a
+        line each (S65), the rules, the hints, the greens and, after a rejection, the error.
         """
         raw_template = _template(request)
-        all_features = _collect_features_text(request.project_root / "features")
+        all_features = _collect_features_text(request)
 
         # protected without driver paths
         driver_set = set(request.paths_driver)

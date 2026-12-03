@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from lictor.adapters.config.profiles.python_uv import lictor_metadata
 else:
     # Its sibling in the environment; in Lictor's own tests, the module of its package.
@@ -59,12 +61,22 @@ def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
         pluginmanager.rewrite_hook.mark_rewrite(*pending)
 
 
-def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
-    """Make the sources importable for the conftests and the tests that come next."""
+@pytest.hookimpl(hookwrapper=True)
+def pytest_load_initial_conftests(early_config: pytest.Config) -> Generator[None, Any, None]:
+    """Make the sources importable for the conftests and the tests that come next.
+
+    A wrapper, so it runs before every implementation of the hook, a `tryfirst` one included,
+    whatever order the plugins were registered in: a framework's plugin that imports the project's
+    settings in this same hook finds them. In the main process that plugin usually has nothing to
+    import yet, but a pytest-xdist worker inherits the variable a conftest set, and without this
+    order every worker died and the suite ended with no test run (S66). It is an old-style
+    wrapper: the new style needs pluggy 1.2, newer than some pytest 7 installs.
+    """
     root = early_config.invocation_params.dir
     sys.path.append(str(root / "src"))
     _append_declared(root, early_config.inipath)
     register_metadata(root)
+    yield
 
 
 def _append_declared(root: Path, inipath: Any) -> None:

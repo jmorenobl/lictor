@@ -19,6 +19,7 @@ from lictor.domain.spec_rules import (
     FeatureFile,
     ScenarioSeen,
     SpecProblem,
+    StepSeen,
     TagSeen,
     blocking,
     describe_spec_problems,
@@ -302,13 +303,46 @@ def _read_file(path: Path, parser: Parser, root: Path) -> tuple[FeatureFile, Map
         level_tags=tuple(levels),
         scenarios=scenarios,
         leading_background_conjunctions=_background_conjunctions(feature),
+        steps=_steps_seen(feature),
     )
     return found, feature
 
 
+_KINDS = {"Context": "given", "Action": "when", "Outcome": "then"}
+
+
+def _steps_seen(feature: Mapping[str, Any]) -> tuple[StepSeen, ...]:
+    """Every step of the backgrounds and scenarios, each with its kind (S9)."""
+    containers = [feature, *(c["rule"] for c in feature.get("children", []) if "rule" in c)]
+    blocks = [
+        child.get("background") or child.get("scenario") or {}
+        for container in containers
+        for child in container.get("children", [])
+    ]
+    return tuple(step for block in blocks for step in _block_steps(block.get("steps", [])))
+
+
+def _block_steps(steps: Steps) -> list[StepSeen]:
+    """A block's steps: an `And`, a `But` or a `*` takes the kind of the one before it; one with
+    none before has none, and isn't kept."""
+    seen: list[StepSeen] = []
+    kind = ""
+    for step in steps:
+        kind = _KINDS.get(str(step.get("keywordType", "")), kind)
+        if kind:
+            line = int(step.get("location", {}).get("line", 0))
+            seen.append(StepSeen(kind, str(step.get("text", "")), line))
+    return seen
+
+
+# The kinds a first step may have: an `And`/`But` (`Conjunction`) follows no step, and a `*`
+# (`Unknown`) says none, so a step runner may bind neither (S6 of 0.25.0, S28).
+_FIRST_STEP_KINDS = frozenset({"Context", "Action", "Outcome"})
+
+
 def _leading_conjunction(steps: Steps) -> int | None:
-    """The line of the first step when it is an `And`/`But`, which follows no step."""
-    if steps and str(steps[0].get("keywordType", "")) == "Conjunction":
+    """The line of the first step when it isn't a Given, a When or a Then."""
+    if steps and str(steps[0].get("keywordType", "")) not in _FIRST_STEP_KINDS:
         return int(steps[0].get("location", {}).get("line", 0))
     return None
 

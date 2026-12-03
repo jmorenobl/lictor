@@ -29,6 +29,7 @@ from lictor.application.usecases.check_red import (
     _Rejection,
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.errors import DriverError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
@@ -2213,6 +2214,34 @@ def test_check_red_a_value_the_then_never_reads_is_told_to_the_agent_without_mor
     assert "el Entonces «el IVA es 21» recibe «21» del escenario y no lo usa" in result.last_error
 
 
+def test_the_exhausted_driver_names_the_cause_of_each_attempt(tmp_path: Path) -> None:
+    """S36: the first attempt failed by a control and the last by something else; the person
+    reads both, and the note on `"driver": false` with them."""
+    control = _suite(
+        _iface_xml("test_iva_001", "assertion"), _gherkin_xml("test_iva_002", unread=_UNREAD)
+    )
+    reports = {
+        "red": (_IFACE_RED, 1),
+        "first": (control, 1),
+        "mas": (_IFACE_CAUGHT, 1),
+        "menos": (_IFACE_CAUGHT, 1),
+    }
+    use_case, request, _, _ = _gherkin_check(tmp_path, reports)
+    earlier = (DriverRejection(1, "control", ("arquitectura",)),)
+    last = replace(request, driver_attempts=2, max_driver_attempts=2, earlier_rejections=earlier)
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(last)
+
+    reason = str(raised.value)
+    assert reason.startswith(
+        "Driver rechazado tras 2 intentos:\n"
+        "- Intento 1: no pasa el control 'arquitectura'.\n"
+        "- Intento 2: "
+    )
+    assert 'escribe "driver": false en ese control de lictor.json' in reason
+
+
 def test_one_rejection_joins_what_the_impostor_and_the_controls_found() -> None:
     """I6 of the design: two attempts may be all the driver has, so both reasons go at once."""
     impostor = _Rejection("impostor", "el test pasa también")
@@ -2221,6 +2250,10 @@ def test_one_rejection_joins_what_the_impostor_and_the_controls_found() -> None:
 
     assert _joined(impostor, control) == _Rejection(
         "impostor", "el test pasa también\n\nno pasa el lint"
+    )
+    # The controls behind it are kept for the person once the attempts run out (S36).
+    assert _joined(impostor, replace(control, controls=("lint",))) == _Rejection(
+        "impostor", "el test pasa también\n\nno pasa el lint", controls=("lint",)
     )
     assert _joined(None, control) == control
     assert _joined(impostor, None) == impostor
@@ -2283,3 +2316,13 @@ def test_a_driver_unchanged_with_retired_scenarios_is_still_committed_to_record_
         "Lictor-Retired": ["A-3"],
     }[key]
     assert use_case._retired_by(req, "c") == ["A-3"]
+
+
+def test_two_rejections_by_controls_keep_the_controls_of_both() -> None:
+    first = _Rejection("control", "lint falla", controls=("lint",))
+    second = _Rejection("control", "tipos fallan", controls=("types", "lint"))
+
+    joined = _joined(first, second)
+
+    assert joined is not None
+    assert joined.controls == ("lint", "types")

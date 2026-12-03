@@ -36,3 +36,40 @@ El informe JUnit de pytest no dice la clase de la excepción, solo su texto, que
 - Quedan sin cerrar: un test que llama a la interfaz y después falla siempre supera clase e impostores, y uno que solo falla porque no puede leer el resultado de un impostor también; un driver reconstruido puede debilitar el test de un verde, que solo tiene que pasar. Si todos los intentos fallan con un error del driver, la cuarentena lo señala como posible driver defectuoso, sin afirmarlo; no señala un driver con una aserción imposible de cumplir ni con un `pytest.fail` en un paso, porque los dos fallan como `assertion`.
 - `Scenario Outline` sigue sin admitirse: cada escenario necesita exactamente un test.
 - Registrar un escenario que ya pasa con un driver nuevo, nuevo o reabierto, exige hoy un commit vacío con el trailer, a mano.
+
+
+## Amendment for 0.27.0 (2026-12-02): the driver may declare a conflict, and an exhausted driver names every cause
+
+**Context.** In a real run, the profile's red (stubs that raise `NotImplementedError`) and a blocking
+control of the project that checked those functions could not both be met by any driver. The
+second attempt saw it and said so in its summary, but had no way to stop: it worked around the clash,
+the red check rejected the workaround, and the run stopped with exit 10 and only the last attempt's
+error, which pointed at the red, not at the control (S36, S37).
+
+**Decision.**
+
+1. The driver may end its answer with `LICTOR: SPEC_CONFLICT <the two rules, the files and why
+   they clash>`, as the implementer does. Its attempt is judged as any other. If the red check
+   seals it, the run goes on. If not, the run stops at once with exit 11, the declared conflict and
+   the error of that attempt, without spending the attempts left (`driver_conflict_reason`). Exit 11
+   already meant «the specification contradicts itself; a person decides». The driver is a new
+   source of it.
+2. The graph keeps what rejected each attempt of a fresh driver (`driver_rejections`: attempt,
+   kind, and the blocking controls behind it). Once the attempts run out, exit 10 names the cause of
+   every attempt and the last error, and adds the note on `"driver": false` if a control rejected
+   *any* attempt (`driver_exhausted_reason`). The note no longer goes in the agent's error block: it
+   is for the person.
+
+**Consequences.** A clash between the profile's red and a person's control costs one driver call,
+not all of them. The person reads the cause of each attempt. A conflict declared by a driver that
+*can* be sealed changes nothing, as with the implementer.
+
+**The driver's prompt names what is integrated (S65).** It carried every `.feature` whole, the
+integrated ones too, whose drivers are sealed and for which the next driver writes nothing. After a
+few milestones it went past half the model's context, and the warning's advice («shorten them») was
+impossible: removing an integrated scenario retires its behaviour. Now a feature file whose every
+scenario is green, with none reopened, goes in as one line: its path, that its driver is sealed, and
+where its steps already are, to read them before reusing a step's text. Files with new, pending or
+reopened scenarios still go whole. The seal still hashes all of `features/`. The risk is a driver
+that writes a pattern an integrated step already has; the line asks it to read those steps first,
+and the red check rejects a duplicated pattern as before.

@@ -61,12 +61,12 @@ from lictor.domain.driver_measures import (
     stub_measures,
     variant_word,
 )
+from lictor.domain.driver_rejections import DriverRejection, driver_exhausted_reason
 from lictor.domain.errors import AmbiguousMappingError, DriverError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.head_controls import (
     driver_control_problem,
     driver_controls,
-    driver_controls_note,
 )
 from lictor.domain.interface_proof import (
     ALTERED_STEPS,
@@ -189,6 +189,8 @@ class CheckRedRequest:
     controls: Sequence[Control] = ()
     # Green in git, no longer specified: the fresh driver's commit records them (S23).
     retired_ids: Sequence[str] = ()
+    # What rejected this driver's earlier attempts, told with the last once they run out (S36).
+    earlier_rejections: Sequence[DriverRejection] = ()
 
 
 @dataclass(frozen=True)
@@ -200,6 +202,8 @@ class _Rejection:
     cases: Sequence[TestCaseResult] = ()
     all_cases: Sequence[TestCaseResult] | None = None
     output: str = ""
+    # The blocking controls the driver's commit didn't pass, for the person once attempts run out.
+    controls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -357,6 +361,8 @@ class CheckRedResult:
     last_error: str | None = None
     commit_sha: str | None = None
     failed_at: str | None = None
+    # What rejected this attempt, for the cause of each one once they run out (S36).
+    rejection: DriverRejection | None = None
 
 
 class CheckRed:
@@ -570,9 +576,9 @@ class CheckRed:
         if not result.blocked:
             return None
         lines = [driver_control_problem(f.id, f.condensed()) for f in result.blocked]
-        if request.driver_attempts >= request.max_driver_attempts:
-            lines.append(driver_controls_note([f.id for f in result.blocked]))
-        return _Rejection("control", "\n\n".join(lines))
+        return _Rejection(
+            "control", "\n\n".join(lines), controls=tuple(f.id for f in result.blocked)
+        )
 
     def _declared_step(
         self,
@@ -1370,8 +1376,13 @@ class CheckRed:
         if not request.driver_fresh:
             raise DriverError(f"El driver sellado no es válido.\n{result.last_error}")
         if exhausted:
+            current = DriverRejection(request.driver_attempts, rejection.kind, rejection.controls)
             raise DriverError(
-                f"Driver rechazado tras {request.driver_attempts} intentos.\n{result.last_error}"
+                driver_exhausted_reason(
+                    request.driver_attempts,
+                    (*request.earlier_rejections, current),
+                    result.last_error or rejection.reason,
+                )
             )
         return result
 
@@ -1412,7 +1423,12 @@ class CheckRed:
                 },
             )
         )
-        return CheckRedResult(ok=False, last_error=condensed, failed_at=rejection.kind)
+        return CheckRedResult(
+            ok=False,
+            last_error=condensed,
+            failed_at=rejection.kind,
+            rejection=DriverRejection(request.driver_attempts, rejection.kind, rejection.controls),
+        )
 
     def _advance(
         self, request: CheckRedRequest, candidate: Candidate | None, registration: _Registration
@@ -1640,7 +1656,8 @@ def _joined(first: _Rejection | None, second: _Rejection | None) -> _Rejection |
         return first or second
     if second.kind not in ("control",):
         return second
-    return replace(first, reason=f"{first.reason}\n\n{second.reason}")
+    controls = (*first.controls, *(c for c in second.controls if c not in first.controls))
+    return replace(first, reason=f"{first.reason}\n\n{second.reason}", controls=controls)
 
 
 def _marked(mapped: Mapping[str, TestCaseResult], pending: Sequence[str]) -> dict[str, bool]:

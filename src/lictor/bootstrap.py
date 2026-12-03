@@ -73,6 +73,7 @@ from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.blind_spots import StartRules
+from lictor.domain.budget import Budget
 from lictor.domain.controls import ACCEPTANCE_ID, Control, command_controls, controls_of_stage
 from lictor.domain.conventions import (
     RuleFile,
@@ -81,6 +82,7 @@ from lictor.domain.conventions import (
     reviewed_record,
 )
 from lictor.domain.errors import ConfigError
+from lictor.domain.head_controls import driver_controls
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
@@ -280,11 +282,24 @@ def proof_defences(defences: Defences, controls: Sequence[Control]) -> ProofDefe
     )
 
 
+def _guidance(config: LictorConfig) -> dict[str, str]:
+    """What every agent is told, by the field it comes from (S51)."""
+    return {"hints": config.hints or "", "conventions.text": config.conventions.text or ""}
+
+
+def _added_driver_controls(config: LictorConfig, controls: Sequence[Control]) -> tuple[str, ...]:
+    """The blocking controls the project added that the driver's commit passes (S39): the
+    profile's own are written to tolerate its stubs; a person's may not be."""
+    profiles = {control.id for control in load_profile(config.profile).controls}
+    return tuple(cid for cid in driver_controls(controls) if cid not in profiles)
+
+
 def _start_rules(config: LictorConfig, defences: Defences) -> StartRules:
     """Who may write what, and which controls only `check` runs: `L0-rutas`'s rules."""
     return StartRules(
         writable=config.paths.writable,
         driver=config.paths.driver,
+        protected=config.paths.protected,
         forbidden=defences.forbidden_paths,
         check_only=[c.id for c in controls_of_stage(domain_controls(config), CHECK)],
         accepted=config.blind_spots.accepted,
@@ -479,6 +494,10 @@ def bootstrap_runtime(
         prompt_budget=PromptBudget(
             context_tokens(active_config.backend.model), active_config.backend.model
         ),
+        stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
+        guidance=_guidance(active_config),
+        suppressions=defences.suppressions,
+        banned_patterns=defences.banned_patterns,
     )
 
     graph_context = GraphContext(
@@ -492,6 +511,7 @@ def bootstrap_runtime(
         conventions=active_config.conventions.text,
         api_base_ref=active_config.api.base,
         unexecuted=unexecuted,
+        budget=Budget(active_config.limits.budget.cost_usd, active_config.limits.budget.minutes),
         model=active_config.backend.model,
         allowed_tools=active_config.agent_tools,
         max_turns=active_config.backend.max_turns,
@@ -528,6 +548,8 @@ def bootstrap_runtime(
             red_kinds=defences.red_kinds,
             writable=active_config.paths.writable,
             driver=active_config.paths.driver,
+            code=defences.code_paths,
+            code_exclude=defences.code_exclude,
         ),
         map_link=defences.map_link,
         impostors=defences.impostors,

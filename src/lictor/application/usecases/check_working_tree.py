@@ -133,6 +133,7 @@ class CheckWorkingTree:
                         installed_plugins=environment.installed_plugins,
                         api_base=api_base,
                         unstarted=self._unstarted(tree),
+                        closed_work=True,
                     )
                 )
             unexecuted = self._unexecuted(environment, base, subject.rev)

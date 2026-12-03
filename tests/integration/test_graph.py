@@ -34,8 +34,11 @@ from lictor.application.usecases.prepare_driver import PrepareDriver
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.domain.budget import Budget
 from lictor.domain.controls import CommandControl
+from lictor.domain.errors import ExitCode
 from lictor.domain.model import (
+    AgentResult,
     AgentStatus,
     AgentTask,
     CommandOutput,
@@ -595,6 +598,125 @@ def test_graph_a_declared_conflict_whose_attempt_fails_is_quarantined_at_once(
     assert executor.calls.count("IVA-001") == 1
 
 
+_DRIVER_CONFLICT = "los stubs rompen el control 'arquitectura' (tests/architecture/test_capas.py)"
+
+
+class _ConflictingDriver(FakeExecutor):
+    """A driver that declares a conflict between two rules, whatever it writes."""
+
+    def run(self, task: AgentTask) -> AgentResult:
+        result = super().run(task)
+        return replace(result, spec_conflict=_DRIVER_CONFLICT) if task.role == "driver" else result
+
+
+def _driver_conflict_run(
+    tmp_path: Path, driver_test: str, run_id: str
+) -> tuple[dict[str, Any], FakeExecutor]:
+    executor = _ConflictingDriver(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": driver_test},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    saver = get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    graph = create_graph(context, checkpointer=saver)
+    state = {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+    config = {"configurable": {"thread_id": run_id}}
+    return graph.invoke(state, config=config, durability=DURABILITY), executor
+
+
+def test_a_driver_that_declares_a_conflict_and_cant_be_sealed_stops_with_11(
+    tmp_path: Path,
+) -> None:
+    """S37: no attempt left is spent working around two rules the driver says clash."""
+    final_state, executor = _driver_conflict_run(
+        tmp_path, DRIVER_TEST_CODE + "\nX = 1  # noqa\n", "20261030-150000-0011"
+    )
+
+    assert final_state.get("exit_code") == ExitCode.SPEC_CONFLICT
+    assert final_state["exit_reason"].startswith(
+        "El driver declara un conflicto: los stubs rompen el control 'arquitectura'"
+    )
+    assert executor.calls.count("driver") == 1
+
+
+def test_a_driver_that_declares_a_conflict_and_can_be_sealed_is_sealed(tmp_path: Path) -> None:
+    final_state, _ = _driver_conflict_run(tmp_path, DRIVER_TEST_CODE, "20261030-150000-0012")
+
+    assert final_state.get("exit_code") == 0
+
+
+def test_a_driver_conflict_outlives_a_pause_before_its_red_check() -> None:
+    """A blocked branch pauses before the red check, and the pause clears the agent's signal:
+    the conflict the driver declared is still its call's, so the red check still judges it."""
+    resumed: GraphState = {
+        "driver_fresh": True,
+        "agent_signal": None,
+        "spec_conflict": _DRIVER_CONFLICT,
+    }
+
+    assert _GraphNodes._declared_conflict(resumed) is True
+    assert _GraphNodes._declared_conflict({**resumed, "spec_conflict": None}) is False
+    assert _GraphNodes._declared_conflict({**resumed, "driver_fresh": False}) is False
+
+
+def test_a_run_past_its_budget_pauses_between_scenarios_and_resumes_with_another(
+    tmp_path: Path,
+) -> None:
+    """S61: the scenario that crosses the budget ends; the next waits for another invocation."""
+    executor = FakeExecutor(
+        mode="good",
+        cost_per_call=0.5,
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), budget=Budget(cost_usd=1.0))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    config = {"configurable": {"thread_id": "20261030-150000-0060"}}
+    state = {
+        "run_id": "20261030-150000-0060",
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+
+    context.invocation.begin(0.0, context.clock.now())
+    graph.invoke(state, config=config, durability=DURABILITY)
+    paused = graph.get_state(config=config)
+
+    (interrupt,) = [i for task in paused.tasks for i in task.interrupts]
+    assert interrupt.value["reason"] == "budget"
+    assert "esta invocación lleva 1,00 $ y su presupuesto es de 1,00 $" in interrupt.value["detail"]
+    assert paused.values["status"]["IVA-001"] == "green"
+    assert paused.values["status"]["IVA-002"] == "pending"
+
+    context.invocation.begin(paused.values["totals"]["cost_usd"], context.clock.now())
+    graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+
+    assert graph.get_state(config=config).values["status"]["IVA-002"] == "green"
+
+
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:
     executor = FakeExecutor(
         mode="rate_limit",
@@ -685,7 +807,7 @@ def test_a_driver_call_that_fails_is_retried_without_judging_its_tree(tmp_path: 
     assert not (tmp_path / ".lictor" / "runs" / run_id / "driver" / "000-red").exists()
 
 
-def test_the_worst_drivers_prompt_has_every_scenario_green_and_a_full_error(
+def test_the_worst_drivers_prompt_is_the_next_drivers_with_a_full_error(
     tmp_path: Path,
 ) -> None:
     context = _setup_test_environment(tmp_path, FakeExecutor(mode="good"))
@@ -694,9 +816,23 @@ def test_the_worst_drivers_prompt_has_every_scenario_green_and_a_full_error(
 
     assert "@IVA-001" in prompt
     assert "x" * context.error_max_chars in prompt
-    assert "IVA-001" in prompt.split("x" * context.error_max_chars)[0]
     request = _GraphNodes(context).driver_request({"run_id": "r", "status": {}})
     assert len(context.prepare_driver.prompt(request)) < len(prompt)
+
+
+def test_the_worst_drivers_prompt_names_a_feature_whose_scenarios_are_all_green(
+    tmp_path: Path,
+) -> None:
+    """S65: as git leaves them, an integrated feature is a line, not the whole file."""
+    context = _setup_test_environment(tmp_path, FakeExecutor(mode="good"))
+    history = MagicMock(wraps=context.spec_history)
+    history.classify.side_effect = lambda hashes: dict.fromkeys(hashes, "green")
+
+    prompt = worst_driver_prompt(replace(context, spec_history=history))
+
+    assert "@IVA-001" not in prompt
+    assert "integrado, con todos sus escenarios en verde" in prompt
+    assert "IVA-001" in prompt.split("x" * context.error_max_chars)[0]
 
 
 def test_a_driver_whose_process_couldnt_start_pauses_without_a_retry(tmp_path: Path) -> None:

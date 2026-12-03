@@ -46,6 +46,7 @@ from lictor.adapters.config.models import (
     RetentionConfig,
     SurveyConfig,
     agent_run_problems,
+    domain_control,
     domain_controls,
 )
 from lictor.adapters.config.profiles.python_uv import (
@@ -357,15 +358,27 @@ def test_paths_allows_driver_inside_protected() -> None:
     assert "tests/acceptance/" in paths.protected
 
 
+def test_paths_allows_a_protected_path_inside_writable() -> None:
+    """S59: a file of the person among the agent's, which the agent may not change."""
+    paths = PathsConfig(
+        writable=["src/"],
+        driver=["tests/acceptance/"],
+        protected=["src/app/migrations/0003_triggers.py", "tests/acceptance/"],
+    )
+
+    assert paths.protected[0] == "src/app/migrations/0003_triggers.py"
+
+
 @pytest.mark.parametrize(
     ("writable", "driver", "protected"),
     [
         (["src/", "features/"], ["tests/acceptance/"], ["features/", "tests/acceptance/"]),
-        (["src/"], ["tests/acceptance/"], ["src/internal/", "tests/acceptance/"]),
         (["src/sub/"], ["tests/acceptance/"], ["src/", "tests/acceptance/"]),
         (["src/", "tests/acceptance/"], ["tests/acceptance/"], ["tests/acceptance/"]),
         (["tests/"], ["tests/acceptance/"], ["features/", "tests/acceptance/"]),
         (["src/", "tests/acceptance/"], ["tests/acceptance/"], ["features/"]),
+        # A carve-out of one writable path doesn't open it to another inside it.
+        (["src/", "src/legacy/sub/"], ["tests/acceptance/"], ["src/legacy/", "tests/acceptance/"]),
     ],
 )
 def test_paths_rejects_overlap_between_writable_and_protected_or_driver(
@@ -617,7 +630,8 @@ def test_the_path_plugin_appends_the_sources_of_the_invocation(
     monkeypatch.setattr(sys, "path", ["primero"])
     config = SimpleNamespace(invocation_params=SimpleNamespace(dir=tmp_path), inipath=None)
 
-    pytest_load_initial_conftests(cast(pytest.Config, config))
+    # A hook wrapper: its work is done by the time it yields to the other implementations.
+    next(pytest_load_initial_conftests(cast(pytest.Config, config)))
 
     assert sys.path == ["primero", str(tmp_path / "src")]
 
@@ -655,7 +669,16 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
     [
         (
             lictor_project_path.__file__,
-            {"configparser", "importlib", "os", "pathlib", "pytest", "sys", "typing"},
+            {
+                "collections",
+                "configparser",
+                "importlib",
+                "os",
+                "pathlib",
+                "pytest",
+                "sys",
+                "typing",
+            },
         ),
         (lictor_metadata.__file__, {"ast", "importlib", "pathlib", "re", "typing"}),
         (
@@ -1138,6 +1161,16 @@ def test_fingerprint_ignores_the_retention_which_only_a_new_run_reads(tmp_path: 
     assert _fingerprint(_project(tmp_path, retention={"keep_runs": 3})) == before
 
 
+def test_fingerprint_ignores_the_budget_which_each_invocation_brings(tmp_path: Path) -> None:
+    """S61: a run paused by its budget resumes with another one."""
+    root = _project(tmp_path)
+    before = _fingerprint(root)
+
+    budget = {"budget": {"cost_usd": 5.0, "minutes": 30}}
+    assert _fingerprint(_project(tmp_path, limits=budget)) == before
+    assert _fingerprint(_project(tmp_path, limits={"max_attempts": 4})) != before
+
+
 @pytest.mark.parametrize("keep", [0, -1])
 def test_at_least_one_run_is_kept(keep: int) -> None:
     with pytest.raises(ValidationError):
@@ -1478,6 +1511,17 @@ def test_min_score_belongs_to_a_control_with_a_score() -> None:
     assert CommandControlConfig(**coverage, min_score=80).min_score == 80
     with pytest.raises(ValidationError, match="solo vale con report='mutation' o 'coverage'"):
         CommandControlConfig(id="l", level="L1", run="lint", report="exit-code", min_score=95)
+
+
+def test_max_skipped_belongs_to_a_junit_control() -> None:
+    junit = {"id": "u", "level": "L2", "run": "x {out}", "report": "junit"}
+    assert domain_control(CommandControlConfig(**junit, max_skipped=0)) == replace(
+        domain_control(CommandControlConfig(**junit)), max_skipped=0
+    )
+    with pytest.raises(ValidationError, match="max_skipped, que solo vale con report='junit'"):
+        CommandControlConfig(id="l", level="L1", run="lint", report="exit-code", max_skipped=0)
+    with pytest.raises(ValidationError):
+        CommandControlConfig(**junit, max_skipped=-1)
 
 
 @pytest.mark.parametrize("minimum", [-1, 100.5])

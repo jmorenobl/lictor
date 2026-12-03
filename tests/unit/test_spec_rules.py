@@ -1,12 +1,16 @@
 from dataclasses import replace
 
+import pytest
+
 from lictor.domain.spec_rules import (
     FeatureFile,
     ScenarioSeen,
     SpecProblem,
+    StepSeen,
     TagSeen,
     blocking,
     describe_spec_problems,
+    pending_order,
     spec_problems,
 )
 
@@ -116,13 +120,15 @@ def test_a_first_step_that_follows_nothing_is_refused_in_a_scenario_and_a_backgr
     assert [(p.line, p.message, p.fix, p.blocking) for p in problems] == [
         (
             2,
-            "el primer paso de unos antecedentes empieza por «Y» o «Pero», que siguen a otro paso",
+            "el primer paso de unos antecedentes empieza por «Y», «Pero» o «*», que no dicen si "
+            "es un Dado, un Cuando o un Entonces",
             "Empiézalo por Dado, Cuando o Entonces.",
             True,
         ),
         (
             5,
-            "el primer paso del escenario «Uno» empieza por «Y» o «Pero», que siguen a otro paso",
+            "el primer paso del escenario «Uno» empieza por «Y», «Pero» o «*», que no dicen si "
+            "es un Dado, un Cuando o un Entonces",
             "Empiézalo por Dado, Cuando o Entonces.",
             True,
         ),
@@ -327,3 +333,56 @@ def test_the_blocking_ones_and_how_they_are_listed() -> None:
 
     assert blocking(problems) == [problems[1]]
     assert describe_spec_problems(problems[:2]) == f"- {problems[0]}\n- {problems[1]}"
+
+
+# S9: with the values in quotes as holes, the pattern of the shorter step also matches the longer.
+_SHORT = StepSeen("given", 'el préstamo del socio dura "-8" días', 7)
+_LONG = StepSeen("given", 'el préstamo del socio dura "41" días y su prórroga "69" días', 5)
+
+
+def test_a_step_whose_text_begins_another_of_its_kind_is_a_warning() -> None:
+    files = [
+        replace(_file(_scenario()), steps=(_LONG,)),
+        replace(
+            _file(_scenario("Dos", tags=("@ROM-002",)), file="features/b.feature"), steps=(_SHORT,)
+        ),
+    ]
+
+    (problem,) = spec_problems(files)
+
+    assert (problem.file, problem.line, problem.blocking) == ("features/a.feature", 5, False)
+    assert problem.message == (
+        'el Dado «el préstamo del socio dura "41" días y su prórroga "69" días» empieza '
+        "como otro, de features/b.feature:7: con los valores entre comillas como huecos, el patrón "
+        "de ese también casa con este"
+    )
+    assert problem.fix == (
+        "Un valor por paso, o textos que no empiecen por el entero de otro del mismo tipo."
+    )
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        StepSeen("when", 'el préstamo del socio dura "1" días', 9),
+        StepSeen("given", 'el préstamo del socio dura "1" días y su prórroga "2" días', 9),
+        StepSeen("given", "el préstamo del socio", 9),
+    ],
+    ids=["otro tipo", "mismo texto", "sin hueco"],
+)
+def test_steps_of_another_kind_or_equal_or_cut_mid_word_are_no_warning(other: StepSeen) -> None:
+    feature = replace(_file(_scenario()), steps=(_LONG, other))
+
+    assert spec_problems([feature]) == []
+
+
+def test_doctor_says_in_which_order_a_run_takes_the_files_with_pending_scenarios() -> None:
+    """S47: the first call of each file costs by what the files before it built."""
+    files = [f"features/{n:02}.feature" for n in range(1, 11)]
+
+    assert pending_order(files[:2]) == (
+        "un run los implementa por ruta, y dentro de cada fichero en su orden: "
+        "features/01.feature, features/02.feature"
+    )
+    assert pending_order(files).endswith("features/08.feature y 2 más")
+    assert pending_order([]) is None

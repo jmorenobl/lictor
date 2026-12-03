@@ -23,6 +23,7 @@ from lictor.domain.driver_measures import (
     DriverMeasures,
     InterfaceMeasure,
     StubMeasure,
+    lone_catches,
     measures_from_record,
 )
 from lictor.domain.duplication import describe_duplication
@@ -93,6 +94,78 @@ def _owner_totals(owners: list[dict[str, Any]]) -> dict[str, int | float]:
         key: sum(owner[key] for owner in owners)
         for key in ("calls", "tokens_in", "tokens_out", "cost_usd", "agent_ms", "verify_ms")
     }
+
+
+def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> None:
+    """What a call says of the prompt, the model and the CLI it ran with."""
+    sha = data.get("prompt_sha")
+    if role and sha:
+        info["prompt_shas"][role] = str(sha)
+    if data.get("model"):
+        info["model"] = str(data.get("model"))
+    if data.get("cli_version"):
+        info["cli_version"] = str(data.get("cli_version"))
+
+
+_FILE_KINDS = ("implementado", "colateral", "cuarentena", "pendiente")
+# A file this small tells nothing by its collaterals: one implemented and one along is normal.
+_FEW_SCENARIOS = 3
+
+
+def _file_kind(scenario: Mapping[str, Any]) -> str:
+    if scenario["status"] == "green":
+        return "colateral" if scenario["collateral"] or scenario["already_met"] else "implementado"
+    return "cuarentena" if scenario["status"] == "quarantined" else "pendiente"
+
+
+def _file_lines(info: Mapping[str, Any], total_cost: float) -> list[str]:
+    """What each feature file of this run got: implemented, collateral, quarantined, pending, and
+    its cost; and a warning where most came along after the first (S53)."""
+    by_file, cost = _by_file(info)
+    if not by_file:
+        return ["- *Ningún escenario en esta ejecución.*"]
+    lines = [
+        "| Fichero | Implementados | Colaterales | Cuarentena | Pendientes | Coste |",
+        "|---|---|---|---|---|---|",
+    ]
+    for file, counts in sorted(by_file.items()):
+        cells = " | ".join(str(counts[kind]) for kind in _FILE_KINDS)
+        lines.append(f"| {file} | {cells} | {cost_text(cost[file], _COST_DECIMALS)} |")
+    warnings = [line for file, counts in sorted(by_file.items()) if (line := _along(file, counts))]
+    implemented = sum(counts["implementado"] for counts in by_file.values())
+    per = cost_text(total_cost / implemented, _COST_DECIMALS) if implemented else "-"
+    return [*lines, "", *warnings, f"- **Coste por escenario implementado**: {per}"]
+
+
+def _by_file(info: Mapping[str, Any]) -> tuple[dict[str, Counter[str]], dict[str, float]]:
+    """This run's scenarios by feature file and kind, and what each file cost, refactors in."""
+    by_file: dict[str, Counter[str]] = {}
+    cost: dict[str, float] = {}
+    for sid, scenario in info["scenarios"].items():
+        if scenario.get("earlier"):
+            continue
+        file = scenario.get("file") or "-"
+        by_file.setdefault(file, Counter())[_file_kind(scenario)] += 1
+        refactor = info["refactors"].get(sid, {})
+        cost[file] = cost.get(file, 0.0) + scenario["cost_usd"] + refactor.get("cost_usd", 0.0)
+    return by_file, cost
+
+
+def _along(file: str, counts: Counter[str]) -> str:
+    """The warning of a file most of whose scenarios came along after its first, or ""."""
+    done = counts["implementado"] + counts["colateral"]
+    if done < _FEW_SCENARIOS or counts["colateral"] * 2 <= done:
+        return ""
+    return (
+        f"⚠ {file}: {counts['colateral']} de sus {done} escenarios salieron en verde colateral "
+        "tras el primero, sin rojo ni refactor propios. Si construyó casi todo el primero, parte "
+        "el fichero (la skill dice cómo)."
+    )
+
+
+def _not_started(info: Mapping[str, Any]) -> str:
+    count = int(info["not_started"])
+    return f", más {count} que no arrancaron" if count else ""
 
 
 def _seconds_between(start: str, end: str) -> int | None:
@@ -305,6 +378,40 @@ def _api_section(
     return lines
 
 
+_SKIPPED_NOTE = (
+    "*Los tests que cada control JUnit dejó saltados en la última verificación que lo ejecutó: un "
+    "test saltado no falla nunca. Con `max_skipped`, `lictor check` no los admite.*"
+)
+
+
+def _note_skipped_cases(
+    last: dict[str, tuple[str, RecordedJudged]],
+    control_id: str,
+    where: str,
+    recorded: RecordedControl,
+) -> None:
+    """Keep a judged control's cases as its latest verification: its skipped ones are those."""
+    if isinstance(recorded, RecordedExecuted) and isinstance(recorded.judgement, RecordedJudged):
+        last[control_id] = (where, recorded.judgement)
+
+
+def _skipped_case_lines(last: Mapping[str, tuple[str, RecordedJudged]]) -> list[str]:
+    """The skipped cases of each control, as its last verification left them (S33)."""
+    lines: list[str] = []
+    for where, judged in last.values():
+        count = judged.cases.get("skipped", 0)
+        if not count:
+            continue
+        lines.append(f"- {where}: {count} casos omitidos")
+        lines += [
+            f"  - {case.name}: {case.reason}" if case.reason else f"  - {case.name}"
+            for case in judged.skipped
+        ]
+        if judged.skipped and count > len(judged.skipped):
+            lines.append(f"  - y {count - len(judged.skipped)} más")
+    return [_SKIPPED_NOTE, "", *lines] if lines else ["- *Ningún caso omitido.*"]
+
+
 def _blind_spot_section(info: dict[str, Any]) -> list[str]:
     """What the run saw at its start that no control sees (ADR-0015), one line each."""
     spots = info["blind_spots"]
@@ -457,6 +564,33 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "## Tests aceptados sin comprobar",
         *([_unchecked_text(info)] if info["stub_unchecked"] else [_none_unchecked(info)]),
         *_exempt_lines(info),
+        "",
+        "## Tests que prueba un solo valor",
+        *_lone_catch_lines(info["driver_measures"]),
+    ]
+
+
+_LONE_CATCH_NOTE = (
+    "*Solo uno de los valores que Lictor pone en lugar de los stubs hace fallar una aserción de su "
+    "Entonces, en la última comprobación del rojo: si esa aserción cambia, o los valores, el test "
+    "puede dejar de probar nada. En un Entonces negativo («ninguno contiene…»), compara también "
+    "un dato del escenario que sí esté, como el número de elementos.*"
+)
+
+
+def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
+    """The tests one constant alone proved in the last red check that ran the stubs (S50)."""
+    measured = [(attempt, step, m.stubs) for attempt, step, m in entries if m.stubs is not None]
+    if not measured:
+        return ["- *Ninguno.*"]
+    *_, stubs = max(measured, key=lambda entry: entry[:2])
+    lone = lone_catches(stubs)
+    if not lone:
+        return ["- *Ninguno.*"]
+    return [
+        _LONE_CATCH_NOTE,
+        "",
+        *(f"- **{sid}**: solo con `{name}`" for sid, name in sorted(lone.items())),
     ]
 
 
@@ -817,8 +951,13 @@ class BuildReport:
         for ev in events:
             attempt = ev.data.get("attempt")
             evidence = ev.data.get("evidence")
-            # A step whose event can't hash it, because others still write there, names it.
-            where = evidence.get("path") if isinstance(evidence, dict) else ev.data.get("step")
+            # A step whose event can't hash it, because others still write there, names it; an
+            # agent call, its raw output, never reused: two calls of one attempt are two (S41).
+            where = (
+                evidence.get("path")
+                if isinstance(evidence, dict)
+                else ev.data.get("step") or ev.data.get("raw")
+            )
             key = (ev.type, ev.runid, ev.scenarioid, ev.data.get("role"), attempt, where)
             seen[key] = ev
         return list(seen.values())
@@ -873,6 +1012,10 @@ class BuildReport:
             "measures": [],
             "scores": [],
             "skipped_controls": [],
+            # The agent calls whose process never started, which cost nothing (S41).
+            "not_started": 0,
+            # The skipped cases of each JUnit control in the last verification that ran it (S33).
+            "skipped_cases": {},
             "rejected_drivers": [],
             "driver_measures": [],
             "red_checks": [],
@@ -946,7 +1089,11 @@ class BuildReport:
                 if isinstance(s, dict):
                     sid = str(s.get("id", ""))
                     if sid:
-                        info["scenarios"][sid] = {**_new_owner(), "name": str(s.get("name", ""))}
+                        info["scenarios"][sid] = {
+                            **_new_owner(),
+                            "name": str(s.get("name", "")),
+                            "file": str(s.get("file", "")),
+                        }
                         self._previous_green(sid, s.get("green"), info)
 
     def _previous_green(self, sid: str, green: object, info: dict[str, Any]) -> None:
@@ -954,6 +1101,7 @@ class BuildReport:
         if not isinstance(green, dict):
             return
         commit = str(green.get("commit", "-"))
+        info["scenarios"][sid]["earlier"] = True
         info["scenarios"][sid]["status"] = "green"
         info["scenarios"][sid]["commit"] = commit
         if green.get("by_lictor") is False:
@@ -1093,17 +1241,14 @@ class BuildReport:
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
-        sha = ev.data.get("prompt_sha")
-        if role and sha:
-            info["prompt_shas"][role] = str(sha)
-        if ev.data.get("model"):
-            info["model"] = str(ev.data.get("model"))
-        if ev.data.get("cli_version"):
-            info["cli_version"] = str(ev.data.get("cli_version"))
-
+        _note_versions(info, role, ev.data)
         sid = ev.scenarioid
         if sid is None:
             info["driver_seen"] = True
+        if ev.data.get("status") == "not_started":
+            # Its process never ran: no call of the agent, told apart so the journal adds up (S41).
+            info["not_started"] += 1
+            return
         scen = info["driver"] if sid is None else info["scenarios"].get(sid)
         if sid is not None and role == REFACTOR_ROLE:
             scen = _refactor_of(info, sid)
@@ -1133,6 +1278,7 @@ class BuildReport:
         for control_id, recorded in controls.items():
             where = f"**{control_id}** ({sid}, intento {attempt})"
             self._process_control(info, where, recorded, controls)
+            _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
         if ev.data.get("ok"):
             _note_api(info, controls)
 
@@ -1202,7 +1348,7 @@ class BuildReport:
             f"- **Escenarios pendientes**: {pending}",
             f"- **Código de salida**: {info['exit_code']}",
             *([f"- **Motivo**: {info['exit_reason']}"] if info["exit_reason"] else []),
-            f"- **Llamadas al agente**: {totals['calls']}{split}",
+            f"- **Llamadas al agente**: {totals['calls']}{split}{_not_started(info)}",
             f"- **Coste total**: {cost_text(float(totals['cost_usd']), _COST_DECIMALS)}",
             f"- **Duración total**: {_total_duration(info)}",
             *_proof_summary(info["proof"]),
@@ -1210,6 +1356,8 @@ class BuildReport:
             "## Escenarios",
             *_scenario_table(info, owners, totals),
         ]
+
+        lines.extend(["", "## Por fichero", *_file_lines(info, float(totals["cost_usd"]))])
 
         lines.extend(["", "## Cuarentenas", *_quarantine_lines(info)])
 
@@ -1261,6 +1409,8 @@ class BuildReport:
 
         lines.extend(["", "## Controles omitidos"])
         lines.extend(info["skipped_controls"] or ["- *Ningún control omitido.*"])
+
+        lines.extend(["", "## Casos omitidos", *_skipped_case_lines(info["skipped_cases"])])
 
         lines.extend(["", "## Drivers rechazados"])
         lines.extend(info["rejected_drivers"] or ["- *Ningún driver rechazado.*"])

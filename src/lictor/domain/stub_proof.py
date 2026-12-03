@@ -234,6 +234,7 @@ def unchecked_note(ids: Sequence[str]) -> str:
     return (
         f"Lictor aceptó {', '.join(ids)} sin comprobarlos: pasan aunque los stubs no estén "
         "implementados, y lo que la interfaz les devuelve desde el Cuando y el Entonces no se "
-        "puede alterar, o su Entonces no pudo leerlo alterado. Revisa que su Entonces compare "
-        "con assert el valor del escenario."
+        "puede alterar, o su Entonces no pudo leerlo alterado: una implementación que no haga "
+        "nada también los cumple. Revisa que su Entonces compare con assert el valor del "
+        "escenario y, si dice que algo no cambia, también algo que el Cuando sí cambia."
     )
