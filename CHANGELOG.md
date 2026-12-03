@@ -9,6 +9,11 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **`doctor` enseña qué cambió en un fichero de reglas desde que se revisó.** Busca el contenido
+  revisado en la historia del fichero por su hash y muestra el diff con HEAD, acotado. En un clon
+  superficial, o si no lo encuentra, el aviso sigue diciendo solo que cambió. `lictor.json` no
+  cambia.
+
 - **El informe dice cuánto tarda cada control.** La sección «Duración de los controles» de
   `report.md` da, por control y con la aceptación, cuántas veces se ejecutó en las verificaciones
   de la ejecución, la mediana, el percentil 95 y el máximo.

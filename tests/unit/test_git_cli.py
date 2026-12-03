@@ -338,6 +338,23 @@ def test_line_origins_say_who_wrote_each_line_a_commit_changes_or_deletes(
     }
 
 
+def test_path_history_is_the_commits_that_added_or_changed_a_path(git_repo: Path) -> None:
+    """S26: newest first, without the one that deleted it, and at most `limit`."""
+    cli = GitCli(repo_dir=git_repo)
+    shas = []
+    for text in ("uno\n", "dos\n", "tres\n"):
+        (git_repo / "AGENTS.md").write_text(text, encoding="utf-8")
+        subprocess.run([GIT_BIN, "add", "."], cwd=git_repo, check=True)
+        subprocess.run([GIT_BIN, "commit", "-qm", text], cwd=git_repo, check=True)
+        shas.append(cli.get_head_sha())
+    subprocess.run([GIT_BIN, "rm", "-q", "AGENTS.md"], cwd=git_repo, check=True)
+    subprocess.run([GIT_BIN, "commit", "-qm", "fuera"], cwd=git_repo, check=True)
+
+    assert cli.path_history("AGENTS.md", 10) == shas[::-1]
+    assert cli.path_history("AGENTS.md", 2) == shas[:0:-1]
+    assert cli.path_history("NADA.md", 10) == []
+
+
 def test_changed_lines_keep_a_file_that_only_changed_its_mode(
     git_repo: Path, tmp_path: Path
 ) -> None:

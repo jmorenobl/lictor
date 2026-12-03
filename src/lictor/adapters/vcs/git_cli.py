@@ -443,6 +443,22 @@ class GitCli(Vcs, Worktrees, TextSearch):
         # Every line inside a hunk starts with its sign, and no header line with `@@ `.
         return [line for line in patch.splitlines() if line.startswith("@@ ")]
 
+    def path_history(self, path: str, limit: int) -> list[str]:
+        """The commits of HEAD that added or changed `path`, newest first, at most `limit`."""
+        out = self._run_git(
+            [
+                "log",
+                "--format=%H",
+                f"--max-count={limit}",
+                "--no-renames",
+                "--diff-filter=d",
+                "HEAD",
+                "--",
+                f":(literal){path}",
+            ]
+        ).stdout
+        return out.split()
+
     def line_origins(self, base: str, head: str) -> list[LineOrigin]:
         """Each line of `base` that `head` changes or deletes, with who last wrote it there.
 

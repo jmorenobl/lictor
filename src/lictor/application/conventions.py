@@ -17,10 +17,14 @@ from lictor.domain.conventions import (
     conventions_warning,
     is_rule_file,
     link_target,
+    reviewed_diff,
+    unreviewed,
 )
 
 # A chain of links longer than this is a loop, or as good as one.
 MAX_LINK_HOPS = 8
+# How far back the content a person reviewed is looked for in a rule file's history (S26).
+MAX_REVIEWED_COMMITS = 200
 
 
 def rule_files_at(vcs: Vcs, rev: str, names: Sequence[str]) -> tuple[RuleFile, ...]:
@@ -64,4 +68,28 @@ def rule_files_warnings(
     if not files:
         return None
     warning = conventions_warning(files, reviewed)
-    return (warning,) if warning else ()
+    return (warning, *_diffs(vcs, files, reviewed)) if warning else ()
+
+
+def _diffs(vcs: Vcs, files: Sequence[RuleFile], reviewed: Mapping[str, str]) -> list[str]:
+    """What changed since the review in each rule file not reviewed as it is, where it can tell."""
+    diffs = (_since_review(vcs, file, reviewed) for file in unreviewed(files, reviewed))
+    return [diff for diff in diffs if diff is not None]
+
+
+def _since_review(vcs: Vcs, file: RuleFile, reviewed: Mapping[str, str]) -> str | None:
+    """What changed in a rule file since its review, if that content is in its history: a
+    shallow clone, or a hash written by hand, has none to compare with."""
+    digests = {reviewed[path] for path in file.paths if path in reviewed}
+    if not digests:
+        return None
+    for commit in vcs.path_history(file.path, MAX_REVIEWED_COMMITS):
+        old = vcs.read_bytes(commit, file.path)
+        if hashlib.sha256(old).hexdigest() in digests:
+            now = vcs.read_bytes("HEAD", file.path)
+            return reviewed_diff(f"`{file.path}`", _text(old), _text(now))
+    return None
+
+
+def _text(content: bytes) -> str:
+    return content.decode("utf-8", "replace")

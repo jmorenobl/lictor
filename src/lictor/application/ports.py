@@ -174,6 +174,11 @@ class Vcs(Protocol):
         mode) is there with none."""
         ...
 
+    def path_history(self, path: str, limit: int) -> list[str]:
+        """Return the commits of HEAD that added or changed `path`, newest first, at most
+        `limit`."""
+        ...
+
     def line_origins(self, base: str, head: str) -> list[LineOrigin]:
         """Return each line of `base` that `head` changes or deletes, in `base`'s numbering, with
         the commit that last wrote it there and its subject."""
