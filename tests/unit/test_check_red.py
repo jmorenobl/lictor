@@ -2316,3 +2316,13 @@ def test_a_driver_unchanged_with_retired_scenarios_is_still_committed_to_record_
         "Lictor-Retired": ["A-3"],
     }[key]
     assert use_case._retired_by(req, "c") == ["A-3"]
+
+
+def test_two_rejections_by_controls_keep_the_controls_of_both() -> None:
+    first = _Rejection("control", "lint falla", controls=("lint",))
+    second = _Rejection("control", "tipos fallan", controls=("types", "lint"))
+
+    joined = _joined(first, second)
+
+    assert joined is not None
+    assert joined.controls == ("lint", "types")

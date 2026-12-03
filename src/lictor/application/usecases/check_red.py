@@ -1656,7 +1656,8 @@ def _joined(first: _Rejection | None, second: _Rejection | None) -> _Rejection |
         return first or second
     if second.kind not in ("control",):
         return second
-    return replace(first, reason=f"{first.reason}\n\n{second.reason}", controls=second.controls)
+    controls = (*first.controls, *(c for c in second.controls if c not in first.controls))
+    return replace(first, reason=f"{first.reason}\n\n{second.reason}", controls=controls)
 
 
 def _marked(mapped: Mapping[str, TestCaseResult], pending: Sequence[str]) -> dict[str, bool]:
