@@ -999,3 +999,29 @@ def test_a_library_is_named_and_what_it_calls_is_never_altered(
     # The event loop is no library the driver called into, nor a dataclass's own __init__.
     for name in ("test_tareas_del_codigo", "test_dataclass_del_proyecto", "test_corrutina"):
         assert async_runs["control"][name].interface_by_step("via") == StepCounts(), name
+
+
+class _Socio:
+    """An object of no value: the trace can only name its class."""
+
+    def __init__(self, espera: int) -> None:
+        self.espera = espera
+
+
+def _prestar(*args: Any, **kwargs: Any) -> None:
+    del args, kwargs
+
+
+def test_the_trace_says_which_calls_carry_an_object_it_can_only_name() -> None:
+    """S55: what travels inside an object that isn't of value can't be seen in the trace."""
+    plain = lictor_impostor._signature_of(0, _prestar, (10, "x", [1, {"k": 2}]), {}, "")
+    opaque = lictor_impostor._signature_of(0, _prestar, (10,), {"socio": _Socio(10)}, "")
+    nested = lictor_impostor._signature_of(0, _prestar, ([_Socio(3)],), {}, "")
+
+    assert plain.opaque is False
+    assert opaque.opaque is True
+    assert nested.opaque is True
+    assert opaque.entry.startswith("0:")
+    assert lictor_impostor._signature_of(0, _prestar, (_Socio(11),), {}, "").entry == (
+        lictor_impostor._signature_of(0, _prestar, (_Socio(10),), {}, "").entry
+    )

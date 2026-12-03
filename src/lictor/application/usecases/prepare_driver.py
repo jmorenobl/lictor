@@ -26,8 +26,10 @@ from lictor.domain.controls import AgentFix, agent_command_lines, agent_tools_wi
 from lictor.domain.conventions import conventions_block
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.errors import CandidateError
+from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
+    filled,
     forbidden_rule,
     greens_rule,
     protected_rule,
@@ -79,6 +81,7 @@ class PrepareDriverRequest:
     # What leaves done what a control checks: the driver's commit passes them before the seal (G3).
     fixes: Sequence[AgentFix] = ()
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
+    generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     # Whether the profile proves an already met scenario by altering the interface (ADR-0011).
     interface_impostor: bool = False
     # Whether each stub carries its constants, for a profile without a plugin (ADR-0021).
@@ -174,10 +177,11 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     In its own paths the driver may keep what the profile exempts, as the test configuration it
     needs (`driver_exempt_paths`); nothing else that `forbidden_paths` names, since it is sealed
     and committed with the rest: instructions or settings for the next tool that opens the project
-    would be as much a plant there as anywhere.
+    would be as much a plant there as anywhere. Nor a generated file HEAD had (ADR-0024).
     """
     changed = [change.path for change in changes]
     forbidden = set(forbidden_paths(changed, request.forbidden_paths))
+    forbidden.update(changed_generated(changes, request.generated.paths))
     exempt = set(request.driver_exempt_paths)
     not_exempt = set(
         forbidden_paths(changed, [p for p in request.forbidden_paths if p not in exempt])
@@ -352,13 +356,11 @@ class PrepareDriver:
             "{driver_hints}": request.driver_hints,
             "{hints}": request.hints,
             "{bloque_de_error}": error_block,
-            # Last: the person's text mustn't be read as a placeholder.
+            # Last: the person's texts mustn't be read as placeholders.
+            "{regla_generadas}": request.generated.rule,
             "{conventions}": conventions_block(request.conventions, "driver"),
         }
-        prompt = raw_template
-        for k, v in replacements.items():
-            prompt = prompt.replace(k, v)
-        return prompt
+        return filled(raw_template, replacements)
 
     def _run_in_copy(self, task: AgentTask, request: PrepareDriverRequest) -> AgentCopyOutcome:
         lictor_dir = request.project_root / ".lictor"

@@ -127,7 +127,9 @@ _GIVEN = "def factura(importe):\n    return importe\n"
 def test_a_test_whose_stub_is_an_order_in_a_given_goes_to_the_interface(
     make_project: ProjectFactory,
 ) -> None:
-    """It passes with every constant, as a right one would: the interface proves it (F64)."""
+    """It passes with every constant, as a right one would, and is not rejected (F64). But the
+    order does nothing the scenario checks: an implementation that does nothing meets it, so what
+    the interface proves of the code that already existed leaves it sealed unchecked (S60)."""
     root = make_project()
     _code_already_meets(
         root, GOOD_3.replace("return importe < 0", "raise NotImplementedError") + _ORDER
@@ -151,11 +153,11 @@ def test_a_test_whose_stub_is_an_order_in_a_given_goes_to_the_interface(
     assert (stub["outcome"], stub["interface"], stub["verdict"]) == (
         "a_la_interfaz",
         "probado",
-        "aceptado",
+        "sin_comprobar",
     )
     [red] = [p for p in (root / ".lictor" / "runs").glob("*/driver/*-red") if p.is_dir()]
     assert (red / "stubs-interfaz-menos" / "acceptance.xml").is_file()
     [sealed] = events_of(root, "driver.sealed")
-    assert sealed["data"]["stub_unchecked"] == []
+    assert sealed["data"]["stub_unchecked"] == ["IVA-001", "IVA-002"]
     assert set(green_ids(root)) == {"IVA-001", "IVA-002", "IVA-003"}
     assert false_greens(root) == []

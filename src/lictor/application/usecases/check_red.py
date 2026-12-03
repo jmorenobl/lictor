@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
+from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.events import new_event
 from lictor.application.ports import AuditSink, ReportReader, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
@@ -23,8 +24,13 @@ from lictor.application.run_files import (
 )
 from lictor.application.spec_history import SpecHistory
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
-from lictor.application.usecases.verify_attempt import IntegritySnapshot, describe_tampering
+from lictor.application.usecases.verify_attempt import (
+    IntegritySnapshot,
+    describe_tampering,
+    isolated_run_in,
+)
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
+from lictor.domain.api import created_names
 from lictor.domain.basic_stub_proof import (
     BASIC_LIMITS_NOTE,
     UNCHECKED_BY_INTERFACE,
@@ -62,8 +68,9 @@ from lictor.domain.driver_measures import (
     variant_word,
 )
 from lictor.domain.driver_rejections import DriverRejection, driver_exhausted_reason
-from lictor.domain.errors import AmbiguousMappingError, DriverError
+from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
+from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
 from lictor.domain.head_controls import (
     driver_control_problem,
     driver_controls,
@@ -83,6 +90,7 @@ from lictor.domain.interface_proof import (
 from lictor.domain.model import Candidate, CommandOutput, ScenarioId, TestCaseResult
 from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import (
     ACCEPTANCE_ENV,
     NOT_IMPLEMENTED,
@@ -114,8 +122,6 @@ from lictor.domain.stub_proof import (
     stub_verdict,
 )
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
-
-DRIVER_COMMIT_MESSAGE = "chore(lictor): driver de aceptación"
 
 _REGISTER_HINT = (
     "Corrige el test para que compruebe el resultado. Solo si el código ya cumplía el escenario "
@@ -293,6 +299,12 @@ class _ToProve:
 
     scenario_ids: Sequence[str]
     stubs_at: StubConstant | None = None
+    # Wrap the stubs too, as any function: only to trace what reaches them, never to alter (S55).
+    wrap_stubs: bool = False
+
+    def told(self, stubs: Mapping[str, list[int]]) -> list[tuple[str, list[int]]]:
+        """The stubs' lines the impostor of the interface leaves unwrapped."""
+        return [] if self.wrap_stubs else list(stubs.items())
 
 
 @dataclass
@@ -498,7 +510,81 @@ class CheckRed:
             stub_unchecked=unchecked,
             unchecked_why=UNCHECKED_BY_INTERFACE if unchecked else "",
         )
-        return self._stub_rejection(request, registration, proofs, interface), registration
+        rejection = self._stub_rejection(request, registration, proofs, interface)
+        return self._with_givens(request, step_dir, rev, rejection, registration)
+
+    def _with_givens(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        rev: str,
+        rejection: _Rejection | None,
+        registration: _Registration,
+    ) -> tuple[_Rejection | None, _Registration]:
+        """Measure what each Given value reaches, once the stubs accept the driver (S55)."""
+        if rejection is not None or registration.measures is None:
+            return rejection, registration
+        given = self._given_effects(request, step_dir, rev, registration.new_pending)
+        if isinstance(given, _Rejection):
+            return given, registration
+        measures = replace(registration.measures, given=given)
+        return None, replace(registration, measures=measures)
+
+    def _given_effects(
+        self, request: CheckRedRequest, step_dir: Path, rev: str, ids: Sequence[str]
+    ) -> dict[str, GivenFacts] | _Rejection | None:
+        """Change each value a Given receives, alone, over the stubs at a no-op and with the
+        interface tracing every call of the driver's, the stubs' among them (S55): a second
+        control tells what changes by itself. None without an impostor of the Gherkin."""
+        face = request.interface_impostor
+        if face is None or face.gherkin is None or request.impostors is None:
+            return None
+        judged = _ToProve(ids, stubs_at=request.impostors.replacements[0], wrap_stubs=True)
+        proving = _Proving(request, step_dir, rev, face, judged)
+        told = {"mode": face.control, "given": True}
+        control = self._gherkin_run(proving, proving.evidence("dado", face.control), told, ids)
+        if isinstance(control, _Rejection):
+            return control
+        return self._weigh_givens(proving, control)
+
+    def _weigh_givens(
+        self, proving: "_Proving", control: Mapping[str, TestCaseResult]
+    ) -> dict[str, GivenFacts] | _Rejection:
+        """A second control and one run per value, over the tests with a value to change."""
+        targets = given_targets(control)
+        again: Mapping[str, TestCaseResult] = {}
+        changed: dict[int, Mapping[str, TestCaseResult]] = {}
+        if targets:
+            told = {"mode": proving.impostor.control, "given": True}
+            where = proving.evidence("dado", f"{proving.impostor.control}-bis")
+            ran = self._gherkin_run(proving, where, told, targets)
+            if isinstance(ran, _Rejection):
+                return ran
+            again = ran
+            found = self._changed_givens(proving, targets, control)
+            if isinstance(found, _Rejection):
+                return found
+            changed = found
+        return {
+            sid: given_facts(case, again.get(sid), {n: r.get(sid) for n, r in changed.items()})
+            for sid, case in control.items()
+        }
+
+    def _changed_givens(
+        self, proving: "_Proving", targets: Sequence[str], control: Mapping[str, TestCaseResult]
+    ) -> dict[int, Mapping[str, TestCaseResult]] | _Rejection:
+        """One run per Given value any target can change, in the impostor's first mode: whether
+        a call changes needs no second one."""
+        mode = proving.impostor.modes[0]
+        changed: dict[int, Mapping[str, TestCaseResult]] = {}
+        for number in sorted({n for sid in targets for n in control[sid].given.alterable}):
+            told = {"mode": mode, "given": True, "given_target": number}
+            where = proving.evidence("dado", f"{mode}-{number}")
+            ran = self._gherkin_run(proving, where, told, targets)
+            if isinstance(ran, _Rejection):
+                return ran
+            changed[number] = ran
+        return changed
 
     def _deleted_by_driver(self, request: CheckRedRequest) -> list[str]:
         """The paths the driver's tree removes from HEAD."""
@@ -1227,7 +1313,7 @@ class CheckRed:
                 "writable": [str(clone / root.strip("/")) for root in request.oracle.writable],
                 "driver": [str(clone / root.strip("/")) for root in request.oracle.driver],
                 "steps": list(ALTERED_STEPS),
-                "stubs": {str(clone / rel): lines for rel, lines in stubs.items()},
+                "stubs": {str(clone / rel): lines for rel, lines in proving.judged.told(stubs)},
                 "trace": told.trace,
                 "root": str(clone),
             }
@@ -1377,12 +1463,13 @@ class CheckRed:
             raise DriverError(f"El driver sellado no es válido.\n{result.last_error}")
         if exhausted:
             current = DriverRejection(request.driver_attempts, rejection.kind, rejection.controls)
-            raise DriverError(
+            raise DriverExhaustedError(
                 driver_exhausted_reason(
                     request.driver_attempts,
                     (*request.earlier_rejections, current),
                     result.last_error or rejection.reason,
-                )
+                ),
+                rejection.kind,
             )
         return result
 
@@ -1525,12 +1612,31 @@ class CheckRed:
                     c.id for c in request.controls if c.mode == "block" and not c.checks_driver
                 ],
                 "already_met": list(registration.already_met),
+                "public_names": self._created_names(request, commit_sha, step_dir),
                 "evidence": step_evidence(step_dir, request.project_root),
                 **self._timing(),
             },
         )
         self.event_log.append(event)
         return commit_sha
+
+    def _created_names(
+        self, request: CheckRedRequest, commit: str, step_dir: Path
+    ) -> list[str] | None:
+        """The public names the sealed driver created (S64), measured by the API control in a
+        clean clone of its commit and of its parent; None without that control."""
+        control = api_control(request.controls)
+        if control is None:
+            return None
+        api = ApiBaseline(
+            control.run, control.timeout_s, self.readers.api, files=("api.json", "api.log")
+        )
+        run_in = isolated_run_in(self.environment, self.vcs, request.project_root)
+        parent, driver = (
+            api.base(sha, self.vcs, request.project_root, run_in, step_dir / "api" / side).found
+            for side, sha in (("padre", self.vcs.parent_of(commit)), ("driver", commit))
+        )
+        return created_names(parent, driver)
 
 
 def _verdict_rejection(

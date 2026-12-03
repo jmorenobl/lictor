@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from lictor.domain.gherkin_proof import GherkinFacts, driver_statements, reads_what_broke
-from lictor.domain.model import Statement, Step, TestCaseResult, UnreadValue
+from lictor.domain.model import Statement, Step, StepValue, TestCaseResult
 from lictor.domain.rules import path_within
 
 ASSERTION_KIND = "assertion"
@@ -233,7 +233,7 @@ def _calls_from_when(control: TestCaseResult) -> bool:
     return any(control.interface_by_step(kind).from_when for kind in ("calls", "via", "handed"))
 
 
-def unread_text(unread: UnreadValue) -> str:
+def unread_text(unread: StepValue) -> str:
     """The step that ignores a value of its scenario, and the value."""
     return f"el Entonces «{unread.step}» recibe «{unread.value}» del escenario"
 

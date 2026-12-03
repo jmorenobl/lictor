@@ -62,7 +62,7 @@ from lictor.application.usecases.verify_attempt import (
     control_summaries,
 )
 from lictor.domain.api import UnresolvedBase
-from lictor.domain.blind_spots import blind_spots_record
+from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
@@ -77,24 +77,29 @@ from lictor.domain.driver_rejections import (
     driver_exhausted_reason,
     rejections_from_record,
     rejections_record,
+    unjudged_conflict_reason,
 )
 from lictor.domain.errors import (
     CandidateError,
     DriverError,
+    DriverExhaustedError,
     ExitCode,
     SealTamperedError,
     SpecError,
 )
+from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import AgentResult, AgentStatus, Candidate, Scenario, ScenarioId
 from lictor.domain.progress import api_start_record
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
+    Added,
     Measure,
     RefactorRecord,
     measures_from_record,
     measures_record,
     oracle_measures,
+    refactor_additions,
     settled_without_verifying,
 )
 from lictor.domain.refactor_scope import NO_CODE, CodePaths
@@ -103,9 +108,11 @@ from lictor.domain.results import (
     VERIFY_FINISHED,
     VerifyResult,
     acceptance_record,
+    judges_conflict,
     verification_duration,
 )
 from lictor.domain.routing import (
+    conflict_stands,
     route_build_driver,
     route_commit,
     route_commit_refactor,
@@ -219,6 +226,8 @@ class GraphState(TypedDict, total=False):
     api_base: str | None
     # The commit the run started from: what the run changed is told from it (H2 of 0.20.0).
     started_at: str | None
+    # What the implementer and the refactor hear of the tests only the CI runs (S58).
+    ci_only_rule: str
     # Where the last verification that passed left its reports: which test files each JUnit ran.
     verified_step: str | None
 
@@ -235,6 +244,39 @@ class Invocation:
 
     def begin(self, cost_usd: float, at: datetime) -> None:
         self.cost_usd, self.at = cost_usd, at
+
+
+class _WriteRules(TypedDict):
+    """The fields of a `VerifyAttemptRequest` that say what an attempt may write."""
+
+    paths_writable: Sequence[str]
+    paths_protected: Sequence[str]
+    paths_generated: Sequence[str]
+    paths_driver: Sequence[str]
+    suppressions: Sequence[str]
+    forbidden_paths: Sequence[str]
+    banned_patterns: Sequence[str]
+
+
+class _AgentLimits(TypedDict):
+    """How every agent call is made: with what model and tools, and for how long."""
+
+    model: str
+    allowed_tools: Sequence[str]
+    max_turns: int
+    timeout_s: int
+
+
+class _AgentCall(_AgentLimits):
+    """The fields the implementer's request and the refactor's share: how the agent is called,
+    and what it may write."""
+
+    paths_writable: Sequence[str]
+    paths_protected: Sequence[str]
+    generated: Generated
+    ci_only: str
+    paths_driver: Sequence[str]
+    suppressions: Sequence[str]
 
 
 @dataclass(frozen=True)
@@ -306,6 +348,7 @@ class GraphContext:
     # What one invocation may spend, and where this one started (S61, ADR-0023).
     budget: Budget = field(default_factory=Budget)
     invocation: Invocation = field(default_factory=Invocation)
+    generated: Generated = NO_GENERATED  # new files only, and their generators (ADR-0024)
 
     @property
     def refactor(self) -> bool:
@@ -498,7 +541,12 @@ class _GraphNodes:
             },
         )
         self.ctx.event_log.append(event)
-        return {"anchor": self._anchor(), "api_base": base, "started_at": head}
+        return {
+            "anchor": self._anchor(),
+            "api_base": base,
+            "started_at": head,
+            "ci_only_rule": ci_only_rule(report.blind_spots),
+        }
 
     def _anchor(self) -> dict[str, str]:
         return observe_anchor(self.ctx.vcs, self.ctx.project_root)
@@ -589,6 +637,37 @@ class _GraphNodes:
     def _installed(self) -> tuple[str, ...]:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
+    def _agent_limits(self) -> _AgentLimits:
+        return _AgentLimits(
+            model=self.ctx.model,
+            allowed_tools=self._agent_tools(),
+            max_turns=self.ctx.max_turns,
+            timeout_s=self.ctx.timeout_s,
+        )
+
+    def _agent_call(self, state: GraphState) -> _AgentCall:
+        return _AgentCall(
+            **self._agent_limits(),
+            paths_writable=self.ctx.paths_writable,
+            paths_protected=self.ctx.paths_protected,
+            generated=self.ctx.generated,
+            ci_only=state.get("ci_only_rule", ""),
+            paths_driver=self.ctx.paths_driver,
+            suppressions=self.ctx.suppressions,
+        )
+
+    def _write_rules(self) -> "_WriteRules":
+        """What an attempt may write and add, as each verification of one judges it."""
+        return _WriteRules(
+            paths_writable=self.ctx.paths_writable,
+            paths_protected=self.ctx.paths_protected,
+            paths_generated=self.ctx.generated.paths,
+            paths_driver=self.ctx.paths_driver,
+            suppressions=self.ctx.suppressions,
+            forbidden_paths=self.ctx.forbidden_paths,
+            banned_patterns=self.ctx.banned_patterns,
+        )
+
     def build_driver(self, state: GraphState) -> dict[str, Any]:
         res = self.ctx.prepare_driver.execute(self.driver_request(state))
         return self._driver_outcome(state, res)
@@ -599,13 +678,11 @@ class _GraphNodes:
         return PrepareDriverRequest(
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
-            model=self.ctx.model,
-            allowed_tools=self._agent_tools(),
-            max_turns=self.ctx.max_turns,
-            timeout_s=self.ctx.timeout_s,
+            **self._agent_limits(),
             paths_writable=self.ctx.paths_writable,
             paths_driver=self.ctx.paths_driver,
             paths_protected=self.ctx.paths_protected,
+            generated=self.ctx.generated,
             driver_hints=self.ctx.driver_hints,
             hints=self.ctx.hints,
             conventions=self.ctx.conventions,
@@ -691,12 +768,7 @@ class _GraphNodes:
                 )
             )
         except DriverError as exc:
-            if self._declared_conflict(state):
-                return {**self._conflict_stop(state, str(exc)), "last_verify": {"ok": False}}
-            return {
-                **self._finish(state, int(ExitCode.PRECONDITION), str(exc)),
-                "last_verify": {"ok": False},
-            }
+            return {**self._driver_stop(state, exc), "last_verify": {"ok": False}}
         except CandidateError as exc:
             return {"agent_signal": "blocked", "agent_detail": str(exc), "resume_to": "red_check"}
 
@@ -710,7 +782,7 @@ class _GraphNodes:
                 "agent_signal": None,
                 "anchor": self._anchor(),
             }
-        if self._declared_conflict(state):
+        if self._judged_conflict(state, res.failed_at):
             return {
                 **self._conflict_stop(state, res.last_error or ""),
                 "last_verify": {"ok": False},
@@ -731,6 +803,22 @@ class _GraphNodes:
         implementer's (S37). Read from the call's own field, which a pause before the red check
         (a blocked branch) leaves, unlike the agent's signal."""
         return bool(state.get("driver_fresh", True) and state.get("spec_conflict"))
+
+    @classmethod
+    def _judged_conflict(cls, state: GraphState, failed_at: str | None) -> bool:
+        """A conflict the driver declared, and an attempt that failed where it judges it."""
+        return cls._declared_conflict(state) and judges_conflict(failed_at)
+
+    def _driver_stop(self, state: GraphState, exc: DriverError) -> dict[str, Any]:
+        """A driver that can't go on: with 11 if it declared a conflict its attempt judged, or
+        with 10 and the cause, the conflict said as not judged (amendment of ADR-0004)."""
+        kind = exc.kind if isinstance(exc, DriverExhaustedError) else None
+        if self._judged_conflict(state, kind):
+            return self._conflict_stop(state, str(exc))
+        reason = str(exc)
+        if self._declared_conflict(state):
+            reason = unjudged_conflict_reason(state.get("spec_conflict") or "", reason)
+        return self._finish(state, int(ExitCode.PRECONDITION), reason)
 
     def _conflict_stop(self, state: GraphState, error: str) -> dict[str, Any]:
         """The driver declared a conflict and its attempt can't be sealed: the person decides,
@@ -800,14 +888,7 @@ class _GraphNodes:
                     run_id=state["run_id"],
                     scenario=scenario,
                     attempt=state.get("attempt", 0),
-                    model=self.ctx.model,
-                    allowed_tools=self._agent_tools(),
-                    max_turns=self.ctx.max_turns,
-                    timeout_s=self.ctx.timeout_s,
-                    paths_writable=self.ctx.paths_writable,
-                    paths_protected=self.ctx.paths_protected,
-                    paths_driver=self.ctx.paths_driver,
-                    suppressions=self.ctx.suppressions,
+                    **self._agent_call(state),
                     green_ids=green_ids,
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
@@ -898,10 +979,7 @@ class _GraphNodes:
                 scenario_id=current_id,
                 run_id=state["run_id"],
                 role="implement",
-                paths_writable=self.ctx.paths_writable,
-                paths_protected=self.ctx.paths_protected,
-                paths_driver=self.ctx.paths_driver,
-                suppressions=self.ctx.suppressions,
+                **self._write_rules(),
                 controls=self.ctx.controls,
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
@@ -912,8 +990,6 @@ class _GraphNodes:
                 error_max_chars=self.ctx.error_max_chars,
                 attempt=state.get("attempt_slot") or max(state.get("attempt", 1), 1),
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
-                forbidden_paths=self.ctx.forbidden_paths,
-                banned_patterns=self.ctx.banned_patterns,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
             )
@@ -938,6 +1014,7 @@ class _GraphNodes:
             "last_verify": {
                 "ok": res.ok,
                 "failed_at": res.failed_at,
+                "judged": res.judged,
                 "condensed_error": res.condensed_error,
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
@@ -1002,14 +1079,7 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
-                    model=self.ctx.model,
-                    allowed_tools=self._agent_tools(),
-                    max_turns=self.ctx.max_turns,
-                    timeout_s=self.ctx.timeout_s,
-                    paths_writable=self.ctx.paths_writable,
-                    paths_protected=self.ctx.paths_protected,
-                    paths_driver=self.ctx.paths_driver,
-                    suppressions=self.ctx.suppressions,
+                    **self._agent_call(state),
                     green_ids=[sid for sid, st in state.get("status", {}).items() if st == "green"],
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
@@ -1073,10 +1143,7 @@ class _GraphNodes:
                 scenario_id=current_id,
                 run_id=state["run_id"],
                 role="refactor",
-                paths_writable=self.ctx.paths_writable,
-                paths_protected=self.ctx.paths_protected,
-                paths_driver=self.ctx.paths_driver,
-                suppressions=self.ctx.suppressions,
+                **self._write_rules(),
                 controls=self.ctx.controls,
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
@@ -1089,8 +1156,6 @@ class _GraphNodes:
                 error_max_chars=self.ctx.error_max_chars,
                 attempt=self._green_slot(state),
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
-                forbidden_paths=self.ctx.forbidden_paths,
-                banned_patterns=self.ctx.banned_patterns,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
                 refactor_of=refactor_of,
@@ -1112,6 +1177,9 @@ class _GraphNodes:
                 "condensed_error": res.condensed_error,
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
+                "added": refactor_additions(
+                    _baseline(state), oracle_measures(res.controls)
+                ).record(),
             },
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
@@ -1135,6 +1203,8 @@ class _GraphNodes:
                     attempt=self._green_slot(state),
                     candidate=Candidate(**verified) if verified else None,
                     collateral=collateral,
+                    refactor_of=state.get("refactor_of"),
+                    added=Added.of(last_verify.get("added")),
                 )
             )
         except CandidateError as exc:
@@ -1190,7 +1260,7 @@ class _GraphNodes:
         if not current_id:
             return {}
 
-        conflict = state.get("agent_signal") == "spec_conflict"
+        conflict = conflict_stands(state)
         failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
         reason: QuarantineReason = "intentos agotados"
         details = state.get("last_error") or ""

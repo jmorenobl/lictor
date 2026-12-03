@@ -347,6 +347,16 @@ def api_breaks(
     return frozenset(b for b in all_breaks(base, candidate) if not is_accepted(b, accepted))
 
 
+def created_names(parent: ApiReport | str, driver: ApiReport | str) -> list[str] | None:
+    """The public names the driver's commit has that its parent didn't (S64): the interface it
+    wrote, which nobody reviews before the greens build on it. None when either couldn't be
+    measured, as `ApiBaseline` says with a string."""
+    if isinstance(parent, str) or isinstance(driver, str):
+        return None
+    before = {s.name for s in parent.symbols}
+    return sorted({s.name for s in driver.symbols} - before)
+
+
 def compare_api(
     report: ReportOf[ApiReport], base: ApiBase | None
 ) -> ReportOf[ApiReport] | ApiComparison:

@@ -11,6 +11,7 @@ This module decides which files are rule files, how a link and a copy count, wha
 and what the prompts get. Nothing verifies that the agents follow the rules: `report.md` says so.
 """
 
+import difflib
 import posixpath
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from lictor.domain.stages import spoken_list
 MAX_CONVENTIONS_CHARS = 4000
 CONVENTIONS_CHECK = "Reglas del proyecto"
 UNVERIFIED_NOTE = "Lictor las da a los agentes y no comprueba que se sigan."
+# What `doctor` shows of a diff since the review: enough to judge, not a whole file (S26).
+MAX_DIFF_LINES = 40
 
 PromptRole = Literal["driver", "implement", "refactor"]
 
@@ -165,6 +168,19 @@ def conventions_warning(files: Sequence[RuleFile], reviewed: Mapping[str, str]) 
         "las reglas de código y ejecuta `lictor conventions --reviewed`; si no hay nada que "
         "cambiar, basta esa orden."
     )
+
+
+def reviewed_diff(name: str, reviewed: str, now: str) -> str:
+    """What changed in a rule file since the person reviewed it, as a bounded diff (S26)."""
+    lines = list(
+        difflib.unified_diff(
+            reviewed.splitlines(), now.splitlines(), "revisado", "HEAD", lineterm="", n=1
+        )
+    )
+    rest = len(lines) - MAX_DIFF_LINES
+    tail = [f"… y {rest} líneas más"] if rest > 0 else []
+    shown = [f"    {line}" for line in (*lines[:MAX_DIFF_LINES], *tail)]
+    return "\n".join([f"Qué cambió en {name} desde que se revisó:", *shown])
 
 
 def _precedence(role: PromptRole) -> str:

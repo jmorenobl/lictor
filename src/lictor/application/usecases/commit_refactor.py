@@ -11,7 +11,13 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event
-from lictor.domain.refactor import REFACTORED, RefactorRecord
+from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added, RefactorRecord
+from lictor.domain.rewritten import (
+    DRIVER_COMMIT_MESSAGE,
+    NOTHING_REWRITTEN,
+    Rewritten,
+    rewritten,
+)
 
 
 @dataclass(frozen=True)
@@ -23,6 +29,8 @@ class CommitRefactorRequest:
     attempt: int
     candidate: Candidate | None
     collateral: Sequence[str] = ()
+    refactor_of: str | None = None  # the green's commit: what its scenario wrote (S63)
+    added: Added = NOTHING_ADDED  # what its verification found new in the interface (S42)
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,8 @@ class CommitRefactor:
                     request.attempt,
                     commit=own,
                     collateral=tuple(request.collateral),
+                    rewritten=self._rewritten(request, candidate.parent, own),
+                    added=request.added,
                 ),
             )
         )
@@ -91,3 +101,10 @@ class CommitRefactor:
                 )
             )
         return CommitRefactorResult(commit_sha=own)
+
+    def _rewritten(self, request: CommitRefactorRequest, parent: str, own: str) -> Rewritten:
+        """What the refactor rewrote of its parent that its green didn't write (S63, S43)."""
+        if not request.refactor_of:
+            return NOTHING_REWRITTEN
+        origins = self.vcs.line_origins(parent, own)
+        return rewritten(origins, request.refactor_of, DRIVER_COMMIT_MESSAGE)

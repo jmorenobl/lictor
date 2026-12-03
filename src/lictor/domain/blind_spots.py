@@ -84,6 +84,30 @@ class BlindSpot:
 
 
 @dataclass(frozen=True)
+class CiOnly:
+    """The tests no control runs and the CI does, with its steps (S58)."""
+
+    which: str  # their paths, grouped, how many, and the steps that run them
+
+    @property
+    def detail(self) -> str:
+        """What `doctor` and a new run tell the person."""
+        return (
+            f"Tests que solo ejecuta la CI: {self.which}. Lictor no los ejecuta: un cambio del "
+            "agente puede romperlos y solo lo verá la CI."
+        )
+
+    @property
+    def rule(self) -> str:
+        """The line of the implementer's and the refactor's prompts."""
+        return (
+            f"- Hay tests que solo ejecuta la CI, y ni Lictor ni tú podéis ejecutar: {self.which}. "
+            "Si cambias algo que usan, léelos y mantenlos en pie: un fallo ahí solo lo verá la "
+            "CI.\n"
+        )
+
+
+@dataclass(frozen=True)
 class BlindSpots:
     """Every spot, what can't be known and why, and how many files the person accepted."""
 
@@ -95,7 +119,7 @@ class BlindSpots:
     accepted_ci: int = 0
     lines: tuple[str, ...] = field(default=(), compare=False)
     # The tests no control runs and the CI does: told, never a blind spot (S58).
-    in_ci: str | None = None
+    in_ci: CiOnly | None = None
 
 
 def _label(cid: str) -> str:
@@ -234,7 +258,7 @@ class _Spots:
     accepted_paths: set[str] = field(default_factory=set)
     accepted_steps: set[str] = field(default_factory=set)
     spots: list[BlindSpot] = field(default_factory=list)
-    in_ci: str | None = None
+    in_ci: CiOnly | None = None
 
     def keep(self, paths: Sequence[str]) -> list[str]:
         kept = []
@@ -271,18 +295,19 @@ def _out_of_reach(path: str, rules: StartRules) -> bool:
     return not path_within(path, rules.driver) and not _agent_writes(path, rules)
 
 
-def _ci_only(tests: Sequence[SurveyedTests], ci: Sequence[SurveyedCi]) -> str | None:
+def ci_only_rule(spots: BlindSpots | None) -> str:
+    """What the agent hears of the tests only the CI runs, or nothing."""
+    return "" if spots is None or spots.in_ci is None else spots.in_ci.rule
+
+
+def _ci_only(tests: Sequence[SurveyedTests], ci: Sequence[SurveyedCi]) -> CiOnly | None:
     """The tests no control runs and the CI does, told with its steps; None without any (S58)."""
     if not tests:
         return None
     count = sum(t.tests for t in tests)
     indexes = sorted({i for t in tests for i in t.ci_run_by if i < len(ci)})
     steps = ", ".join(_step(ci[i]) for i in indexes)
-    return (
-        f"Tests que solo ejecuta la CI: {_grouped([t.path for t in tests])}, {count} tests, con "
-        f"{steps}. Lictor no los ejecuta: un cambio del agente puede romperlos y solo lo verá "
-        "la CI."
-    )
+    return CiOnly(f"{_grouped([t.path for t in tests])}, {count} tests, con {steps}")
 
 
 def _unrun_spots(

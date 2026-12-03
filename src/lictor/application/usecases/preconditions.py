@@ -45,6 +45,7 @@ from lictor.domain.controls import (
 )
 from lictor.domain.conventions import CONVENTIONS_CHECK
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
+from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.head_controls import (
     blocking_on_head,
     head_api_broken,
@@ -106,6 +107,7 @@ NO_NEEDS = "no comprobado: el perfil no declara qué necesita"
 UNPREPARED = "sin prepare: no se construye ni se vigila"
 PROOF_LEVEL = "Nivel de prueba"
 CODE_PATHS = "Rutas de código"
+GENERATED_PATHS = "Rutas generadas"
 STUB_CHECKED = "Controles sobre el commit del driver"
 GUIDANCE = "Indicaciones"
 NO_CODE_YET = (
@@ -255,6 +257,7 @@ class CheckPreconditions:
     guidance: Mapping[str, str] = field(default_factory=dict)
     suppressions: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
+    generated: Generated = NO_GENERATED  # the paths a generator writes (ADR-0024)
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
@@ -325,7 +328,13 @@ class CheckPreconditions:
         clashes = guidance_conflicts(self.guidance, self.suppressions, self.banned_patterns)
         if clashes:
             checks.append(PreconditionCheck(GUIDANCE, warnings=tuple(clashes)))
-        return checks
+        return [*checks, *self._generated_paths()]
+
+    def _generated_paths(self) -> list[PreconditionCheck]:
+        """What the controls make of the paths a generator writes (S45), when there are any."""
+        if not self.generated.paths:
+            return []
+        return [PreconditionCheck(GENERATED_PATHS, detail=self.generated.doctor_detail)]
 
     def _driver_prompt(self) -> PreconditionCheck | None:
         """How big the driver's prompt gets, against the model's context: a warning, never a stop.
@@ -764,7 +773,7 @@ def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:
     """What the controls don't see, and apart, what only the CI runs (S58)."""
     seen = [PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)]
     if spots.in_ci is not None:
-        seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci))
+        seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci.detail))
     return seen
 
 

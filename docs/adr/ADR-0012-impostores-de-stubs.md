@@ -219,3 +219,24 @@ positive check of a value the scenario gives.
 **Limit:** a When that does nothing while its Then reads another stub is still accepted (S60), and
 the value of a Given is still not weighed (S55). Both would need an impostor over the arguments the
 stubs receive, which this amendment leaves out.
+
+## Amendment for 0.28.0 (2026-12-03): what passes with the stubs at a no-op is never proved
+
+**Context.** A test that passes with the stubs at their first constant (`return None`) goes to the
+impostor of the interface. When its Then reads code that already existed, the impostor alters that
+code's result, the Then fails, and the test was accepted as proved. But the stubs did nothing in
+that run: an implementation that does nothing meets the test. A scenario whose outcome is that
+«nothing changes» (the inbox still has 0 notices) after a When that, with the stub at a no-op, does
+nothing, was sealed as proved (S60).
+
+**Decision.** `stub_verdict` never accepts a test that went to the interface as proved. The
+interface still rejects what it rejected (a test that checks nothing of the code, `sin_codigo`, and
+the rest), and whatever it proves, finds nothing to alter in, or couldn't read altered, is sealed
+unchecked (`stub_unchecked`). `report.md` names those tests, and the note says that an
+implementation that does nothing also meets them, whatever their Then reads of the code that
+already existed.
+
+**Consequences.** No driver that sealed before is rejected now: what was accepted as proved is
+accepted unchecked, and the person reads it. The verdict in `lictor.driver.measured.v1` for such a
+test is `sin_comprobar`, a value it already had. The way to a proved test is the skill's: a
+negative Then also checks something the When changes, and then the no-op stub fails it.

@@ -73,3 +73,24 @@ where its steps already are, to read them before reusing a step's text. Files wi
 reopened scenarios still go whole. The seal still hashes all of `features/`. The risk is a driver
 that writes a pattern an integrated step already has; the line asks it to read those steps first,
 and the red check rejects a duplicated pattern as before.
+
+## Amendment for 0.28.0 (2026-12-03): an attempt that judged nothing judges no conflict
+
+**Context.** A declared conflict is judged by its attempt (F54, and S37 above for the driver): if
+the attempt fails, the conflict stands. But an attempt can fail without being judged: the
+verification environment couldn't be built (`L0-entorno`), or the acceptance didn't end (a crashed
+suite, which proves nothing, ADR-0009). With a conflict declared, the driver's run then stopped with
+11 and the implementer's scenario went to quarantine as `spec_conflict`. Exit 11 asked a person to
+settle a contradiction when the cause was the environment.
+
+**Decision.** `L0-entorno` and a crashed acceptance judge no conflict (`judges_conflict`,
+`VerifyResult.judged`). Such an attempt follows the path it would follow without the conflict:
+
+- the implementer's spends the attempt (`_retry_or_quarantine`), and a quarantine once they run out
+  says `intentos agotados`, not `spec_conflict`;
+- the driver's is a rejection like any other; once the attempts run out the run stops with 10, the
+  cause of each attempt (the environment among them) and the conflict, said as not judged.
+
+**Consequences.** Exit 11 keeps its meaning, «the specification contradicts itself», and loses a
+source that wasn't one. No exit code is added. A conflict whose attempt the environment left
+unjudged costs the attempts left, as any attempt the environment fails.

@@ -1,7 +1,7 @@
 """BuildReport use case for generating .lictor/report.md from event log."""
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +18,7 @@ from lictor.domain.basic_stub_proof import (
 )
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.complexity import describe_over
+from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.driver_measures import (
     DriverMeasures,
@@ -27,6 +28,7 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.duplication import describe_duplication
+from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.model import Event, JournalDamage
 from lictor.domain.progress import (
@@ -47,10 +49,11 @@ from lictor.domain.proof_level import (
     proof_from_record,
     unchecked_lines,
 )
-from lictor.domain.refactor import REFACTORED
+from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added
 from lictor.domain.results import (
     OLDER_EVENTS,
     VERIFY_FINISHED,
+    RecordedAcceptance,
     RecordedApi,
     RecordedControl,
     RecordedExecuted,
@@ -65,6 +68,7 @@ from lictor.domain.results import (
     recorded_duration,
     recorded_from_failed_run,
 )
+from lictor.domain.rewritten import NOTHING_REWRITTEN, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.unexecuted import (
@@ -282,7 +286,8 @@ _REFACTOR_TEXT: Final[Mapping[str, str]] = {
 def _refactor_of(info: dict[str, Any], sid: str) -> dict[str, Any]:
     """What the refactor of one scenario ended in and cost, made on first sight."""
     refactors: dict[str, dict[str, Any]] = info["refactors"]
-    return refactors.setdefault(sid, {**_new_owner(), "status": "", "failed_at": ""})
+    blank = {"status": "", "failed_at": "", "rewritten": NOTHING_REWRITTEN, "added": NOTHING_ADDED}
+    return refactors.setdefault(sid, {**_new_owner(), **blank})
 
 
 def _refactor_text(refactor: Mapping[str, Any] | None) -> str:
@@ -303,6 +308,7 @@ def _refactor_lines(info: Mapping[str, Any]) -> list[str]:
             f"- **{sid}**: {_refactor_text(refactor)}{commit}; {calls_text(refactor['calls'])}, "
             f"{cost_text(refactor['cost_usd'], _COST_DECIMALS)}, {spent}"
         )
+        lines.extend([*refactor["added"].report_lines(), *refactor["rewritten"].report_lines()])
     return lines or ["- *Ningún refactor.*"]
 
 
@@ -535,6 +541,28 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
     return f"`{first.replace('`', "'")}`" if first else ""
 
 
+def _note_durations(
+    durations: Durations,
+    controls: Mapping[str, RecordedControl],
+    acceptance: RecordedAcceptance | None,
+) -> None:
+    """How long each command of a verification took, the acceptance's included (S14)."""
+    for control_id, recorded in controls.items():
+        if isinstance(recorded, RecordedExecuted):
+            durations.add(control_id, recorded.ran.duration_ms)
+    if acceptance is not None:
+        durations.add(ACCEPTANCE_ID, acceptance.ran.duration_ms)
+
+
+def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
+    """The public names a sealed driver created (S64), by its commit; nothing if unmeasured."""
+    names = sealed.get("public_names")
+    if not isinstance(names, list):
+        return []
+    named = ", ".join(f"`{n}`" for n in names) or "ningún nombre público nuevo"
+    return [f"- `{_short(str(sealed.get('commit', '')))}`: {named}"]
+
+
 def _green_sections(info: Mapping[str, Any]) -> list[str]:
     """The scenarios that changed or went green some other way than through the agent."""
     by_hand: list[str] = info["by_hand"]
@@ -567,7 +595,44 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Tests que prueba un solo valor",
         *_lone_catch_lines(info["driver_measures"]),
+        "",
+        "## Datos de un Dado que no llegan al código",
+        *_unused_given_lines(info["driver_measures"]),
+        "",
+        "## Interfaz que creó el driver",
+        *_driver_names_lines(info["driver_names"]),
     ]
+
+
+def _driver_names_lines(lines: list[str]) -> list[str]:
+    return lines or ["- *Sin medir: no hay control de API, o su medida falló.*"]
+
+
+_UNUSED_GIVEN_NOTE = (
+    "*Con los stubs sin hacer nada y cada llamada del driver a la interfaz trazada, cambiar el "
+    "valor no cambia ninguna llamada: ningún código lo recibe, y una implementación que lo ignore "
+    "cumple el escenario. Suele ser el valor por defecto de un parámetro que el Cuando no pasa. "
+    "Si el código lo lee de otro sitio (un reloj, un ajuste), no es un problema.*"
+)
+
+
+def _unused_given_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
+    """The Given values no code received, in the last red check that weighed them (S55)."""
+    given = _last_measured(entries, lambda measures: measures.given) or {}
+    lines = [
+        f"- **{sid}**: el Dado «{value.step}» fija `{value.parameter}` = «{value.value}», y "
+        "cambiarlo no cambia ninguna llamada a la interfaz"
+        for sid, facts in sorted(given.items())
+        for value in facts.unused
+    ]
+    unjudged = sum(facts.unjudged for facts in given.values())
+    tail = [f"- *{unjudged} valores de un Dado sin juzgar: {_UNJUDGED_GIVEN}.*"] if unjudged else []
+    return [_UNUSED_GIVEN_NOTE, "", *lines, *tail] if lines else ["- *Ninguno.*", *tail]
+
+
+_UNJUDGED_GIVEN = (
+    "viajan en un objeto que la traza solo nombra por su clase, o la ejecución no dijo nada"
+)
 
 
 _LONE_CATCH_NOTE = (
@@ -578,13 +643,18 @@ _LONE_CATCH_NOTE = (
 )
 
 
+def _last_measured[M](
+    entries: list[tuple[int, str, DriverMeasures]], pick: Callable[[DriverMeasures], M | None]
+) -> M | None:
+    """What `pick` finds in the last red check that measured it: by attempt, then by step."""
+    measured = [(a, step, found) for a, step, m in entries if (found := pick(m)) is not None]
+    return max(measured, key=lambda entry: entry[:2])[2] if measured else None
+
+
 def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
     """The tests one constant alone proved in the last red check that ran the stubs (S50)."""
-    measured = [(attempt, step, m.stubs) for attempt, step, m in entries if m.stubs is not None]
-    if not measured:
-        return ["- *Ninguno.*"]
-    *_, stubs = max(measured, key=lambda entry: entry[:2])
-    lone = lone_catches(stubs)
+    stubs = _last_measured(entries, lambda measures: measures.stubs)
+    lone = lone_catches(stubs or {})
     if not lone:
         return ["- *Ninguno.*"]
     return [
@@ -1024,6 +1094,8 @@ class BuildReport:
             "by_hand": [],
             "collateral": [],
             "already_met": [],
+            "driver_names": [],
+            "durations": Durations(),
             "stub_unchecked": [],
             "unchecked_why": "",
             "driver_exempt": [],
@@ -1164,6 +1236,7 @@ class BuildReport:
         retired = ev.data.get("retired")
         if isinstance(retired, list):
             info["retired"] = [str(sid) for sid in retired]
+        info["driver_names"].extend(_created_lines(ev.data))
         unchecked = ev.data.get("stub_unchecked")
         if isinstance(unchecked, list) and unchecked:
             info["stub_unchecked"] = [str(sid) for sid in unchecked]
@@ -1238,6 +1311,8 @@ class BuildReport:
             refactor["status"] = str(ev.data.get("outcome", "") or "")
             refactor["failed_at"] = str(ev.data.get("failed_at") or "")
             refactor["commit"] = str(ev.data.get("commit") or "-")
+            refactor["rewritten"] = Rewritten.of(ev.data.get("rewritten"))
+            refactor["added"] = Added.of(ev.data.get("added"))
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
@@ -1263,6 +1338,7 @@ class BuildReport:
         owner = _verified_owner(info, sid, refactor=refactor)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
+        _note_durations(info["durations"], controls, acceptance)
 
         # A refactor's failure costs no attempt: it is told in its own section.
         failed_at = ev.data.get("failed_at")
@@ -1380,6 +1456,7 @@ class BuildReport:
             lines.append("|---|---|---|---|")
             lines.extend(info["attempts"])
 
+        lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]

@@ -26,6 +26,7 @@ from lictor.bootstrap import project_conventions, record_reviewed_conventions
 from lictor.domain.conventions import (
     CONVENTIONS_CHECK,
     MAX_CONVENTIONS_CHARS,
+    MAX_DIFF_LINES,
     FoundRuleFile,
     RuleFile,
     TreeEntry,
@@ -37,6 +38,7 @@ from lictor.domain.conventions import (
     describe_recorded,
     is_rule_file,
     link_target,
+    reviewed_diff,
     reviewed_record,
     rule_file_name,
     rule_file_state,
@@ -351,6 +353,50 @@ def test_doctors_warnings_are_none_without_rule_files_and_empty_once_reviewed(re
     assert "`AGENTS.md` (y `CLAUDE.md`, con el mismo contenido): sin revisar" in warnings[0]
 
 
+def test_doctor_shows_what_changed_since_the_review(repo: Path) -> None:
+    """S26: the content reviewed is found in the file's history by its hash, and diffed."""
+    vcs = GitCli(repo)
+    reviewed = reviewed_record(rule_files_at(vcs, "HEAD", NAMES))
+    (repo / "AGENTS.md").write_text("Reglas.\r\nUsa IVA con dos decimales.\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "más reglas")
+
+    warnings = rule_files_warnings(vcs, NAMES, reviewed)
+
+    assert warnings is not None
+    assert (
+        "`AGENTS.md` (y `CLAUDE.md`, con el mismo contenido): cambió desde que se revisó"
+        in (warnings[0])
+    )
+    assert warnings[1].splitlines() == [
+        "Qué cambió en `AGENTS.md` desde que se revisó:",
+        "    --- revisado",
+        "    +++ HEAD",
+        "    @@ -1 +1,2 @@",
+        "     Reglas.",
+        "    +Usa IVA con dos decimales.",
+    ]
+
+
+def test_a_review_not_in_the_history_shows_no_diff(repo: Path) -> None:
+    """A shallow clone, or a hash written by hand: the warning alone says it changed."""
+    vcs = GitCli(repo)
+    reviewed = {"AGENTS.md": _sha("Otras reglas.\n")}
+
+    warnings = rule_files_warnings(vcs, NAMES, reviewed)
+
+    assert warnings is not None
+    assert len(warnings) == 1
+
+
+def test_the_diff_is_bounded() -> None:
+    new = "".join(f"regla {i}\n" for i in range(MAX_DIFF_LINES * 2))
+
+    lines = reviewed_diff("`AGENTS.md`", "", new).splitlines()
+
+    assert len(lines) == 1 + MAX_DIFF_LINES + 1
+    assert lines[-1] == f"    … y {MAX_DIFF_LINES * 2 + 3 - MAX_DIFF_LINES} líneas más"
+
+
 def _preconditions(vcs: Vcs, root: Path, reviewed: dict[str, str]) -> CheckPreconditions:
     executor = MagicMock(spec=Executor)
     executor.health.return_value = Health(ok=True, cli_version="2", auth_status="subscription")
@@ -396,7 +442,7 @@ def test_without_commits_the_rule_files_are_not_looked_at(tmp_path: Path) -> Non
 
 
 def _project(root: Path, extra: dict[str, object] | None = None) -> Path:
-    payload = {"version": "0.1", "profile": "python-uv@0.2", "hints": "H", **(extra or {})}
+    payload = {"version": "0.1", "profile": "python-uv@0.3", "hints": "H", **(extra or {})}
     (root / "lictor.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -465,10 +511,10 @@ def test_reviewed_adds_the_key_where_there_was_none(tmp_path: Path) -> None:
 
 
 def test_reviewed_doesnt_overwrite_a_file_that_doesnt_load(tmp_path: Path) -> None:
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.2", "x": 1}\n', "utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.3", "x": 1}\n', "utf-8")
     with pytest.raises(ConfigError):
         write_reviewed_conventions(tmp_path, {})
-    assert (tmp_path / "lictor.json").read_text("utf-8") == '{"profile": "python-uv@0.2", "x": 1}\n'
+    assert (tmp_path / "lictor.json").read_text("utf-8") == '{"profile": "python-uv@0.3", "x": 1}\n'
 
 
 def test_conventions_and_reviewed_end_to_end(repo: Path) -> None:
@@ -494,7 +540,7 @@ def test_conventions_needs_a_commit(tmp_path: Path) -> None:
 
 ALIGNED = """{
   "version": "0.1",
-  "profile": "python-uv@0.2",
+  "profile": "python-uv@0.3",
   "controls": [
     {"id": "lint",   "enabled": false},
     {"id": "format", "enabled": false}

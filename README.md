@@ -182,13 +182,13 @@ uv add --dev pytest pytest-bdd ruff mypy      # las herramientas que usan los co
 ### 1️⃣ Inicializa el proyecto
 
 ```bash
-# Detecta automáticamente el perfil (ej. python-uv@0.2) y crea lictor.json
+# Detecta automáticamente el perfil (ej. python-uv@0.3) y crea lictor.json
 lictor init
 ```
 
 ```text
 Configuración inicializada en 'lictor.json':
-  Perfil: python-uv@0.2
+  Perfil: python-uv@0.3
   Modelo: claude-sonnet-5-5 (backend.model; otro con --model)
   hints: «Python >=3.14, gestor uv, tests con pytest. El código va en src/<paquete>/.»
     Lo lee el agente en cada llamada: ajústalo a tu proyecto.
@@ -243,7 +243,7 @@ lictor doctor
 ```
 
 ```text
-✓ Configuración válida: perfil 'python-uv@0.2'
+✓ Configuración válida: perfil 'python-uv@0.3'
 ✓ Repositorio con commits
 ✓ Árbol git limpio
 ✓ Escenarios
@@ -469,7 +469,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 ```json
 {
   "version": "0.1",
-  "profile": "python-uv@0.2",
+  "profile": "python-uv@0.3",
   "backend": {"model": "claude-sonnet-5-5"},
   "hints": "Python 3.12, gestor uv, tests con pytest. El código va en src/<paquete>/."
 }
@@ -479,7 +479,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 
 ```json
 {
-  "profile": "python-uv@0.2",
+  "profile": "python-uv@0.3",
   "controls": [
     {"id": "unit", "timeout_s": 900},
     {"id": "types", "enabled": false},
@@ -585,6 +585,8 @@ lictor run
 
 **`paths` se escribe clave a clave.** `writable` y `driver`, si los escribes, sustituyen a los del perfil; `protected` se suma al del perfil, así que basta con escribir las rutas que quieres proteger además. Lo que protege el perfil no se puede quitar: dejarlo fuera de `protected` no lo desprotege, y escribirlo en `writable` sale con exit 10. `uv.lock` está además en `forbidden_paths`, porque lo que el bloqueo instala entra en el entorno de verificación y un plugin instalado se carga. `forbidden_paths` y `IntegritySnapshot` cubren parte del resto, pero no sustituyen a `paths.protected`.
 
+**`paths.generated` y `generators`, para lo que escribe un generador** (las migraciones de un ORM, ADR-0024). `"paths": {"generated": ["src/*/migrations"]}` nombra las rutas, dentro de `writable` (`*` vale por una carpeta o un nombre), y `"generators": ["…"]` las órdenes que las escriben, que el agente puede ejecutar con lo que les añada detrás. Ahí solo se añaden ficheros: cambiar o borrar uno que ya estaba en HEAD lo descarta `L0-rutas`, en cualquier papel, y su código no cuenta en complejidad ni duplicación. El lint y el formato siguen leyéndolas: sus exclusiones, si hacen falta, las decides tú en la configuración de esas herramientas.
+
 **Por qué `UV_*` está reservado.** Esas variables deciden dónde se instala el entorno, si `uv` puede sincronizarlo y de dónde baja código. Un proyecto que las fijase podría deshacer lo que el perfil garantiza, de modo que nombrar una da exit 10.
 
 **Índice privado.** `verification.prepare` usa `--frozen`, de modo que las URL salen de `uv.lock` y solo faltan las credenciales. `UV_INDEX_<NOMBRE>_USERNAME` y `_PASSWORD` funcionan en `uv`, pero quedan fuera por lo anterior. Hay dos vías, sin ninguna contraseña en `lictor.json` ni en `uv.lock`:
@@ -666,7 +668,7 @@ flowchart TB
 │   │   ├── readers/            # Lectores de informes: JUnit (defusedxml), cobertura y mutación, solo hechos
 │   │   ├── spec/               # Parser oficial de Gherkin (GherkinSource)
 │   │   ├── store/              # Bitácora CloudEvents JSONL y reloj del sistema
-│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.2)
+│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.3)
 │   ├── orchestration/          # Grafo de estados LangGraph y SqliteSaver
 │   ├── prompts/                # Plantillas de prompts del sistema (driver.md, implement.md)
 │   ├── bootstrap.py            # Raíz de composición e inyección de dependencias

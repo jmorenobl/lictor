@@ -10,11 +10,11 @@ The reader only gives its verdict at its turn, over what was read then.
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import assert_never
 
-from lictor.application.ports import ReportReaders
+from lictor.application.ports import ReportReader, ReportReaders
 from lictor.application.run_files import (
     fill_report_paths,
     format_output,
@@ -24,7 +24,9 @@ from lictor.application.run_files import (
 from lictor.domain.api import ApiBase, compare_api
 from lictor.domain.controls import ReadStep, RunStep, Step, executed_as, lent_by_check
 from lictor.domain.errors import InternalLictorError
+from lictor.domain.generated import without_generated
 from lictor.domain.model import CommandOutput
+from lictor.domain.reports import ComplexityReport, DuplicationReport, ReportOf
 from lictor.domain.results import (
     CommandEntry,
     CommandOutcome,
@@ -243,3 +245,27 @@ def lent_note(step: Step, entry: ControlEntry) -> str | None:
     if not isinstance(step, RunStep) or not isinstance(entry.outcome, Executed):
         return None
     return lent_by_check(step.command)
+
+
+@dataclass(frozen=True)
+class _WithoutGenerated[R: (ComplexityReport, DuplicationReport)]:
+    """A reader of a measure of the code that leaves out the generated paths (ADR-0024)."""
+
+    reader: ReportReader[R]
+    patterns: tuple[str, ...]
+
+    def read(self, path: Path) -> ReportOf[R]:
+        return without_generated(self.reader.read(path), self.patterns)
+
+
+def measuring_without(readers: ReportReaders, generated: Sequence[str]) -> ReportReaders:
+    """The readers, with complexity and clones measured as if the generated files weren't there:
+    every verification of the run, HEAD's and `lictor check`'s too, sees the same measure."""
+    if not generated:
+        return readers
+    patterns = tuple(generated)
+    return replace(
+        readers,
+        complexity=_WithoutGenerated(readers.complexity, patterns),
+        duplication=_WithoutGenerated(readers.duplication, patterns),
+    )

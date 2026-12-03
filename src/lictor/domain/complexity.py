@@ -19,10 +19,14 @@ NAMED: Final[int] = 20
 
 @dataclass(frozen=True)
 class OverLimit:
-    """The functions above a limit, most complex first, and what they exceed it by."""
+    """The functions above a limit, most complex first, what they exceed it by, and the
+    complexity of every function summed."""
 
     limit: int
     functions: tuple[FunctionComplexity, ...] = ()
+    # Every function's complexity summed: a layer that removes nothing raises it (S42). None in
+    # what a checkpoint of 0.27.0 kept.
+    total: int | None = None
 
     @property
     def excess(self) -> int:
@@ -39,7 +43,7 @@ def over_limit(report: ComplexityReport, limit: int) -> OverLimit:
         (f for f in report.functions if f.complexity > limit),
         key=lambda f: (-f.complexity, f.file, f.line),
     )
-    return OverLimit(limit, tuple(above))
+    return OverLimit(limit, tuple(above), report.total)
 
 
 def function_line(function: FunctionComplexity) -> str:
@@ -86,10 +90,16 @@ def refactor_complexity_text(
         "Baja al menos una; no hace falta arreglarlas todas ahora.",
         "- Ninguna función de lo que cambió este escenario supera el límite.",
         "La verificación descarta el refactor si deja por encima del límite más que el verde, en "
-        "total o en la peor función, en todo el proyecto. Por debajo del límite la complejidad no "
-        "cuenta, y mejorar una función sin llegar al límite no se descarta.",
+        "total o en la peor función, en todo el proyecto, o si sube la complejidad total del "
+        f"proyecto (la suma de todas sus funciones{_green_total(over)}) sin quitar código "
+        "repetido ni complejidad por encima del límite: cada ayudante nuevo suma 1. Mejorar una "
+        "función sin llegar al límite no se descarta.",
         f"Mídela tú con `{command}`, {ALONE} {WHOLE_PROJECT}" if command else None,
     ).text()
+
+
+def _green_total(over: OverLimit) -> str:
+    return "" if over.total is None else f", {over.total} en el verde"
 
 
 def implementer_complexity_text(limit: int, command: str | None) -> str:

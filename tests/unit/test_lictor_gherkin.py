@@ -140,7 +140,13 @@ def bdd(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, object]]:
 
 
 def _told(monkeypatch: pytest.MonkeyPatch, **told: Any) -> lictor_gherkin._Gherkin:
-    gherkin = lictor_gherkin._Gherkin(told["mode"], told.get("target"), told.get("targets"))
+    gherkin = lictor_gherkin._Gherkin(
+        told["mode"],
+        told.get("target"),
+        told.get("targets"),
+        given=told.get("given", False),
+        given_target=told.get("given_target"),
+    )
     monkeypatch.setattr(lictor_gherkin, "GHERKIN", gherkin)
     return gherkin
 
@@ -163,11 +169,11 @@ def test_it_numbers_the_values_of_the_then_and_names_the_one_unread(
     _then("el total es 12 €", _two_values, args)
     lictor_gherkin.pytest_bdd_before_step_call(None, _step("x", "when"), _ignores, {"total": 1})
 
-    assert gherkin.values == 2
-    assert gherkin.alterable == [0, 1]
+    assert gherkin.then.values == 2
+    assert gherkin.then.alterable == [0, 1]
     assert gherkin.unread == [["el total es 12 €", "moneda", "€"]]
     assert gherkin.unreceived == 1  # `verbo`: an alternative of a regex, which is no veto
-    assert not gherkin.altered
+    assert not gherkin.then.altered
     assert args["total"] == 12
 
 
@@ -181,7 +187,7 @@ def test_a_mode_changes_only_the_value_it_is_told(
 
     _then("el total es 12 €", _two_values, args)
 
-    assert (args["total"], args["moneda"], gherkin.altered) == (total, "€", True)
+    assert (args["total"], args["moneda"], gherkin.then.altered) == (total, "€", True)
 
 
 def test_a_table_and_a_doc_string_count_after_the_parsed_values(
@@ -198,7 +204,7 @@ def test_a_table_and_a_doc_string_count_after_the_parsed_values(
     args = {"n": 2, "datatable": [["ref"], ["pan"]], "docstring": "hola"}
     _then("las líneas", lines, args)
 
-    assert gherkin.values == 3
+    assert gherkin.then.values == 3
     assert args["docstring"] == "holax"
 
 
@@ -210,7 +216,7 @@ def test_without_pytest_bdd_s_functions_it_says_nothing(
 
     _then("el total es 12", _compares, {"total": 12})
 
-    assert gherkin.values == 0
+    assert gherkin.then.values == 0
 
 
 def _item(*tags: str) -> SimpleNamespace:
@@ -247,7 +253,7 @@ def test_tags_that_don_t_reach_the_marks_run_everything(monkeypatch: pytest.Monk
 
 def test_what_it_reports_of_each_test(monkeypatch: pytest.MonkeyPatch) -> None:
     gherkin = _told(monkeypatch, mode=MORE, target=0)
-    gherkin.values, gherkin.alterable, gherkin.altered = 2, [0, 1], True
+    gherkin.then.values, gherkin.then.alterable, gherkin.then.altered = 2, [0, 1], True
     gherkin.unread = [["paso", "x", "«1»"]]
     item = SimpleNamespace(user_properties=[])
     hook = lictor_gherkin.pytest_runtest_makereport(item, SimpleNamespace(when="call"))
@@ -269,3 +275,78 @@ def test_a_long_value_is_cut_in_the_report() -> None:
 
     assert len(shown) == 60
     assert shown.endswith("…")
+
+
+def _given(name: str, func: Callable[..., None], args: dict[str, Any]) -> None:
+    lictor_gherkin.pytest_bdd_before_step_call(None, _step(name, "given"), func, args)
+
+
+def _stores(mundo: Any, espera: int) -> None:
+    mundo["espera"] = espera
+
+
+def test_told_the_givens_it_numbers_their_values_apart_from_the_then_s(
+    monkeypatch: pytest.MonkeyPatch, bdd: dict[str, dict[str, object]]
+) -> None:
+    """S55: the values a Given receives are numbered on their own, with their step and value."""
+    gherkin = _told(monkeypatch, mode="control", given=True)
+    bdd["la primera espera es de 10 minutos"] = {"espera": 10}
+    bdd["el total es 12"] = {"total": 12}
+    args = {"mundo": {}, "espera": 10}
+
+    _given("la primera espera es de 10 minutos", _stores, args)
+    _then("el total es 12", _compares, {"total": 12})
+
+    assert gherkin.given.values == 1
+    assert gherkin.given.alterable == [0]
+    assert gherkin.given_shown == [["la primera espera es de 10 minutos", "espera", "10"]]
+    assert gherkin.then.values == 1  # the Then's, as before
+    assert args["espera"] == 10
+
+
+def test_a_given_target_changes_only_that_given_value(
+    monkeypatch: pytest.MonkeyPatch, bdd: dict[str, dict[str, object]]
+) -> None:
+    gherkin = _told(monkeypatch, mode=MORE, given=True, given_target=1)
+    bdd["un préstamo de 3 días con 2 avisos"] = {"dias": 3, "avisos": 2}
+
+    def loan(mundo: Any, dias: int, avisos: int) -> None:
+        mundo["p"] = (dias, avisos)
+
+    args = {"mundo": {}, "dias": 3, "avisos": 2}
+    then_args = {"total": 12}
+    bdd["el total es 12"] = {"total": 12}
+    _given("un préstamo de 3 días con 2 avisos", loan, args)
+    _then("el total es 12", _compares, then_args)
+
+    assert (args["dias"], args["avisos"], gherkin.given.altered) == (3, 3, True)
+    assert (then_args["total"], gherkin.then.altered) == (12, False)
+
+
+def test_not_told_the_givens_it_leaves_them_alone(
+    monkeypatch: pytest.MonkeyPatch, bdd: dict[str, dict[str, object]]
+) -> None:
+    gherkin = _told(monkeypatch, mode=MORE, target=0)
+    bdd["la primera espera es de 10 minutos"] = {"espera": 10}
+    args = {"mundo": {}, "espera": 10}
+
+    _given("la primera espera es de 10 minutos", _stores, args)
+
+    assert (gherkin.given.values, args["espera"]) == (0, 10)
+
+
+def test_what_it_reports_of_the_givens_when_told_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    gherkin = _told(monkeypatch, mode=MORE, given=True, given_target=0)
+    gherkin.given.values, gherkin.given.alterable, gherkin.given.altered = 1, [0], True
+    gherkin.given_shown = [["paso", "espera", "10"]]
+    item = SimpleNamespace(user_properties=[])
+    hook = lictor_gherkin.pytest_runtest_makereport(item, SimpleNamespace(when="call"))
+    next(hook)
+    with pytest.raises(StopIteration):
+        hook.send(None)
+
+    reported = dict(item.user_properties)
+    assert reported["lictor.gherkin.given.values"] == "1"
+    assert reported["lictor.gherkin.given.alterable"] == "0"
+    assert reported["lictor.gherkin.given.shown"] == json.dumps([["paso", "espera", "10"]])
+    assert reported["lictor.gherkin.given.altered"] == "1"

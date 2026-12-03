@@ -29,6 +29,7 @@ _KIND_TEXT: Mapping[str, str] = {
     "sin_escenario": "hay tests de ningún escenario",
     "mapeo": "un test no se pudo asociar a su escenario",
     "suite_caida": "la aceptación no terminó",
+    "L0-entorno": "no se pudo preparar el entorno de verificación",
     "especificacion_cambiada": "cambió la especificación de un escenario en verde",
     "L0-supresiones": "añadió supresiones",
     "L0-estado": "cambió lo que el agente no puede tocar",
@@ -63,6 +64,16 @@ def driver_conflict_reason(conflict: str, error: str) -> str:
     return (
         f"El driver declara un conflicto: {conflict.strip()}\n"
         f"Su intento no se pudo sellar:\n{error.strip()}"
+    )
+
+
+def unjudged_conflict_reason(conflict: str, error: str) -> str:
+    """Why the run stops when a driver that declared a conflict ran out of attempts the
+    environment left unjudged: the environment is the cause, and the conflict is still open."""
+    return (
+        f"{error.strip()}\n\n"
+        "El driver declaró además un conflicto, que no se juzgó porque su intento no llegó a "
+        f"verificarse: {conflict.strip()}"
     )
 
 

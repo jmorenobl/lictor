@@ -49,6 +49,14 @@ class DriverError(PreconditionError):
     """Driver de aceptación inválido (código 10)."""
 
 
+class DriverExhaustedError(DriverError):
+    """Los intentos del driver se agotaron (código 10); `kind` es lo que rechazó el último."""
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
 class AmbiguousMappingError(DriverError):
     """Un escenario sale en varios casos del informe (código 10).
 

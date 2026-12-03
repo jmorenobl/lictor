@@ -7,7 +7,7 @@ Objetivo: que pase el escenario {id}.
 Reglas:
 - Solo puedes crear o modificar archivos en: {writable}.
 - No toques {protected}. Cualquier cambio ahí se revierte y cuenta como intento fallido.
-{regla_prohibidas}- Si el escenario no se puede cumplir sin cambiar algo de lo anterior (una dependencia nueva en la
+{regla_generadas}{regla_prohibidas}{regla_solo_ci}- Si el escenario no se puede cumplir sin cambiar algo de lo anterior (una dependencia nueva en la
   configuración del proyecto, una pipeline), no busques rodeos como copiar o reimplementar una
   dependencia: haz el cambio que haría falta. Se descartará y Lictor se lo pedirá a una persona.
   Los tests de aceptación y los features no entran aquí: no se tocan nunca.

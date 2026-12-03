@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
-from lictor.application.api_baseline import ApiBaseline
+from lictor.application.api_baseline import ApiBaseline, RunIn
 from lictor.application.control_reports import (
     ControlEvidence,
     ControlRun,
@@ -48,6 +48,7 @@ from lictor.domain.errors import (
     InternalLictorError,
     SpecError,
 )
+from lictor.domain.generated import changed_generated
 from lictor.domain.model import (
     AgentResult,
     Candidate,
@@ -147,6 +148,7 @@ class VerifyAttemptRequest:
     # A refactor (ADR-0010): the green it starts from, and what its verification measured.
     # The person's files among the writable paths, which no role may change (S59).
     paths_protected: Sequence[str] = ()
+    paths_generated: Sequence[str] = ()  # new files only, and out of the measures (ADR-0024)
     refactor_of: str = ""
     baseline: Mapping[str, Measure] = field(default_factory=dict)
     code_paths: CodePaths = NO_CODE  # where the code is: a refactor stays in its own (F84)
@@ -178,6 +180,21 @@ class _Failure:
 def control_summaries(result: VerifyResult) -> dict[str, dict[str, object]]:
     """What the journal keeps of each control's result, by its id (ADR-0009)."""
     return {entry.control.id: control_record(entry) for entry in result.controls}
+
+
+def isolated_run_in(environment: VerificationCommands, vcs: Vcs, project_root: Path) -> RunIn:
+    """Run a command of the API's measure as any control: in the environment, and saying what it
+    changed of the run's state."""
+
+    def run_in(
+        command: Sequence[str], tree: Path, timeout_s: int
+    ) -> tuple[CommandOutput, tuple[str, ...]]:
+        snapshot = IntegritySnapshot(project_root / ".lictor", project_root, vcs)
+        output = environment.run(command, tree, timeout_s)
+        snapshot.verify_and_restore()
+        return output, tuple(snapshot.changes)
+
+    return run_in
 
 
 class IntegritySnapshot:
@@ -363,15 +380,7 @@ class VerifyAttempt:
             return None
         if not any(control.report == "api" for control in req.controls):
             return None
-
-        def run_in(
-            command: Sequence[str], tree: Path, timeout_s: int
-        ) -> tuple[CommandOutput, tuple[str, ...]]:
-            snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-            output = self.environment.run(command, tree, timeout_s)
-            snapshot.verify_and_restore()
-            return output, tuple(snapshot.changes)
-
+        run_in = isolated_run_in(self.environment, self.vcs, self.project_root)
         return self.api.base(req.api_base, self.vcs, self.project_root, run_in, self._step_dir(req))
 
     def _run_gates(self, req: VerifyAttemptRequest) -> VerifyResult:
@@ -507,6 +516,8 @@ class VerifyAttempt:
         rejected = set(forbidden_paths(changed_files, req.forbidden_paths))
         # A link in the commit can point to what the commit leaves out.
         rejected.update(change.path for change in changes if change.is_link)
+        generated = changed_generated(changes, req.paths_generated)
+        rejected.update(generated)
         carved = carved_out(req.paths_writable, req.paths_protected)
         forbidden: list[str] = [
             f
@@ -515,7 +526,7 @@ class VerifyAttempt:
         ]
 
         if forbidden:
-            err = routes_rejected(forbidden, req.paths_driver)
+            err = routes_rejected(forbidden, req.paths_driver, generated)
             return self._fail(req, _Failure("L0-rutas", err, reverted_files=tuple(forbidden)))
         return VerifyResult(ok=True)
 

@@ -99,6 +99,11 @@ class ComplexityReport:
 
     functions: tuple[FunctionComplexity, ...] = ()
 
+    @property
+    def total(self) -> int:
+        """Every function's complexity, summed."""
+        return sum(f.complexity for f in self.functions)
+
 
 @dataclass(frozen=True)
 class CloneOccurrence:
@@ -495,6 +500,15 @@ def merged_runs(spans: Sequence[tuple[int, int]]) -> tuple[tuple[int, int], ...]
     return tuple(runs)
 
 
+def clone_runs(clones: Sequence[Clone]) -> dict[str, tuple[tuple[int, int], ...]]:
+    """The runs of each file in a clone, merged: what its `covered` holds."""
+    by_file: dict[str, list[tuple[int, int]]] = {}
+    for clone in clones:
+        for o in clone.occurrences:
+            by_file.setdefault(o.file, []).append((o.start, o.end))
+    return {file: merged_runs(spans) for file, spans in by_file.items()}
+
+
 def _files(raw_files: list[object]) -> dict[str, CodeFile] | InvalidReport:
     files: dict[str, CodeFile] = {}
     for index, raw in enumerate(raw_files, start=1):
@@ -516,12 +530,9 @@ def _clones(
         if isinstance(clone, InvalidReport):
             return clone
         clones.append(clone)
-    by_file: dict[str, list[tuple[int, int]]] = {}
-    for clone in clones:
-        for o in clone.occurrences:
-            by_file.setdefault(o.file, []).append((o.start, o.end))
+    runs = clone_runs(clones)
     for code_file in files.values():
-        if code_file.covered != merged_runs(by_file.get(code_file.file, [])):
+        if code_file.covered != runs.get(code_file.file, ()):
             return InvalidReport(
                 f"los tramos en clones de {code_file.file} no son los de sus clones"
             )

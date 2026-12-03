@@ -1,6 +1,6 @@
 import pytest
 
-from lictor.domain.results import VerifyResult
+from lictor.domain.results import VerifyResult, judges_conflict
 from lictor.domain.routing import (
     END,
     route_build_driver,
@@ -75,6 +75,21 @@ def test_route_verify_a_declared_conflict_that_passes_is_committed() -> None:
 def test_route_verify_a_declared_conflict_that_fails_is_quarantined_with_attempts_left() -> None:
     state = {"agent_signal": "spec_conflict", "last_verify": VerifyResult(ok=False), "attempt": 1}
     assert route_verify(state, max_attempts=3) == "quarantine"
+
+
+def test_route_verify_a_declared_conflict_its_attempt_couldnt_judge_is_retried() -> None:
+    """An environment that couldn't be built, or an acceptance that didn't end, judges nothing."""
+    unjudged = {"ok": False, "failed_at": "L0-entorno", "judged": False}
+    state = {"agent_signal": "spec_conflict", "last_verify": unjudged, "attempt": 1}
+    assert route_verify(state, max_attempts=3) == "implement"
+    assert route_verify({**state, "attempt": 3}, max_attempts=3) == "quarantine"
+
+
+def test_judges_conflict_leaves_out_what_judged_no_attempt() -> None:
+    assert judges_conflict("red_check") is True
+    assert judges_conflict(None) is True
+    assert judges_conflict("L0-entorno") is False
+    assert judges_conflict("suite_caida") is False
 
 
 def test_route_implement_ok_or_error() -> None:

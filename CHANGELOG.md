@@ -7,6 +7,88 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.28.0] - 2026-12-03
+
+### Añadido
+
+- **`doctor` enseña qué cambió en un fichero de reglas desde que se revisó.** Busca el contenido
+  revisado en la historia del fichero por su hash y muestra el diff con HEAD, acotado. En un clon
+  superficial, o si no lo encuentra, el aviso sigue diciendo solo que cambió. `lictor.json` no
+  cambia.
+
+- **El informe dice cuánto tarda cada control.** La sección «Duración de los controles» de
+  `report.md` da, por control y con la aceptación, cuántas veces se ejecutó en las verificaciones
+  de la ejecución, la mediana, el percentil 95 y el máximo.
+
+- **El agente sabe qué tests solo ejecuta la CI.** Los prompts de implementación y de refactor
+  nombran los tests que ningún control ejecuta y un paso de la CI sí, con ese paso: un cambio
+  del agente puede romperlos, y ni Lictor ni el agente pueden ejecutarlos.
+
+- **El informe nombra la interfaz que creó el driver.** Con un control de API, el sello mide la
+  API del commit del driver y la de su padre, y `driver.sealed` guarda `public_names`, los
+  nombres públicos nuevos. `report.md` los nombra en «Interfaz que creó el driver», para que una
+  persona revise la interfaz sobre la que se construyen los verdes.
+
+- **El informe dice qué reescribió un refactor fuera de su escenario.** Dentro de un fichero que
+  cambió su verde, un refactor puede reescribir código de ejecuciones anteriores o las líneas que
+  escribió el driver, y ningún control lo ve. Nada se descarta por ello: `scenario.refactored`
+  guarda `rewritten`, las líneas del padre que cambió o borró y que no escribió el commit del
+  verde, separadas por si las escribió el driver, y `report.md` las nombra bajo el refactor.
+  Con un control de API, nombra también los nombres públicos y los módulos que añade.
+
+- **`report.md` nombra los datos de un Dado que no llegan a ningún código** («Datos de un Dado que
+  no llegan al código»). Un Dado puede fijar un valor que ningún Cuando pasa a la interfaz, como el
+  valor por defecto de un parámetro opcional: el escenario parece fijarlo, y una implementación que
+  lo ignore también lo cumple. Tras aceptar los stubs de un driver nuevo, Lictor cambia cada valor
+  de sus Dado con los stubs sin hacer nada y traza cada llamada del driver, también a los stubs: si
+  ninguna cambia, ningún código lo recibió. No rechaza el driver (el código puede leerlo de otro
+  sitio, como un reloj), y lo que viaja dentro de un objeto que no es de valor queda sin juzgar.
+  El diario lo guarda en `given`, un campo nuevo de `lictor.driver.measured.v1`.
+- **`paths.generated` y `generators` en `lictor.json`, para el código que escribe un generador**
+  (ADR-0024), como las migraciones de un ORM. En esas rutas el agente puede añadir ficheros, pero
+  ningún papel puede cambiar ni borrar uno que ya estaba en HEAD: `L0-rutas` lo descarta, y si el
+  agente insiste dos veces, el run para y se lo pide a una persona. Un refactor ya no puede
+  reescribir una migración aplicada. Su código no cuenta en la complejidad ni en la duplicación.
+  Las órdenes de `generators` las puede ejecutar el agente, con lo que les añada detrás, sin
+  escribir `agent_tools`. `doctor` recuerda que el lint y el formato siguen leyendo esas rutas y
+  que excluirlas es decisión de la persona. Los dos campos son nuevos y opcionales: un
+  `lictor.json` de la 0.27.0 carga igual.
+
+### Cambiado
+
+- **`python-uv@0.3`: lo que quitará la próxima versión mayor de pytest hace fallar los tests del
+  proyecto.** Un plugin nuevo del perfil, `lictor_deprecations`, convierte en error
+  `PytestRemovedIn<N+1>Warning` (N es la versión mayor de pytest que se ejecuta) en todas las
+  órdenes de verificación salvo la aceptación. Un test del agente que use algo que pytest va a
+  quitar falla en `unit`, y no al actualizar pytest o en una CI con `-W error`. Los
+  `filterwarnings` del propio proyecto siguen mandando. **Migración:** `python-uv@0.2` se retira;
+  en `lictor.json`, cambia `"profile": "python-uv@0.2"` por `"python-uv@0.3"`. Nada más cambia:
+  si tus tests ya pasan con `-W error::pytest.PytestRemovedIn<N+1>Warning`, pasarán igual.
+- **Un refactor que solo añade capas se descarta** (enmienda de ADR-0010). La complejidad total
+  del proyecto, la suma de la de todas sus funciones, no puede subir en un refactor salvo que
+  baje el código repetido o la complejidad por encima del límite. Cada ayudante suma 1, así que
+  tres capas de indirección que no quitan nada se descartan en `L0-regresión`, y una extracción
+  que quita un clon pasa. El prompt del refactor dice la regla con el total del verde.
+- **La duplicación ya no cuenta los datos declarativos** (enmienda de ADR-0014). Fuera de las
+  funciones, una racha de asignaciones de literales, nombres o colecciones de ellos (los miembros
+  de un enum, un bloque de constantes, una tabla cuyas entradas no se repiten) ni cuenta ni une
+  un clon, como ya pasaba con las tablas que repiten una forma. Dentro de una función todo sigue
+  siendo lógica. Solo quita clones: un refactor ya no tiene en `in_clones` lo que no se puede
+  bajar sin empeorar los datos.
+
+### Corregido
+
+- **Un conflicto declarado ya no se juzga con un intento que no se pudo verificar.** Si el entorno
+  de verificación no se pudo preparar o la aceptación no terminó, el driver que declaró un
+  conflicto salía con 11 y el implementador iba a cuarentena por el conflicto, ocultando la causa.
+  Ahora ese intento sigue el camino que tendría sin el conflicto: el implementador gasta el intento
+  y, si se agotan, la cuarentena dice «intentos agotados»; el driver sale con 10, la causa de cada
+  intento y el conflicto como no juzgado.
+- **Un test del driver que pasa con los stubs sin hacer nada ya no se da por probado.** Si su
+  Entonces leía código que ya existía, el impostor de la interfaz lo daba por probado, aunque una
+  implementación vacía también lo cumple (un escenario de «no pasa nada»). Ahora se sella como
+  aceptado sin comprobar, y `report.md` lo nombra en «Tests aceptados sin comprobar».
+
 ## [0.27.0] - 2026-12-03
 
 ### Añadido
@@ -1589,7 +1671,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.27.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/jmorenobl/lictor/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/jmorenobl/lictor/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/jmorenobl/lictor/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jmorenobl/lictor/compare/v0.24.0...v0.25.0

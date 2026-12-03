@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from lictor.domain.model import Statement, TestCaseResult, UnreadValue
+from lictor.domain.model import Statement, StepValue, TestCaseResult
 from lictor.domain.rules import path_within
 
 ASSERTION_KIND = "assertion"
@@ -41,7 +41,7 @@ class GherkinFacts:
     """
 
     values: int
-    unread: tuple[UnreadValue, ...] = ()
+    unread: tuple[StepValue, ...] = ()
     unreceived: int = 0
     read: tuple[int, ...] = ()
     inputs: tuple[int, ...] = ()

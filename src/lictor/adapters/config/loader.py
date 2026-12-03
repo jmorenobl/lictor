@@ -45,6 +45,7 @@ from lictor.application.ports import ConfigInitializer, ProfileInitConfig
 from lictor.application.verification_env import VerificationEnvSpec
 from lictor.domain.controls import complexity_limit_message
 from lictor.domain.errors import ConfigError, InternalLictorError
+from lictor.domain.generated import generator_tools
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.refactor_scope import code_paths_problem
 from lictor.domain.rules import Impostors, MapLink, StubConstant, path_within
@@ -399,6 +400,7 @@ def _merge_profile_defaults(
     if written.paths is not None:
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
+    _grant_generators(merged, written.generators)
 
     acc = merged.get("acceptance")
     if isinstance(acc, dict) and inherited is not None:
@@ -406,12 +408,20 @@ def _merge_profile_defaults(
     return merged
 
 
+def _grant_generators(merged: dict[str, object], generators: Sequence[str]) -> None:
+    """The generators the person declared are the agent's to run, whatever it was given (S4)."""
+    tools = merged.get("agent_tools")
+    if generators and isinstance(tools, list):
+        merged["agent_tools"] = list(generator_tools(tools, generators))
+
+
 def _resolve_paths(
     written: PathsChange, profile: PathsConfig | None, profile_name: str
 ) -> dict[str, list[str]]:
     """The project's `paths` over the profile's (S27): `writable` and `driver` replace, and
     `protected` joins the profile's, in that order and without repeating, since it only protects
-    more. Without the profile's, every key is the project's to write."""
+    more. `generated` is the project's alone: a profile doesn't know its framework (ADR-0024).
+    Without the profile's, every key is the project's to write."""
     if profile is None:
         missing = [
             f"paths.{key}"
@@ -431,6 +441,7 @@ def _resolve_paths(
         "writable": written.writable or list(profile.writable),
         "driver": written.driver or list(profile.driver),
         "protected": protected,
+        "generated": written.generated,
     }
 
 

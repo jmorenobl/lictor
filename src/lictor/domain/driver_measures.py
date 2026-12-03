@@ -6,6 +6,7 @@ keep those facts, with what each rule decided of them: C for the stubs (`stub_pr
 and the proof of the interface. They decide nothing themselves.
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from typing import Literal, TypeGuard, get_args
@@ -17,14 +18,15 @@ from lictor.domain.basic_stub_proof import (
     basic_verdict,
 )
 from lictor.domain.gherkin_proof import GherkinFacts
+from lictor.domain.given_effect import GivenFacts
 from lictor.domain.interface_proof import ALTERED_STEPS, InterfaceProof, ProofOutcome, provoked_in
 from lictor.domain.model import (
     STEPS,
     InterfaceCount,
     Step,
     StepCounts,
+    StepValue,
     TestCaseResult,
-    UnreadValue,
     statements_from_text,
     statements_text,
 )
@@ -117,6 +119,7 @@ class DriverMeasures:
     stubs: Mapping[str, StubMeasure] | None = None
     interface: Mapping[str, InterfaceMeasure] | None = None
     declared: Mapping[str, DeclaredMeasure] | None = None
+    given: Mapping[str, GivenFacts] | None = None  # what the Given values reach (S55)
 
 
 def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
@@ -236,6 +239,7 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "stubs": _section(measures.stubs, _stub_record),
         "interface": _section(measures.interface, _interface_record),
         "declared": _section(measures.declared, _declared_record),
+        "given": _section(measures.given, _given_record),
     }
 
 
@@ -276,6 +280,14 @@ def _interface_record(m: InterfaceMeasure) -> dict[str, object]:
     }
 
 
+def _given_record(facts: GivenFacts) -> dict[str, object]:
+    return {
+        "values": facts.values,
+        "unused": [[u.step, u.parameter, u.value] for u in facts.unused],
+        "unjudged": facts.unjudged,
+    }
+
+
 def _gherkin_record(facts: GherkinFacts) -> dict[str, object]:
     return {
         "values": facts.values,
@@ -295,22 +307,34 @@ def measures_from_record(raw: object) -> DriverMeasures | None:
     if not isinstance(raw, dict):
         return None
     red = _each(raw.get("red"), _red_from)
-    stubs = _optional(raw.get("stubs"), _stub_from)
-    interface = _optional(raw.get("interface"), _interface_from)
-    declared = _optional(raw.get("declared"), _declared_from)
-    if red is None or stubs is False or interface is False or declared is False:
+    if red is None:
         return None
-    return DriverMeasures(red, stubs, interface, declared)
+    try:
+        return DriverMeasures(
+            red,
+            _optional(raw.get("stubs"), _stub_from),
+            _optional(raw.get("interface"), _interface_from),
+            _optional(raw.get("declared"), _declared_from),
+            _optional(raw.get("given"), _given_from),
+        )
+    except _UnreadableSectionError:
+        return None
+
+
+class _UnreadableSectionError(Exception):
+    """A section of the record is there and doesn't follow its schema."""
 
 
 def _optional[T](
     raw: object, read: Callable[[Mapping[str, object]], T | None]
-) -> dict[str, T] | Literal[False] | None:
-    """A section that may be absent (None), or False if it is there and doesn't follow."""
+) -> dict[str, T] | None:
+    """A section that may be absent (None); one that is there and doesn't follow raises."""
     if raw is None:
         return None
     read_back = _each(raw, read)
-    return False if read_back is None else read_back
+    if read_back is None:
+        raise _UnreadableSectionError
+    return read_back
 
 
 def _each[T](raw: object, read: Callable[[Mapping[str, object]], T | None]) -> dict[str, T] | None:
@@ -424,12 +448,20 @@ _GHERKIN_COUNTS = ("values", "unreceived")
 _GHERKIN_NUMBERS = ("read", "inputs", "survived", "errors")
 
 
+def _given_from(raw: Mapping[str, object]) -> GivenFacts | None:
+    values, unjudged = raw.get("values"), raw.get("unjudged")
+    unused = _step_values_from(raw.get("unused"))
+    if not (_count(values) and _count(unjudged)) or unused is None:
+        return None
+    return GivenFacts(values, unused, unjudged)
+
+
 def _gherkin_from(raw: object) -> GherkinFacts | None:
     if not isinstance(raw, dict):
         return None
     counts = _every(raw, _GHERKIN_COUNTS, _count)
     numbers = _every(raw, _GHERKIN_NUMBERS, _numbers)
-    unread, place = _unread_from(raw.get("unread")), raw.get("place")
+    unread, place = _step_values_from(raw.get("unread")), raw.get("place")
     read_at = raw.get("read_at", [])
     if counts is None or numbers is None or unread is None or not isinstance(place, str):
         return None
@@ -450,12 +482,12 @@ def _every[T](
     return passed if len(passed) == len(found) else None
 
 
-def _unread_from(raw: object) -> tuple[UnreadValue, ...] | None:
+def _step_values_from(raw: object) -> tuple[StepValue, ...] | None:
     if not isinstance(raw, list):
         return None
-    if not all(_names(u) and len(u) == len(fields(UnreadValue)) for u in raw):
+    if not all(_names(u) and len(u) == len(fields(StepValue)) for u in raw):
         return None
-    return tuple(UnreadValue(*u) for u in raw)
+    return tuple(StepValue(*u) for u in raw)
 
 
 def _count(raw: object) -> TypeGuard[int]:
@@ -486,16 +518,20 @@ def _names(raw: object) -> TypeGuard[list[str]]:
 RED_PHASES = ("red", "stubs", "interface", "gherkin", "controls")
 
 
+_GHERKIN_RUNS = re.compile("gherkin|dado")
+
+
 def red_check_phase(run_dir_name: str, step_dir_name: str) -> str:
     """Tell which phase of the red check a run of the acceptance belongs to, by its evidence.
 
     The red itself writes in its step's own directory; every other run has one inside it:
     `impostor-<n>` for the constants that replace the stubs, `interfaz-<mode>` and
-    `stubs-interfaz-<mode>` for the interface's impostor, and the Gherkin's ones (ADR-0016).
+    `stubs-interfaz-<mode>` for the interface's impostor, and the Gherkin's ones (ADR-0016),
+    those of the Given values among them (`stubs-dado-<run>`, S55).
     """
     if run_dir_name == step_dir_name:
         return "red"
-    if "gherkin" in run_dir_name:
+    if _GHERKIN_RUNS.search(run_dir_name):
         return "gherkin"
     if "interfaz" in run_dir_name:
         return "interface"

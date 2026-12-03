@@ -25,9 +25,10 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import InternalLictorError
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Candidate, CommandOutput, RepoPin, TreeChange
 from lictor.domain.refactor import Measure
-from lictor.domain.refactor_scope import CodePaths, LineSpan
+from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
@@ -52,6 +53,7 @@ class FakeVcs(Vcs):
         self.moved: list[str] = []
         self.exported: list[str] = []
         self.deleted: list[str] = []
+        self.created: list[str] = []  # paths HEAD didn't have
         # What the green a refactor starts from changed, by file (F84): every changed file by
         # default, so a refactor's gate lets the usual changes through.
         self.green_lines: dict[str, tuple[LineSpan, ...]] | None = None
@@ -76,6 +78,7 @@ class FakeVcs(Vcs):
             TreeChange(path, "120000" if path in self.links else "100644", "100644")
             for path in self._changed_files
         ]
+        found += [TreeChange(path, "100644", "000000") for path in self.created]
         return found + [TreeChange(path, "000000", "100644") for path in self.deleted]
 
     def added_lines(self, tree: str) -> list[str]:
@@ -224,6 +227,42 @@ def test_l0_routes_refuses_a_protected_file_inside_writable(tmp_path: Path, role
 
     assert result.failed_at == "L0-rutas"
     assert result.reverted_files == ("src/app/migrations/0003_triggers.py",)
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
+def test_l0_routes_lets_a_generated_file_be_added_never_changed(tmp_path: Path, role: str) -> None:
+    """ADR-0024 (S48): a migration HEAD had is history; a new one is the agent's to add."""
+    project_root, run_id = _setup_project(tmp_path)
+    vcs = FakeVcs(changed_files=["src/prestamos/models.py"])
+    vcs.created = ["src/prestamos/migrations/0002_multa.py"]
+    vcs.deleted = ["src/socios/migrations/0001_initial.py"]
+    verifier = VerifyAttempt(
+        vcs=vcs,
+        environment=PlainEnvironment(FakeRunner()),
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        role=role,
+        paths_writable=("src/",),
+        paths_generated=("src/*/migrations",),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+        refactor_of="c" * 40 if role == "refactor" else "",
+    )
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("src/socios/migrations/0001_initial.py",)
+    assert "los escribió un generador y ya existían" in (result.condensed_error or "")
+
+    vcs.deleted = []
+    assert verifier.execute(req).failed_at != "L0-rutas"
 
 
 def test_verify_attempt_l0_seal_tampered(tmp_path: Path) -> None:

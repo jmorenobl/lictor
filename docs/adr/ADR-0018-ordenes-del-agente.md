@@ -116,3 +116,20 @@ regla en `agent_tools`. Una orden con `*`, `?` o `[` no se concede: en una regla
 admitiría más que la orden; `doctor` sigue diciendo que el agente no puede ejecutarla. Un control
 cuya orden no puede pasar en la copia del agente (sin `.git`, o que lee lo que dejó otro control)
 lleva `"agent": false`, como `secrets` y `coverage-domain` en el `lictor.json` de Lictor.
+
+## Amendment for 0.28.0 (2026-12-03): the generators the person declares are the agent's
+
+**Context.** The agent couldn't run a framework's generator (S4): it was neither in the profile's
+`agent_tools` nor a control's command, and writing it in `agent_tools` replaced the profile's
+whole list. So the agent wrote by hand what the generator would have written.
+
+**Decision.** `generators` in `lictor.json` (ADR-0024) lists the commands that write the files of
+`paths.generated`. When the configuration is resolved, each one the agent's tools don't already
+allow is added to them as `Bash(<command>:*)`: a generator takes the names and options of each new
+file, so an exact rule wouldn't do. It joins whatever `agent_tools` holds, the profile's or the
+project's. An empty command, or one starting with a space, is refused at load, since its rule would
+admit every command. The prompt names them in the rule of the generated paths, and «Bash solo
+admite» lists them with the other prefixes.
+
+**Consequences.** The grant is the person's decision, as `agent_tools` is: what the generator
+writes outside `paths.generated` is judged by `L0-rutas` as anything the agent writes.

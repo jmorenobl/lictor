@@ -897,6 +897,9 @@ ORACLE_GUIDANCE = (
     "Los tests de aceptación y los features no se tocan nunca: si contradicen el escenario, "
     "declara el conflicto como se indica al final."
 )
+GENERATED_GUIDANCE = (
+    "{files} los escribió un generador y ya existían: en esas rutas solo se añaden ficheros nuevos."
+)
 FEATURES_ROOT = "features"
 
 
@@ -905,14 +908,21 @@ def _oracle(paths_driver: Sequence[str]) -> list[str]:
     return [FEATURES_ROOT, *paths_driver]
 
 
-def routes_rejected(paths: Sequence[str], paths_driver: Sequence[str] = ()) -> str:
+def _generated_guidance(generated: Sequence[str]) -> list[str]:
+    return [GENERATED_GUIDANCE.format(files=", ".join(generated))] if generated else []
+
+
+def routes_rejected(
+    paths: Sequence[str], paths_driver: Sequence[str] = (), generated: Sequence[str] = ()
+) -> str:
     """What `L0-rutas` says of an attempt: what it discarded, and what the agent may do next.
 
     Only a change outside the oracle may be asked of a person; one to the oracle is never needed
-    to meet a scenario, and a test that contradicts it is a conflict to declare.
+    to meet a scenario, and a test that contradicts it is a conflict to declare. A generated file
+    HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024).
     """
     oracle = _oracle(paths_driver)
-    guidance = []
+    guidance = _generated_guidance(generated)
     if any(not path_within(path, oracle) for path in paths):
         guidance.append(ROUTES_GUIDANCE)
     if any(path_within(path, oracle) for path in paths):

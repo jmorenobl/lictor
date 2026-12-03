@@ -153,7 +153,9 @@ def test_an_unclassified_failure_is_named_as_such() -> None:
     ("outcome", "interface", "verdict"),
     [
         ("probado", None, "aceptado"),
-        ("a_la_interfaz", "probado", "aceptado"),
+        # S60: it passes with the stubs at a no-op, so an implementation that does nothing meets
+        # it, whatever its Then reads of the code that already existed.
+        ("a_la_interfaz", "probado", "sin_comprobar"),
         ("a_la_interfaz", "sin_alterar", "sin_comprobar"),
         # Its Then couldn't read the altered result, and the scenario gives it no value (F85).
         ("a_la_interfaz", "ilegible", "sin_comprobar"),
@@ -280,6 +282,8 @@ def test_an_exception_an_altered_value_raised_asks_for_a_test_that_can_be_judged
 
 def test_the_person_reads_the_known_limits_and_what_was_sealed_unchecked() -> None:
     assert "x not in r" in STUB_LIMITS_NOTE
-    assert unchecked_note(["MUL-006", "MUL-007"]).startswith(
-        "Lictor aceptó MUL-006, MUL-007 sin comprobarlos"
-    )
+    note = unchecked_note(["MUL-006", "MUL-007"])
+    assert note.startswith("Lictor aceptó MUL-006, MUL-007 sin comprobarlos")
+    # S60: whatever the impostor of the interface said, the reason is the same.
+    assert "una implementación que no haga nada también los cumple" in note
+    assert "no se puede alterar" not in note

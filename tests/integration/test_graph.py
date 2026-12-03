@@ -609,8 +609,15 @@ class _ConflictingDriver(FakeExecutor):
         return replace(result, spec_conflict=_DRIVER_CONFLICT) if task.role == "driver" else result
 
 
+class _UnbuildableEnvironment(PlainEnvironment):
+    """An environment that can't be built: no attempt it would verify can be judged."""
+
+    def ensure(self, run_id: str) -> str | None:
+        return "No se pudo preparar el entorno de verificación: sin red"
+
+
 def _driver_conflict_run(
-    tmp_path: Path, driver_test: str, run_id: str
+    tmp_path: Path, driver_test: str, run_id: str, *, unbuildable: bool = False
 ) -> tuple[dict[str, Any], FakeExecutor]:
     executor = _ConflictingDriver(
         mode="good",
@@ -621,6 +628,8 @@ def _driver_conflict_run(
         },
     )
     context = _setup_test_environment(tmp_path, executor)
+    if unbuildable:
+        context.check_red.environment = _UnbuildableEnvironment(DynamicTestRunner(tmp_path))
     saver = get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
     graph = create_graph(context, checkpointer=saver)
     state = {
@@ -650,6 +659,60 @@ def test_a_driver_that_declares_a_conflict_and_cant_be_sealed_stops_with_11(
         "El driver declara un conflicto: los stubs rompen el control 'arquitectura'"
     )
     assert executor.calls.count("driver") == 1
+
+
+def test_a_driver_conflict_its_red_check_couldnt_judge_tells_the_environment(
+    tmp_path: Path,
+) -> None:
+    """An attempt the environment left unjudged judges no conflict either: the run gives the
+    environment as the cause, with 10, and says the conflict wasn't judged."""
+    final_state, executor = _driver_conflict_run(
+        tmp_path, DRIVER_TEST_CODE, "20261030-150000-0013", unbuildable=True
+    )
+
+    assert final_state.get("exit_code") == ExitCode.PRECONDITION
+    reason = final_state["exit_reason"]
+    assert "Intento 2: no se pudo preparar el entorno de verificación." in reason
+    assert "sin red" in reason
+    assert "no se juzgó" in reason
+    assert _DRIVER_CONFLICT in reason
+    assert executor.calls.count("driver") == 2
+
+
+def test_an_implementer_conflict_its_verification_couldnt_judge_is_retried(
+    tmp_path: Path,
+) -> None:
+    """The implementer's conflict is judged by its attempt (F54): one the environment left
+    unjudged spends the attempt, as without the conflict, and never quarantines as a conflict."""
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-001": "conflict"},
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    context.verify_attempt.environment = _UnbuildableEnvironment(DynamicTestRunner(tmp_path))
+    saver = get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    graph = create_graph(context, checkpointer=saver)
+    run_id = "20261030-150000-0014"
+    state = {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+    config = {"configurable": {"thread_id": run_id}}
+    final_state = graph.invoke(state, config=config, durability=DURABILITY)
+
+    assert executor.calls.count("IVA-001") == 2
+    assert final_state.get("reasons", {}).get("IVA-001") == "intentos agotados"
 
 
 def test_a_driver_that_declares_a_conflict_and_can_be_sealed_is_sealed(tmp_path: Path) -> None:

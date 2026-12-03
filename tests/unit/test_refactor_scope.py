@@ -8,16 +8,15 @@ import pytest
 
 from lictor.domain.complexity import OverLimit
 from lictor.domain.duplication import Duplication
+from lictor.domain.line_span import LineSpan, hunk_span
 from lictor.domain.model import TreeChange
 from lictor.domain.refactor import Findings
 from lictor.domain.refactor_scope import (
     NO_CODE,
     CodePaths,
-    LineSpan,
     RefactorScope,
     code_paths_problem,
     excluded_everything,
-    hunk_span,
     out_of_scope,
     out_of_scope_reason,
     outside_scope,

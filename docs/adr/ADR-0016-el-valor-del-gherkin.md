@@ -180,3 +180,40 @@ No hay falsos probados nuevos, y los `solo_el_valor` de los 317 pasan de 9 a 5.
   `if x: assert y`) no se nombran, y un marco del proyecto sin nombre deja la cadena vacía. Una
   fixture que lee el resultado no deja marco del paso. El mensaje de un `assert` no cuenta como
   lectura: solo se evalúa si la condición falla.
+
+## Amendment for 0.28.0 (2026-12-03): what a Given fixes, and whether any code receives it
+
+**Context.** A Given can fix a value that no When ever passes to the code: the step stores it, the
+value is the default of an optional parameter, and the driver's When calls the interface without
+it. The test passes with an implementation that ignores it, the stubs' impostors see nothing (they
+don't look at what reaches a stub), and the driver is sealed with a scenario that seems to fix a
+value and fixes nothing (S55). Choosing the production default as the test's value is natural, so
+the case is common.
+
+**Decision.**
+
+1. Once the stubs accept a fresh driver, its new pending tests run over the stubs at the first
+   constant (a no-op), with the impostor of the interface in its control mode, tracing every call
+   of the driver's, **the stubs' included**: they are wrapped only to trace what reaches them, and
+   nothing is altered. The impostor of the Gherkin, told `given`, numbers the values each Given
+   receives, apart from the Then's.
+2. For a test with a Given value it can change, a second control and one run per value, in the
+   first mode, change that value alone. If a call changes (in what doesn't change between two
+   controls), the value reaches the code (`llega`). If none does, no code received it
+   (`sin_efecto`).
+3. What the trace can't see stays unjudged (`sin_concluir`): a call that carried an object it can
+   only name by its class (an ORM instance, whose fields it doesn't hash), a run that didn't change
+   the value or told nothing, and a change the Given itself broke on.
+4. **It never rejects.** A value the code reads from a place no call shows (a clock, a setting)
+   looks the same as one no code receives, and a rejection would cost every attempt of a right
+   driver. `lictor.driver.measured.v1` keeps `given` by scenario (`values`, `unused`, `unjudged`),
+   and `report.md` names each value without effect under «Datos de un Dado que no llegan al
+   código», with how many weren't judged.
+
+**Consequences.** The cost is one run per fresh driver whose stubs were accepted, plus a second
+control and one run per value when a test has a value to change: runs are counted by value number,
+not by test, since each run changes the same number in every test. A driver the stubs reject
+costs nothing more. In projects whose tests pass objects of no value to the code, most values
+stay unjudged; looking inside such objects would change what the trace says of the Then's values
+too (point 4 above), and is left for a measured pass. The skill's rule stays: a Given's value is
+not the parameter's default, or at least one scenario uses another.

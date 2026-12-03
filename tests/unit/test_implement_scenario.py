@@ -15,6 +15,7 @@ from lictor.application.usecases.implement_scenario import (
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.controls import AgentFix, CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import CandidateError, SealTamperedError
+from lictor.domain.generated import Generated
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
@@ -245,6 +246,33 @@ def test_prompt_falls_back_when_the_profile_has_no_commands(tmp_path: Path) -> N
     prompt = executor.run.call_args.args[0].prompt
     assert "antes de terminar:\n  - los tests del proyecto\n" in prompt
     assert "Bash solo admite órdenes que empiecen por: ninguna." in prompt
+
+
+def test_the_prompt_says_the_generated_paths_only_take_new_files(tmp_path: Path) -> None:
+    """ADR-0024: the agent hears where it may only add files, and with what."""
+    _, executor, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        generated=Generated(("src/*/migrations",), ("gen migraciones",)),
+    )
+    prompt = executor.run.call_args.args[0].prompt
+    assert (
+        "- En src/*/migrations solo se añaden ficheros nuevos. Créalos con su generador:" in prompt
+    )
+    assert prompt.index("solo se añaden") < prompt.index("Trabajas en una copia sin historial")
+
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
+    assert "solo se añaden ficheros nuevos" not in executor.run.call_args.args[0].prompt
+
+
+def test_the_prompt_names_the_tests_only_the_ci_runs(tmp_path: Path) -> None:
+    """S58: what the agent changes may break them, and nobody runs them before the CI."""
+    rule = "- Hay tests que solo ejecuta la CI: tests/e2e/, 2 tests.\n"
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), ci_only=rule)
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert rule in prompt
+    assert prompt.index("solo ejecuta la CI") < prompt.index("Trabajas en una copia sin historial")
 
 
 def test_the_fixes_go_after_the_last_change_and_before_the_checks(tmp_path: Path) -> None:

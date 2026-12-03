@@ -22,13 +22,13 @@ from lictor.application.ports import (
 from lictor.application.seal import hash_tree
 from lictor.application.spec_history import SpecHistory
 from lictor.application.usecases.check_red import (
-    DRIVER_COMMIT_MESSAGE,
     CheckRed,
     CheckRedRequest,
     _joined,
     _Rejection,
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.domain.controls import CommandControl
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.errors import DriverError
 from lictor.domain.interface_proof import InterfaceImpostor
@@ -39,7 +39,8 @@ from lictor.domain.model import (
     ScenarioId,
     TestCaseResult,
 )
-from lictor.domain.reports import JUnitReport
+from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
 from tests.readers import all_readers
 
@@ -59,6 +60,82 @@ def _history(spec_source: MagicMock, greens: Sequence[str] = ()) -> MagicMock:
         sid: "green" if sid in greens else "new" for sid in current
     }
     return history
+
+
+def _sealed_with_api(tmp_path: Path, parent: object, driver: object) -> Event:
+    """The seal of a fresh driver with an API control that measures `parent`, then `driver`."""
+    runner = MagicMock(spec=CommandRunner)
+    runner.run.side_effect = lambda cmd, *_, **__: CommandOutput(
+        returncode=0 if "api" in cmd[0] else 1, stdout="", stderr="", duration_ms=5
+    )
+    junit = MagicMock(spec=JUnitReader)
+    junit.read.return_value = JUnitReport(
+        (TestCaseResult(name="test_pre_001", status="failure", message="assert 1 == 2"),)
+    )
+    api = MagicMock()
+    api.read.side_effect = [parent, driver]
+    vcs = MagicMock(spec=Vcs)
+    vcs.commit_tree.return_value = Candidate("driver_commit_sha", "tree", "padre_sha")
+    vcs.parent_of.return_value = "padre_sha"
+    spec_source = MagicMock(spec=SpecSource)
+    spec_source.write_seal.return_value = {"files": {}}
+    event_log = MagicMock(spec=EventLog)
+    clock = MagicMock(spec=Clock)
+    clock.now_iso.return_value = "2026-12-03T10:00:00Z"
+    use_case = CheckRed(
+        environment=_environment(runner, vcs, tmp_path),
+        readers=replace(all_readers(), junit=junit, api=api),
+        vcs=vcs,
+        history=_history(spec_source),
+        audit=AuditSink(event_log=event_log, clock=clock),
+    )
+    control = CommandControl(id="api", level="L4", run="api {out}", report="api", mode="measure")
+
+    result = use_case.execute(
+        CheckRedRequest(
+            tree="driver-tree",
+            project_root=tmp_path,
+            run_id="r",
+            acceptance_run="acceptance-runner --junitxml {out}",
+            acceptance_timeout_s=600,
+            driver_fresh=True,
+            driver_attempts=1,
+            max_driver_attempts=2,
+            driver_paths=["tests/acceptance/"],
+            all_scenario_ids=[ScenarioId("PRE-001")],
+            controls=[control],
+        )
+    )
+
+    assert result.ok is True
+    assert [c.args[0] for c in vcs.export_tree.call_args_list][-2:] == [
+        "padre_sha",
+        "driver_commit_sha",
+    ]
+    # Not a base: its files say what they are.
+    assert {p.name for p in tmp_path.rglob("api.*")} >= {"api.log"}
+    assert not list(tmp_path.rglob("api-base.*"))
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    return sealed
+
+
+def _api_report(*names: str) -> ApiReport:
+    return ApiReport(tuple(ApiSymbol(n, "function", n, "src/p/prestamos.py", 1) for n in names))
+
+
+def test_the_seal_names_the_public_names_the_driver_created(tmp_path: Path) -> None:
+    """S64: what the driver wrote as the interface, which nobody else reviews before the greens."""
+    sealed = _sealed_with_api(
+        tmp_path, _api_report("p.socio"), _api_report("p.socio", "p.prestar", "p.Prestamo")
+    )
+
+    assert sealed.data["public_names"] == ["p.Prestamo", "p.prestar"]
+
+
+def test_a_measure_that_failed_names_nothing(tmp_path: Path) -> None:
+    sealed = _sealed_with_api(tmp_path, InvalidReport("roto"), _api_report("p.prestar"))
+
+    assert sealed.data["public_names"] is None
 
 
 def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
@@ -1096,14 +1173,16 @@ def test_check_red_a_test_that_doesn_t_depend_on_the_stubs_goes_to_the_interface
         assert (path.endswith("/src/iva.py"), lines) == (True, [2])
     step = runner.paths[0].parent
     assert (step / "stubs-interfaz-menos" / "acceptance.xml").is_file()
+    # S60: it passes with the stubs at a no-op, so what the interface proves of the code that
+    # already existed leaves it sealed unchecked, never accepted as proved.
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
-    assert sealed.data["stub_unchecked"] == []
+    assert sealed.data["stub_unchecked"] == ["IVA-002"]
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["stubs"]["IVA-002"] == {
         "by_constant": {"None": "pasa", "True": "pasa"},
         "outcome": "a_la_interfaz",
         "interface": "probado",
-        "verdict": "aceptado",
+        "verdict": "sin_comprobar",
     }
 
 
@@ -2326,3 +2405,121 @@ def test_two_rejections_by_controls_keep_the_controls_of_both() -> None:
 
     assert joined is not None
     assert joined.controls == ("lint", "types")
+
+
+# S55: what a Given fixes, weighed over the stubs at a no-op with the interface tracing.
+_GIVEN_SHOWN = json.dumps([["la espera es de 10 minutos", "espera", "10"]])
+
+
+def _given_xml(name: str, trace: str, altered: str = "0", opaque: str = "0") -> str:
+    """A test whose Given receives one value of the Gherkin, as both impostors report it."""
+    props = {
+        "lictor.interface.trace": trace,
+        "lictor.interface.opaque": opaque,
+        "lictor.gherkin.given.values": "1",
+        "lictor.gherkin.given.alterable": "0",
+        "lictor.gherkin.given.shown": _GIVEN_SHOWN,
+        "lictor.gherkin.given.altered": altered,
+        "lictor.failure": "assertion",
+        "lictor.step": "then",
+        "lictor.frame": "tests/acceptance/test_iva.py",
+    }
+    body = "".join(
+        f'<property name="{key}" value="{html.escape(value)}"/>' for key, value in props.items()
+    )
+    fails = '<failure message="m"/>'
+    return f'<testcase name="{name}"><properties>{body}</properties>{fails}</testcase>'
+
+
+class _GivenRunner(_ImpostorRunner):
+    """As `_ImpostorRunner`, and by what the Gherkin's impostor is told of the Given steps:
+    `dado-control` (and its second control) or `dado-<mode>-<number>`."""
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        raw = (env or {}).get("LICTOR_GHERKIN")
+        told = json.loads(raw) if raw else {}
+        if told.get("given"):
+            target = told.get("given_target")
+            key = "dado-control" if target is None else f"dado-{told['mode']}-{target}"
+            self.reports = {**self.reports, "interfaz-control": self.reports[key]}
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def _given_reports() -> dict[str, tuple[str, int]]:
+    """Both tests caught by a constant in a Then; IVA-001's Given reaches no call."""
+    return {
+        "raise NotImplementedError": (_suite(_RED), 1),
+        "return None": (
+            _suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002")),
+            1,
+        ),
+        "return True": (
+            _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002", "assertion")),
+            1,
+        ),
+        "dado-control": (
+            _suite(_given_xml("test_iva_001", "1:aa:x1"), _given_xml("test_iva_002", "1:bb:y1")),
+            1,
+        ),
+        "dado-mas-0": (
+            _suite(
+                _given_xml("test_iva_001", "1:aa:x1", altered="1"),
+                _given_xml("test_iva_002", "1:bb:y2", altered="1"),
+            ),
+            1,
+        ),
+    }
+
+
+def _given_check(
+    tmp_path: Path, reports: dict[str, tuple[str, int]]
+) -> tuple[CheckRed, CheckRedRequest, MagicMock, _GivenRunner]:
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, reports, interface_impostor=_WITH_GHERKIN
+    )
+    runner = _GivenRunner(reports)
+    use_case.environment.runner = runner
+    return use_case, request, event_log, runner
+
+
+def test_check_red_measures_what_each_given_value_reaches_over_the_stubs(tmp_path: Path) -> None:
+    """S55: changing a Given's value over the stubs at a no-op, with every call traced, says
+    whether any code receives it. The driver is sealed either way: the person reads it."""
+    use_case, request, event_log, runner = _given_check(tmp_path, _given_reports())
+
+    assert use_case.execute(request).ok is True
+
+    given_told = [told for told in runner.told if told["stubs"] == {}]
+    assert [told["mode"] for told in given_told] == ["control"] * 3
+    assert runner.sources[-3:] == [_STUB.replace("raise NotImplementedError", "return None")] * 3
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["given"] == {
+        "IVA-001": {
+            "values": 1,
+            "unused": [["la espera es de 10 minutos", "espera", "10"]],
+            "unjudged": 0,
+        },
+        "IVA-002": {"values": 1, "unused": [], "unjudged": 0},
+    }
+    step = runner.paths[0].parent
+    assert (step / "stubs-dado-mas-0" / "acceptance.xml").is_file()
+    assert (step / "stubs-dado-control-bis" / "acceptance.xml").is_file()
+
+
+def test_check_red_weighs_no_given_without_an_impostor_of_the_gherkin(tmp_path: Path) -> None:
+    reports = _given_reports()
+    use_case, request, event_log, _, runner = _impostor_check(
+        tmp_path, reports, interface_impostor=_INTERFACE
+    )
+
+    assert use_case.execute(request).ok is True
+
+    assert runner.told == []
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["given"] is None

@@ -373,6 +373,10 @@
       "title": "ConventionsConfig",
       "type": "object"
     },
+    "Generator": {
+      "pattern": "^\\S",
+      "type": "string"
+    },
     "LimitsConfig": {
       "additionalProperties": false,
       "description": "Límites de intentos y tamaño de error.",
@@ -455,6 +459,14 @@
           "default": null,
           "description": "Rutas que el agente no puede cambiar: se suman a las del perfil.",
           "title": "Protected"
+        },
+        "generated": {
+          "description": "Rutas de ficheros que escribe un generador, como las migraciones: `*` vale por una carpeta o un nombre. El agente puede añadir ficheros ahí, pero no cambiar ni borrar los que ya existen, y su código no cuenta en la complejidad ni en la duplicación.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Generated",
+          "type": "array"
         }
       },
       "title": "PathsChange",
@@ -643,6 +655,14 @@
       ],
       "default": null,
       "title": "Agent Tools"
+    },
+    "generators": {
+      "description": "Órdenes que escriben los ficheros de paths.generated. El agente puede ejecutarlas, con lo que les añada detrás.",
+      "items": {
+        "$ref": "#/$defs/Generator"
+      },
+      "title": "Generators",
+      "type": "array"
     },
     "hints": {
       "anyOf": [

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,8 @@ from lictor.domain.driver_measures import (
     measures_record,
 )
 from lictor.domain.gherkin_proof import GherkinFacts
-from lictor.domain.model import Event, JournalDamage, StepCounts, UnreadValue
+from lictor.domain.given_effect import GivenFacts
+from lictor.domain.model import Event, JournalDamage, StepCounts, StepValue
 
 
 class InMemoryEventLog(EventLog):
@@ -48,7 +50,7 @@ def test_build_report_generates_markdown_with_metrics(tmp_path: Path) -> None:
             data={
                 "lictor_version": "0.1.0",
                 "cli_version": "claude-code 1.0.0",
-                "profile": "python-uv@0.2",
+                "profile": "python-uv@0.3",
                 "config_hash": "cfg123",
             },
         ),
@@ -1187,6 +1189,83 @@ def test_a_discarded_refactor_names_where_it_failed_and_costs_no_attempt(tmp_pat
     assert "| IVA-001 | 1 (refactor) | L0-regresión |" in report
 
 
+def test_a_refactor_says_what_it_rewrote_that_its_scenario_didnt_write(tmp_path: Path) -> None:
+    """S63, S43: nothing is discarded for it; the review knows where to look."""
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    rewritten = {
+        "earlier": {"src/prestamos.py": [[9, 12], [20, 20]]},
+        "driver": {"src/tarifas.py": [[2, 2]]},
+    }
+    added = {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
+    data = {**refactored.data, "rewritten": rewritten, "added": added}
+    run[-2] = replace(refactored, data=data)
+
+    section = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert (
+        "  - Nombres públicos nuevos: `p.plazo`\n  - Módulos nuevos: `src/p/ayudas.py`" in section
+    )
+
+    assert (
+        "  - Reescribió código que su escenario no escribió: `src/prestamos.py` 9-12, 20"
+    ) in section
+    assert "  - Reescribió líneas del driver: `src/tarifas.py` 2" in section
+
+
+def test_a_refactor_that_rewrote_only_its_scenario_says_nothing_more(tmp_path: Path) -> None:
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    nothing = {"earlier": {}, "driver": {}}
+    run[-2] = replace(refactored, data={**refactored.data, "rewritten": nothing})
+
+    section = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert "Reescribió" not in section
+
+
+def test_the_report_names_the_interface_each_driver_created(tmp_path: Path) -> None:
+    """S64: what the driver wrote as the interface, for the review the greens don't give it."""
+    run = _summary_run()
+    # Each seal names its own step: the journal keeps both.
+    data = {"commit": "f" * 40, "public_names": [], "evidence": {"path": "driver/002"}}
+    second = replace(_event("lictor.driver.sealed.v1", data), id="sealed-2")
+    run = [
+        *[
+            replace(ev, data={**ev.data, "public_names": ["p.Prestamo", "p.prestar"]})
+            if ev.type == "lictor.driver.sealed.v1"
+            else ev
+            for ev in run[:-1]
+        ],
+        second,
+        run[-1],
+    ]
+
+    section = _report(tmp_path, run).split("## Interfaz que creó el driver")[1].split("##")[0]
+
+    assert f"- `{'d' * 12}`: `p.Prestamo`, `p.prestar`" in section
+    assert f"- `{'f' * 12}`: ningún nombre público nuevo" in section
+
+
+def test_without_a_measure_of_the_interface_the_report_says_so(tmp_path: Path) -> None:
+    section = _report(tmp_path, _summary_run()).split("## Interfaz que creó el driver")[1]
+
+    assert section.split("##")[0].strip() == (
+        "- *Sin medir: no hay control de API, o su medida falló.*"
+    )
+
+
+def test_the_report_says_how_long_each_control_took(tmp_path: Path) -> None:
+    """S14: by control, from every verification of the run, the acceptance included."""
+    section = _report(tmp_path, _refactor_run("applied")).split("## Duración de los controles")[1]
+
+    assert section.split("##")[0].strip().splitlines() == [
+        "| Control | Ejecuciones | Mediana | p95 | Máximo |",
+        "|---|---|---|---|---|",
+        "| unit | 2 | 3 s | 4 s | 4 s |",
+    ]
+
+
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 
@@ -1241,6 +1320,34 @@ def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> N
     assert "POS-001" not in section
     assert "VIE-001" not in section
     assert "- *Ninguno.*" in _report(tmp_path, []).split("## Tests que prueba un solo valor")[1]
+
+
+def test_report_names_the_given_values_no_code_received(tmp_path: Path) -> None:
+    """S55: the last red check that weighed the Givens says which values reached no call."""
+    earlier = DriverMeasures(
+        red={}, given={"VIE-001": GivenFacts(1, (StepValue("un socio", "n", "Ana"),))}
+    )
+    last = DriverMeasures(
+        red={},
+        given={
+            "PRE-001": GivenFacts(2, (StepValue("la espera es de 10 minutos", "espera", "10"),)),
+            "PRE-002": GivenFacts(1),
+            "PRE-003": GivenFacts(3, unjudged=2),
+        },
+    )
+
+    report = _report(tmp_path, [_measured(1, "", earlier), _measured(2, "", last)])
+
+    section = report.split("## Datos de un Dado que no llegan al código")[1].split("\n## ")[0]
+    assert (
+        "- **PRE-001**: el Dado «la espera es de 10 minutos» fija `espera` = «10», y cambiarlo "
+        "no cambia ninguna llamada a la interfaz" in section
+    )
+    assert "VIE-001" not in section
+    assert "PRE-002" not in section
+    assert "2 valores de un Dado sin juzgar" in section
+    empty = _report(tmp_path, []).split("## Datos de un Dado que no llegan al código")[1]
+    assert "- *Ninguno.*" in empty
 
 
 def _measured(attempt: int, step: str, measures: DriverMeasures) -> Event:
@@ -1305,7 +1412,7 @@ _MEASURES = DriverMeasures(
             altered={"mas": StepCounts(when=1), "menos": StepCounts(when=1)},
             failed_step={"mas": "then", "menos": "then"},
             interface="probado",
-            gherkin=GherkinFacts(2, unread=(UnreadValue("paso", "tipo", "alta"),)),
+            gherkin=GherkinFacts(2, unread=(StepValue("paso", "tipo", "alta"),)),
         ),
     },
 )

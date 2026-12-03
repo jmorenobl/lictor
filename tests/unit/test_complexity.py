@@ -138,7 +138,7 @@ def test_the_measure_keeps_the_functions_for_the_prompt() -> None:
     [measure] = _measured(12, 3).values()
 
     assert measure.misses == (("excess", 2), ("peak", 2))
-    assert measure.findings == OverLimit(10, (_f(12, "f1", line=1),))
+    assert measure.findings == OverLimit(10, (_f(12, "f1", line=1),), total=15)
 
 
 def test_the_measure_goes_through_the_checkpoint_and_back() -> None:
@@ -432,8 +432,10 @@ def test_the_refactor_hears_the_functions_of_its_scenario_and_how_to_measure() -
         "- src/p/m.py:1 `f1`: 12",
         "Baja al menos una; no hace falta arreglarlas todas ahora.",
         "La verificación descarta el refactor si deja por encima del límite más que el verde, en "
-        "total o en la peor función, en todo el proyecto. Por debajo del límite la complejidad no "
-        "cuenta, y mejorar una función sin llegar al límite no se descarta.",
+        "total o en la peor función, en todo el proyecto, o si sube la complejidad total del "
+        "proyecto (la suma de todas sus funciones, 29 en el verde) sin quitar código repetido ni "
+        "complejidad por encima del límite: cada ayudante nuevo suma 1. Mejorar una función sin "
+        "llegar al límite no se descarta.",
         "Mídela tú con `medir src`, sola y no detrás de otras órdenes con `&&`: una vez antes de "
         "editar y otra al terminar. Mide todo el proyecto y sirve para comprobar el total; lo que "
         "se te pide es solo lo nombrado arriba.",

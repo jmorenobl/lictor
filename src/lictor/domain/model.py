@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Literal
@@ -299,6 +299,11 @@ GHERKIN_ALTERABLE_PROPERTY = "lictor.gherkin.alterable"  # which of them could b
 GHERKIN_UNREAD_PROPERTY = "lictor.gherkin.unread"  # JSON: [step, parameter, value] of each unread
 GHERKIN_UNRECEIVED_PROPERTY = "lictor.gherkin.unreceived"  # extracted, not taken by the step
 GHERKIN_ALTERED_PROPERTY = "lictor.gherkin.altered"  # "1" if the run changed the value it was told
+# The same of the values the Given steps got, when the impostor of the Gherkin was told them (S55).
+GHERKIN_GIVEN_ALTERABLE_PROPERTY = "lictor.gherkin.given.alterable"
+GHERKIN_GIVEN_SHOWN_PROPERTY = "lictor.gherkin.given.shown"  # JSON: [step, parameter, value] each
+GHERKIN_GIVEN_ALTERED_PROPERTY = "lictor.gherkin.given.altered"
+INTERFACE_OPAQUE_PROPERTY = "lictor.interface.opaque"  # traced calls with an object of no value
 
 # The kinds of a Gherkin step, as the runner names them: «And» and «But» take the one before.
 Step = Literal["given", "when", "then"]
@@ -366,8 +371,9 @@ def statements_from_text(value: str) -> tuple[Statement, ...]:
 
 
 @dataclass(frozen=True)
-class UnreadValue:
-    """A value of the Gherkin a Then got and never reads: the step, its parameter, the value."""
+class StepValue:
+    """A value of the Gherkin a step got: the step, its parameter, the value (as a Then's that it
+    never reads, or a Given's that reaches no call to the interface)."""
 
     step: str
     parameter: str
@@ -387,6 +393,56 @@ class StepCounts:
     def from_when(self) -> int:
         """What happened from the When on: what a step that acts and one that checks did."""
         return self.when + self.then
+
+
+@dataclass(frozen=True)
+class GivenReport:
+    """What the impostors said of a test's Given values, when told to weigh them (S55): each value,
+    in order, which the Gherkin's could change, whether the run changed the one told, and how many
+    traced calls carried an object the trace could only name by its class."""
+
+    values: tuple[StepValue, ...] = ()
+    alterable: tuple[int, ...] = ()
+    altered: bool = False
+    opaque_calls: int = 0
+
+    @classmethod
+    def of(cls, properties: Mapping[str, str]) -> "GivenReport":
+        """Read from a test's properties, as the two impostors wrote them."""
+        return cls(
+            _step_values(properties.get(GHERKIN_GIVEN_SHOWN_PROPERTY)),
+            _numbers(properties.get(GHERKIN_GIVEN_ALTERABLE_PROPERTY, "")),
+            properties.get(GHERKIN_GIVEN_ALTERED_PROPERTY, "") == "1",
+            _count(properties.get(INTERFACE_OPAQUE_PROPERTY, "")),
+        )
+
+
+def _step_values(text: str | None) -> tuple[StepValue, ...]:
+    """The values a plugin listed as JSON, `[step, parameter, value]` each; none if it listed
+    none or can't be read."""
+    try:
+        raw = json.loads(text or "[]")
+    except ValueError:
+        return ()
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        StepValue(*entry)
+        for entry in raw
+        if isinstance(entry, list)
+        and len(entry) == len(fields(StepValue))
+        and all(isinstance(part, str) for part in entry)
+    )
+
+
+class _Reported[T]:
+    """What a plugin reported of a test case under one name, read as one kind of value."""
+
+    def __init__(self, name: str, parse: Callable[[str], T]) -> None:
+        self._name, self._parse = name, parse
+
+    def __get__(self, case: "TestCaseResult", owner: type | None = None) -> T:
+        return self._parse(case.properties.get(self._name, ""))
 
 
 @dataclass(frozen=True)
@@ -431,20 +487,14 @@ class TestCaseResult:
         no step raised it or the plugin couldn't tell."""
         return statements_from_text(self.properties.get(STATEMENT_PROPERTY, ""))
 
-    @property
-    def interface_calls(self) -> int:
-        """How many times the test called the interface, as the impostor counted them."""
-        return _count(self.properties.get(INTERFACE_CALLS_PROPERTY, ""))
+    #: How many times the test called the interface, as the impostor counted them.
+    interface_calls = _Reported(INTERFACE_CALLS_PROPERTY, _count)
 
-    @property
-    def interface_altered(self) -> int:
-        """How many results of those calls the impostor managed to alter."""
-        return _count(self.properties.get(INTERFACE_ALTERED_PROPERTY, ""))
+    #: How many results of those calls the impostor managed to alter.
+    interface_altered = _Reported(INTERFACE_ALTERED_PROPERTY, _count)
 
-    @property
-    def interface_altered_none(self) -> int:
-        """How many of the altered results were None: telling them apart says nothing of a test."""
-        return _count(self.properties.get(INTERFACE_ALTERED_NONE_PROPERTY, ""))
+    #: How many of the altered results were None: telling them apart says nothing of a test.
+    interface_altered_none = _Reported(INTERFACE_ALTERED_NONE_PROPERTY, _count)
 
     @property
     def failed_step(self) -> Step | None:
@@ -488,42 +538,25 @@ class TestCaseResult:
                 found.append((int(number), next((s for s in STEPS if s == step), None)))
         return tuple(found)
 
-    @property
-    def interface_trace(self) -> tuple[str, ...]:
-        """Each call of the driver's to the interface, in a run that traced them."""
-        return _entries(self.properties.get(INTERFACE_TRACE_PROPERTY, ""))
+    #: Each call of the driver's to the interface, in a run that traced them.
+    interface_trace = _Reported(INTERFACE_TRACE_PROPERTY, _entries)
+
+    #: How many values the Then steps received from the Gherkin, as its impostor counted.
+    gherkin_values = _Reported(GHERKIN_VALUES_PROPERTY, _count)
+
+    #: The numbers of those values the impostor of the Gherkin can change.
+    gherkin_alterable = _Reported(GHERKIN_ALTERABLE_PROPERTY, _numbers)
+
+    #: The values a Then received from the Gherkin and its code never reads.
+    gherkin_unread = _Reported(GHERKIN_UNREAD_PROPERTY, _step_values)
 
     @property
-    def gherkin_values(self) -> int:
-        """How many values the Then steps received from the Gherkin, as its impostor counted."""
-        return _count(self.properties.get(GHERKIN_VALUES_PROPERTY, ""))
+    def given(self) -> GivenReport:
+        """What the impostors said of the values the Given steps received, when told them."""
+        return GivenReport.of(self.properties)
 
-    @property
-    def gherkin_alterable(self) -> tuple[int, ...]:
-        """The numbers of those values the impostor of the Gherkin can change."""
-        return _numbers(self.properties.get(GHERKIN_ALTERABLE_PROPERTY, ""))
-
-    @property
-    def gherkin_unread(self) -> tuple[UnreadValue, ...]:
-        """The values a Then received from the Gherkin and its code never reads."""
-        try:
-            raw = json.loads(self.properties.get(GHERKIN_UNREAD_PROPERTY, "") or "[]")
-        except ValueError:
-            return ()
-        if not isinstance(raw, list):
-            return ()
-        return tuple(
-            UnreadValue(*entry)
-            for entry in raw
-            if isinstance(entry, list)
-            and len(entry) == len(fields(UnreadValue))
-            and all(isinstance(part, str) for part in entry)
-        )
-
-    @property
-    def gherkin_unreceived(self) -> int:
-        """How many values the step's parser extracted that its function doesn't take."""
-        return _count(self.properties.get(GHERKIN_UNRECEIVED_PROPERTY, ""))
+    #: How many values the step's parser extracted that its function doesn't take.
+    gherkin_unreceived = _Reported(GHERKIN_UNRECEIVED_PROPERTY, _count)
 
     @property
     def gherkin_altered(self) -> bool:

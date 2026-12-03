@@ -1,0 +1,64 @@
+"""Whether a value a Given fixes ever reaches the code (S55, amendment of ADR-0016).
+
+A Given can fix a value («the first wait is 10 minutes») that no When ever passes to the code: the
+value is the parameter's default, the step stores it, and nothing reads it. The test passes with
+an implementation that ignores it, and nothing says so. The impostor of the Gherkin changes each
+value a Given receives, alone, over the stubs at a no-op and with the interface tracing the
+driver's calls, the stubs among them: a value whose change changes no call reached no code.
+
+What the trace can't see stays unjudged: a call that carried an object whose fields it can only
+name by its class (an instance of an ORM), a run that didn't change the value or told nothing, and
+a change the Given itself broke on. Nothing here rejects a driver: a value the code reads from a
+place no call shows (a clock, a setting) would look the same, so the person reads what was found.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
+
+from lictor.domain.gherkin_proof import reached_the_interface
+from lictor.domain.model import StepValue, TestCaseResult
+
+GivenOutcome = Literal[
+    "llega",  # changing it changed a call of the driver's to the interface
+    "sin_efecto",  # changing it changed no call: no code received it
+    "sin_concluir",  # nothing can be told
+]
+
+
+@dataclass(frozen=True)
+class GivenFacts:
+    """What the impostor of the Gherkin saw of one test's Given values."""
+
+    values: int
+    unused: tuple[StepValue, ...] = ()  # those whose change reached no call
+    unjudged: int = 0  # those nothing could be told of
+
+
+def given_targets(control: Mapping[str, TestCaseResult]) -> list[str]:
+    """The tests with a Given value the impostor of the Gherkin can change."""
+    return [sid for sid, case in control.items() if case.given.alterable]
+
+
+def given_outcome(
+    case: TestCaseResult | None, control: TestCaseResult, again: TestCaseResult | None
+) -> GivenOutcome:
+    """What one run that changed a Given's value says of it."""
+    if case is None or case.status == "skipped" or not case.given.altered:
+        return "sin_concluir"
+    if control.given.opaque_calls or case.failed_step == "given":
+        return "sin_concluir"
+    return "llega" if reached_the_interface(case, control, again) else "sin_efecto"
+
+
+def given_facts(
+    control: TestCaseResult,
+    again: TestCaseResult | None,
+    runs: Mapping[int, TestCaseResult | None],
+) -> GivenFacts:
+    """Judge each Given value of one test by the run that changed it (`runs`: by number)."""
+    values = control.given.values
+    outcomes = {n: given_outcome(runs.get(n), control, again) for n in control.given.alterable}
+    unused = tuple(values[n] for n, o in outcomes.items() if o == "sin_efecto" and n < len(values))
+    judged = sum(1 for outcome in outcomes.values() if outcome != "sin_concluir")
+    return GivenFacts(len(values), unused, len(values) - judged)
