@@ -120,7 +120,7 @@ en su significado se anota en «Cambiado».
 - **`report.md` cuenta cada llamada al agente, y su coste.** Dos llamadas del mismo intento que lo
   conservan (un límite de uso, un error del agente) se tomaban por un mismo evento repetido: solo
   contaba la última, con su coste. Las llamadas cuyo proceso no llegó a arrancar se cuentan
-  aparte («más 2 que no arrancaron»), en el informe y en el terminal.
+  aparte en el informe («más 2 que no arrancaron»), y el terminal ya no las suma a las llamadas.
 - **El rojo del driver solo acepta un `NotImplementedError` que sale del código** (`code_paths`,
   sin `code_exclude`), no de cualquier ruta que el agente escribe: en `python-uv`, un ayudante de
   `tests/unit/` que lo lanzara daba un rojo válido sin ninguna interfaz en `src/`. Un perfil sin
