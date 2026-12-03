@@ -54,6 +54,14 @@ en su significado se anota en «Cambiado».
 
 ### Cambiado
 
+- **`python-uv@0.3`: lo que quitará la próxima versión mayor de pytest hace fallar los tests del
+  proyecto.** Un plugin nuevo del perfil, `lictor_deprecations`, convierte en error
+  `PytestRemovedIn<N+1>Warning` (N es la versión mayor de pytest que se ejecuta) en todas las
+  órdenes de verificación salvo la aceptación. Un test del agente que use algo que pytest va a
+  quitar falla en `unit`, y no al actualizar pytest o en una CI con `-W error`. Los
+  `filterwarnings` del propio proyecto siguen mandando. **Migración:** `python-uv@0.2` se retira;
+  en `lictor.json`, cambia `"profile": "python-uv@0.2"` por `"python-uv@0.3"`. Nada más cambia:
+  si tus tests ya pasan con `-W error::pytest.PytestRemovedIn<N+1>Warning`, pasarán igual.
 - **Un refactor que solo añade capas se descarta** (enmienda de ADR-0010). La complejidad total
   del proyecto, la suma de la de todas sus funciones, no puede subir en un refactor salvo que
   baje el código repetido o la complejidad por encima del límite. Cada ayudante suma 1, así que

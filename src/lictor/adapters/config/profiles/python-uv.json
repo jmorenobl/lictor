@@ -1,7 +1,7 @@
 {
   "name": "python-uv",
-  "version": "0.2",
-  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit"},
+  "version": "0.3",
+  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest"},
   "status": "stable",
   "detect": ["pyproject.toml"],
   "paths": {
@@ -66,7 +66,7 @@
       "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"
     },
     "plugin_variable": "PYTEST_PLUGINS",
-    "plugins": ["lictor_project_path", "lictor_outcome", "lictor_impostor", "lictor_gherkin", "lictor_doubles"],
+    "plugins": ["lictor_project_path", "lictor_outcome", "lictor_impostor", "lictor_gherkin", "lictor_doubles", "lictor_deprecations"],
     "plugins_command": "{env_dir}/bin/python -I -B -c 'from importlib.metadata import entry_points; print(*(e.value for e in entry_points(group=\"pytest11\")), sep=\"\\n\")'",
     "inherit": ["PATH", "TMPDIR"],
     "reserved": [
@@ -75,7 +75,7 @@
     ],
     "files_dir_command": "{env_dir}/bin/python -I -B -c 'import sysconfig; print(sysconfig.get_path(\"purelib\"))'",
     "plugins_noted": {"pytest_randomly": "baraja el orden de los tests y cambia la semilla al azar de cada orden", "random_order.plugin": "baraja el orden de los tests"},
-    "files": ["python_uv/lictor_project_path.py", "python_uv/lictor_metadata.py", "python_uv/lictor_outcome.py", "python_uv/lictor_impostor.py", "python_uv/lictor_gherkin.py", "python_uv/lictor_doubles.py", "python_uv/lictor_complexity.py", "python_uv/lictor_duplication.py", "python_uv/lictor_coverage.py", "python_uv/lictor_survey.py", "python_uv/lictor_api.py", "python_uv/lictor_with_src.py"]
+    "files": ["python_uv/lictor_project_path.py", "python_uv/lictor_metadata.py", "python_uv/lictor_outcome.py", "python_uv/lictor_impostor.py", "python_uv/lictor_gherkin.py", "python_uv/lictor_doubles.py", "python_uv/lictor_complexity.py", "python_uv/lictor_duplication.py", "python_uv/lictor_coverage.py", "python_uv/lictor_survey.py", "python_uv/lictor_api.py", "python_uv/lictor_with_src.py", "python_uv/lictor_deprecations.py"]
   },
   "survey": {
     "run": "uv run python -I -B -m lictor_survey src --in {in} --out {out}",

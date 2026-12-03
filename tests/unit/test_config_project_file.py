@@ -37,7 +37,7 @@ def _python_project(root: Path) -> Path:
 
 def _with_controls(tmp_path: Path, controls: list[dict[str, object]]) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.2", "controls": controls}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.3", "controls": controls}), "utf-8")
     return path
 
 
@@ -76,7 +76,7 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
     data = json.loads(copied.read_text(encoding="utf-8"))
     del data["acceptance"]["report"]
     copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.2"):
+    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.3"):
         load_config(copied)
 
 
@@ -294,7 +294,7 @@ def test_a_limit_goes_with_a_complexity_report_and_nothing_else(
 
 def _with_api(tmp_path: Path, api: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.2", "api": api}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.3", "api": api}), "utf-8")
     return path
 
 
@@ -338,7 +338,7 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     still stop a run."""
     path = tmp_path / "lictor.json"
     payload = {
-        "profile": "python-uv@0.2",
+        "profile": "python-uv@0.3",
         "api": {"base": "origin/main"},
         "controls": [{"id": "api", "enabled": False}],
     }

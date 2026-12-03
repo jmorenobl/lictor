@@ -59,7 +59,7 @@ def test_cli_status_and_report(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     lictor_json = {
-        "profile": "python-uv@0.2",
+        "profile": "python-uv@0.3",
         "backend": {"kind": "fake", "model": "fake-model-1"},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "echo test {out}"},
@@ -225,7 +225,7 @@ def test_cli_init_summarizes_what_it_wrote_and_says_the_next_step(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     out = result.output
-    assert "Perfil: python-uv@0.2" in out
+    assert "Perfil: python-uv@0.3" in out
     assert "Modelo: claude-sonnet-5-5" in out
     assert "Python >=3.14" in out
     assert ".gitignore: añadidas __pycache__/" in out
