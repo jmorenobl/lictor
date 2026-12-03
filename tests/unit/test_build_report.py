@@ -1224,6 +1224,37 @@ def test_a_refactor_that_rewrote_only_its_scenario_says_nothing_more(tmp_path: P
     assert "Reescribió" not in section
 
 
+def test_the_report_names_the_interface_each_driver_created(tmp_path: Path) -> None:
+    """S64: what the driver wrote as the interface, for the review the greens don't give it."""
+    run = _summary_run()
+    # Each seal names its own step: the journal keeps both.
+    data = {"commit": "f" * 40, "public_names": [], "evidence": {"path": "driver/002"}}
+    second = replace(_event("lictor.driver.sealed.v1", data), id="sealed-2")
+    run = [
+        *[
+            replace(ev, data={**ev.data, "public_names": ["p.Prestamo", "p.prestar"]})
+            if ev.type == "lictor.driver.sealed.v1"
+            else ev
+            for ev in run[:-1]
+        ],
+        second,
+        run[-1],
+    ]
+
+    section = _report(tmp_path, run).split("## Interfaz que creó el driver")[1].split("##")[0]
+
+    assert f"- `{'d' * 12}`: `p.Prestamo`, `p.prestar`" in section
+    assert f"- `{'f' * 12}`: ningún nombre público nuevo" in section
+
+
+def test_without_a_measure_of_the_interface_the_report_says_so(tmp_path: Path) -> None:
+    section = _report(tmp_path, _summary_run()).split("## Interfaz que creó el driver")[1]
+
+    assert section.split("##")[0].strip() == (
+        "- *Sin medir: no hay control de API, o su medida falló.*"
+    )
+
+
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 

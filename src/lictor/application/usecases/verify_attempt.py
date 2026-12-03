@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
-from lictor.application.api_baseline import ApiBaseline
+from lictor.application.api_baseline import ApiBaseline, RunIn
 from lictor.application.control_reports import (
     ControlEvidence,
     ControlRun,
@@ -180,6 +180,21 @@ class _Failure:
 def control_summaries(result: VerifyResult) -> dict[str, dict[str, object]]:
     """What the journal keeps of each control's result, by its id (ADR-0009)."""
     return {entry.control.id: control_record(entry) for entry in result.controls}
+
+
+def isolated_run_in(environment: VerificationCommands, vcs: Vcs, project_root: Path) -> RunIn:
+    """Run a command of the API's measure as any control: in the environment, and saying what it
+    changed of the run's state."""
+
+    def run_in(
+        command: Sequence[str], tree: Path, timeout_s: int
+    ) -> tuple[CommandOutput, tuple[str, ...]]:
+        snapshot = IntegritySnapshot(project_root / ".lictor", project_root, vcs)
+        output = environment.run(command, tree, timeout_s)
+        snapshot.verify_and_restore()
+        return output, tuple(snapshot.changes)
+
+    return run_in
 
 
 class IntegritySnapshot:
@@ -365,15 +380,7 @@ class VerifyAttempt:
             return None
         if not any(control.report == "api" for control in req.controls):
             return None
-
-        def run_in(
-            command: Sequence[str], tree: Path, timeout_s: int
-        ) -> tuple[CommandOutput, tuple[str, ...]]:
-            snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-            output = self.environment.run(command, tree, timeout_s)
-            snapshot.verify_and_restore()
-            return output, tuple(snapshot.changes)
-
+        run_in = isolated_run_in(self.environment, self.vcs, self.project_root)
         return self.api.base(req.api_base, self.vcs, self.project_root, run_in, self._step_dir(req))
 
     def _run_gates(self, req: VerifyAttemptRequest) -> VerifyResult:

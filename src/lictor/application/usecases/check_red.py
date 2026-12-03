@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
+from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.events import new_event
 from lictor.application.ports import AuditSink, ReportReader, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
@@ -23,8 +24,13 @@ from lictor.application.run_files import (
 )
 from lictor.application.spec_history import SpecHistory
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
-from lictor.application.usecases.verify_attempt import IntegritySnapshot, describe_tampering
+from lictor.application.usecases.verify_attempt import (
+    IntegritySnapshot,
+    describe_tampering,
+    isolated_run_in,
+)
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
+from lictor.domain.api import created_names
 from lictor.domain.basic_stub_proof import (
     BASIC_LIMITS_NOTE,
     UNCHECKED_BY_INTERFACE,
@@ -1606,12 +1612,29 @@ class CheckRed:
                     c.id for c in request.controls if c.mode == "block" and not c.checks_driver
                 ],
                 "already_met": list(registration.already_met),
+                "public_names": self._created_names(request, commit_sha, step_dir),
                 "evidence": step_evidence(step_dir, request.project_root),
                 **self._timing(),
             },
         )
         self.event_log.append(event)
         return commit_sha
+
+    def _created_names(
+        self, request: CheckRedRequest, commit: str, step_dir: Path
+    ) -> list[str] | None:
+        """The public names the sealed driver created (S64), measured by the API control in a
+        clean clone of its commit and of its parent; None without that control."""
+        control = api_control(request.controls)
+        if control is None:
+            return None
+        api = ApiBaseline(control.run, control.timeout_s, self.readers.api)
+        run_in = isolated_run_in(self.environment, self.vcs, request.project_root)
+        parent, driver = (
+            api.base(sha, self.vcs, request.project_root, run_in, step_dir / "api" / side).found
+            for side, sha in (("padre", self.vcs.parent_of(commit)), ("driver", commit))
+        )
+        return created_names(parent, driver)
 
 
 def _verdict_rejection(

@@ -538,6 +538,15 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
     return f"`{first.replace('`', "'")}`" if first else ""
 
 
+def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
+    """The public names a sealed driver created (S64), by its commit; nothing if unmeasured."""
+    names = sealed.get("public_names")
+    if not isinstance(names, list):
+        return []
+    named = ", ".join(f"`{n}`" for n in names) or "ningún nombre público nuevo"
+    return [f"- `{_short(str(sealed.get('commit', '')))}`: {named}"]
+
+
 def _green_sections(info: Mapping[str, Any]) -> list[str]:
     """The scenarios that changed or went green some other way than through the agent."""
     by_hand: list[str] = info["by_hand"]
@@ -573,7 +582,14 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Datos de un Dado que no llegan al código",
         *_unused_given_lines(info["driver_measures"]),
+        "",
+        "## Interfaz que creó el driver",
+        *_driver_names_lines(info["driver_names"]),
     ]
+
+
+def _driver_names_lines(lines: list[str]) -> list[str]:
+    return lines or ["- *Sin medir: no hay control de API, o su medida falló.*"]
 
 
 _UNUSED_GIVEN_NOTE = (
@@ -1062,6 +1078,7 @@ class BuildReport:
             "by_hand": [],
             "collateral": [],
             "already_met": [],
+            "driver_names": [],
             "stub_unchecked": [],
             "unchecked_why": "",
             "driver_exempt": [],
@@ -1202,6 +1219,7 @@ class BuildReport:
         retired = ev.data.get("retired")
         if isinstance(retired, list):
             info["retired"] = [str(sid) for sid in retired]
+        info["driver_names"].extend(_created_lines(ev.data))
         unchecked = ev.data.get("stub_unchecked")
         if isinstance(unchecked, list) and unchecked:
             info["stub_unchecked"] = [str(sid) for sid in unchecked]

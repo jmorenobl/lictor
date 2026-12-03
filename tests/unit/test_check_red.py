@@ -28,6 +28,7 @@ from lictor.application.usecases.check_red import (
     _Rejection,
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.domain.controls import CommandControl
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.errors import DriverError
 from lictor.domain.interface_proof import InterfaceImpostor
@@ -38,7 +39,7 @@ from lictor.domain.model import (
     ScenarioId,
     TestCaseResult,
 )
-from lictor.domain.reports import JUnitReport
+from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
 from tests.readers import all_readers
@@ -59,6 +60,79 @@ def _history(spec_source: MagicMock, greens: Sequence[str] = ()) -> MagicMock:
         sid: "green" if sid in greens else "new" for sid in current
     }
     return history
+
+
+def _sealed_with_api(tmp_path: Path, parent: object, driver: object) -> Event:
+    """The seal of a fresh driver with an API control that measures `parent`, then `driver`."""
+    runner = MagicMock(spec=CommandRunner)
+    runner.run.side_effect = lambda cmd, *_, **__: CommandOutput(
+        returncode=0 if "api" in cmd[0] else 1, stdout="", stderr="", duration_ms=5
+    )
+    junit = MagicMock(spec=JUnitReader)
+    junit.read.return_value = JUnitReport(
+        (TestCaseResult(name="test_pre_001", status="failure", message="assert 1 == 2"),)
+    )
+    api = MagicMock()
+    api.read.side_effect = [parent, driver]
+    vcs = MagicMock(spec=Vcs)
+    vcs.commit_tree.return_value = Candidate("driver_commit_sha", "tree", "padre_sha")
+    vcs.parent_of.return_value = "padre_sha"
+    spec_source = MagicMock(spec=SpecSource)
+    spec_source.write_seal.return_value = {"files": {}}
+    event_log = MagicMock(spec=EventLog)
+    clock = MagicMock(spec=Clock)
+    clock.now_iso.return_value = "2026-12-03T10:00:00Z"
+    use_case = CheckRed(
+        environment=_environment(runner, vcs, tmp_path),
+        readers=replace(all_readers(), junit=junit, api=api),
+        vcs=vcs,
+        history=_history(spec_source),
+        audit=AuditSink(event_log=event_log, clock=clock),
+    )
+    control = CommandControl(id="api", level="L4", run="api {out}", report="api", mode="measure")
+
+    result = use_case.execute(
+        CheckRedRequest(
+            tree="driver-tree",
+            project_root=tmp_path,
+            run_id="r",
+            acceptance_run="acceptance-runner --junitxml {out}",
+            acceptance_timeout_s=600,
+            driver_fresh=True,
+            driver_attempts=1,
+            max_driver_attempts=2,
+            driver_paths=["tests/acceptance/"],
+            all_scenario_ids=[ScenarioId("PRE-001")],
+            controls=[control],
+        )
+    )
+
+    assert result.ok is True
+    assert [c.args[0] for c in vcs.export_tree.call_args_list][-2:] == [
+        "padre_sha",
+        "driver_commit_sha",
+    ]
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    return sealed
+
+
+def _api_report(*names: str) -> ApiReport:
+    return ApiReport(tuple(ApiSymbol(n, "function", n, "src/p/prestamos.py", 1) for n in names))
+
+
+def test_the_seal_names_the_public_names_the_driver_created(tmp_path: Path) -> None:
+    """S64: what the driver wrote as the interface, which nobody else reviews before the greens."""
+    sealed = _sealed_with_api(
+        tmp_path, _api_report("p.socio"), _api_report("p.socio", "p.prestar", "p.Prestamo")
+    )
+
+    assert sealed.data["public_names"] == ["p.Prestamo", "p.prestar"]
+
+
+def test_a_measure_that_failed_names_nothing(tmp_path: Path) -> None:
+    sealed = _sealed_with_api(tmp_path, InvalidReport("roto"), _api_report("p.prestar"))
+
+    assert sealed.data["public_names"] is None
 
 
 def test_check_red_fresh_driver_success(tmp_path: Path) -> None:

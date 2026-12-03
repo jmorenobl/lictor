@@ -23,6 +23,7 @@ from lictor.domain.api import (
     breaks_from_record,
     broken_reason,
     compare_api,
+    created_names,
     describe_api,
     is_accepted,
     named_breaks,
@@ -939,3 +940,19 @@ def test_a_resumed_run_knows_what_it_had_broken_and_tells_nothing_of_it(
     printer(_green())
 
     assert "⚠" not in capsys.readouterr().err
+
+
+# What the driver created (S64).
+
+
+def test_the_driver_created_the_names_its_parent_lacked() -> None:
+    parent = ApiReport((_s("p.socio"),))
+    driver = ApiReport((_s("p.socio"), _s("p.prestar"), _s("p.Prestamo")))
+
+    assert created_names(parent, driver) == ["p.Prestamo", "p.prestar"]
+    assert created_names(driver, parent) == []
+
+
+def test_a_side_that_couldnt_be_measured_names_nothing() -> None:
+    assert created_names("la medida no dejó informe", ApiReport((_s("p.f"),))) is None
+    assert created_names(ApiReport(()), "roto") is None

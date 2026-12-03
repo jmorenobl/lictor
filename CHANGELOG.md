@@ -9,6 +9,11 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **El informe nombra la interfaz que creó el driver.** Con un control de API, el sello mide la
+  API del commit del driver y la de su padre, y `driver.sealed` guarda `public_names`, los
+  nombres públicos nuevos. `report.md` los nombra en «Interfaz que creó el driver», para que una
+  persona revise la interfaz sobre la que se construyen los verdes.
+
 - **El informe dice qué reescribió un refactor fuera de su escenario.** Dentro de un fichero que
   cambió su verde, un refactor puede reescribir código de ejecuciones anteriores o las líneas que
   escribió el driver, y ningún control lo ve. Nada se descarta por ello: `scenario.refactored`
