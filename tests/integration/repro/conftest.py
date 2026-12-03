@@ -76,7 +76,18 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
         uv_sync(root)
         shell(["uv", "run", "mypy", "src"], root)  # warms the cache each copy inherits
+        _warm_verification_cache(root, tmp_path_factory.mktemp("verify-env"))
         yield root
+
+
+def _warm_verification_cache(root: Path, env: Path) -> None:
+    """Fill the cache for the interpreter `.python-version` names, the one `prepare` gets from its
+    empty environment, not the host's `UV_PYTHON`: else a case that cuts the network off passes
+    only when an earlier case on its worker downloaded the same wheels."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("UV_PYTHON", raising=False)
+        patch.setenv("UV_PROJECT_ENVIRONMENT", str(env))
+        uv_sync(root)
 
 
 def _case_profiles(forbidden: tuple[str, ...], dest: Path, *, downloads: bool) -> Path:
