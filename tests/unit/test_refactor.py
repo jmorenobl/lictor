@@ -1,7 +1,10 @@
 """The refactor after each implemented green (ADR-0010): how it ends, and what it may not lower."""
 
+from dataclasses import replace
+
 import pytest
 
+from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CommandControl, ReaderControl
 from lictor.domain.model import (
     AgentSignal,
@@ -13,6 +16,7 @@ from lictor.domain.model import (
 from lictor.domain.refactor import (
     Measure,
     RefactorRecord,
+    complexity_misses,
     discards_text,
     guards_tests,
     measures_from_record,
@@ -25,7 +29,7 @@ from lictor.domain.refactor import (
     settled_without_verifying,
     unit_tests_rule,
 )
-from lictor.domain.reports import CoverageReport, JUnitReport
+from lictor.domain.reports import CoverageReport, FunctionComplexity, JUnitReport
 from lictor.domain.results import (
     CommandEntry,
     Executed,
@@ -212,6 +216,66 @@ def test_a_control_gone_counts_as_zero_cases() -> None:
     assert refactor_regressions({"unit": Measure(passed=2)}, {}) == [
         "unit: pasan 0 casos, y en el verde pasaban 2"
     ]
+
+
+# S42, amendment of 0.28.0 of ADR-0010: a layer that removes nothing raises the total.
+
+
+def _complexity(total: int, excess: int = 0) -> Measure:
+    over = OverLimit(
+        10, (FunctionComplexity("src/p.py", "f", 1, 10 + excess, 9),) if excess else ()
+    )
+    return Measure(misses=complexity_misses(over), findings=replace(over, total=total))
+
+
+def _clones(tokens: int) -> Measure:
+    return Measure(misses=(("duplicated", tokens),))
+
+
+def test_a_higher_total_complexity_that_removes_nothing_is_a_regression() -> None:
+    baseline = {"complejidad": _complexity(40), "duplicacion": _clones(120)}
+
+    found = refactor_regressions(
+        baseline, {"complejidad": _complexity(42), "duplicacion": _clones(120)}
+    )
+
+    assert found == [
+        "complejidad: complejidad total 42, y en el verde 40: solo puede subir si el refactor "
+        "quita código repetido o complejidad por encima del límite"
+    ]
+    assert refactor_regressions(baseline, {**baseline, "complejidad": _complexity(40)}) == []
+    assert refactor_regressions(baseline, {**baseline, "complejidad": _complexity(31)}) == []
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        {"complejidad": _complexity(43), "duplicacion": _clones(60)},
+        {"complejidad": _complexity(43, excess=1), "duplicacion": _clones(120)},
+    ],
+)
+def test_a_higher_total_may_pay_for_fewer_clones_or_less_excess(now: dict[str, Measure]) -> None:
+    baseline = {"complejidad": _complexity(40, excess=3), "duplicacion": _clones(120)}
+
+    assert refactor_regressions(baseline, now) == []
+
+
+def test_a_green_measured_without_a_total_compares_none() -> None:
+    """A checkpoint of 0.27.0 kept no total: nothing to compare with, as with no measure."""
+    old = Measure(misses=(("excess", 0), ("peak", 0)), findings=OverLimit(10))
+
+    assert refactor_regressions({"complejidad": old}, {"complejidad": _complexity(90)}) == []
+
+
+def test_the_total_goes_to_the_checkpoint_and_back() -> None:
+    measures = {"complejidad": _complexity(40, excess=2)}
+
+    record = measures_record(measures)
+
+    findings = record["complejidad"]["findings"]
+    assert isinstance(findings, dict)
+    assert findings["total"] == 40
+    assert measures_from_record(record) == measures
 
 
 def test_the_reason_lists_each_regression() -> None:

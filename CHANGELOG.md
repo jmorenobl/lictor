@@ -29,6 +29,11 @@ en su significado se anota en «Cambiado».
 
 ### Cambiado
 
+- **Un refactor que solo añade capas se descarta** (enmienda de ADR-0010). La complejidad total
+  del proyecto, la suma de la de todas sus funciones, no puede subir en un refactor salvo que
+  baje el código repetido o la complejidad por encima del límite. Cada ayudante suma 1, así que
+  tres capas de indirección que no quitan nada se descartan en `L0-regresión`, y una extracción
+  que quita un clon pasa. El prompt del refactor dice la regla con el total del verde.
 - **La duplicación ya no cuenta los datos declarativos** (enmienda de ADR-0014). Fuera de las
   funciones, una racha de asignaciones de literales, nombres o colecciones de ellos (los miembros
   de un enum, un bloque de constantes, una tabla cuyas entradas no se repiten) ni cuenta ni une

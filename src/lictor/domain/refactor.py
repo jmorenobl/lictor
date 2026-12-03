@@ -236,6 +236,7 @@ def _findings_record(findings: Findings) -> dict[str, object]:
     return {
         "kind": "complexity",
         "limit": findings.limit,
+        "total": findings.total,
         "functions": [
             {
                 "file": f.file,
@@ -341,7 +342,7 @@ def _over_or_none(value: Mapping[str, object]) -> OverLimit | None:
         if line is None or complexity is None or last is None:
             return None
         functions.append(FunctionComplexity(file, name, line, complexity, last))
-    return OverLimit(limit, tuple(functions))
+    return OverLimit(limit, tuple(functions), _int_or_none(value.get("total")))
 
 
 def _int_or_none(value: object) -> int | None:
@@ -373,7 +374,49 @@ def refactor_regressions(baseline: Mapping[str, Measure], now: Mapping[str, Meas
             found.extend(_more_untested(cid, before.misses, after.misses))
         if before.breaks is not None:
             found.extend(_more_broken(cid, before.breaks, after.breaks))
-    return found
+    return found + _more_complex(baseline, now)
+
+
+# What a refactor may raise the total complexity for: removing repetition or what is above a limit.
+_SIMPLER: Final[frozenset[MissKind]] = frozenset({"duplicated", "excess"})
+
+
+def _more_complex(baseline: Mapping[str, Measure], now: Mapping[str, Measure]) -> list[str]:
+    """The complexity controls whose total the refactor raised without removing anything (S42).
+
+    Each helper adds one to the total: three layers of indirection that remove nothing raise it
+    and are discarded, an extraction that removes a clone or brings a function under the limit
+    doesn't. Function by function nothing is judged: a refactor may move complexity around.
+    """
+    before, after = _totals(baseline), _totals(now)
+    risen = [(cid, after[cid], total) for cid, total in before.items() if after.get(cid, 0) > total]
+    if not risen or _removes(baseline, now):
+        return []
+    return [
+        f"{cid}: complejidad total {now_total}, y en el verde {total}: solo puede subir si el "
+        "refactor quita código repetido o complejidad por encima del límite"
+        for cid, now_total, total in risen
+    ]
+
+
+def _totals(measures: Mapping[str, Measure]) -> dict[str, int]:
+    return {
+        cid: m.findings.total
+        for cid, m in measures.items()
+        if isinstance(m.findings, OverLimit) and m.findings.total is not None
+    }
+
+
+def _removes(baseline: Mapping[str, Measure], now: Mapping[str, Measure]) -> bool:
+    """Whether the refactor lowered some count of repetition or of excess over a limit."""
+    for cid, before in baseline.items():
+        after = dict(now.get(cid, Measure()).misses or ())
+        if any(
+            kind in _SIMPLER and after.get(kind, count) < count
+            for kind, count in before.misses or ()
+        ):
+            return True
+    return False
 
 
 def _more_broken(

@@ -304,3 +304,33 @@ mirar. Se juzga sobre los ficheros de HEAD porque ningún patrón fijo distingue
 juzga lo mismo sobre el árbol del verde: descarta el refactor con ese mensaje. Límites: cualquier
 fichero no excluido bajo `code_paths` (un `README.md`) lo tapa, y un árbol que de momento solo
 tiene tests ahí se rechaza aunque la receta sea la buena.
+
+## Amendment for 0.28.0 (2026-12-03): a refactor that only adds layers is discarded
+
+**Context.** Three refactors of one run each added a helper on top of the one before (a check, a
+wrapper of it with five parameters in a new module, a builder of tables in another), and every
+function of the cycle went from three direct lines to a call to a helper (S42). Every control
+stayed green: adding indirection breaks none, and below the limit complexity didn't count. The
+code was clearer after the implementation than after the refactors, and the cost was paid twice:
+the calls, and the person who undoes them.
+
+**Decision.**
+
+1. **The total complexity may not rise unless something is removed.** The complexity control's
+   report gives every function; their complexity summed is the total, kept with what the green
+   measured. A refactor whose total is higher than its green's is discarded at `L0-regresión`
+   unless some control measures less repetition (`in_clones`) or less complexity above the limit
+   (`excess`) than the green. Each helper adds one to the total, so a layer that removes nothing
+   is caught, and an extraction that removes a clone or brings a function under the limit is not.
+   Counting public names or modules instead would also discard an extraction that removes a real
+   clone.
+2. **Function by function nothing is judged.** A refactor may move complexity from one function
+   to another; the gate stays global, as points 5 of ADR-0013 and 4 of ADR-0014.
+3. The refactor's prompt says the rule with its green's total.
+
+**Consequences.** A checkpoint of 0.27.0 kept no total, and a green measured by it compares none
+(a run doesn't resume across versions anyway). A refactor that only renames, reorders or deletes
+keeps or lowers the total. One that splits a long function below the limit into two adds one and
+is discarded unless it removes repetition: the prompt says so, and the profile's hints already ask
+for no single-use helper.
+

@@ -99,6 +99,11 @@ class ComplexityReport:
 
     functions: tuple[FunctionComplexity, ...] = ()
 
+    @property
+    def total(self) -> int:
+        """Every function's complexity, summed."""
+        return sum(f.complexity for f in self.functions)
+
 
 @dataclass(frozen=True)
 class CloneOccurrence:
