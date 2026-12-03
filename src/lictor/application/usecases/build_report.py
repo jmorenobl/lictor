@@ -18,6 +18,7 @@ from lictor.domain.basic_stub_proof import (
 )
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.complexity import describe_over
+from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.driver_measures import (
     DriverMeasures,
@@ -27,6 +28,7 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.duplication import describe_duplication
+from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.model import Event, JournalDamage
 from lictor.domain.progress import (
@@ -51,6 +53,7 @@ from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added
 from lictor.domain.results import (
     OLDER_EVENTS,
     VERIFY_FINISHED,
+    RecordedAcceptance,
     RecordedApi,
     RecordedControl,
     RecordedExecuted,
@@ -536,6 +539,19 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
     if len(first) > _DENIED_TARGET_CHARS or len(lines) > 1:
         first = f"{first[:_DENIED_TARGET_CHARS]}…"
     return f"`{first.replace('`', "'")}`" if first else ""
+
+
+def _note_durations(
+    durations: Durations,
+    controls: Mapping[str, RecordedControl],
+    acceptance: RecordedAcceptance | None,
+) -> None:
+    """How long each command of a verification took, the acceptance's included (S14)."""
+    for control_id, recorded in controls.items():
+        if isinstance(recorded, RecordedExecuted):
+            durations.add(control_id, recorded.ran.duration_ms)
+    if acceptance is not None:
+        durations.add(ACCEPTANCE_ID, acceptance.ran.duration_ms)
 
 
 def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
@@ -1079,6 +1095,7 @@ class BuildReport:
             "collateral": [],
             "already_met": [],
             "driver_names": [],
+            "durations": Durations(),
             "stub_unchecked": [],
             "unchecked_why": "",
             "driver_exempt": [],
@@ -1321,6 +1338,7 @@ class BuildReport:
         owner = _verified_owner(info, sid, refactor=refactor)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
+        _note_durations(info["durations"], controls, acceptance)
 
         # A refactor's failure costs no attempt: it is told in its own section.
         failed_at = ev.data.get("failed_at")
@@ -1438,6 +1456,7 @@ class BuildReport:
             lines.append("|---|---|---|---|")
             lines.extend(info["attempts"])
 
+        lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]

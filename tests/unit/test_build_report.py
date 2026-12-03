@@ -1255,6 +1255,17 @@ def test_without_a_measure_of_the_interface_the_report_says_so(tmp_path: Path) -
     )
 
 
+def test_the_report_says_how_long_each_control_took(tmp_path: Path) -> None:
+    """S14: by control, from every verification of the run, the acceptance included."""
+    section = _report(tmp_path, _refactor_run("applied")).split("## Duración de los controles")[1]
+
+    assert section.split("##")[0].strip().splitlines() == [
+        "| Control | Ejecuciones | Mediana | p95 | Máximo |",
+        "|---|---|---|---|---|",
+        "| unit | 2 | 3 s | 4 s | 4 s |",
+    ]
+
+
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 

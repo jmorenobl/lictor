@@ -9,6 +9,10 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **El informe dice cuánto tarda cada control.** La sección «Duración de los controles» de
+  `report.md` da, por control y con la aceptación, cuántas veces se ejecutó en las verificaciones
+  de la ejecución, la mediana, el percentil 95 y el máximo.
+
 - **El agente sabe qué tests solo ejecuta la CI.** Los prompts de implementación y de refactor
   nombran los tests que ningún control ejecuta y un paso de la CI sí, con ese paso: un cambio
   del agente puede romperlos, y ni Lictor ni el agente pueden ejecutarlos.
