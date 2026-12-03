@@ -11,6 +11,7 @@ from lictor.domain.blind_spots import (
     blind_spot_lines,
     blind_spots,
     blind_spots_record,
+    ci_only_rule,
     configuration_problems,
     metadata_facts,
     missing_plugins,
@@ -688,11 +689,23 @@ def test_the_tests_only_the_ci_runs_are_told_apart_and_not_as_a_blind_spot() -> 
     spots = blind_spots(report, RULES)
 
     assert _kinds(spots) == {"sin_control": ("tests/otros/test_c.py",)}
-    assert spots.in_ci == (
+    assert spots.in_ci is not None
+    assert spots.in_ci.detail == (
         f"Tests que solo ejecuta la CI: tests/e2e/test_b.py, 2 tests, con `uv run pytest` "
         f"({WORKFLOW}:35). Lictor no los ejecuta: un cambio del agente puede romperlos y solo lo "
         "verá la CI."
     )
+    # The agent hears of them too: what it changes may break them, and it can't run them (S58).
+    assert ci_only_rule(spots) == (
+        "- Hay tests que solo ejecuta la CI, y ni Lictor ni tú podéis ejecutar: "
+        f"tests/e2e/test_b.py, 2 tests, con `uv run pytest` ({WORKFLOW}:35). Si cambias algo que "
+        "usan, léelos y mantenlos en pie: un fallo ahí solo lo verá la CI.\n"
+    )
+
+
+def test_without_tests_only_the_ci_runs_the_agent_hears_nothing() -> None:
+    assert ci_only_rule(None) == ""
+    assert ci_only_rule(blind_spots(_report(), RULES)) == ""
 
 
 def test_a_step_of_the_ci_is_accepted_by_file_and_command_never_by_file() -> None:

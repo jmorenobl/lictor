@@ -62,7 +62,7 @@ from lictor.application.usecases.verify_attempt import (
     control_summaries,
 )
 from lictor.domain.api import UnresolvedBase
-from lictor.domain.blind_spots import blind_spots_record
+from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
@@ -226,6 +226,8 @@ class GraphState(TypedDict, total=False):
     api_base: str | None
     # The commit the run started from: what the run changed is told from it (H2 of 0.20.0).
     started_at: str | None
+    # What the implementer and the refactor hear of the tests only the CI runs (S58).
+    ci_only_rule: str
     # Where the last verification that passed left its reports: which test files each JUnit ran.
     verified_step: str | None
 
@@ -254,6 +256,27 @@ class _WriteRules(TypedDict):
     suppressions: Sequence[str]
     forbidden_paths: Sequence[str]
     banned_patterns: Sequence[str]
+
+
+class _AgentLimits(TypedDict):
+    """How every agent call is made: with what model and tools, and for how long."""
+
+    model: str
+    allowed_tools: Sequence[str]
+    max_turns: int
+    timeout_s: int
+
+
+class _AgentCall(_AgentLimits):
+    """The fields the implementer's request and the refactor's share: how the agent is called,
+    and what it may write."""
+
+    paths_writable: Sequence[str]
+    paths_protected: Sequence[str]
+    generated: Generated
+    ci_only: str
+    paths_driver: Sequence[str]
+    suppressions: Sequence[str]
 
 
 @dataclass(frozen=True)
@@ -518,7 +541,12 @@ class _GraphNodes:
             },
         )
         self.ctx.event_log.append(event)
-        return {"anchor": self._anchor(), "api_base": base, "started_at": head}
+        return {
+            "anchor": self._anchor(),
+            "api_base": base,
+            "started_at": head,
+            "ci_only_rule": ci_only_rule(report.blind_spots),
+        }
 
     def _anchor(self) -> dict[str, str]:
         return observe_anchor(self.ctx.vcs, self.ctx.project_root)
@@ -609,6 +637,25 @@ class _GraphNodes:
     def _installed(self) -> tuple[str, ...]:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
+    def _agent_limits(self) -> _AgentLimits:
+        return _AgentLimits(
+            model=self.ctx.model,
+            allowed_tools=self._agent_tools(),
+            max_turns=self.ctx.max_turns,
+            timeout_s=self.ctx.timeout_s,
+        )
+
+    def _agent_call(self, state: GraphState) -> _AgentCall:
+        return _AgentCall(
+            **self._agent_limits(),
+            paths_writable=self.ctx.paths_writable,
+            paths_protected=self.ctx.paths_protected,
+            generated=self.ctx.generated,
+            ci_only=state.get("ci_only_rule", ""),
+            paths_driver=self.ctx.paths_driver,
+            suppressions=self.ctx.suppressions,
+        )
+
     def _write_rules(self) -> "_WriteRules":
         """What an attempt may write and add, as each verification of one judges it."""
         return _WriteRules(
@@ -631,10 +678,7 @@ class _GraphNodes:
         return PrepareDriverRequest(
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
-            model=self.ctx.model,
-            allowed_tools=self._agent_tools(),
-            max_turns=self.ctx.max_turns,
-            timeout_s=self.ctx.timeout_s,
+            **self._agent_limits(),
             paths_writable=self.ctx.paths_writable,
             paths_driver=self.ctx.paths_driver,
             paths_protected=self.ctx.paths_protected,
@@ -844,15 +888,7 @@ class _GraphNodes:
                     run_id=state["run_id"],
                     scenario=scenario,
                     attempt=state.get("attempt", 0),
-                    model=self.ctx.model,
-                    allowed_tools=self._agent_tools(),
-                    max_turns=self.ctx.max_turns,
-                    timeout_s=self.ctx.timeout_s,
-                    paths_writable=self.ctx.paths_writable,
-                    paths_protected=self.ctx.paths_protected,
-                    generated=self.ctx.generated,
-                    paths_driver=self.ctx.paths_driver,
-                    suppressions=self.ctx.suppressions,
+                    **self._agent_call(state),
                     green_ids=green_ids,
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
@@ -1043,15 +1079,7 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
-                    model=self.ctx.model,
-                    allowed_tools=self._agent_tools(),
-                    max_turns=self.ctx.max_turns,
-                    timeout_s=self.ctx.timeout_s,
-                    paths_writable=self.ctx.paths_writable,
-                    paths_protected=self.ctx.paths_protected,
-                    generated=self.ctx.generated,
-                    paths_driver=self.ctx.paths_driver,
-                    suppressions=self.ctx.suppressions,
+                    **self._agent_call(state),
                     green_ids=[sid for sid, st in state.get("status", {}).items() if st == "green"],
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,

@@ -265,6 +265,16 @@ def test_the_prompt_says_the_generated_paths_only_take_new_files(tmp_path: Path)
     assert "solo se añaden ficheros nuevos" not in executor.run.call_args.args[0].prompt
 
 
+def test_the_prompt_names_the_tests_only_the_ci_runs(tmp_path: Path) -> None:
+    """S58: what the agent changes may break them, and nobody runs them before the CI."""
+    rule = "- Hay tests que solo ejecuta la CI: tests/e2e/, 2 tests.\n"
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), ci_only=rule)
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert rule in prompt
+    assert prompt.index("solo ejecuta la CI") < prompt.index("Trabajas en una copia sin historial")
+
+
 def test_the_fixes_go_after_the_last_change_and_before_the_checks(tmp_path: Path) -> None:
     """F83: a formatter the control that blocks gives, in one line that says the order."""
     _, executor, _ = _execute(

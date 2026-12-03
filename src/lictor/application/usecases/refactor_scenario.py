@@ -92,6 +92,7 @@ class RefactorScenarioRequest:
     baseline_step: Path | None = None
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
+    ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
     # Where the code is: the refactor may change only what its scenario changed there (F84).
     code_paths: CodePaths = NO_CODE
 
@@ -231,6 +232,7 @@ class RefactorScenario:
             "{hints}": request.hints,
             # Last: the person's texts mustn't be read as placeholders.
             "{regla_generadas}": request.generated.rule,
+            "{regla_solo_ci}": request.ci_only,
             "{conventions}": conventions_block(request.conventions, "refactor"),
         }
         return filled(template, replacements)

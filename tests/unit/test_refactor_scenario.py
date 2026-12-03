@@ -412,3 +412,13 @@ def test_the_refactor_prompt_has_every_rule_in_place(tmp_path: Path) -> None:
     prompt = _task(executor).prompt
     assert "{regla_" not in prompt
     assert "- No cambies el comportamiento. Todos estos escenarios funcionan" in prompt
+
+
+def test_the_refactor_prompt_names_the_tests_only_the_ci_runs(tmp_path: Path) -> None:
+    """S58: a refactor changes what they use as much as an implementation does."""
+    rule = "- Hay tests que solo ejecuta la CI: tests/e2e/, 2 tests.\n"
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"), ci_only=rule)
+
+    prompt = _task(executor).prompt
+    assert rule in prompt
+    assert prompt.index("solo ejecuta la CI") < prompt.index("Trabajas en una copia sin historial")

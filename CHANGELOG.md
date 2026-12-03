@@ -9,6 +9,10 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **El agente sabe qué tests solo ejecuta la CI.** Los prompts de implementación y de refactor
+  nombran los tests que ningún control ejecuta y un paso de la CI sí, con ese paso: un cambio
+  del agente puede romperlos, y ni Lictor ni el agente pueden ejecutarlos.
+
 - **El informe nombra la interfaz que creó el driver.** Con un control de API, el sello mide la
   API del commit del driver y la de su padre, y `driver.sealed` guarda `public_names`, los
   nombres públicos nuevos. `report.md` los nombra en «Interfaz que creó el driver», para que una

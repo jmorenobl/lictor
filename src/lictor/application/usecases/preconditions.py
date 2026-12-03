@@ -773,7 +773,7 @@ def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:
     """What the controls don't see, and apart, what only the CI runs (S58)."""
     seen = [PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)]
     if spots.in_ci is not None:
-        seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci))
+        seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci.detail))
     return seen
 
 
