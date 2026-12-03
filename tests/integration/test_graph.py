@@ -658,6 +658,20 @@ def test_a_driver_that_declares_a_conflict_and_can_be_sealed_is_sealed(tmp_path:
     assert final_state.get("exit_code") == 0
 
 
+def test_a_driver_conflict_outlives_a_pause_before_its_red_check() -> None:
+    """A blocked branch pauses before the red check, and the pause clears the agent's signal:
+    the conflict the driver declared is still its call's, so the red check still judges it."""
+    resumed: GraphState = {
+        "driver_fresh": True,
+        "agent_signal": None,
+        "spec_conflict": _DRIVER_CONFLICT,
+    }
+
+    assert _GraphNodes._declared_conflict(resumed) is True
+    assert _GraphNodes._declared_conflict({**resumed, "spec_conflict": None}) is False
+    assert _GraphNodes._declared_conflict({**resumed, "driver_fresh": False}) is False
+
+
 def test_a_run_past_its_budget_pauses_between_scenarios_and_resumes_with_another(
     tmp_path: Path,
 ) -> None:

@@ -728,8 +728,9 @@ class _GraphNodes:
     @staticmethod
     def _declared_conflict(state: GraphState) -> bool:
         """A fresh driver whose call declared a conflict: judged by its attempt, as the
-        implementer's (S37)."""
-        return state.get("driver_fresh", True) and state.get("agent_signal") == "spec_conflict"
+        implementer's (S37). Read from the call's own field, which a pause before the red check
+        (a blocked branch) leaves, unlike the agent's signal."""
+        return bool(state.get("driver_fresh", True) and state.get("spec_conflict"))
 
     def _conflict_stop(self, state: GraphState, error: str) -> dict[str, Any]:
         """The driver declared a conflict and its attempt can't be sealed: the person decides,
