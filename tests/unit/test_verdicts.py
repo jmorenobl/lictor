@@ -290,8 +290,8 @@ def _skipped(name: str, reason: str | None) -> TestCaseResult:
 _WITH_SKIPPED = JUnitReport(
     (
         _PASSED,
-        _skipped("test_tarifa", "no existe todavía"),
-        _skipped("test_recargo", None),
+        _skipped("test_prestamo", "no existe todavía"),
+        _skipped("test_prorroga", None),
     )
 )
 
@@ -301,8 +301,8 @@ def test_more_skipped_cases_than_allowed_fail_naming_them() -> None:
 
     assert verdict == Failed(
         "Se saltaron 2 casos y el control admite 0:\n"
-        "  - test_tarifa: no existe todavía\n"
-        "  - test_recargo"
+        "  - test_prestamo: no existe todavía\n"
+        "  - test_prorroga"
     )
 
 

@@ -650,8 +650,8 @@ def test_report_counts_the_skipped_cases_of_each_control_in_its_last_verificatio
     last = _executed(
         cases={"passed": 2, "skipped": 12},
         skipped_cases=[
-            {"name": "test_tarifa", "reason": "no existe todavía"},
-            {"name": "test_recargo", "reason": None},
+            {"name": "test_prestamo", "reason": "no existe todavía"},
+            {"name": "test_prorroga", "reason": None},
         ],
     )
     events = [
@@ -662,8 +662,8 @@ def test_report_counts_the_skipped_cases_of_each_control_in_its_last_verificatio
     section = _report(tmp_path, events).split("## Casos omitidos")[1].split("\n## ")[0]
 
     assert "- **person** (IVA-001, intento 2): 12 casos omitidos" in section
-    assert "  - test_tarifa: no existe todavía" in section
-    assert "  - test_recargo\n" in section
+    assert "  - test_prestamo: no existe todavía" in section
+    assert "  - test_prorroga\n" in section
     assert "  - y 10 más" in section
     assert "intento 1" not in section
     assert "lint" not in section

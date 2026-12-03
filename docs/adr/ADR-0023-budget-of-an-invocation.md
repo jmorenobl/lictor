@@ -5,8 +5,9 @@ Accepted (2026-12-02), for 0.27.0. It comes from friction S61, seen using Lictor
 project.
 
 ## Context
-A run's cost and duration grow with the size of the milestone. In the case seen, 101 new scenarios
-cost twice as much and took twice as long as the 77 before them, without a single failure. Nothing
+A run's cost and duration grow with the size of the milestone. In the case seen, a milestone
+somewhat larger than the one before it cost twice as much and took twice as long, without a single
+failure. Nothing
 bounded either: whoever launched the run could only watch the journal from outside, and killing the
 process left the run in the middle of a scenario. The figure was known when the run had already
 ended.

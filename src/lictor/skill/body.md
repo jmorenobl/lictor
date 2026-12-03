@@ -49,8 +49,8 @@ Lo que funciona:
   "IMPORTE_NEGATIVO"`).
 - Los límites: el menor y el mayor valor válidos, y el primero inválido de cada lado.
 - Un paso, un valor entre comillas, o textos que no empiecen por el entero de otro paso del mismo
-  tipo: con los valores como huecos, `el margen es del "X" %` también casa con `el margen es del
-  "X" % y su recargo del "Y" %`. `doctor` lo avisa.
+  tipo: con los valores como huecos, `el préstamo dura "X" días` también casa con `el préstamo dura
+  "X" días y su prórroga "Y" días`. `doctor` lo avisa.
 - Lo que el escenario busca dentro de un resultado («el del escenario "ABC-006"») lo elige el
   Entonces, no el Cuando: el Cuando solo llama a la interfaz y guarda lo que devuelve. Con los
   stubs, ese elemento no existe, y si el Cuando falla al buscarlo el driver se rechaza.

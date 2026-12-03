@@ -793,9 +793,9 @@ def test_a_step_whose_pattern_matches_another_of_its_kind_is_warned_where_it_is(
     features_dir.mkdir()
     (features_dir / "a.feature").write_text(
         "# language: es\nCaracterística: A\n\n  Antecedentes:\n    Dado una factura\n"
-        '    Y el margen es del "5" % y su recargo del "2" %\n\n'
-        '  @IVA-001\n  Escenario: Uno\n    Dado el margen es del "8" %\n'
-        '    Cuando el margen es del "9" % y su recargo del "1" %\n    Entonces calculo\n',
+        '    Y el préstamo dura "5" días y su prórroga "2" días\n\n'
+        '  @IVA-001\n  Escenario: Uno\n    Dado el préstamo dura "8" días\n'
+        '    Cuando el préstamo dura "9" días y su prórroga "1" días\n    Entonces calculo\n',
         encoding="utf-8",
     )
 

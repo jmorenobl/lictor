@@ -336,10 +336,8 @@ def test_the_blocking_ones_and_how_they_are_listed() -> None:
 
 
 # S9: with the values in quotes as holes, the pattern of the shorter step also matches the longer.
-_SHORT = StepSeen("given", 'el margen del precio base es del "-8,10" %', 7)
-_LONG = StepSeen(
-    "given", 'el margen del precio base es del "41,04" % y su recargo del "69,60" %', 5
-)
+_SHORT = StepSeen("given", 'el préstamo del socio dura "-8" días', 7)
+_LONG = StepSeen("given", 'el préstamo del socio dura "41" días y su prórroga "69" días', 5)
 
 
 def test_a_step_whose_text_begins_another_of_its_kind_is_a_warning() -> None:
@@ -354,7 +352,7 @@ def test_a_step_whose_text_begins_another_of_its_kind_is_a_warning() -> None:
 
     assert (problem.file, problem.line, problem.blocking) == ("features/a.feature", 5, False)
     assert problem.message == (
-        'el Dado «el margen del precio base es del "41,04" % y su recargo del "69,60" %» empieza '
+        'el Dado «el préstamo del socio dura "41" días y su prórroga "69" días» empieza '
         "como otro, de features/b.feature:7: con los valores entre comillas como huecos, el patrón "
         "de ese también casa con este"
     )
@@ -366,9 +364,9 @@ def test_a_step_whose_text_begins_another_of_its_kind_is_a_warning() -> None:
 @pytest.mark.parametrize(
     "other",
     [
-        StepSeen("when", 'el margen del precio base es del "1" %', 9),
-        StepSeen("given", 'el margen del precio base es del "1" % y su recargo del "2" %', 9),
-        StepSeen("given", "el margen del precio", 9),
+        StepSeen("when", 'el préstamo del socio dura "1" días', 9),
+        StepSeen("given", 'el préstamo del socio dura "1" días y su prórroga "2" días', 9),
+        StepSeen("given", "el préstamo del socio", 9),
     ],
     ids=["otro tipo", "mismo texto", "sin hueco"],
 )
