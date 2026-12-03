@@ -204,3 +204,29 @@ refactor se saca de ellos, y un clon del escenario en el puesto 21 tiene que con
 nombra solo los clones con algún sitio en las líneas que cambió su verde, sus otros sitios abren
 sus ficheros a la puerta `L0-alcance`, y el resto se cuenta en una línea (ADR-0010, enmienda F84).
 La guarda no cambia: sigue comparando los tokens en clones de todo el proyecto.
+
+## Amendment for 0.28.0 (2026-12-03): declarative data is not a clone
+
+**Context.** In 0.27.0 the refactor's prompt stopped asking to remove clones of declarative data
+(S40): on a project whose only clones were tables and the bodies of enums, refactors added modules
+and helpers to lower a figure no rewrite of data can lower without making it worse. But the
+measure still counted them: `in_clones` and the families the refactor is shown kept them, and the
+table rule only catches data whose entries repeat one unit. An enum whose members have values of
+different shapes, a table whose entries differ, a block of constants: each was a clone of the next
+one like it.
+
+**Decision.** Declarative data neither counts nor joins what is around it, as a table: outside
+every function, each run of statements of a module or a class body that only declare (an
+assignment of a literal, a name, an attribute of a name, or a tuple, list, set or dict of them; an
+annotation with no value; a lone string), up to the start of the line after the last of them. Each
+token knows whether it is in data (`Token.data`), and a pair of places is cut wherever either is.
+Inside a function every assignment is logic: the same steps in two functions stay a clone, and the
+table rule still covers literal tables there.
+
+**Consequences.** It only takes out: no clone appears that wasn't there. On Lictor's own `src` two
+families of 17 went (the fields of two request dataclasses and of two pydantic models) and a third
+got shorter; the definition the agent is shown says what doesn't count. A run of copies of one
+unit within a file (`_adjacent_copies`) keeps what the unit holds, data included: it is the copy of
+logic that counts. The refactor's prompt keeps the 0.27.0 sentence for the data that remains
+inside functions.
+

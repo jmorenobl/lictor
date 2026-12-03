@@ -19,6 +19,9 @@ place always stands for the same one of the other, and the other way round. Besi
 - a table neither counts nor joins what is around it: a short unit (fewer than `MIN_TOKENS`
   tokens, with no statement keyword such as `if`, `for` or `return`) repeated one after another
   for `MIN_TOKENS` tokens or more, as the entries of a dict, a list of fields or of arguments;
+- declarative data neither counts nor joins what is around it: outside every function, a run of
+  assignments whose values are literals, names, attributes of names or collections of them (the
+  members of an enum, a block of constants, a table whose entries differ);
 - a run that repeats a longer unit (a function copied many times) counts as the copies of it;
 - a clone never starts at the end of the statement before it, and a run that repeats overlapping
   itself is cut where it starts to overlap.
@@ -52,7 +55,8 @@ MIN_TOKENS = 50
 DEFINITION = (
     f"Clon: {MIN_TOKENS} tokens o más que se repiten en dos sitios, con los nombres y los "
     "literales cambiados de forma coherente dentro de cada función; no cuentan los comentarios, "
-    "el formato, las importaciones, las firmas ni los docstrings."
+    "el formato, las importaciones, las firmas, los docstrings ni los datos declarativos fuera "
+    "de las funciones (constantes, miembros de un enum, tablas de literales)."
 )
 _LAYOUT = frozenset(
     {
@@ -114,6 +118,7 @@ class Token:
     text: str  # what it says: renamed consistently when kind is ID, NUM or STR
     line: int
     scope: int  # the function it belongs to; 0 outside every function
+    data: bool = False  # in declarative data: it neither counts nor joins a clone
 
 
 def _char_column(lines: Sequence[bytes], line: int, byte_column: int) -> int:
@@ -169,6 +174,46 @@ def _layout(
     ignored.sort()
     bodies.sort()
     return ignored, bodies
+
+
+def _declarative(value: ast.expr | None) -> bool:
+    """A value that only declares: a literal, a name, an attribute of one, or a collection of
+    them; an annotation with no value too."""
+    if value is None or isinstance(value, (ast.Constant, ast.Name)):
+        return True
+    if isinstance(value, ast.UnaryOp):
+        return isinstance(value.operand, ast.Constant)
+    if isinstance(value, ast.Attribute):
+        return _declarative(value.value)
+    if isinstance(value, ast.Dict):
+        return all(_declarative(k) for k in value.keys) and all(map(_declarative, value.values))
+    if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+        return all(map(_declarative, value.elts))
+    return False
+
+
+def _declares(statement: ast.stmt) -> bool:
+    """An assignment of a declarative value, or a string on its own (a docstring)."""
+    if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+        return _declarative(statement.value)
+    return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+
+
+def _data(tree: ast.AST, lines: Sequence[bytes]) -> list[tuple[Position, Position]]:
+    """Where the declarative data is, outside every function: each run of statements of a
+    module or a class body that only declare (ADR-0014, amendment of 0.28.0)."""
+    found: list[tuple[Position, Position]] = []
+    bodies = [tree, *(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]
+    for node in bodies:
+        run: list[ast.stmt] = []
+        for statement in [*getattr(node, "body", []), None]:
+            if statement is not None and _declares(statement):
+                run.append(statement)
+                continue
+            if run:  # up to the next line, so the end of its last statement goes with it
+                found.append((_span(lines, run[0])[0], (_span(lines, run[-1])[1][0] + 1, 0)))
+            run = []
+    return found
 
 
 def _kind(tok: tokenize.TokenInfo) -> str:
@@ -264,8 +309,9 @@ class _Scopes:
 def tokens(source: bytes) -> list[Token]:
     """The tokens of a module that count, each with its line and the function it belongs to."""
     tree = ast.parse(source)
-    ignored_spans, bodies = _layout(tree, source.splitlines(keepends=True) or [b""])
-    ignored, scopes = _Ignored(ignored_spans), _Scopes(bodies)
+    lines = source.splitlines(keepends=True) or [b""]
+    ignored_spans, bodies = _layout(tree, lines)
+    ignored, scopes, data = _Ignored(ignored_spans), _Scopes(bodies), _Ignored(_data(tree, lines))
     found: list[Token] = []
     skipping = False
     for kind, text, start, _ in _raw_tokens(source):
@@ -273,7 +319,7 @@ def tokens(source: bytes) -> list[Token]:
         skipping = start in ignored or (kind == _END and skipping)
         scope = scopes.at(start)
         if not skipping:
-            found.append(Token(kind, text, start[0], scope))
+            found.append(Token(kind, text, start[0], scope, start in data))
     return found
 
 
@@ -386,9 +432,27 @@ def _tables(kinds: Sequence[str], n: int) -> list[tuple[int, int]]:
     return found
 
 
-def _outside_tables(kinds: Sequence[str], n: int) -> Iterator[tuple[int, int]]:
-    """(offset, length) of each part of a run of at least `n` tokens that isn't in a table."""
-    tables = sorted(_tables(kinds, n))
+def _in_data(a: Sequence[Token], b: Sequence[Token]) -> list[bool]:
+    """Whether each token of two places is in declarative data in either."""
+    return [x.data or y.data for x, y in zip(a, b)]
+
+
+def _data_runs(data: Sequence[bool]) -> list[tuple[int, int]]:
+    """(start, end) of each run of tokens in declarative data."""
+    found: list[tuple[int, int]] = []
+    for i, in_data in enumerate(data):
+        if in_data and found and found[-1][1] == i:
+            found[-1] = (found[-1][0], i + 1)
+        elif in_data:
+            found.append((i, i + 1))
+    return found
+
+
+def _outside_tables(
+    kinds: Sequence[str], n: int, data: Sequence[bool] = ()
+) -> Iterator[tuple[int, int]]:
+    """(offset, length) of each part of a run of at least `n` tokens in no table and no data."""
+    tables = sorted([*_tables(kinds, n), *_data_runs(data)])
     at = 0
     for start, end in [*tables, (len(kinds), len(kinds))]:
         if start - at >= n:
@@ -468,7 +532,8 @@ def _clones_of(
         if fa == fb and b < a + part:
             yield from _adjacent_copies(fa, ka, a, b + part, n)
             continue
-        for off, ln in _outside_tables(ka[a : a + part], n):
+        data = _in_data(run_a[offset : offset + part], run_b[offset : offset + part])
+        for off, ln in _outside_tables(ka[a : a + part], n, data):
             for x, y, unit in _units(ka, a + off, b + off, ln, n):
                 yield fa, x, fb, y, unit
 

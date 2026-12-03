@@ -6,6 +6,7 @@ doesn't), the least a clone has, and `_SHORT` 49.
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -70,7 +71,76 @@ _UNROLLED = "".join(
     for i in range(1, 7)
 )
 
+# ADR-0014, amendment of 0.28.0: declarative data, whose values don't repeat a unit (no table).
+_ESTADOS = (
+    "class Estado(Enum):\n"
+    '    """Estado de un préstamo."""\n\n'
+    '    PRESTADO = "prestado"\n'
+    '    DEVUELTO = ("devuelto", 0)\n'
+    "    RETRASADO = -1\n"
+    '    PERDIDO = ("perdido", 2, True)\n'
+    "    RESERVADO = [3, None]\n"
+    '    BAJA = {"motivo": "deterioro", "dias": 30}\n'
+    "    RENOVADO = 4.5\n"
+)
+_TARIFAS = (
+    "TARIFAS = {\n"
+    '    "libro": (21, 0.20, ["socio", "invitado"]),\n'
+    '    "revista": 7,\n'
+    '    "dvd": {"dias": 3, "multa": 1.5},\n'
+    '    "mapa": None,\n'
+    '    "partitura": ("sala", -1),\n'
+    '    "audiolibro": [14, 0.1, False],\n'
+    "}\n"
+)
+_LIMITES = (
+    "MAXIMO = 5\n"
+    'SALA = "lectura"\n'
+    "DIAS = (21, 14)\n"
+    "MULTA = Estado.RETRASADO\n"
+    'AVISO = ["correo", "sms", 2]\n'
+    "RENOVACIONES = {1: 7, 2: None}\n"
+    'PREFIJO = "prestamo."\n'
+    "TOPE = -3.5\n"
+    'CANALES = ("mostrador", "web", 0)\n'
+    "PLAZOS = [7, 14, (21, True)]\n"
+)
+_OTROS_LIMITES = re.sub(r"^([A-Z]+) =", r"\1_SALA =", _LIMITES, flags=re.M)
+# Inside a function, assignments are logic: the same steps in two functions stay a clone.
+_INICIO = (
+    "    maximo = 5\n"
+    '    sala = "lectura"\n'
+    "    dias = (21, 14)\n"
+    '    aviso = ["correo", "sms", 2]\n'
+    "    renovaciones = {1: 7, 2: None}\n"
+    '    prefijo = "prestamo."\n'
+    "    return maximo, sala, dias, aviso, renovaciones, prefijo\n"
+)
+
 _CASES: list[tuple[str, dict[str, str], int, int]] = [
+    ("dos enums", {"a.py": _ESTADOS, "b.py": _ESTADOS.replace("Estado", "Situacion")}, 0, 0),
+    (
+        "dos tablas de préstamos",
+        {"a.py": _TARIFAS, "b.py": _TARIFAS.replace("TARIFAS", "PRECIOS")},
+        0,
+        0,
+    ),
+    ("dos bloques de constantes", {"a.py": _LIMITES, "b.py": _OTROS_LIMITES}, 0, 0),
+    (
+        "datos seguidos de la misma función: el clon es solo la función",
+        {
+            "a.py": _LIMITES + _function("f"),
+            "b.py": _OTROS_LIMITES + _function("g"),
+        },
+        1,
+        100,
+    ),
+    (
+        "las mismas asignaciones dentro de dos funciones",
+        {"a.py": _function("f", _INICIO, "()"), "b.py": _function("g", _INICIO, "()")},
+        1,
+        2 * 55,
+    ),
     ("en dos ficheros", {"a.py": _function("f"), "b.py": _function("g")}, 1, 100),
     ("en un fichero", {"a.py": _function("f") + "\n\n" + _function("g")}, 1, 100),
     (
@@ -183,6 +253,26 @@ def test_each_case_is_what_the_definition_says(
     sources: dict[str, str], clones: int, in_clones: int
 ) -> None:
     assert _found(sources) == (clones, in_clones)
+
+
+def test_declarative_data_is_marked_outside_functions_only() -> None:
+    """ADR-0014, amendment of 0.28.0: the members of a class and the constants of a module are
+    data, with the end of their last line; a method, a call and what a function assigns aren't."""
+    source = (
+        "class Estado(Enum):\n"
+        '    PRESTADO = "prestado"\n'
+        "    DIAS: int = 21\n"
+        "    def multa(self):\n"
+        "        tope = 3\n"
+        "        return tope\n"
+        "LIMITE = Estado.PRESTADO\n"
+        "AHORA = reloj()\n"
+    )
+
+    marked = [(t.line, t.text) for t in lictor_duplication.tokens(source.encode()) if t.data]
+
+    assert sorted({line for line, _ in marked}) == [2, 3, 7]
+    assert (3, "\n") in marked
 
 
 def test_renaming_a_local_of_one_function_doesnt_break_the_clone_with_the_next() -> None:

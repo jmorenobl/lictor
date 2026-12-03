@@ -27,6 +27,15 @@ en su significado se anota en «Cambiado».
   que excluirlas es decisión de la persona. Los dos campos son nuevos y opcionales: un
   `lictor.json` de la 0.27.0 carga igual.
 
+### Cambiado
+
+- **La duplicación ya no cuenta los datos declarativos** (enmienda de ADR-0014). Fuera de las
+  funciones, una racha de asignaciones de literales, nombres o colecciones de ellos (los miembros
+  de un enum, un bloque de constantes, una tabla cuyas entradas no se repiten) ni cuenta ni une
+  un clon, como ya pasaba con las tablas que repiten una forma. Dentro de una función todo sigue
+  siendo lógica. Solo quita clones: un refactor ya no tiene en `in_clones` lo que no se puede
+  bajar sin empeorar los datos.
+
 ### Corregido
 
 - **Un conflicto declarado ya no se juzga con un intento que no se pudo verificar.** Si el entorno
