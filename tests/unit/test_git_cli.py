@@ -10,8 +10,8 @@ import pytest
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.domain.errors import CandidateError, EnvironmentUnavailableError
 from lictor.domain.git_config import config_change_text, config_entries
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Candidate
-from lictor.domain.refactor_scope import LineSpan
 
 GIT_BIN = shutil.which("git") or "git"
 
@@ -304,6 +304,37 @@ def test_changed_lines_name_every_file_head_has_even_without_lines(
     assert cli.changed_lines(base, green) == {
         "con espacio ñ.py": (LineSpan(1, 3),),
         "pkg/__init__.py": (),
+    }
+
+
+def test_line_origins_say_who_wrote_each_line_a_commit_changes_or_deletes(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """S63, S43: the lines of `base` that `head` rewrites, each with the commit and subject that
+    last wrote it there; a file added has none, one deleted has all of its lines."""
+    cli = GitCli(repo_dir=git_repo)
+    (git_repo / "prestamos.py").write_text("a\nb\nc\n", encoding="utf-8")
+    (git_repo / "socios.py").write_text("x\ny\n", encoding="utf-8")
+    subprocess.run([GIT_BIN, "add", "."], cwd=git_repo, check=True)
+    subprocess.run([GIT_BIN, "commit", "-qm", "feat: base"], cwd=git_repo, check=True)
+    first = cli.get_head_sha()
+    (git_repo / "prestamos.py").write_text("a\nB\nc\n", encoding="utf-8")
+    driver = "chore(lictor): driver de aceptación"
+    subprocess.run([GIT_BIN, "commit", "-qam", driver], cwd=git_repo, check=True)
+    second = cli.get_head_sha()
+    head = _green(
+        cli,
+        tmp_path,
+        {"prestamos.py": "a\nbb\nC\nd\n", "socios.py": None, "nuevo.py": "n\n"},
+    )
+
+    found = {(o.path, o.line, o.commit, o.subject) for o in cli.line_origins(second, head)}
+
+    assert found == {
+        ("prestamos.py", 2, second, "chore(lictor): driver de aceptación"),
+        ("prestamos.py", 3, first, "feat: base"),
+        ("socios.py", 1, first, "feat: base"),
+        ("socios.py", 2, first, "feat: base"),
     }
 
 

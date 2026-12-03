@@ -17,9 +17,10 @@ from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import GREEN_COVERAGE, CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import AgentResult, AgentTask, Event, Scenario, ScenarioId, TreeChange
 from lictor.domain.refactor import Measure
-from lictor.domain.refactor_scope import CodePaths, LineSpan
+from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import Clone, CloneOccurrence, FunctionComplexity
 
 SCENARIO_TEXT = "@IVA-001\nEscenario: IVA general\n  Entonces el total es 121"

@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,8 +19,9 @@ from lictor.domain.git_config import (
     config_entries,
     watched,
 )
+from lictor.domain.line_span import LineSpan, hunk_span
 from lictor.domain.model import DELETED_MODE, Candidate, RepoPin, TreeChange
-from lictor.domain.refactor_scope import LineSpan, hunk_span
+from lictor.domain.rewritten import LineOrigin
 from lictor.domain.run_standing import Link
 
 _MIN_PORCELAIN_LINE_LEN = 4
@@ -56,6 +58,8 @@ def _hunk_span(header: str) -> LineSpan:
     return hunk_span(int(start), int(count) if count else 1)
 
 
+# The first line of each blamed line in `--line-porcelain`: its commit, then two line numbers.
+_BLAME_HEADER = re.compile(r"[0-9a-f]{40,64} \d+ \d+")
 _NO_USER_CONFIG = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 _EXECUTABLE_MODE = "100755"
 
@@ -401,16 +405,25 @@ class GitCli(Vcs, Worktrees, TextSearch):
         One file per diff, so no line has to be told apart as the header of another file, and the
         path goes as a literal pathspec, never parsed back from the patch.
         """
+        return {
+            path: self._hunks(base, head, path) for path in self._paths_kept(base, head, side=1)
+        }
+
+    def _paths_kept(self, base: str, head: str, side: int) -> list[str]:
+        """The paths that differ between two commits and that one side still has: `side` 0 is
+        `base`, 1 is `head`, as the modes of a raw diff come."""
         raw = self._run_git(["diff-tree", "-r", "-z", "--raw", "--no-renames", base, head]).stdout
         fields = raw.split("\0")
-        kept = [
+        return [
             path
             for header, path in zip(fields[0::2], fields[1::2], strict=False)
-            if header.split(" ")[1] != DELETED_MODE
+            if header.removeprefix(":").split(" ")[side] != DELETED_MODE
         ]
-        return {path: self._hunks(base, head, path) for path in kept}
 
     def _hunks(self, base: str, head: str, path: str) -> tuple[LineSpan, ...]:
+        return tuple(_hunk_span(line) for line in self._hunk_headers(base, head, path))
+
+    def _hunk_headers(self, base: str, head: str, path: str) -> list[str]:
         patch = self._run_git(
             [
                 "diff-tree",
@@ -428,7 +441,53 @@ class GitCli(Vcs, Worktrees, TextSearch):
             ]
         ).stdout
         # Every line inside a hunk starts with its sign, and no header line with `@@ `.
-        return tuple(_hunk_span(line) for line in patch.splitlines() if line.startswith("@@ "))
+        return [line for line in patch.splitlines() if line.startswith("@@ ")]
+
+    def line_origins(self, base: str, head: str) -> list[LineOrigin]:
+        """Each line of `base` that `head` changes or deletes, with who last wrote it there.
+
+        The old side of each hunk, blamed in `base`, one file and one range at a time; a file
+        `head` adds has no old side.
+        """
+        return [
+            origin
+            for path in self._paths_kept(base, head, side=0)
+            for first, count in self._old_ranges(base, head, path)
+            for origin in self._blame(base, path, first, count)
+        ]
+
+    def _old_ranges(self, base: str, head: str, path: str) -> list[tuple[int, int]]:
+        """`(first, count)` of the old side of each hunk of a file, those with lines."""
+        found: list[tuple[int, int]] = []
+        for header in self._hunk_headers(base, head, path):
+            old = header.split(" ")[1].removeprefix("-")
+            start, _, count = old.partition(",")
+            lines = int(count) if count else 1
+            if lines:
+                found.append((int(start), lines))
+        return found
+
+    def _blame(self, rev: str, path: str, first: int, count: int) -> list[LineOrigin]:
+        porcelain = self._run_git(
+            [
+                "blame",
+                "--line-porcelain",
+                "-L",
+                f"{first},+{count}",
+                rev,
+                "--",
+                path,  # blame takes a path, never a pathspec: it is read as written
+            ]
+        ).stdout
+        found: list[LineOrigin] = []
+        commit, line = "", 0
+        for text in porcelain.splitlines():
+            if _BLAME_HEADER.match(text):
+                commit, _, rest = text.partition(" ")
+                line = int(rest.split(" ")[1])
+            elif text.startswith("summary "):
+                found.append(LineOrigin(path, line, commit, text.removeprefix("summary ")))
+        return found
 
     def added_lines(self, tree: str) -> list[str]:
         """Read the added lines of the diff, binary files included: a NUL must not hide them."""

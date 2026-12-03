@@ -30,6 +30,7 @@ from lictor.domain.reports import (
     JUnitReport,
 )
 from lictor.domain.results import ControlEntry, Executed, Judged, Read
+from lictor.domain.rewritten import NOTHING_REWRITTEN, Rewritten
 
 RefactorOutcome = Literal["applied", "discarded", "unchanged"]
 REFACTOR_REGRESSION: Final[str] = "L0-regresión"
@@ -49,6 +50,8 @@ class RefactorRecord:
     commit: str | None = None  # the refactor's own commit, when it was applied
     failed_at: str | None = None  # where a discarded one failed
     collateral: tuple[str, ...] = ()  # pending scenarios its tree also turned green
+    # What an applied one rewrote that its scenario didn't write (S63, S43).
+    rewritten: Rewritten = NOTHING_REWRITTEN
 
     def data(self) -> dict[str, object]:
         """The event's data: every field but the scenario, which the event carries apart."""
@@ -58,6 +61,7 @@ class RefactorRecord:
             "commit": self.commit,
             "failed_at": self.failed_at,
             "collateral": list(self.collateral),
+            "rewritten": self.rewritten.record(),
         }
 
 

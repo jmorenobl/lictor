@@ -25,9 +25,10 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import InternalLictorError
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Candidate, CommandOutput, RepoPin, TreeChange
 from lictor.domain.refactor import Measure
-from lictor.domain.refactor_scope import CodePaths, LineSpan
+from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json

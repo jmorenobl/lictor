@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1186,6 +1187,35 @@ def test_a_discarded_refactor_names_where_it_failed_and_costs_no_attempt(tmp_pat
     levels = report.split("## Intentos fallidos por nivel")[1].split("##")[0]
     assert "L0-regresión" not in levels
     assert "| IVA-001 | 1 (refactor) | L0-regresión |" in report
+
+
+def test_a_refactor_says_what_it_rewrote_that_its_scenario_didnt_write(tmp_path: Path) -> None:
+    """S63, S43: nothing is discarded for it; the review knows where to look."""
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    rewritten = {
+        "earlier": {"src/prestamos.py": [[9, 12], [20, 20]]},
+        "driver": {"src/tarifas.py": [[2, 2]]},
+    }
+    run[-2] = replace(refactored, data={**refactored.data, "rewritten": rewritten})
+
+    section = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert (
+        "  - Reescribió código que su escenario no escribió: `src/prestamos.py` 9-12, 20"
+    ) in section
+    assert "  - Reescribió líneas del driver: `src/tarifas.py` 2" in section
+
+
+def test_a_refactor_that_rewrote_only_its_scenario_says_nothing_more(tmp_path: Path) -> None:
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    nothing = {"earlier": {}, "driver": {}}
+    run[-2] = replace(refactored, data={**refactored.data, "rewritten": nothing})
+
+    section = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert "Reescribió" not in section
 
 
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:

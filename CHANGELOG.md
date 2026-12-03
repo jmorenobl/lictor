@@ -9,6 +9,12 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **El informe dice qué reescribió un refactor fuera de su escenario.** Dentro de un fichero que
+  cambió su verde, un refactor puede reescribir código de ejecuciones anteriores o las líneas que
+  escribió el driver, y ningún control lo ve. Nada se descarta por ello: `scenario.refactored`
+  guarda `rewritten`, las líneas del padre que cambió o borró y que no escribió el commit del
+  verde, separadas por si las escribió el driver, y `report.md` las nombra bajo el refactor.
+
 - **`report.md` nombra los datos de un Dado que no llegan a ningún código** («Datos de un Dado que
   no llegan al código»). Un Dado puede fijar un valor que ningún Cuando pasa a la interfaz, como el
   valor por defecto de un parámetro opcional: el escenario parece fijarlo, y una implementación que

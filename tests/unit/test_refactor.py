@@ -312,6 +312,7 @@ def test_a_record_carries_everything_but_the_scenario() -> None:
         "commit": "c",
         "failed_at": None,
         "collateral": ["A-002"],
+        "rewritten": {"earlier": {}, "driver": {}},
     }
 
 

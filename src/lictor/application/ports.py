@@ -8,6 +8,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from lictor.domain.ci import CiSteps
 from lictor.domain.conventions import TreeEntry
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
     AgentTask,
@@ -20,7 +21,6 @@ from lictor.domain.model import (
     Scenario,
     TreeChange,
 )
-from lictor.domain.refactor_scope import LineSpan
 from lictor.domain.reports import (
     ApiReport,
     ComplexityReport,
@@ -30,6 +30,7 @@ from lictor.domain.reports import (
     MutationReport,
     ReportOf,
 )
+from lictor.domain.rewritten import LineOrigin
 from lictor.domain.run_standing import Link
 from lictor.domain.spec_rules import SpecProblem
 
@@ -171,6 +172,11 @@ class Vcs(Protocol):
         """Return each path `head` still has and that differs from `base`, with the lines it adds
         or changes in its own numbering; a path with no lines (an empty file added, a change of
         mode) is there with none."""
+        ...
+
+    def line_origins(self, base: str, head: str) -> list[LineOrigin]:
+        """Return each line of `base` that `head` changes or deletes, in `base`'s numbering, with
+        the commit that last wrote it there and its subject."""
         ...
 
     def commit_tree(

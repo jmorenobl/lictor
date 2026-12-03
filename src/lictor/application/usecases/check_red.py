@@ -84,6 +84,7 @@ from lictor.domain.interface_proof import (
 from lictor.domain.model import Candidate, CommandOutput, ScenarioId, TestCaseResult
 from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import (
     ACCEPTANCE_ENV,
     NOT_IMPLEMENTED,
@@ -115,8 +116,6 @@ from lictor.domain.stub_proof import (
     stub_verdict,
 )
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
-
-DRIVER_COMMIT_MESSAGE = "chore(lictor): driver de aceptación"
 
 _REGISTER_HINT = (
     "Corrige el test para que compruebe el resultado. Solo si el código ya cumplía el escenario "

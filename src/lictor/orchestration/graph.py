@@ -1170,6 +1170,7 @@ class _GraphNodes:
                     attempt=self._green_slot(state),
                     candidate=Candidate(**verified) if verified else None,
                     collateral=collateral,
+                    refactor_of=state.get("refactor_of"),
                 )
             )
         except CandidateError as exc:

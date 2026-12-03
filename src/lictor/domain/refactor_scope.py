@@ -17,6 +17,7 @@ from fnmatch import fnmatchcase
 
 from lictor.domain.complexity import OverLimit
 from lictor.domain.duplication import Duplication
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import TreeChange
 from lictor.domain.refactor import Findings
 from lictor.domain.reports import Clone, FunctionComplexity
@@ -63,33 +64,6 @@ def excluded_everything(files: Sequence[str], code: CodePaths) -> str | None:
         "en code_exclude solo lo que no es código, como los tests junto a él (*_test.go); si ahí "
         "solo hay tests todavía, quita code_exclude hasta que haya código."
     )
-
-
-@dataclass(frozen=True)
-class LineSpan:
-    """Lines a commit adds or changes, `first` to `last` both included, in its own numbering.
-
-    A hunk that only deletes is the line before it, so the function it deleted from counts.
-    """
-
-    first: int
-    last: int
-
-    def overlaps(self, first: int, last: int) -> bool:
-        """Tell whether the lines `first` to `last` share one with this span."""
-        return self.first <= last and first <= self.last
-
-
-def hunk_span(start: int, count: int) -> LineSpan:
-    """The span of a hunk `+start,count` of a diff with no context.
-
-    One that only deletes (`count` 0) sits after line `start`: it is that line, the end of what
-    held the deleted lines, or the first line when it deleted the start of the file.
-    """
-    if count == 0:
-        line = max(start, 1)
-        return LineSpan(line, line)
-    return LineSpan(start, start + count - 1)
 
 
 # Every file a commit changes and still has, with the spans it added or changed: a file with

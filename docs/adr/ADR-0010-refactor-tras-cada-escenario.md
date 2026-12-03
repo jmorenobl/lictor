@@ -305,7 +305,7 @@ juzga lo mismo sobre el árbol del verde: descarta el refactor con ese mensaje. 
 fichero no excluido bajo `code_paths` (un `README.md`) lo tapa, y un árbol que de momento solo
 tiene tests ahí se rechaza aunque la receta sea la buena.
 
-## Amendment for 0.28.0 (2026-12-03): a refactor that only adds layers is discarded
+## Amendment for 0.28.0 (2026-12-03): a refactor that only adds layers is discarded, and one that rewrites older code says so
 
 **Context.** Three refactors of one run each added a helper on top of the one before (a check, a
 wrapper of it with five parameters in a new module, a builder of tables in another), and every
@@ -327,9 +327,18 @@ the calls, and the person who undoes them.
 2. **Function by function nothing is judged.** A refactor may move complexity from one function
    to another; the gate stays global, as points 5 of ADR-0013 and 4 of ADR-0014.
 3. The refactor's prompt says the rule with its green's total.
+4. **What a refactor rewrote outside its scenario is told, not judged.** The scope gate (F84)
+   works by file, so a refactor may rewrite, inside a file its green changed, code reviewed in
+   earlier runs (S63) or the lines the driver wrote as the interface (S43). The lines of its
+   parent it changed or deleted are blamed there: those its green's commit didn't write go to
+   `scenario.refactored` (`rewritten`), told apart by whether the driver's commit wrote them, and
+   `report.md` names them under the refactor. Discarding by function would refuse the extraction
+   of a clone between the new code and the old, which is what the refactor is asked for; a
+   person reviews the lines named.
 
 **Consequences.** A checkpoint of 0.27.0 kept no total, and a green measured by it compares none
-(a run doesn't resume across versions anyway). A refactor that only renames, reorders or deletes
+(a run doesn't resume across versions anyway); a journal of 0.27.0 has no `rewritten`, and the
+report reads it as nothing rewritten. A refactor that only renames, reorders or deletes
 keeps or lowers the total. One that splits a long function below the limit into two adds one and
 is discarded unless it removes repetition: the prompt says so, and the profile's hints already ask
 for no single-use helper.

@@ -22,7 +22,6 @@ from lictor.application.ports import (
 from lictor.application.seal import hash_tree
 from lictor.application.spec_history import SpecHistory
 from lictor.application.usecases.check_red import (
-    DRIVER_COMMIT_MESSAGE,
     CheckRed,
     CheckRedRequest,
     _joined,
@@ -40,6 +39,7 @@ from lictor.domain.model import (
     TestCaseResult,
 )
 from lictor.domain.reports import JUnitReport
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
 from tests.readers import all_readers
 

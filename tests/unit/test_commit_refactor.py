@@ -1,5 +1,6 @@
 """CommitRefactor: the branch takes a verified refactor; no green is marked for it (ADR-0010)."""
 
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -8,6 +9,7 @@ from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.application.usecases.commit_refactor import CommitRefactor, CommitRefactorRequest
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE, LineOrigin
 
 CANDIDATE = Candidate(sha="r0", tree="t1", parent="verde")
 
@@ -50,7 +52,9 @@ def test_it_moves_the_branch_and_records_the_refactor_only() -> None:
         "commit": "r0",
         "failed_at": None,
         "collateral": [],
+        "rewritten": {"earlier": {}, "driver": {}},  # no green named, nothing to compare
     }
+    vcs.line_origins.assert_not_called()
 
 
 def test_the_collaterals_of_a_refactor_are_green_and_say_where_they_came_from() -> None:
@@ -67,6 +71,25 @@ def test_the_collaterals_of_a_refactor_are_green_and_say_where_they_came_from() 
     assert green.data["commit"] == "r0"
     assert green.data["collateral"] is True
     assert green.data["after_refactor"] == "IVA-001"
+
+
+def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
+    """S63, S43: the lines of its parent the refactor rewrote, by who wrote them."""
+    use_case, vcs, event_log = _use_case()
+    vcs.line_origins.return_value = [
+        LineOrigin("src/prestamos.py", 4, "g" * 40, "feat(IVA-001): verde"),
+        LineOrigin("src/prestamos.py", 9, "e" * 40, "feat: anterior"),
+        LineOrigin("src/tarifas.py", 2, "d" * 40, DRIVER_COMMIT_MESSAGE),
+    ]
+
+    use_case.execute(replace(_request(), refactor_of="g" * 40))
+
+    vcs.line_origins.assert_called_once_with("verde", "r0")
+    (event,) = _events(event_log)
+    assert event.data["rewritten"] == {
+        "earlier": {"src/prestamos.py": [[9, 9]]},
+        "driver": {"src/tarifas.py": [[2, 2]]},
+    }
 
 
 def test_after_a_crash_the_branch_is_already_there() -> None:
