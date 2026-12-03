@@ -13,7 +13,9 @@ from lictor.application.usecases.prepare_driver import (
 )
 from lictor.domain.controls import AgentFix
 from lictor.domain.errors import CandidateError
+from lictor.domain.generated import Generated
 from lictor.domain.model import (
+    DELETED_MODE,
     AgentResult,
     AgentStatus,
     AgentTask,
@@ -424,6 +426,46 @@ def test_prepare_driver_discards_a_protected_file_inside_writable(tmp_path: Path
     )
 
     assert result.reverted_files == ("src/app/migrations/0003_triggers.py",)
+
+
+def test_prepare_driver_discards_a_change_to_a_generated_file_head_had(tmp_path: Path) -> None:
+    """ADR-0024: the driver may add a generated file for its stubs, never rewrite one."""
+    (tmp_path / "features").mkdir()
+    vcs = MagicMock(spec=Vcs)
+    vcs.changes.return_value = [
+        TreeChange("src/prestamos/migrations/0002_multa.py", "100644", DELETED_MODE),
+        _changed("src/prestamos/migrations/0001_initial.py"),
+        _changed("tests/acceptance/test_a.py"),
+    ]
+    executor = MagicMock(spec=Executor)
+    executor.run.return_value = AgentResult(status="ok")
+    use_case = PrepareDriver(
+        vcs=vcs, executor=executor, event_log=MagicMock(spec=EventLog), clock=MagicMock(spec=Clock)
+    )
+
+    result = use_case.execute(
+        PrepareDriverRequest(
+            project_root=tmp_path,
+            run_id="R",
+            model="m",
+            allowed_tools=[],
+            max_turns=1,
+            timeout_s=1,
+            paths_writable=["src/"],
+            paths_driver=["tests/acceptance/"],
+            paths_protected=["tests/acceptance/"],
+            driver_hints="",
+            hints="",
+            green_ids=[],
+            driver_attempts=0,
+            forbidden_paths=[],
+            driver_exempt_paths=[],
+            generated=Generated(("src/*/migrations",)),
+        )
+    )
+
+    assert result.reverted_files == ("src/prestamos/migrations/0001_initial.py",)
+    assert "solo se añaden ficheros nuevos" in executor.run.call_args.args[0].prompt
 
 
 def test_prepare_driver_discards_links_even_in_its_own_paths(tmp_path: Path) -> None:

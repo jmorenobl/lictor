@@ -6,7 +6,7 @@ its prompt, ending in a line break, or nothing when an empty list leaves nothing
 template has the placeholder at the start of the line that follows.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
 Role = Literal["driver", "implement", "refactor"]
@@ -78,3 +78,11 @@ def protected_rule(protected: Sequence[str]) -> str:
     """What the driver doesn't touch besides its own paths."""
     named = f" No toques {_listed(protected)}." if protected else ""
     return f"- No implementes la funcionalidad.{named}\n"
+
+
+def filled(template: str, replacements: Mapping[str, str]) -> str:
+    """The template with each placeholder replaced, in order: the person's texts go last, so no
+    text of theirs is read as a placeholder."""
+    for key, value in replacements.items():
+        template = template.replace(key, value)
+    return template

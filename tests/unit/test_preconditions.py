@@ -27,6 +27,7 @@ from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
+from lictor.domain.generated import Generated
 from lictor.domain.model import CommandOutput, Health, PreconditionProblem
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
@@ -1124,3 +1125,26 @@ def test_doctor_warns_of_an_installed_plugin_that_changes_the_order_of_the_tests
 
     told = _by_name(report)[preconditions.DEPENDENCIES]
     assert any(w.startswith("El plugin pytest_randomly está instalado") for w in told.warnings)
+
+
+def test_doctor_tells_what_the_generated_paths_mean_for_the_controls(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S45: the controls still read what a generator writes; adapting them is the person's."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(
+        parts.use_case,
+        generated=Generated(("src/*/migrations",), ("python manage.py makemigrations",)),
+    )
+
+    assert "Rutas generadas" not in [c.name for c in parts.use_case.execute(RUN).checks]
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    [generated] = [check for check in report.checks if check.name == "Rutas generadas"]
+    assert generated.detail is not None
+    assert generated.detail.startswith(
+        "src/*/migrations, con `python manage.py makemigrations`: el agente solo añade"
+    )
+    assert "exclúyelos en la configuración de esas herramientas" in generated.detail
+    assert generated.warnings == ()
+    assert report.problems == []

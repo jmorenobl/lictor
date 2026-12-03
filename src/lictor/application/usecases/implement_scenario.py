@@ -34,8 +34,9 @@ from lictor.domain.controls import (
 from lictor.domain.conventions import conventions_block
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
+from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
-from lictor.domain.prompt_lists import forbidden_rule, greens_rule, suppressions_rule
+from lictor.domain.prompt_lists import filled, forbidden_rule, greens_rule, suppressions_rule
 from lictor.domain.rules import error_for_agent
 
 _STOPPED_EARLY_NOTES: dict[str, str] = {
@@ -78,6 +79,7 @@ class ImplementScenarioRequest:
     # The profile's files, copied next to the call when a control the agent must meet names them.
     agent_files: Sequence[Path] = ()
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
+    generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
 
 
 @dataclass(frozen=True)
@@ -225,13 +227,11 @@ class ImplementScenario:
             "{medidas}": _measures_text(measures, blocking, files, _measures_api(request)),
             "{hints}": request.hints,
             "{bloque_de_error}": _error_block(request),
-            # Last: the person's text mustn't be read as a placeholder.
+            # Last: the person's texts mustn't be read as placeholders.
+            "{regla_generadas}": request.generated.rule,
             "{conventions}": conventions_block(request.conventions, "implement"),
         }
-        prompt = template
-        for key, value in replacements.items():
-            prompt = prompt.replace(key, value)
-        return prompt
+        return filled(template, replacements)
 
 
 def _error_block(request: ImplementScenarioRequest) -> str:

@@ -15,7 +15,7 @@ Reglas:
   conviértelo en el fallo de ese test con su traza.
 {regla_stubs}- Un test cuyo escenario espera un error comprueba cuál es (su clase o su mensaje), no solo que
   lo hay.
-{regla_protegidas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
+{regla_protegidas}{regla_generadas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.

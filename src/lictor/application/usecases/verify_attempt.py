@@ -48,6 +48,7 @@ from lictor.domain.errors import (
     InternalLictorError,
     SpecError,
 )
+from lictor.domain.generated import changed_generated
 from lictor.domain.model import (
     AgentResult,
     Candidate,
@@ -147,6 +148,7 @@ class VerifyAttemptRequest:
     # A refactor (ADR-0010): the green it starts from, and what its verification measured.
     # The person's files among the writable paths, which no role may change (S59).
     paths_protected: Sequence[str] = ()
+    paths_generated: Sequence[str] = ()  # new files only, and out of the measures (ADR-0024)
     refactor_of: str = ""
     baseline: Mapping[str, Measure] = field(default_factory=dict)
     code_paths: CodePaths = NO_CODE  # where the code is: a refactor stays in its own (F84)
@@ -507,6 +509,8 @@ class VerifyAttempt:
         rejected = set(forbidden_paths(changed_files, req.forbidden_paths))
         # A link in the commit can point to what the commit leaves out.
         rejected.update(change.path for change in changes if change.is_link)
+        generated = changed_generated(changes, req.paths_generated)
+        rejected.update(generated)
         carved = carved_out(req.paths_writable, req.paths_protected)
         forbidden: list[str] = [
             f
@@ -515,7 +519,7 @@ class VerifyAttempt:
         ]
 
         if forbidden:
-            err = routes_rejected(forbidden, req.paths_driver)
+            err = routes_rejected(forbidden, req.paths_driver, generated)
             return self._fail(req, _Failure("L0-rutas", err, reverted_files=tuple(forbidden)))
         return VerifyResult(ok=True)
 

@@ -27,6 +27,7 @@ from lictor.domain.controls import (
     reader_problems,
 )
 from lictor.domain.conventions import MAX_CONVENTIONS_CHARS, too_long_message
+from lictor.domain.generated import generated_problem
 from lictor.domain.rules import carved_out
 from lictor.domain.stages import ATTEMPT, Stage
 
@@ -109,6 +110,19 @@ def _validate_unique_control_ids(controls: list["ControlConfig"]) -> list["Contr
     return controls
 
 
+# A generator's command: granted as a prefix, so an empty one would grant every command.
+type Generator = Annotated[str, Field(pattern=r"^\S")]
+GENERATED_DESCRIPTION: Final = (
+    "Rutas de ficheros que escribe un generador, como las migraciones: `*` vale por una carpeta "
+    "o un nombre. El agente puede añadir ficheros ahí, pero no cambiar ni borrar los que ya "
+    "existen, y su código no cuenta en la complejidad ni en la duplicación."
+)
+GENERATORS_DESCRIPTION: Final = (
+    "Órdenes que escriben los ficheros de paths.generated. El agente puede ejecutarlas, con lo "
+    "que les añada detrás."
+)
+
+
 class PathsConfig(BaseModel):
     """Rutas escribibles, del driver y protegidas del proyecto."""
 
@@ -117,6 +131,14 @@ class PathsConfig(BaseModel):
     writable: list[str] = Field(min_length=1)
     driver: list[str] = Field(min_length=1)
     protected: list[str] = Field(min_length=1)
+    generated: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_generated(self) -> Self:
+        problem = generated_problem(self.generated, self.writable)
+        if problem is not None:
+            raise ValueError(problem)
+        return self
 
     @model_validator(mode="after")
     def _validate_no_writable_overlap(self) -> Self:
@@ -157,6 +179,7 @@ class PathsChange(BaseModel):
         min_length=1,
         description="Rutas que el agente no puede cambiar: se suman a las del perfil.",
     )
+    generated: list[str] = Field(default_factory=list, description=GENERATED_DESCRIPTION)
 
 
 def driver_hints_message(profile: str) -> str:
@@ -1130,6 +1153,7 @@ class LictorConfig(ProjectDefences):
     controls: list[ControlConfig]
     verification: ProjectVerification = Field(default_factory=ProjectVerification)
     agent_tools: list[str] = Field(default_factory=list)
+    generators: list[Generator] = Field(default_factory=list, description=GENERATORS_DESCRIPTION)
     hints: str = ""
     gitignore: list[str] = Field(default_factory=list)
 
@@ -1192,6 +1216,7 @@ class LictorFile(ProjectDefences):
     controls: list[ControlChange] = Field(default_factory=list)
     verification: ProjectVerification = Field(default_factory=ProjectVerification)
     agent_tools: list[str] | None = None
+    generators: list[Generator] = Field(default_factory=list, description=GENERATORS_DESCRIPTION)
     hints: str | None = None
     gitignore: list[str] | None = None
 

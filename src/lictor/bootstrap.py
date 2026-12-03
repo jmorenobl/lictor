@@ -36,6 +36,7 @@ from lictor.adapters.store.clock import SystemClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.control_reports import measuring_without
 from lictor.application.conventions import rule_files_at
 from lictor.application.events import ObservedEventLog
 from lictor.application.ports import (
@@ -82,6 +83,7 @@ from lictor.domain.conventions import (
     reviewed_record,
 )
 from lictor.domain.errors import ConfigError
+from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
@@ -334,6 +336,11 @@ def _api_baseline(config: LictorConfig, readers: ReportReaders) -> ApiBaseline |
     )
 
 
+def _generated(config: LictorConfig) -> Generated:
+    """The paths a generator writes and the generators the agent may run (ADR-0024)."""
+    return Generated(tuple(config.paths.generated), tuple(config.generators))
+
+
 def bootstrap_runtime(
     project_root: Path,
     *,
@@ -354,13 +361,16 @@ def bootstrap_runtime(
 
     vcs = GitCli(resolved_root, ignored=active_config.gitignore)
     runner = SubprocessRunner()
-    readers = ReportReaders(
-        junit=JUnitReader(),
-        coverage=CoverageReader(),
-        mutation=MutationReader(),
-        complexity=ComplexityReader(),
-        duplication=DuplicationReader(),
-        api=ApiReader(),
+    readers = measuring_without(
+        ReportReaders(
+            junit=JUnitReader(),
+            coverage=CoverageReader(),
+            mutation=MutationReader(),
+            complexity=ComplexityReader(),
+            duplication=DuplicationReader(),
+            api=ApiReader(),
+        ),
+        active_config.paths.generated,
     )
     spec_source = GherkinSource()
 
@@ -498,6 +508,7 @@ def bootstrap_runtime(
         guidance=_guidance(active_config),
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
+        generated=_generated(active_config),
     )
 
     graph_context = GraphContext(
@@ -514,6 +525,7 @@ def bootstrap_runtime(
         budget=Budget(active_config.limits.budget.cost_usd, active_config.limits.budget.minutes),
         model=active_config.backend.model,
         allowed_tools=active_config.agent_tools,
+        generated=_generated(active_config),
         max_turns=active_config.backend.max_turns,
         timeout_s=active_config.backend.timeout_s,
         max_attempts=active_config.limits.max_attempts,

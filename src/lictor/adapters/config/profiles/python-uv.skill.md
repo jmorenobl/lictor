@@ -115,9 +115,14 @@ llamado desde un Dado es un rojo válido.
 **Proyectos con ORM.** El driver escribe stubs de servicios, nunca modelos ni migraciones: no puede
 generarlas, y un control que compara modelos y migraciones lo rechazaría. Los Dado crean los datos
 con servicios de la interfaz (stubs en el commit del driver: su `NotImplementedError` es el rojo), y
-ningún paso pasa a una biblioteca lo que devolvió un stub. Si el agente escribe migraciones, revisa
-que sigan siendo las del generador: ningún control compara su forma. Una migración que escribe la
-persona, con su ruta exacta en `paths.protected`.
+ningún paso pasa a una biblioteca lo que devolvió un stub. Las migraciones van en
+`"paths": {"generated": ["src/*/migrations"]}` y su generador en `"generators": ["uv run python
+manage.py makemigrations"]`: el agente puede ejecutarlo y añadir migraciones, pero ninguna que ya
+esté en HEAD se cambia ni se borra (el refactor tampoco), y no cuentan en complejidad ni
+duplicación. Siguen pasando por el lint y el formato: si lo que escribe el generador no los pasa,
+excluye esas rutas en `[tool.ruff]` (`extend-exclude`), que es decisión tuya. Dentro del escenario
+que crea una migración nadie compara su forma con la del generador: revísala. Una migración que
+escribe la persona, con su ruta exacta en `paths.protected`.
 
 **Tests que solo valen en un motor de base de datos**: `pytest.mark.skipif` está prohibido en lo que
 escribe el agente. Que la CI del otro motor los quite por nombre, o que los escriba la persona;

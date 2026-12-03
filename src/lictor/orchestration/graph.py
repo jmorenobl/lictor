@@ -87,6 +87,7 @@ from lictor.domain.errors import (
     SealTamperedError,
     SpecError,
 )
+from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import AgentResult, AgentStatus, Candidate, Scenario, ScenarioId
 from lictor.domain.progress import api_start_record
@@ -241,6 +242,18 @@ class Invocation:
         self.cost_usd, self.at = cost_usd, at
 
 
+class _WriteRules(TypedDict):
+    """The fields of a `VerifyAttemptRequest` that say what an attempt may write."""
+
+    paths_writable: Sequence[str]
+    paths_protected: Sequence[str]
+    paths_generated: Sequence[str]
+    paths_driver: Sequence[str]
+    suppressions: Sequence[str]
+    forbidden_paths: Sequence[str]
+    banned_patterns: Sequence[str]
+
+
 @dataclass(frozen=True)
 class GraphContext:
     """Dependency injection container for the LangGraph orchestration layer."""
@@ -310,6 +323,7 @@ class GraphContext:
     # What one invocation may spend, and where this one started (S61, ADR-0023).
     budget: Budget = field(default_factory=Budget)
     invocation: Invocation = field(default_factory=Invocation)
+    generated: Generated = NO_GENERATED  # new files only, and their generators (ADR-0024)
 
     @property
     def refactor(self) -> bool:
@@ -593,6 +607,18 @@ class _GraphNodes:
     def _installed(self) -> tuple[str, ...]:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
+    def _write_rules(self) -> "_WriteRules":
+        """What an attempt may write and add, as each verification of one judges it."""
+        return _WriteRules(
+            paths_writable=self.ctx.paths_writable,
+            paths_protected=self.ctx.paths_protected,
+            paths_generated=self.ctx.generated.paths,
+            paths_driver=self.ctx.paths_driver,
+            suppressions=self.ctx.suppressions,
+            forbidden_paths=self.ctx.forbidden_paths,
+            banned_patterns=self.ctx.banned_patterns,
+        )
+
     def build_driver(self, state: GraphState) -> dict[str, Any]:
         res = self.ctx.prepare_driver.execute(self.driver_request(state))
         return self._driver_outcome(state, res)
@@ -610,6 +636,7 @@ class _GraphNodes:
             paths_writable=self.ctx.paths_writable,
             paths_driver=self.ctx.paths_driver,
             paths_protected=self.ctx.paths_protected,
+            generated=self.ctx.generated,
             driver_hints=self.ctx.driver_hints,
             hints=self.ctx.hints,
             conventions=self.ctx.conventions,
@@ -821,6 +848,7 @@ class _GraphNodes:
                     timeout_s=self.ctx.timeout_s,
                     paths_writable=self.ctx.paths_writable,
                     paths_protected=self.ctx.paths_protected,
+                    generated=self.ctx.generated,
                     paths_driver=self.ctx.paths_driver,
                     suppressions=self.ctx.suppressions,
                     green_ids=green_ids,
@@ -913,10 +941,7 @@ class _GraphNodes:
                 scenario_id=current_id,
                 run_id=state["run_id"],
                 role="implement",
-                paths_writable=self.ctx.paths_writable,
-                paths_protected=self.ctx.paths_protected,
-                paths_driver=self.ctx.paths_driver,
-                suppressions=self.ctx.suppressions,
+                **self._write_rules(),
                 controls=self.ctx.controls,
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
@@ -927,8 +952,6 @@ class _GraphNodes:
                 error_max_chars=self.ctx.error_max_chars,
                 attempt=state.get("attempt_slot") or max(state.get("attempt", 1), 1),
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
-                forbidden_paths=self.ctx.forbidden_paths,
-                banned_patterns=self.ctx.banned_patterns,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
             )
@@ -1024,6 +1047,7 @@ class _GraphNodes:
                     timeout_s=self.ctx.timeout_s,
                     paths_writable=self.ctx.paths_writable,
                     paths_protected=self.ctx.paths_protected,
+                    generated=self.ctx.generated,
                     paths_driver=self.ctx.paths_driver,
                     suppressions=self.ctx.suppressions,
                     green_ids=[sid for sid, st in state.get("status", {}).items() if st == "green"],
@@ -1089,10 +1113,7 @@ class _GraphNodes:
                 scenario_id=current_id,
                 run_id=state["run_id"],
                 role="refactor",
-                paths_writable=self.ctx.paths_writable,
-                paths_protected=self.ctx.paths_protected,
-                paths_driver=self.ctx.paths_driver,
-                suppressions=self.ctx.suppressions,
+                **self._write_rules(),
                 controls=self.ctx.controls,
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
@@ -1105,8 +1126,6 @@ class _GraphNodes:
                 error_max_chars=self.ctx.error_max_chars,
                 attempt=self._green_slot(state),
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
-                forbidden_paths=self.ctx.forbidden_paths,
-                banned_patterns=self.ctx.banned_patterns,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
                 refactor_of=refactor_of,

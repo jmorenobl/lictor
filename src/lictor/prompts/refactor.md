@@ -16,7 +16,7 @@ Reglas:
 - Solo puedes crear o modificar archivos en: {writable}.
 - No toques {protected}, ni los tests de aceptación ni los features: cualquier cambio ahí descarta
   el refactor.
-{regla_prohibidas}{tests_unitarios}
+{regla_generadas}{regla_prohibidas}{tests_unitarios}
 - Trabajas en una copia sin historial: no hay git ni commits. Lictor guarda tu trabajo si pasa la verificación.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,

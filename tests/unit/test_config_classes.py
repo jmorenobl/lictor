@@ -189,6 +189,44 @@ def test_a_full_copy_of_the_profiles_paths_resolves_the_same(tmp_path: Path) -> 
     assert config.paths == profile
 
 
+# ADR-0024: the paths a generator writes, and the generators the agent may run.
+
+
+def test_generated_paths_and_their_generators_are_the_projects(tmp_path: Path) -> None:
+    generator = "uv run python manage.py makemigrations"
+    config = load_config(
+        _write(
+            tmp_path,
+            profile="python-uv@0.2",
+            paths={"generated": ["src/*/migrations"]},
+            generators=[generator],
+        )
+    )
+
+    assert config.paths.generated == ["src/*/migrations"]
+    assert config.paths.writable == ["src/", "tests/unit/"]
+    assert config.generators == [generator]
+    assert config.agent_tools[-1] == f"Bash({generator}:*)"
+    assert load_config(_write(tmp_path / "sin", profile="python-uv@0.2")).paths.generated == []
+
+
+def test_a_generated_path_outside_the_writable_ones_is_refused(tmp_path: Path) -> None:
+    refused = _refused(
+        _write(tmp_path, profile="python-uv@0.2", paths={"generated": ["migraciones/*"]})
+    )
+
+    assert "paths.generated incluye 'migraciones/*'" in refused
+
+
+@pytest.mark.parametrize("generator", ["", " python manage.py makemigrations"])
+def test_a_generator_that_would_grant_any_command_is_refused(
+    tmp_path: Path, generator: str
+) -> None:
+    refused = _refused(_write(tmp_path, profile="python-uv@0.2", generators=[generator]))
+
+    assert "generators" in refused
+
+
 def test_writable_and_driver_a_project_writes_replace_the_profiles(tmp_path: Path) -> None:
     config = load_config(
         _write(

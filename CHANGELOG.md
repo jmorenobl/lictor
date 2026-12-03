@@ -17,6 +17,15 @@ en su significado se anota en «Cambiado».
   ninguna cambia, ningún código lo recibió. No rechaza el driver (el código puede leerlo de otro
   sitio, como un reloj), y lo que viaja dentro de un objeto que no es de valor queda sin juzgar.
   El diario lo guarda en `given`, un campo nuevo de `lictor.driver.measured.v1`.
+- **`paths.generated` y `generators` en `lictor.json`, para el código que escribe un generador**
+  (ADR-0024), como las migraciones de un ORM. En esas rutas el agente puede añadir ficheros, pero
+  ningún papel puede cambiar ni borrar uno que ya estaba en HEAD: `L0-rutas` lo descarta, y si el
+  agente insiste dos veces, el run para y se lo pide a una persona. Un refactor ya no puede
+  reescribir una migración aplicada. Su código no cuenta en la complejidad ni en la duplicación.
+  Las órdenes de `generators` las puede ejecutar el agente, con lo que les añada detrás, sin
+  escribir `agent_tools`. `doctor` recuerda que el lint y el formato siguen leyendo esas rutas y
+  que excluirlas es decisión de la persona. Los dos campos son nuevos y opcionales: un
+  `lictor.json` de la 0.27.0 carga igual.
 
 ### Corregido
 

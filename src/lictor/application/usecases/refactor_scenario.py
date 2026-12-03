@@ -40,8 +40,9 @@ from lictor.domain.controls import (
 from lictor.domain.conventions import conventions_block
 from lictor.domain.duplication import Duplication, refactor_duplication_text
 from lictor.domain.errors import SealTamperedError
+from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.model import AgentResult, AgentRole, AgentSignal, AgentTask, Scenario
-from lictor.domain.prompt_lists import forbidden_rule, greens_rule, suppressions_rule
+from lictor.domain.prompt_lists import filled, forbidden_rule, greens_rule, suppressions_rule
 from lictor.domain.refactor import Measure, discards_text, guards_tests, unit_tests_rule
 from lictor.domain.refactor_scope import (
     NO_CODE,
@@ -90,6 +91,7 @@ class RefactorScenarioRequest:
     # green's report there (F71). None leaves it to the counts in the prompt.
     baseline_step: Path | None = None
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
+    generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     # Where the code is: the refactor may change only what its scenario changed there (F84).
     code_paths: CodePaths = NO_CODE
 
@@ -227,13 +229,11 @@ class RefactorScenario:
             "{descartes}": discards_text(guards_tests(request.baseline)),
             "{medidas_del_codigo}": _code_text(request, code, files, scope),
             "{hints}": request.hints,
-            # Last: the person's text mustn't be read as a placeholder.
+            # Last: the person's texts mustn't be read as placeholders.
+            "{regla_generadas}": request.generated.rule,
             "{conventions}": conventions_block(request.conventions, "refactor"),
         }
-        prompt = template
-        for key, value in replacements.items():
-            prompt = prompt.replace(key, value)
-        return prompt
+        return filled(template, replacements)
 
 
 def _code_text(
