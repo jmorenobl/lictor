@@ -74,6 +74,7 @@ ENTRY = "lictor.interface.entry"  # by step: the libraries the driver called int
 RAISED_AT = "lictor.interface.raised_at"  # the driver's calls that raised, unaltered, by index
 # Those whose exception the impostor swallowed or replaced, by index and step: `3:then`.
 SWALLOWED_AT = "lictor.interface.swallowed_at"
+OPAQUE = "lictor.interface.opaque"  # how many traced calls carried an object of no value (S55)
 TRACE = "lictor.interface.trace"  # each call of the driver's: its step, the function, its arguments
 STEPS = ("given", "when", "then")
 CONTROL = "control"
@@ -372,6 +373,7 @@ class _Impostor:
         self.by_step = {name: dict.fromkeys(STEPS, 0) for name in self.totals}
         self.entries: dict[str, set[str]] = {step: set() for step in STEPS}
         self.trace: list[str] = []
+        self.opaque_calls = 0  # traced calls with an argument it could only name by its class
         self.calls_made = 0  # the driver's calls so far, which numbers each one
         self.raised_at: list[int] = []  # driver calls that raised, unaltered
         self.swallowed_at: list[str] = []  # driver calls whose exception it altered, `index:step`
@@ -471,7 +473,9 @@ class _Impostor:
             kwargs = {name: self.real(arg) for name, arg in kwargs.items()}
             step = self.where()
             if self.trace_on:
-                self.trace.append(_signature(self, func, args, kwargs))
+                signature = _signature_of(self.step_index, func, args, kwargs, self.root)
+                self.trace.append(signature.entry)
+                self.opaque_calls += signature.opaque
             index = self.calls_made
             self.calls_made += 1
             alters = self.mode != CONTROL and step in self.steps
@@ -552,6 +556,8 @@ class _Impostor:
 
 
 _TRACE_DEPTH = 3  # how deep the trace looks into an argument
+# What stands for an object that isn't of value, before its class: only its class is hashed.
+OPAQUE_MARK = "lictor-sin-valor:"
 _BY_REPR = (bool, int, float, Decimal, Fraction, datetime.date, datetime.time, datetime.timedelta)
 
 
@@ -574,7 +580,7 @@ def _norm(value: Any, root: str, depth: int = 0) -> Any:
         return _norm_collection(value, root, depth)
     if value is None or isinstance(value, (*_BY_REPR, enum.Enum)):
         return repr(value)
-    return type(value).__qualname__
+    return OPAQUE_MARK + type(value).__qualname__
 
 
 def _norm_collection(value: Any, root: str, depth: int) -> Any:
@@ -584,18 +590,33 @@ def _norm_collection(value: Any, root: str, depth: int) -> Any:
     return sorted(map(str, items)) if isinstance(value, (set, frozenset)) else items
 
 
-def _signature(impostor: _Impostor, func: Callable[..., Any], args: Any, kwargs: Any) -> str:
+class _Signature:
+    """One call of the driver's in the trace, and whether an argument held an object it could
+    only name by its class: what travels inside one can't be seen (S55)."""
+
+    def __init__(self, entry: str, opaque: bool) -> None:
+        self.entry = entry
+        self.opaque = opaque
+
+
+def _signature_of(
+    step_index: int, func: Callable[..., Any], args: Any, kwargs: Any, root: str
+) -> _Signature:
     """One call of the driver's: its step, what it called, and a short hash of each argument."""
-    root = impostor.root
-    parts = [_digest(a, root) for a in args]
-    parts += [f"{k}={_digest(v, root)}" for k, v in sorted(kwargs.items())]
+    named = [(None, a) for a in args] + [(k, v) for k, v in sorted(kwargs.items())]
+    texts = [(key, _text(value, root)) for key, value in named]
+    parts = [_hashed(text) if key is None else f"{key}={_hashed(text)}" for key, text in texts]
     name = hashlib.sha256(func.__qualname__.encode()).hexdigest()[:6]
-    return f"{impostor.step_index}:{name}:{'.'.join(parts)}"
+    opaque = any(OPAQUE_MARK in text for _, text in texts)
+    return _Signature(f"{step_index}:{name}:{'.'.join(parts)}", opaque)
 
 
-def _digest(value: Any, root: str) -> str:
-    text = json.dumps(_norm(value, root), default=str, sort_keys=True)
+def _hashed(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+def _text(value: Any, root: str) -> str:
+    return json.dumps(_norm(value, root), default=str, sort_keys=True)
 
 
 class _Raised:
@@ -801,3 +822,4 @@ def pytest_runtest_makereport(
         props.append((SWALLOWED_AT, ",".join(IMPOSTOR.swallowed_at)))
         if IMPOSTOR.trace_on:
             props.append((TRACE, ",".join(IMPOSTOR.trace)))
+            props.append((OPAQUE, str(IMPOSTOR.opaque_calls)))

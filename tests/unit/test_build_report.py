@@ -17,7 +17,8 @@ from lictor.domain.driver_measures import (
     measures_record,
 )
 from lictor.domain.gherkin_proof import GherkinFacts
-from lictor.domain.model import Event, JournalDamage, StepCounts, UnreadValue
+from lictor.domain.given_effect import GivenFacts
+from lictor.domain.model import Event, JournalDamage, StepCounts, StepValue
 
 
 class InMemoryEventLog(EventLog):
@@ -1243,6 +1244,34 @@ def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> N
     assert "- *Ninguno.*" in _report(tmp_path, []).split("## Tests que prueba un solo valor")[1]
 
 
+def test_report_names_the_given_values_no_code_received(tmp_path: Path) -> None:
+    """S55: the last red check that weighed the Givens says which values reached no call."""
+    earlier = DriverMeasures(
+        red={}, given={"VIE-001": GivenFacts(1, (StepValue("un socio", "n", "Ana"),))}
+    )
+    last = DriverMeasures(
+        red={},
+        given={
+            "PRE-001": GivenFacts(2, (StepValue("la espera es de 10 minutos", "espera", "10"),)),
+            "PRE-002": GivenFacts(1),
+            "PRE-003": GivenFacts(3, unjudged=2),
+        },
+    )
+
+    report = _report(tmp_path, [_measured(1, "", earlier), _measured(2, "", last)])
+
+    section = report.split("## Datos de un Dado que no llegan al código")[1].split("\n## ")[0]
+    assert (
+        "- **PRE-001**: el Dado «la espera es de 10 minutos» fija `espera` = «10», y cambiarlo "
+        "no cambia ninguna llamada a la interfaz" in section
+    )
+    assert "VIE-001" not in section
+    assert "PRE-002" not in section
+    assert "2 valores de un Dado sin juzgar" in section
+    empty = _report(tmp_path, []).split("## Datos de un Dado que no llegan al código")[1]
+    assert "- *Ninguno.*" in empty
+
+
 def _measured(attempt: int, step: str, measures: DriverMeasures) -> Event:
     data: dict[str, object] = {"attempt": attempt, "step": step, **measures_record(measures)}
     return _event("lictor.driver.measured.v1", data)
@@ -1305,7 +1334,7 @@ _MEASURES = DriverMeasures(
             altered={"mas": StepCounts(when=1), "menos": StepCounts(when=1)},
             failed_step={"mas": "then", "menos": "then"},
             interface="probado",
-            gherkin=GherkinFacts(2, unread=(UnreadValue("paso", "tipo", "alta"),)),
+            gherkin=GherkinFacts(2, unread=(StepValue("paso", "tipo", "alta"),)),
         ),
     },
 )

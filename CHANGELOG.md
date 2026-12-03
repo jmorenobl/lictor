@@ -7,6 +7,17 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`report.md` nombra los datos de un Dado que no llegan a ningún código** («Datos de un Dado que
+  no llegan al código»). Un Dado puede fijar un valor que ningún Cuando pasa a la interfaz, como el
+  valor por defecto de un parámetro opcional: el escenario parece fijarlo, y una implementación que
+  lo ignore también lo cumple. Tras aceptar los stubs de un driver nuevo, Lictor cambia cada valor
+  de sus Dado con los stubs sin hacer nada y traza cada llamada del driver, también a los stubs: si
+  ninguna cambia, ningún código lo recibió. No rechaza el driver (el código puede leerlo de otro
+  sitio, como un reloj), y lo que viaja dentro de un objeto que no es de valor queda sin juzgar.
+  El diario lo guarda en `given`, un campo nuevo de `lictor.driver.measured.v1`.
+
 ### Corregido
 
 - **Un conflicto declarado ya no se juzga con un intento que no se pudo verificar.** Si el entorno

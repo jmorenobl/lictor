@@ -1,7 +1,7 @@
 """BuildReport use case for generating .lictor/report.md from event log."""
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -567,7 +567,37 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Tests que prueba un solo valor",
         *_lone_catch_lines(info["driver_measures"]),
+        "",
+        "## Datos de un Dado que no llegan al código",
+        *_unused_given_lines(info["driver_measures"]),
     ]
+
+
+_UNUSED_GIVEN_NOTE = (
+    "*Con los stubs sin hacer nada y cada llamada del driver a la interfaz trazada, cambiar el "
+    "valor no cambia ninguna llamada: ningún código lo recibe, y una implementación que lo ignore "
+    "cumple el escenario. Suele ser el valor por defecto de un parámetro que el Cuando no pasa. "
+    "Si el código lo lee de otro sitio (un reloj, un ajuste), no es un problema.*"
+)
+
+
+def _unused_given_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
+    """The Given values no code received, in the last red check that weighed them (S55)."""
+    given = _last_measured(entries, lambda measures: measures.given) or {}
+    lines = [
+        f"- **{sid}**: el Dado «{value.step}» fija `{value.parameter}` = «{value.value}», y "
+        "cambiarlo no cambia ninguna llamada a la interfaz"
+        for sid, facts in sorted(given.items())
+        for value in facts.unused
+    ]
+    unjudged = sum(facts.unjudged for facts in given.values())
+    tail = [f"- *{unjudged} valores de un Dado sin juzgar: {_UNJUDGED_GIVEN}.*"] if unjudged else []
+    return [_UNUSED_GIVEN_NOTE, "", *lines, *tail] if lines else ["- *Ninguno.*", *tail]
+
+
+_UNJUDGED_GIVEN = (
+    "viajan en un objeto que la traza solo nombra por su clase, o la ejecución no dijo nada"
+)
 
 
 _LONE_CATCH_NOTE = (
@@ -578,13 +608,18 @@ _LONE_CATCH_NOTE = (
 )
 
 
+def _last_measured[M](
+    entries: list[tuple[int, str, DriverMeasures]], pick: Callable[[DriverMeasures], M | None]
+) -> M | None:
+    """What `pick` finds in the last red check that measured it: by attempt, then by step."""
+    measured = [(a, step, found) for a, step, m in entries if (found := pick(m)) is not None]
+    return max(measured, key=lambda entry: entry[:2])[2] if measured else None
+
+
 def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
     """The tests one constant alone proved in the last red check that ran the stubs (S50)."""
-    measured = [(attempt, step, m.stubs) for attempt, step, m in entries if m.stubs is not None]
-    if not measured:
-        return ["- *Ninguno.*"]
-    *_, stubs = max(measured, key=lambda entry: entry[:2])
-    lone = lone_catches(stubs)
+    stubs = _last_measured(entries, lambda measures: measures.stubs)
+    lone = lone_catches(stubs or {})
     if not lone:
         return ["- *Ninguno.*"]
     return [

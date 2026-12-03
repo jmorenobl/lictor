@@ -299,6 +299,11 @@ GHERKIN_ALTERABLE_PROPERTY = "lictor.gherkin.alterable"  # which of them could b
 GHERKIN_UNREAD_PROPERTY = "lictor.gherkin.unread"  # JSON: [step, parameter, value] of each unread
 GHERKIN_UNRECEIVED_PROPERTY = "lictor.gherkin.unreceived"  # extracted, not taken by the step
 GHERKIN_ALTERED_PROPERTY = "lictor.gherkin.altered"  # "1" if the run changed the value it was told
+# The same of the values the Given steps got, when the impostor of the Gherkin was told them (S55).
+GHERKIN_GIVEN_ALTERABLE_PROPERTY = "lictor.gherkin.given.alterable"
+GHERKIN_GIVEN_SHOWN_PROPERTY = "lictor.gherkin.given.shown"  # JSON: [step, parameter, value] each
+GHERKIN_GIVEN_ALTERED_PROPERTY = "lictor.gherkin.given.altered"
+INTERFACE_OPAQUE_PROPERTY = "lictor.interface.opaque"  # traced calls with an object of no value
 
 # The kinds of a Gherkin step, as the runner names them: «And» and «But» take the one before.
 Step = Literal["given", "when", "then"]
@@ -366,8 +371,9 @@ def statements_from_text(value: str) -> tuple[Statement, ...]:
 
 
 @dataclass(frozen=True)
-class UnreadValue:
-    """A value of the Gherkin a Then got and never reads: the step, its parameter, the value."""
+class StepValue:
+    """A value of the Gherkin a step got: the step, its parameter, the value (as a Then's that it
+    never reads, or a Given's that reaches no call to the interface)."""
 
     step: str
     parameter: str
@@ -387,6 +393,28 @@ class StepCounts:
     def from_when(self) -> int:
         """What happened from the When on: what a step that acts and one that checks did."""
         return self.when + self.then
+
+
+@dataclass(frozen=True)
+class GivenReport:
+    """What the impostors said of a test's Given values, when told to weigh them (S55): each value,
+    in order, which the Gherkin's could change, whether the run changed the one told, and how many
+    traced calls carried an object the trace could only name by its class."""
+
+    values: tuple[StepValue, ...] = ()
+    alterable: tuple[int, ...] = ()
+    altered: bool = False
+    opaque_calls: int = 0
+
+    @classmethod
+    def of(cls, properties: Mapping[str, str]) -> "GivenReport":
+        """Read from a test's properties, as the two impostors wrote them."""
+        return cls(
+            _step_values(properties.get(GHERKIN_GIVEN_SHOWN_PROPERTY)),
+            _numbers(properties.get(GHERKIN_GIVEN_ALTERABLE_PROPERTY, "")),
+            properties.get(GHERKIN_GIVEN_ALTERED_PROPERTY, "") == "1",
+            _count(properties.get(INTERFACE_OPAQUE_PROPERTY, "")),
+        )
 
 
 @dataclass(frozen=True)
@@ -504,21 +532,14 @@ class TestCaseResult:
         return _numbers(self.properties.get(GHERKIN_ALTERABLE_PROPERTY, ""))
 
     @property
-    def gherkin_unread(self) -> tuple[UnreadValue, ...]:
+    def gherkin_unread(self) -> tuple[StepValue, ...]:
         """The values a Then received from the Gherkin and its code never reads."""
-        try:
-            raw = json.loads(self.properties.get(GHERKIN_UNREAD_PROPERTY, "") or "[]")
-        except ValueError:
-            return ()
-        if not isinstance(raw, list):
-            return ()
-        return tuple(
-            UnreadValue(*entry)
-            for entry in raw
-            if isinstance(entry, list)
-            and len(entry) == len(fields(UnreadValue))
-            and all(isinstance(part, str) for part in entry)
-        )
+        return _step_values(self.properties.get(GHERKIN_UNREAD_PROPERTY))
+
+    @property
+    def given(self) -> GivenReport:
+        """What the impostors said of the values the Given steps received, when told them."""
+        return GivenReport.of(self.properties)
 
     @property
     def gherkin_unreceived(self) -> int:
@@ -539,6 +560,24 @@ class TestCaseResult:
     def feature(self) -> str:
         """Feature file of the scenario the test executed, or ""."""
         return self.properties.get(FEATURE_PROPERTY, "")
+
+
+def _step_values(text: str | None) -> tuple[StepValue, ...]:
+    """The values a plugin listed as JSON, `[step, parameter, value]` each; none if it listed
+    none or can't be read."""
+    try:
+        raw = json.loads(text or "[]")
+    except ValueError:
+        return ()
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        StepValue(*entry)
+        for entry in raw
+        if isinstance(entry, list)
+        and len(entry) == len(fields(StepValue))
+        and all(isinstance(part, str) for part in entry)
+    )
 
 
 @dataclass(frozen=True)

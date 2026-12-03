@@ -20,8 +20,9 @@ from lictor.domain.driver_measures import (
     variant_word,
 )
 from lictor.domain.gherkin_proof import GherkinFacts
+from lictor.domain.given_effect import GivenFacts
 from lictor.domain.interface_proof import InterfaceProof, ProofOutcome
-from lictor.domain.model import Statement, StepCounts, TestCaseResult, UnreadValue
+from lictor.domain.model import Statement, StepCounts, StepValue, TestCaseResult
 from lictor.domain.stub_proof import StubOutcome, StubProof, caught
 
 DRIVER = ["tests/acceptance/"]
@@ -187,7 +188,7 @@ FULL = DriverMeasures(
             provoked=("menos",),
             gherkin=GherkinFacts(
                 3,
-                (UnreadValue("el tipo es alta", "tipo", "alta"),),
+                (StepValue("el tipo es alta", "tipo", "alta"),),
                 1,
                 read=(0,),
                 inputs=(1,),
@@ -201,6 +202,10 @@ FULL = DriverMeasures(
                 ),
             ),
         ),
+    },
+    given={
+        "A-1": GivenFacts(2, (StepValue("la espera es de 10 minutos", "espera", "10"),), 1),
+        "A-2": GivenFacts(1),
     },
 )
 
@@ -277,6 +282,10 @@ def _broken(path: tuple[str, ...], value: object) -> dict[str, object]:
         _broken(("interface", "A-5", "gherkin", "unread"), None),
         _broken(("interface", "A-5", "gherkin", "place"), 12),
         _broken(("interface", "A-5", "gherkin", "read_at"), "x.py:3:"),
+        _broken(("given",), []),
+        _broken(("given", "A-1", "values"), -1),
+        _broken(("given", "A-1", "unused"), [["paso", "espera"]]),
+        _broken(("given", "A-1", "unjudged"), "1"),
     ],
 )
 def test_a_record_that_doesn_t_follow_the_schema_reads_as_none(raw: object) -> None:
@@ -336,6 +345,8 @@ def test_a_record_without_its_libraries_doesn_t_follow_the_schema(libraries: obj
         ("stubs-interfaz-menos", "interface"),
         ("gherkin-control-bis", "gherkin"),
         ("stubs-gherkin-mas-1", "gherkin"),
+        ("stubs-dado-control-bis", "gherkin"),  # S55: what the Given values reach
+        ("stubs-dado-mas-0", "gherkin"),
     ],
 )
 def test_each_run_of_a_red_check_belongs_to_the_phase_its_evidence_names(

@@ -64,6 +64,7 @@ from lictor.domain.driver_measures import (
 from lictor.domain.driver_rejections import DriverRejection, driver_exhausted_reason
 from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
+from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
 from lictor.domain.head_controls import (
     driver_control_problem,
     driver_controls,
@@ -293,6 +294,12 @@ class _ToProve:
 
     scenario_ids: Sequence[str]
     stubs_at: StubConstant | None = None
+    # Wrap the stubs too, as any function: only to trace what reaches them, never to alter (S55).
+    wrap_stubs: bool = False
+
+    def told(self, stubs: Mapping[str, list[int]]) -> list[tuple[str, list[int]]]:
+        """The stubs' lines the impostor of the interface leaves unwrapped."""
+        return [] if self.wrap_stubs else list(stubs.items())
 
 
 @dataclass
@@ -498,7 +505,81 @@ class CheckRed:
             stub_unchecked=unchecked,
             unchecked_why=UNCHECKED_BY_INTERFACE if unchecked else "",
         )
-        return self._stub_rejection(request, registration, proofs, interface), registration
+        rejection = self._stub_rejection(request, registration, proofs, interface)
+        return self._with_givens(request, step_dir, rev, rejection, registration)
+
+    def _with_givens(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        rev: str,
+        rejection: _Rejection | None,
+        registration: _Registration,
+    ) -> tuple[_Rejection | None, _Registration]:
+        """Measure what each Given value reaches, once the stubs accept the driver (S55)."""
+        if rejection is not None or registration.measures is None:
+            return rejection, registration
+        given = self._given_effects(request, step_dir, rev, registration.new_pending)
+        if isinstance(given, _Rejection):
+            return given, registration
+        measures = replace(registration.measures, given=given)
+        return None, replace(registration, measures=measures)
+
+    def _given_effects(
+        self, request: CheckRedRequest, step_dir: Path, rev: str, ids: Sequence[str]
+    ) -> dict[str, GivenFacts] | _Rejection | None:
+        """Change each value a Given receives, alone, over the stubs at a no-op and with the
+        interface tracing every call of the driver's, the stubs' among them (S55): a second
+        control tells what changes by itself. None without an impostor of the Gherkin."""
+        face = request.interface_impostor
+        if face is None or face.gherkin is None or request.impostors is None:
+            return None
+        judged = _ToProve(ids, stubs_at=request.impostors.replacements[0], wrap_stubs=True)
+        proving = _Proving(request, step_dir, rev, face, judged)
+        told = {"mode": face.control, "given": True}
+        control = self._gherkin_run(proving, proving.evidence("dado", face.control), told, ids)
+        if isinstance(control, _Rejection):
+            return control
+        return self._weigh_givens(proving, control)
+
+    def _weigh_givens(
+        self, proving: "_Proving", control: Mapping[str, TestCaseResult]
+    ) -> dict[str, GivenFacts] | _Rejection:
+        """A second control and one run per value, over the tests with a value to change."""
+        targets = given_targets(control)
+        again: Mapping[str, TestCaseResult] = {}
+        changed: dict[int, Mapping[str, TestCaseResult]] = {}
+        if targets:
+            told = {"mode": proving.impostor.control, "given": True}
+            where = proving.evidence("dado", f"{proving.impostor.control}-bis")
+            ran = self._gherkin_run(proving, where, told, targets)
+            if isinstance(ran, _Rejection):
+                return ran
+            again = ran
+            found = self._changed_givens(proving, targets, control)
+            if isinstance(found, _Rejection):
+                return found
+            changed = found
+        return {
+            sid: given_facts(case, again.get(sid), {n: r.get(sid) for n, r in changed.items()})
+            for sid, case in control.items()
+        }
+
+    def _changed_givens(
+        self, proving: "_Proving", targets: Sequence[str], control: Mapping[str, TestCaseResult]
+    ) -> dict[int, Mapping[str, TestCaseResult]] | _Rejection:
+        """One run per Given value any target can change, in the impostor's first mode: whether
+        a call changes needs no second one."""
+        mode = proving.impostor.modes[0]
+        changed: dict[int, Mapping[str, TestCaseResult]] = {}
+        for number in sorted({n for sid in targets for n in control[sid].given.alterable}):
+            told = {"mode": mode, "given": True, "given_target": number}
+            where = proving.evidence("dado", f"{mode}-{number}")
+            ran = self._gherkin_run(proving, where, told, targets)
+            if isinstance(ran, _Rejection):
+                return ran
+            changed[number] = ran
+        return changed
 
     def _deleted_by_driver(self, request: CheckRedRequest) -> list[str]:
         """The paths the driver's tree removes from HEAD."""
@@ -1227,7 +1308,7 @@ class CheckRed:
                 "writable": [str(clone / root.strip("/")) for root in request.oracle.writable],
                 "driver": [str(clone / root.strip("/")) for root in request.oracle.driver],
                 "steps": list(ALTERED_STEPS),
-                "stubs": {str(clone / rel): lines for rel, lines in stubs.items()},
+                "stubs": {str(clone / rel): lines for rel, lines in proving.judged.told(stubs)},
                 "trace": told.trace,
                 "root": str(clone),
             }

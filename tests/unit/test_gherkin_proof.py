@@ -33,7 +33,7 @@ from lictor.domain.interface_proof import (
     weighed_proof,
     weighs_the_gherkin,
 )
-from lictor.domain.model import Statement, TestCaseResult, UnreadValue
+from lictor.domain.model import Statement, StepValue, TestCaseResult
 
 DRIVER = ("tests/acceptance/",)
 OWN = "tests/acceptance/test_pedidos.py"
@@ -80,7 +80,7 @@ def test_what_the_control_alone_says_of_a_test() -> None:
     facts = static_facts(control)
 
     assert facts.values == 2
-    assert facts.unread == (UnreadValue("el total es 12", "total", "12"),)
+    assert facts.unread == (StepValue("el total es 12", "total", "12"),)
     assert to_change(control) == (0, 1)
     assert not facts.every_value_read
 
@@ -184,7 +184,7 @@ def test_the_scenario_s_value_weighs_only_what_the_interface_couldn_t_prove() ->
 
 
 READ = GherkinFacts(2, read=(0, 1), place=f"{OWN}:12")
-UNREAD = GherkinFacts(2, unread=(UnreadValue("el tipo es alta", "tipo", "alta"),))
+UNREAD = GherkinFacts(2, unread=(StepValue("el tipo es alta", "tipo", "alta"),))
 
 
 @pytest.mark.parametrize(
