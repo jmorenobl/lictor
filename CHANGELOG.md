@@ -7,6 +7,8 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.27.0] - 2026-12-03
+
 ### Añadido
 
 - **`max_skipped` en un control JUnit**: los casos saltados que `lictor check` admite. Un test
@@ -1587,7 +1589,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.26.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/jmorenobl/lictor/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/jmorenobl/lictor/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jmorenobl/lictor/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jmorenobl/lictor/compare/v0.23.2...v0.24.0
