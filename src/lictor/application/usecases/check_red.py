@@ -121,6 +121,7 @@ from lictor.domain.stub_proof import (
     stub_reason,
     stub_verdict,
 )
+from lictor.domain.value_runs import ValueGroup, value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
 
 _REGISTER_HINT = (
@@ -281,6 +282,28 @@ class _Told:
     mode: str
     trace: bool = False
     gherkin: Mapping[str, object] | None = None
+
+
+@dataclass(frozen=True)
+class _Changes:
+    """What the runs of one value change: in which modes, and whether it is a Given's (S55)."""
+
+    modes: tuple[str, ...]
+    given: bool = False
+
+    def told(self, mode: str, number: int) -> dict[str, object]:
+        if self.given:
+            return {"mode": mode, "given": True, "given_target": number}
+        return {"mode": mode, "target": number}
+
+
+@dataclass
+class _ValueRuns:
+    """What the runs of the values reported: each number's second control, and each change, by
+    mode and number."""
+
+    again: dict[int, Mapping[str, TestCaseResult]] = field(default_factory=dict)
+    changed: dict[tuple[str, int], Mapping[str, TestCaseResult]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -550,41 +573,52 @@ class CheckRed:
     def _weigh_givens(
         self, proving: "_Proving", control: Mapping[str, TestCaseResult]
     ) -> dict[str, GivenFacts] | _Rejection:
-        """A second control and one run per value, over the tests with a value to change."""
+        """One run per value, in the impostor's first mode (whether a call changes needs no
+        second one), each over the tests with a value of its number, beside a second control."""
         targets = given_targets(control)
-        again: Mapping[str, TestCaseResult] = {}
-        changed: dict[int, Mapping[str, TestCaseResult]] = {}
-        if targets:
-            told = {"mode": proving.impostor.control, "given": True}
-            where = proving.evidence("dado", f"{proving.impostor.control}-bis")
-            ran = self._gherkin_run(proving, where, told, targets)
-            if isinstance(ran, _Rejection):
-                return ran
-            again = ran
-            found = self._changed_givens(proving, targets, control)
-            if isinstance(found, _Rejection):
-                return found
-            changed = found
+        groups = value_groups({sid: control[sid].given.alterable for sid in targets})
+        told = {"mode": proving.impostor.control, "given": True}
+        changes = _Changes((proving.impostor.modes[0],), given=True)
+        ran = self._value_runs(proving, "dado", groups, told, changes)
+        if isinstance(ran, _Rejection):
+            return ran
         return {
-            sid: given_facts(case, again.get(sid), {n: r.get(sid) for n, r in changed.items()})
+            sid: given_facts(
+                case,
+                {n: run.get(sid) for n, run in ran.again.items()},
+                {n: run.get(sid) for (_, n), run in ran.changed.items()},
+            )
             for sid, case in control.items()
         }
 
-    def _changed_givens(
-        self, proving: "_Proving", targets: Sequence[str], control: Mapping[str, TestCaseResult]
-    ) -> dict[int, Mapping[str, TestCaseResult]] | _Rejection:
-        """One run per Given value any target can change, in the impostor's first mode: whether
-        a call changes needs no second one."""
-        mode = proving.impostor.modes[0]
-        changed: dict[int, Mapping[str, TestCaseResult]] = {}
-        for number in sorted({n for sid in targets for n in control[sid].given.alterable}):
-            told = {"mode": mode, "given": True, "given_target": number}
-            where = proving.evidence("dado", f"{mode}-{number}")
-            ran = self._gherkin_run(proving, where, told, targets)
-            if isinstance(ran, _Rejection):
-                return ran
-            changed[number] = ran
-        return changed
+    def _value_runs(
+        self,
+        proving: "_Proving",
+        impostor: str,
+        groups: Sequence[ValueGroup],
+        control: Mapping[str, object],
+        changes: "_Changes",
+    ) -> "_ValueRuns | _Rejection":
+        """For each group, a second control of its tests, then one run per number and mode over
+        them alone: each run is compared with the control of the same tests (ADR-0016)."""
+        found = _ValueRuns()
+        for index, group in enumerate(groups, start=1):
+            bis = f"{proving.impostor.control}-bis" + ("" if index == 1 else f"-{index}")
+            again = self._gherkin_run(
+                proving, proving.evidence(impostor, bis), control, group.tests
+            )
+            if isinstance(again, _Rejection):
+                return again
+            for number in group.numbers:
+                found.again[number] = again
+                for mode in changes.modes:
+                    where = proving.evidence(impostor, f"{mode}-{number}")
+                    told = changes.told(mode, number)
+                    ran = self._gherkin_run(proving, where, told, group.tests)
+                    if isinstance(ran, _Rejection):
+                        return ran
+                    found.changed[(mode, number)] = ran
+        return found
 
     def _deleted_by_driver(self, request: CheckRedRequest) -> list[str]:
         """The paths the driver's tree removes from HEAD."""
@@ -1241,7 +1275,8 @@ class CheckRed:
         control: Mapping[str, TestCaseResult],
     ) -> dict[str, GherkinFacts] | _Rejection:
         """Change each value the Then steps of an unproved test read from the Gherkin, alone and
-        once per mode, over those tests only; a second control tells what changes by itself.
+        once per mode, each run over the tests with a value of its number; a second control of
+        the same tests tells what changes by itself.
 
         A test with a value its Then never reads needs no run: that is a fact of its code.
         """
@@ -1251,36 +1286,21 @@ class CheckRed:
         if not targets:
             return facts
         face = proving.impostor
-        where = proving.evidence("gherkin", f"{face.control}-bis")
-        again = self._gherkin_run(proving, where, {"mode": face.control}, targets)
-        if isinstance(again, _Rejection):
-            return again
-        changed = self._changed_values(proving, targets, control)
-        if isinstance(changed, _Rejection):
-            return changed
+        groups = value_groups({sid: to_change(control[sid]) for sid in targets})
+        ran = self._value_runs(
+            proving, "gherkin", groups, {"mode": face.control}, _Changes(face.modes)
+        )
+        if isinstance(ran, _Rejection):
+            return ran
         for sid in targets:
             facts[sid] = gherkin_facts(
                 control[sid],
-                again.get(sid),
-                {key: run.get(sid) for key, run in changed.items()},
+                {n: run.get(sid) for n, run in ran.again.items()},
+                {key: run.get(sid) for key, run in ran.changed.items()},
                 face.modes,
                 proving.request.oracle.driver,
             )
         return facts
-
-    def _changed_values(
-        self, proving: "_Proving", targets: Sequence[str], control: Mapping[str, TestCaseResult]
-    ) -> dict[tuple[str, int], Mapping[str, TestCaseResult]] | _Rejection:
-        """One run per value any target can change and per mode, over the targets alone."""
-        changed: dict[tuple[str, int], Mapping[str, TestCaseResult]] = {}
-        numbers = sorted({n for sid in targets for n in to_change(control[sid])})
-        for number, mode in ((n, m) for n in numbers for m in proving.impostor.modes):
-            where = proving.evidence("gherkin", f"{mode}-{number}")
-            ran = self._gherkin_run(proving, where, {"mode": mode, "target": number}, targets)
-            if isinstance(ran, _Rejection):
-                return ran
-            changed[(mode, number)] = ran
-        return changed
 
     def _gherkin_run(
         self,

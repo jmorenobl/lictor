@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from lictor.domain.gherkin_proof import reached_the_interface
+from lictor.domain.gherkin_proof import reached_the_interface, with_control
 from lictor.domain.model import StepValue, TestCaseResult
 
 GivenOutcome = Literal[
@@ -53,12 +53,16 @@ def given_outcome(
 
 def given_facts(
     control: TestCaseResult,
-    again: TestCaseResult | None,
+    again: Mapping[int, TestCaseResult | None],
     runs: Mapping[int, TestCaseResult | None],
 ) -> GivenFacts:
-    """Judge each Given value of one test by the run that changed it (`runs`: by number)."""
+    """Judge each Given value of one test by the run that changed it (`runs`: by number), beside
+    the second control of that run's tests (`again`, by number)."""
     values = control.given.values
-    outcomes = {n: given_outcome(runs.get(n), control, again) for n in control.given.alterable}
+    outcomes = {
+        n: given_outcome(with_control(runs.get(n), again.get(n)), control, again.get(n))
+        for n in control.given.alterable
+    }
     unused = tuple(values[n] for n, o in outcomes.items() if o == "sin_efecto" and n < len(values))
     judged = sum(1 for outcome in outcomes.values() if outcome != "sin_concluir")
     return GivenFacts(len(values), unused, len(values) - judged)

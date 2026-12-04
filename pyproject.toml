@@ -148,6 +148,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_interface_proof.py",
     "tests/unit/test_gherkin_proof.py",
     "tests/unit/test_given_effect.py",
+    "tests/unit/test_value_runs.py",
     "tests/unit/test_generated.py",
     "tests/unit/test_rewritten.py",
     "tests/unit/test_durations.py",

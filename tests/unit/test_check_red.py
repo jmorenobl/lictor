@@ -2411,13 +2411,15 @@ def test_two_rejections_by_controls_keep_the_controls_of_both() -> None:
 _GIVEN_SHOWN = json.dumps([["la espera es de 10 minutos", "espera", "10"]])
 
 
-def _given_xml(name: str, trace: str, altered: str = "0", opaque: str = "0") -> str:
+def _given_xml(
+    name: str, trace: str, altered: str = "0", opaque: str = "0", alterable: str = "0"
+) -> str:
     """A test whose Given receives one value of the Gherkin, as both impostors report it."""
     props = {
         "lictor.interface.trace": trace,
         "lictor.interface.opaque": opaque,
         "lictor.gherkin.given.values": "1",
-        "lictor.gherkin.given.alterable": "0",
+        "lictor.gherkin.given.alterable": alterable,
         "lictor.gherkin.given.shown": _GIVEN_SHOWN,
         "lictor.gherkin.given.altered": altered,
         "lictor.failure": "assertion",
@@ -2444,11 +2446,14 @@ class _GivenRunner(_ImpostorRunner):
     ) -> CommandOutput:
         raw = (env or {}).get("LICTOR_GHERKIN")
         told = json.loads(raw) if raw else {}
+        self.given.append(told)
         if told.get("given"):
             target = told.get("given_target")
             key = "dado-control" if target is None else f"dado-{told['mode']}-{target}"
             self.reports = {**self.reports, "interfaz-control": self.reports[key]}
         return super().run(cmd, cwd, timeout_s, env)
+
+    given: list[dict[str, Any]]
 
 
 def _given_reports() -> dict[str, tuple[str, int]]:
@@ -2484,6 +2489,7 @@ def _given_check(
         tmp_path, reports, interface_impostor=_WITH_GHERKIN
     )
     runner = _GivenRunner(reports)
+    runner.given = []
     use_case.environment.runner = runner
     return use_case, request, event_log, runner
 
@@ -2510,6 +2516,45 @@ def test_check_red_measures_what_each_given_value_reaches_over_the_stubs(tmp_pat
     step = runner.paths[0].parent
     assert (step / "stubs-dado-mas-0" / "acceptance.xml").is_file()
     assert (step / "stubs-dado-control-bis" / "acceptance.xml").is_file()
+
+
+def test_each_given_value_runs_only_the_tests_with_it_beside_a_control_of_them(
+    tmp_path: Path,
+) -> None:
+    """A run of a value holds the tests with a value of its number, and is compared with a second
+    control of the same tests: here each test has a number of its own, so two groups."""
+    reports = {
+        **_given_reports(),
+        "dado-control": (
+            _suite(
+                _given_xml("test_iva_001", "1:aa:x1", alterable="0"),
+                _given_xml("test_iva_002", "1:bb:y1", alterable="1"),
+            ),
+            1,
+        ),
+        "dado-mas-0": (_suite(_given_xml("test_iva_001", "1:aa:x1", "1", alterable="0")), 1),
+        "dado-mas-1": (_suite(_given_xml("test_iva_002", "1:bb:y2", "1", alterable="1")), 1),
+    }
+    use_case, request, event_log, runner = _given_check(tmp_path, reports)
+
+    assert use_case.execute(request).ok is True
+
+    given = [(t.get("given_target"), t.get("targets")) for t in runner.given if t.get("given")]
+    assert given == [
+        (None, ["IVA-001", "IVA-002"]),  # the control, of every new test
+        (None, ["IVA-001"]),  # the second control of 0's group
+        (0, ["IVA-001"]),
+        (None, ["IVA-002"]),  # and of 1's
+        (1, ["IVA-002"]),
+    ]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["given"]["IVA-001"]["unused"] == [
+        ["la espera es de 10 minutos", "espera", "10"]
+    ]
+    assert measured.data["given"]["IVA-002"]["unused"] == []
+    step = runner.paths[0].parent
+    for run in ("control-bis", "control-bis-2", "mas-0", "mas-1"):
+        assert (step / f"stubs-dado-{run}" / "acceptance.xml").is_file()
 
 
 def test_check_red_weighs_no_given_without_an_impostor_of_the_gherkin(tmp_path: Path) -> None:

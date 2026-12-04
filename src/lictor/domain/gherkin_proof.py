@@ -8,8 +8,10 @@ can change is changed alone, once per mode, the interface wrapped and tracing th
 the value is read when the test then fails by an assertion of the driver in a Then in every mode,
 and it is an input when the driver's calls to the interface change with it (the scenario's value
 went into the code, not into the check). Two controls tell which arguments of a call change by
-themselves (the time), and those don't count. These rules judge what the impostor reported; the
-plugin decides nothing.
+themselves (the time), and those don't count. A run of a value holds only the tests with a value of
+that number, so the second control of its group, run with the same tests, is what it's compared
+with: a count or an order that depends on which tests ran before isn't the value's doing. These
+rules judge what the impostor reported; the plugin decides nothing.
 """
 
 from collections.abc import Mapping, Sequence
@@ -69,17 +71,26 @@ def to_change(control: TestCaseResult) -> tuple[int, ...]:
 
 def gherkin_facts(
     control: TestCaseResult,
-    again: TestCaseResult | None,
+    again: Mapping[int, TestCaseResult | None],
     runs: Mapping[tuple[str, int], TestCaseResult | None],
     modes: Sequence[str],
     driver: Sequence[str],
 ) -> GherkinFacts:
     """Judge each value of one test by the runs that changed it (`runs`: by mode and number).
 
-    `again` is a second control, which tells what changes in the driver's calls by itself.
+    `again` is, by number, the second control of the runs that changed it, with the same tests:
+    it tells what changes in the driver's calls by itself. Without it, those runs tell nothing.
     """
     by_value = {
-        number: [value_outcome(runs.get((mode, number)), control, again, driver) for mode in modes]
+        number: [
+            value_outcome(
+                with_control(runs.get((mode, number)), again.get(number)),
+                control,
+                again.get(number),
+                driver,
+            )
+            for mode in modes
+        ]
         for number in to_change(control)
     }
     read, inputs, survived, errors = _sorted_values(by_value)
@@ -143,16 +154,27 @@ def value_outcome(
     return "cazado" if own and case.failed_step == THEN else "error"
 
 
+def with_control(
+    case: TestCaseResult | None, again: TestCaseResult | None
+) -> TestCaseResult | None:
+    """A changed run counts only beside a second control with the same tests: compared with the
+    first, run with others, what the other tests did would look like the value's doing."""
+    return case if again is not None else None
+
+
 def reached_the_interface(
     case: TestCaseResult, control: TestCaseResult, again: TestCaseResult | None
 ) -> bool:
-    """Whether the driver's calls to the interface aren't the control's, in what doesn't change
-    between two controls: then the changed value went into the code.
+    """Whether the driver's calls to the interface aren't the second control's, in what doesn't
+    change between the two controls: then the changed value went into the code.
 
+    The second control (`again`) ran the same tests as the change, so it is the base; the first,
+    with other tests, only tells what changes by itself. Without a second, the first is the base.
     A test that failed may have stopped before some calls, never made more of them.
     """
-    mine, theirs = case.interface_trace, control.interface_trace
-    other = again.interface_trace if again is not None else ()
+    base, masks = (again, control) if again is not None else (control, None)
+    mine, theirs = case.interface_trace, base.interface_trace
+    other = masks.interface_trace if masks is not None else ()
     if len(mine) > len(theirs) or (case.status == "passed" and len(mine) != len(theirs)):
         return True
     return any(

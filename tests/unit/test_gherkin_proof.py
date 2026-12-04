@@ -123,6 +123,27 @@ def test_what_differs_between_two_controls_isn_t_an_input() -> None:
     assert reached_the_interface(changed, CONTROL, None)
 
 
+def test_what_the_tests_that_ran_before_did_isn_t_an_input() -> None:
+    """A run of a value holds fewer tests than the first control: a lazy first call, or a count
+    that depends on which tests ran before, moves with them. The second control, with the same
+    tests as the change, is the base, and the first only masks."""
+    again = _case(trace="0:ll:,1:aa:x1.y7,2:bb:z1")  # same tests as the change: one more call
+    lazy = _case("failure", trace="0:ll:,1:aa:x1.y7,2:bb:z1")
+
+    assert not reached_the_interface(lazy, CONTROL, again)
+    assert reached_the_interface(_case("failure", trace="0:ll:,1:aa:x2.y7,2:bb:z1"), CONTROL, again)
+
+
+def test_a_run_without_the_second_control_of_its_tests_tells_nothing() -> None:
+    caught = _case("failure", trace=TRACE, altered=True, kind="assertion", step="then")
+    runs = {(mode, n): caught for mode in MODES for n in to_change(CONTROL)}
+
+    facts = gherkin_facts(CONTROL, {}, runs, MODES, DRIVER)
+
+    assert facts.read == ()
+    assert facts.errors == to_change(CONTROL)
+
+
 @pytest.mark.parametrize(
     ("trace", "status", "reached"),
     [
@@ -140,7 +161,12 @@ def test_the_calls_are_compared_one_by_one(trace: str, status: Status, reached: 
 def _facts(**runs: TestCaseResult | None) -> GherkinFacts:
     """Each run by `<mode>_<number>`."""
     by_key = {(key.split("_")[0], int(key.split("_")[1])): case for key, case in runs.items()}
-    return gherkin_facts(CONTROL, None, by_key, MODES, DRIVER)
+    return gherkin_facts(CONTROL, _again(CONTROL), by_key, MODES, DRIVER)
+
+
+def _again(control: TestCaseResult) -> dict[int, TestCaseResult | None]:
+    """The control as the second control of every value: nothing changes by itself."""
+    return dict.fromkeys(to_change(control), control)
 
 
 def test_a_value_caught_in_every_mode_is_read_and_says_where() -> None:
@@ -356,7 +382,7 @@ def _weighed(modes: dict[str, TestCaseResult], read: str | dict[int, str]) -> In
     proof = interface_proof(control, modes, (STEP,))
     chains = read if isinstance(read, dict) else {0: read, 1: read}
     runs = {(mode, n): _read(chain) for n, chain in chains.items() for mode in MODES}
-    facts = gherkin_facts(replace(CONTROL), None, runs, MODES, (STEP,))
+    facts = gherkin_facts(replace(CONTROL), _again(CONTROL), runs, MODES, (STEP,))
     return weighed_proof(proof, facts, control)
 
 
