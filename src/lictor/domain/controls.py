@@ -211,7 +211,7 @@ def whole_acceptance_runs(
     """How many of the agent's commands ran the whole acceptance: a measure, not a verdict.
 
     One counts when it names, in order, what the acceptance runs (its leading words and its
-    paths: `uv run pytest tests/acceptance`), whatever options it adds or drops (`-x`, `-n auto`,
+    paths: `make acceptance tests/acceptance`), whatever options it adds or drops (`-x`, `-n auto`,
     `--tb short`), and narrows nothing: no option of the selector (`-k`, also `-ktest_x` and
     `--run=x`), no `--deselect`, and no path inside the acceptance's (`tests/acceptance/x.py`,
     `tests/acceptance::x`). A trailing `/` is the same path. What can't be split counts nothing.
