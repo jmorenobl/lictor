@@ -18,6 +18,7 @@ Reglas:
   el refactor.
 {regla_generadas}{regla_prohibidas}{regla_solo_ci}{tests_unitarios}
 - Trabajas en una copia sin historial: no hay git ni commits. Lictor guarda tu trabajo si pasa la verificación.
+- Si el contexto del proyecto remite a un fichero y los dos se contradicen, sigue el fichero.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.

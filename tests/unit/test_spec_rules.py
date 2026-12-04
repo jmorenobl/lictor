@@ -386,3 +386,42 @@ def test_doctor_says_in_which_order_a_run_takes_the_files_with_pending_scenarios
     )
     assert pending_order(files).endswith("features/08.feature y 2 más")
     assert pending_order([]) is None
+
+
+def test_a_step_with_a_character_nobody_sees_is_a_warning_that_shows_it() -> None:
+    """S67: a zero-width space reads as nothing in a review, and an editor may drop it."""
+    step = StepSeen("when", 'registro el nombre "Ana\u200b\u200bLuz\u0007"', 6)
+    feature = replace(_file(_scenario()), steps=(step,))
+
+    (problem,) = spec_problems([feature])
+
+    assert (problem.file, problem.line, problem.blocking) == ("features/a.feature", 6, False)
+    assert problem.message == (
+        'el paso «registro el nombre "Ana\\u200b\\u200bLuz\\u0007"» tiene un carácter que no se '
+        "ve (U+200B, U+0007)"
+    )
+    assert problem.fix == (
+        "Escríbelo como escape (\\u200b) y que el driver lo convierta, o quítalo si no lo pide el "
+        "escenario."
+    )
+
+
+def test_a_step_with_an_accent_apart_from_its_letter_is_a_warning() -> None:
+    """S67: «e» and a combining acute look like «é», and a tool may compose them on save."""
+    step = StepSeen("given", 'el socio se llama "Jose\u0301"', 5)
+    feature = replace(_file(_scenario()), steps=(step,))
+
+    (problem,) = spec_problems([feature])
+
+    assert problem.message == (
+        'el paso «el socio se llama "Jose\u0301"» tiene una letra con su acento aparte (no está '
+        "en NFC)"
+    )
+    assert not problem.blocking
+
+
+def test_composed_letters_and_plain_text_are_no_warning() -> None:
+    steps = (StepSeen("given", 'el socio se llama "José Ñúñez"', 5), _LONG)
+    feature = replace(_file(_scenario()), steps=steps)
+
+    assert spec_problems([feature]) == []

@@ -58,6 +58,10 @@ Lo que funciona:
   Entonces algo que la acción sí cambia o que sí está, con un dato del escenario (cuántos hay).
   Sin eso, una implementación que no hace nada lo cumple, y el informe lo marca en «Tests que
   prueba un solo valor» o «Tests aceptados sin comprobar».
+- Un carácter que no se ve (un espacio de anchura cero, una marca de orden de bytes) o una letra
+  con su acento aparte va como escape en el texto del paso (`"Ana\u200bLuz"`), y `hints` dice que
+  el driver lo convierte: escrito tal cual no se ve al revisar, y un editor puede quitarlo o
+  cambiarlo al guardar. `doctor` lo avisa.
 - El dato de un Dado no coincide con el valor por defecto del parámetro que alimenta (o al menos
   un escenario usa otro): si coincide, el Dado no tiene efecto visible, y una implementación que
   ignora el parámetro pasa igual.
@@ -102,6 +106,9 @@ tests en una ruta protegida, con su control:
 - Una transacción: solo se prueba haciendo fallar lo que va después dentro de ella, y cada test ya
   corre dentro de una. Si un servicio escribe más de una fila, que lo diga `hints`, y que lo pruebe
   un test de la persona que haga fallar la segunda escritura.
+- Un id que coincide con el de otra tabla: con bases de datos vacías, la primera fila de cada
+  tabla suele tener el mismo id, y guardar uno en lugar del otro pasa todos los tests. Que algún
+  test cree antes otras filas, para que los ids no coincidan.
 
 **Lo que no es un escenario:** si algo solo se cumple cambiando una ruta que solo puede tocar una
 persona (una pipeline, una dependencia, la configuración de una herramienta), díselo:
@@ -182,6 +189,11 @@ ejecutar, y el run lo salta.
      informe: el agente no ve lo que no bloquea, y medir sin umbral no cambia lo que hace. El
      número lo decide la persona, y se escribe siempre como `min_score`: un umbral que la
      herramienta lea de la configuración del proyecto no se aplica en la verificación.
+   - **Turnos** (`backend.max_turns`, 40 por defecto): los que puede usar cada llamada al agente,
+     el mismo límite para el driver, la implementación y el refactor. Una llamada cortada cuyo
+     trabajo no pasa la verificación pierde el intento entero. En un hito que construye una pieza
+     grande, o cuando «Turnos del agente» de `report.md` avisa de llamadas cerca del límite,
+     propón subirlo antes del run.
    - **Cuándo corre cada control** (`stage`). Por defecto, `"attempt"`: en cada intento de un
      run, y el agente recibe su fallo. Con `"stage": "check"` el run no lo ejecuta y solo corre en
      `lictor check`. Propón `check` cuando el agente no necesita ver el fallo para corregir su
@@ -256,4 +268,7 @@ ejecutar, y el run lo salta.
 que empezó, y `lictor run` la reanuda ahí: un arreglo de la persona confirmado después en su rama
 (un `.feature`, `hints`, la configuración) no entra, y `run` avisa de cuántos commits no ve. Para
 incorporarlos, `lictor run --new --branch <nombre>` reemplaza la ejecución y guarda su evidencia.
+Si la ejecución ya tiene escenarios en verde, su rama tiene commits que ninguna otra tiene y `--new`
+se niega: hace falta añadir `--replace`, que descarta el código de esos verdes (la evidencia se
+guarda); o integrarlos antes y lanzar de nuevo.
 Un cambio en `features/` o en `lictor.json` impide además la reanudación, y el motivo lo dice.

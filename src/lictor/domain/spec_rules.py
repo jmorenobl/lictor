@@ -6,6 +6,7 @@ the first, so a person fixes them all in one pass.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -283,11 +284,61 @@ def _overlap(file: str, step: StepSeen, begun: tuple[str, int]) -> SpecProblem:
     )
 
 
+# The control and format characters a person may mean, and still can't see in a step.
+_HIDDEN_CATEGORIES = ("Cc", "Cf")
+
+
+def _hidden(char: str) -> bool:
+    return unicodedata.category(char) in _HIDDEN_CATEGORIES
+
+
+def _hidden_in(text: str) -> list[str]:
+    """The code points of the characters of `text` nobody sees, each once and in order."""
+    return list(dict.fromkeys(f"U+{ord(char):04X}" for char in text if _hidden(char)))
+
+
+def _shown(text: str) -> str:
+    """`text` with each character nobody sees written as its escape, so a message shows it."""
+    return "".join(f"\\u{ord(char):04x}" if _hidden(char) else char for char in text)
+
+
+def hidden_characters(files: Sequence[FeatureFile]) -> list[SpecProblem]:
+    """The steps whose text holds a character nobody sees, or isn't in NFC (S67).
+
+    A zero-width space, a byte order mark or a letter with a combining accent look like nothing,
+    or like their composed form, in a review and in a diff; an editor may also drop or normalize
+    them on save, which changes the scenario without anyone seeing it. A warning: the scenario
+    may mean them, and then an escape the driver converts says so where it can be read.
+    """
+    problems: list[SpecProblem] = []
+    for feature in files:
+        for step in feature.steps:
+            hidden = _hidden_in(step.text)
+            if hidden:
+                what = f"un carácter que no se ve ({', '.join(hidden)})"
+            elif unicodedata.normalize("NFC", step.text) != step.text:
+                what = "una letra con su acento aparte (no está en NFC)"
+            else:
+                continue
+            problems.append(
+                SpecProblem(
+                    feature.file,
+                    step.line,
+                    f"el paso «{_shown(step.text)}» tiene {what}",
+                    "Escríbelo como escape (\\u200b) y que el driver lo convierta, o quítalo si no "
+                    "lo pide el escenario.",
+                    blocking=False,
+                )
+            )
+    return problems
+
+
 def spec_problems(files: Sequence[FeatureFile]) -> list[SpecProblem]:
     """Everything that keeps these features from loading, file by file and in order."""
     seen: dict[str, tuple[str, int]] = {}
     problems = [problem for feature in files for problem in _file_problems(feature, seen)]
     problems.extend(step_overlaps(files))
+    problems.extend(hidden_characters(files))
     if not any(feature.scenarios or feature.error for feature in files):
         problems.append(
             SpecProblem(

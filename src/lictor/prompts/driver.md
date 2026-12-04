@@ -15,7 +15,13 @@ Reglas:
   conviértelo en el fallo de ese test con su traza.
 {regla_stubs}- Un test cuyo escenario espera un error comprueba cuál es (su clase o su mensaje), no solo que
   lo hay.
+- Un Cuando solo llama a la interfaz y guarda lo que devuelve: elegir del resultado un elemento por
+  su clave, y fallar si no está, va en un Entonces. Ningún paso pasa a una biblioteca lo que
+  devolvió la interfaz para buscar con ello; busca con los valores del Gherkin. Lictor prueba el
+  driver sustituyendo lo que devuelven los stubs, y un paso que falla antes de su Entonces lo
+  rechaza.
 {regla_protegidas}{regla_generadas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
+- Si el contexto del proyecto remite a un fichero y los dos se contradicen, sigue el fichero.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.

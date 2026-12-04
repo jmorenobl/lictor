@@ -7,6 +7,34 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`doctor` avisa de un paso con un carácter que no se ve.** Un espacio de anchura cero, una marca
+  de orden de bytes o un carácter de control en el texto de un paso no se ven al revisar ni en un
+  diff, y un editor puede quitarlos al guardar; una letra con su acento aparte (fuera de NFC) se
+  confunde con la compuesta. El aviso muestra el paso con esos caracteres como escapes y propone
+  escribirlos así, para que el driver los convierta. No bloquea: el escenario puede quererlos.
+
+### Cambiado
+
+- **El driver sabe que un Cuando solo llama y guarda.** Elegir un elemento del resultado por su
+  clave va en un Entonces, y ningún paso pasa a una biblioteca lo que devolvió la interfaz: con los
+  stubs sustituidos, el paso fallaba antes de su Entonces y el driver se rechazaba. Lo decía la
+  skill, que el agente del driver no lee; ahora lo dice su prompt.
+- **El agente de implementación no fija la lista exacta de nombres públicos de un módulo.** Ese
+  test rompía el commit del driver del hito siguiente que ampliara la interfaz, y ni el driver ni
+  `"driver": false` podían evitarlo.
+- **Los tres prompts dicen qué manda si `hints` remite a un fichero y se contradicen**: el fichero.
+- **La skill** nombra `backend.max_turns` y cuándo subirlo; explica que reemplazar una ejecución
+  con escenarios en verde necesita `--replace`, en el párrafo de reanudar; y añade dos puntos
+  ciegos con su salida: los caracteres que no se ven en un paso y los ids que coinciden entre
+  tablas. La del perfil `python-uv` dice que las deprecaciones de otras bibliotecas siguen siendo
+  avisos.
+
+### Corregido
+
+- El registro de la 0.29.0 tenía un resto de un conflicto de fusión antes de «Añadido».
+
 ## [0.29.0] - 2026-12-04
 
 ### Cambiado
@@ -41,7 +69,6 @@ en su significado se anota en «Cambiado».
   cuando Lictor se lo pide y solo si cada escenario conserva su test; el perfil lo declara en
   `oracle.targets`. El del Gherkin ya no deselecciona. Un perfil sin `oracle.targets` ejecuta todo,
   como antes.
-||||||| a92ef95
 
 ### Añadido
 
