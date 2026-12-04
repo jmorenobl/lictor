@@ -4,12 +4,13 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
 from lictor.domain.controls import whole_acceptance_runs
-from lictor.domain.model import AgentResult, AgentRole, Event
+from lictor.domain.model import AgentResult, AgentRole, AgentTask, Event
 
 
 def tokens_data(result: AgentResult) -> dict[str, int]:
@@ -80,6 +81,46 @@ class AgentCall:
     # The acceptance as the run has it: what the agent's whole runs of it are counted against.
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it: a run with it isn't a whole one
+
+
+class CallRequest(Protocol):
+    """What a request to call the agent says of the run, shared by the driver, the implementer
+    and the refactor."""
+
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def project_root(self) -> Path: ...
+    @property
+    def acceptance_run(self) -> str: ...
+    @property
+    def acceptance_select(self) -> str | None: ...
+
+
+def started_call(
+    request: CallRequest,
+    task: AgentTask,
+    scenario_id: str | None,
+    attempt: int,
+    prompt: Mapping[str, str] | None,
+) -> AgentCall:
+    """The call about to start, from its request and its task, as the journal will tell it."""
+    return AgentCall(
+        run_id=request.run_id,
+        scenario_id=scenario_id,
+        role=task.role,
+        attempt=attempt,
+        signal="",
+        model=task.model,
+        cli_version="",
+        prompt_sha=task.prompt_sha,
+        raw_path=task.raw_path,
+        project_root=request.project_root,
+        prompt=prompt,
+        max_turns=task.max_turns,
+        acceptance_run=request.acceptance_run,
+        acceptance_select=request.acceptance_select,
+    )
 
 
 def agent_started_event(clock: Clock, call: AgentCall, max_attempts: int) -> Event:

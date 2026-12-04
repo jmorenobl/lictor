@@ -20,7 +20,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.usecases.agent_events import AgentCall
+from lictor.application.usecases.agent_events import started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import REFACTOR_API
 from lictor.domain.complexity import OverLimit, refactor_complexity_text
@@ -166,21 +166,12 @@ class RefactorScenario:
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
             )
-            started = AgentCall(
-                run_id=request.run_id,
-                scenario_id=sid,
-                role=ROLE,
-                attempt=request.attempt_slot,
-                signal="",
-                model=request.model,
-                cli_version="",
-                prompt_sha=prompt_sha,
-                raw_path=raw_path,
-                project_root=request.project_root,
-                prompt=save_prompt(raw_path, prompt, request.project_root),
-                max_turns=request.max_turns,
-                acceptance_run=request.acceptance_run,
-                acceptance_select=request.acceptance_select,
+            started = started_call(
+                request,
+                task,
+                sid,
+                request.attempt_slot,
+                save_prompt(raw_path, prompt, request.project_root),
             )
             # A single attempt: the call is always recorded under the green's, whatever it means.
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(

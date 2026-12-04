@@ -1,6 +1,6 @@
 """Unit tests for the events of a call to the agent: their whole shape is what the report reads."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from lictor.application.events import SOURCE
@@ -9,9 +9,10 @@ from lictor.application.usecases.agent_events import (
     agent_finished_event,
     agent_started_event,
     denial_event,
+    started_call,
     tamper_event,
 )
-from lictor.domain.model import AgentResult, PermissionDenial, Tokens
+from lictor.domain.model import AgentResult, AgentTask, PermissionDenial, Tokens
 
 
 class _Clock:
@@ -149,3 +150,28 @@ def test_agent_finished_event_names_the_projects_skills_the_backend_loaded() -> 
 
     assert loaded.data["project_skills"] == ["lictor"]
     assert "project_skills" not in agent_finished_event(_Clock(), CALL, RESULT).data
+
+
+def test_a_started_call_takes_the_run_from_its_request_and_the_rest_from_its_task() -> None:
+    @dataclass(frozen=True)
+    class _Request:
+        run_id: str = "R1"
+        project_root: Path = Path("/p")
+        acceptance_run: str = "suite tests/acceptance -q --junitxml {out}"
+        acceptance_select: str | None = "-k test_{scenario_name}"
+
+    task = AgentTask(
+        role="implement",
+        prompt="x",
+        prompt_sha="sha256:p",
+        cwd=Path("/p"),
+        model="claude-x",
+        allowed_tools=(),
+        max_turns=40,
+        timeout_s=1,
+        raw_path=Path("/p/.lictor/runs/R1/IVA-001/002-implement.json"),
+    )
+
+    call = started_call(_Request(), task, "IVA-001", 2, CALL.prompt)
+
+    assert call == replace(CALL, signal="", cli_version="")

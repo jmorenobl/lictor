@@ -15,10 +15,10 @@ from lictor.application.run_files import (
     unused_path,
 )
 from lictor.application.usecases.agent_events import (
-    AgentCall,
     agent_finished_event,
     agent_started_event,
     denial_event,
+    started_call,
     tamper_event,
 )
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome, IntegritySnapshot
@@ -263,22 +263,7 @@ class PrepareDriver:
             raw_path=raw_path,
         )
         prompt_file = save_prompt(raw_path, prompt, request.project_root)
-        started = AgentCall(
-            run_id=request.run_id,
-            scenario_id=None,
-            role="driver",
-            attempt=request.driver_attempts + 1,
-            signal="",
-            model=request.model,
-            cli_version="",
-            prompt_sha=prompt_sha,
-            raw_path=raw_path,
-            project_root=request.project_root,
-            prompt=prompt_file,
-            max_turns=request.max_turns,
-            acceptance_run=request.acceptance_run,
-            acceptance_select=request.acceptance_select,
-        )
+        started = started_call(request, task, None, request.driver_attempts + 1, prompt_file)
         self.event_log.append(agent_started_event(self.clock, started, request.max_driver_attempts))
         outcome = self._run_in_copy(task, request)
         agent_result = outcome.agent_result

@@ -13,7 +13,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.usecases.agent_events import AgentCall
+from lictor.application.usecases.agent_events import started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.complexity import implementer_complexity_text
@@ -170,21 +170,8 @@ class ImplementScenario:
                 raw_path=raw_path,
             )
             prompt_file = save_prompt(raw_path, prompt, request.project_root)
-            started = AgentCall(
-                run_id=request.run_id,
-                scenario_id=request.scenario.id.value,
-                role="implement",
-                attempt=request.attempt + 1,
-                signal="",
-                model=request.model,
-                cli_version="",
-                prompt_sha=prompt_sha,
-                raw_path=raw_path,
-                project_root=request.project_root,
-                prompt=prompt_file,
-                max_turns=request.max_turns,
-                acceptance_run=request.acceptance_run,
-                acceptance_select=request.acceptance_select,
+            started = started_call(
+                request, task, request.scenario.id.value, request.attempt + 1, prompt_file
             )
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
                 task,
