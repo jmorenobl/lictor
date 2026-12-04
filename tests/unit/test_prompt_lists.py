@@ -7,6 +7,7 @@ from lictor.domain.prompt_lists import (
     driver_greens_rule,
     forbidden_rule,
     greens_rule,
+    loop_rule,
     protected_rule,
     suppressions_rule,
 )
@@ -118,3 +119,16 @@ def test_the_driver_touches_nothing_protected_besides_its_paths() -> None:
         "- No implementes la funcionalidad. No toques features/, lictor.json.\n"
     )
     assert protected_rule([]) == "- No implementes la funcionalidad.\n"
+
+
+def test_the_loop_checks_the_scenario_and_after_an_acceptance_failure_the_one_it_broke() -> None:
+    command = "uv run x -k test_iva_001"
+
+    assert loop_rule(command, after_acceptance=False) == (
+        f"- Mientras trabajas, comprueba el escenario con `{command}`; si no selecciona ningún "
+        "test, usa la aceptación entera.\n"
+    )
+    assert loop_rule(command, after_acceptance=True).endswith(
+        "Si el intento anterior falló en otro escenario, compruébalo también.\n"
+    )
+    assert loop_rule(None, after_acceptance=True) == ""

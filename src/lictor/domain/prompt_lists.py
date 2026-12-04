@@ -107,6 +107,26 @@ def driver_greens_rule(listed: Sequence[str], integrated: int) -> str:
     )
 
 
+def loop_rule(scenario_check: str | None, after_acceptance: bool) -> str:
+    """What the implementer runs while it works: its scenario's test, not the whole acceptance.
+
+    Each whole run grew with the project, and the verification repeats it anyway (principle 6 of
+    the test pattern). A selector that picks nothing falls back to the whole acceptance. After a
+    failure in the acceptance, the scenario that broke is checked too: the narrowed run misses it.
+    """
+    if scenario_check is None:
+        return ""
+    again = (
+        " Si el intento anterior falló en otro escenario, compruébalo también."
+        if after_acceptance
+        else ""
+    )
+    return (
+        f"- Mientras trabajas, comprueba el escenario con `{scenario_check}`; si no selecciona "
+        f"ningún test, usa la aceptación entera.{again}\n"
+    )
+
+
 def protected_rule(protected: Sequence[str]) -> str:
     """What the driver doesn't touch besides its own paths."""
     named = f" No toques {_listed(protected)}." if protected else ""

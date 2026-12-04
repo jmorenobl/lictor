@@ -21,7 +21,7 @@ Reglas:
   un intérprete o un script incluidos, se deniega y te cuesta turnos.
 - Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
   permitida. Lee su salida entera, sin filtrarla.
-- El proyecto se comprueba con:
+- El proyecto se comprueba con estas órdenes; no las relances sin haber cambiado nada:
 {comprobaciones}
 {arreglos}- Cada test debe llevar el ID de su escenario en el nombre.
 - Toma los valores esperados del Gherkin, nunca de ejecutar el código: un test que copia lo que

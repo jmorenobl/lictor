@@ -38,11 +38,13 @@ from lictor.domain.controls import (
     refactor_measures,
     refactor_measures_text,
     runnable_fixes,
+    scenario_check,
     unrunnable_by_agent,
     verification_steps,
     without_report,
 )
 from lictor.domain.errors import ConfigError
+from lictor.domain.model import ScenarioId
 from lictor.domain.stages import ATTEMPT, CHECK, Stage
 from lictor.domain.verdicts import VerdictRule
 
@@ -735,3 +737,44 @@ def test_an_opt_out_is_not_warned_of_and_a_wildcard_is_told_why() -> None:
         "`[`, que en una regla son comodines, así que no se le concede tal cual. Dale un "
         'agent_run sin ellos, o "agent": false si no debe comprobarlo.',
     )
+
+
+_PYTEST = "uv run pytest tests/acceptance -q --junitxml {out}"
+_BY_PREFIX = ["Bash(uv run pytest:*)"]
+
+
+def test_the_loop_narrows_the_acceptance_as_it_is_now_to_the_scenarios_test() -> None:
+    narrowed = scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId("IVA-001"), _BY_PREFIX)
+
+    assert narrowed == "uv run pytest tests/acceptance -q -k test_iva_001"
+    assert (
+        scenario_check(
+            "uv run pytest tests/bdd -n auto --junitxml {out}",
+            "-k {scenario}",
+            ScenarioId("NIF-2"),
+            _BY_PREFIX,
+        )
+        == "uv run pytest tests/bdd -n auto -k NIF-2"
+    )
+
+
+def test_without_a_selector_or_a_rule_that_admits_it_the_loop_runs_it_whole() -> None:
+    exact = [f"Bash({_PYTEST.replace(' --junitxml {out}', '')})"]
+
+    assert scenario_check(_PYTEST, None, ScenarioId("IVA-001"), _BY_PREFIX) is None
+    assert scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId("IVA-001"), exact) is None
+    assert (
+        scenario_check("sh -c 'x' {out}", "{scenario}", ScenarioId("IVA-001"), ["Bash(sh:*)"])
+        is None
+    )
+
+
+def test_doctor_warns_of_a_selector_the_agents_tools_refuse() -> None:
+    """An exact rule for the whole acceptance (S17) admits no narrowed command."""
+    exact = ["Bash(uv run pytest tests/acceptance -q)"]
+
+    [told] = unrunnable_by_agent([], _PYTEST, exact, (), "-k test_{scenario_name}")
+
+    assert "no deja al agente acotar la aceptación a su escenario" in told
+    assert unrunnable_by_agent([], _PYTEST, _BY_PREFIX, (), "-k test_{scenario_name}") == ()
+    assert unrunnable_by_agent([], _PYTEST, exact, (), None) == ()

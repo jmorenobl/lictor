@@ -404,7 +404,12 @@ def _merge_profile_defaults(
 
     acc = merged.get("acceptance")
     if isinstance(acc, dict) and inherited is not None:
-        merged["acceptance"] = {"failure_exit_codes": inherited["failure_exit_codes"], **acc}
+        # The selector narrows whatever `run` is current, so it stays valid when `run` changes.
+        merged["acceptance"] = {
+            "failure_exit_codes": inherited["failure_exit_codes"],
+            "agent_select": inherited["agent_select"],
+            **acc,
+        }
     return merged
 
 

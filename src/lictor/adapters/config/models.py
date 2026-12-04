@@ -267,6 +267,25 @@ class AcceptanceConfig(BaseModel):
     # The driver's instructions, only when the profile declares none (ADR-0020): `resolve_defences`
     # takes the profile's, and refuses these beside them.
     driver_hints: str = ""
+    # What narrows `run` to one scenario's test in the agent's loop, added after it: `{scenario}`
+    # is the ID as written and `{scenario_name}` as a test name has it. Nothing is decided with
+    # it: the verification runs the whole acceptance. A project that writes its own `acceptance`
+    # inherits the profile's unless it writes another, or `null` to go without.
+    agent_select: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_agent_select(self) -> Self:
+        if self.agent_select is None:
+            return self
+        split_command(self.agent_select, "acceptance.agent_select")
+        if not any(p in self.agent_select for p in ("{scenario}", "{scenario_name}")):
+            raise ValueError(
+                "acceptance.agent_select debe incluir '{scenario}' o '{scenario_name}': "
+                "es lo que acota la aceptación al escenario"
+            )
+        if "{out}" in self.agent_select:
+            raise ValueError("acceptance.agent_select no lleva '{out}': el agente no deja informe")
+        return self
 
     @model_validator(mode="before")
     @classmethod

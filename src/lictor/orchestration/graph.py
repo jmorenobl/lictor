@@ -70,6 +70,7 @@ from lictor.domain.controls import (
     Control,
     agent_commands,
     granted_tools,
+    scenario_check,
 )
 from lictor.domain.driver_rejections import (
     DriverRejection,
@@ -315,6 +316,8 @@ class GraphContext:
     event_log: EventLog
     clock: Clock
     profile_name: str = ""
+    # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
+    acceptance_select: str | None = None
     # The branch of a linked worktree, which the person integrates; "" in a normal checkout.
     result_branch: str = ""
     build_report: BuildReport | None = None
@@ -896,6 +899,12 @@ class _GraphNodes:
                     green_ids=green_ids,
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
+                    scenario_check=scenario_check(
+                        self.ctx.acceptance_run,
+                        self.ctx.acceptance_select,
+                        scenario.id,
+                        self._agent_tools(),
+                    ),
                     hints=self.ctx.hints,
                     conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),

@@ -645,7 +645,10 @@ def test_driver_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> No
     prompt = _prompt(executor)
     # F83: Bash by prefix; its call has no copy of the profile's files, so what names them goes.
     assert "Bash solo admite órdenes que empiecen por: `make`." in prompt
-    assert "El proyecto se comprueba con:\n  - `make lint`\n  - `make test`\n" in prompt
+    assert (
+        "El proyecto se comprueba con estas órdenes; no las relances sin haber cambiado nada:\n"
+        "  - `make lint`\n  - `make test`\n"
+    ) in prompt
     assert "lictor_files" not in prompt
     assert "un intérprete o un script" in prompt
     assert "Lee con Read, Grep y Glob" in prompt

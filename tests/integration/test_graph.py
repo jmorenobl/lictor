@@ -341,6 +341,25 @@ def _run_to_the_end(context: GraphContext, run_id: str) -> dict[str, Any]:
     )
 
 
+def test_the_implementer_hears_the_acceptance_narrowed_to_its_scenario(tmp_path: Path) -> None:
+    """The context's selector reaches each implement call with that call's scenario."""
+    prompts: dict[str, str] = {}
+
+    def keep(task: AgentTask, scenario_id: str | None, _calls: int) -> None:
+        if task.role == "implement" and scenario_id is not None:
+            prompts[scenario_id] = task.prompt
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = replace(
+        _setup_test_environment(tmp_path, executor),
+        acceptance_select="-k test_{scenario_name}",
+        allowed_tools=["Bash(acceptance-runner:*)"],
+    )
+
+    assert _run_to_the_end(context, "run-loop").get("exit_code") == 0
+    assert "comprueba el escenario con `acceptance-runner -k test_iva_002`" in prompts["IVA-002"]
+
+
 def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Path) -> None:
     executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
     context = dataclasses.replace(

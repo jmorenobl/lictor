@@ -30,6 +30,18 @@
           "default": "",
           "title": "Driver Hints",
           "type": "string"
+        },
+        "agent_select": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Select"
         }
       },
       "required": [

@@ -285,7 +285,7 @@ def test_the_refactor_hears_both_measures_of_the_code_in_their_order(tmp_path: P
     assert "más tokens en clones que el verde en todo el proyecto (300)" in prompt
     assert sum(line.startswith("Mídel") for line in lines) == 2
     assert "{medidas_del_codigo}" not in prompt
-    checks = prompt.split("antes de terminar:\n")[1].split("\n\n")[0]
+    checks = prompt.split("no las relances sin haber cambiado nada.\n")[1].split("\n\n")[0]
     assert "/repetido.py src`" in checks
 
 

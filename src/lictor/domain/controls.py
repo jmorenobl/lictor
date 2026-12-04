@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from lictor.domain.errors import ConfigError
+from lictor.domain.model import ScenarioId
 from lictor.domain.reports import ReportFormat
 from lictor.domain.rules import minimum_text, missing_plugin
 from lictor.domain.stages import ATTEMPT, CHECK, Stage
@@ -183,6 +184,27 @@ def without_report(run: str) -> str | None:
     return shlex.join(kept)
 
 
+def scenario_check(
+    acceptance_run: str, select: str | None, scenario: ScenarioId, agent_tools: Sequence[str]
+) -> str | None:
+    """The acceptance narrowed to one scenario's test, for the agent's loop, or None.
+
+    The selector goes after `run` as it is now, so a project that changes `run` keeps it valid.
+    Nothing is decided with it: the agent runs every check once before it ends, and the
+    verification runs the whole acceptance. Only what the agent's tools admit, as any check.
+    """
+    if not select:
+        return None
+    base = without_report(acceptance_run)
+    if base is None:
+        return None
+    narrowed = select.replace("{scenario_name}", scenario.normalized).replace(
+        "{scenario}", scenario.value
+    )
+    command = f"{base} {narrowed}"
+    return command if allowed_by(command, agent_tools) else None
+
+
 @dataclass(frozen=True)
 class AgentFix:
     """A command with which the agent leaves done what a blocking control checks."""
@@ -293,6 +315,7 @@ def unrunnable_by_agent(
     acceptance_run: str,
     agent_tools: Sequence[str],
     installed: Collection[str],
+    select: str | None = None,
 ) -> tuple[str, ...]:
     """What decides an attempt that the agent's tools don't let it check, as warnings (D10).
 
@@ -306,11 +329,32 @@ def unrunnable_by_agent(
     ]
     if acceptance_run:
         found.append(("la aceptación", acceptance_run, without_report(acceptance_run)))
-    return tuple(
+    warnings = [
         _unrunnable_text(what, run, command)
         for what, run, command in found
         if command is None or not allowed_by(command, agent_tools)
-    )
+    ]
+    return (*warnings, *_unnarrowed(acceptance_run, select, agent_tools))
+
+
+def _unnarrowed(acceptance_run: str, select: str | None, agent_tools: Sequence[str]) -> list[str]:
+    """Why the agent's loop runs the whole acceptance despite a selector: its tools refuse it.
+
+    Its rule may be the exact one each attempt grants for the whole acceptance (S17), which no
+    narrowed command meets; a prefix rule admits it.
+    """
+    if not (acceptance_run and select):
+        return []
+    if scenario_check(acceptance_run, select, _SAMPLE_SCENARIO, agent_tools) is not None:
+        return []
+    return [
+        f"agent_tools no deja al agente acotar la aceptación a su escenario (`{select}`): "
+        "mientras trabaja ejecutará la aceptación entera. Dale una regla por prefijo de la "
+        "orden de la aceptación."
+    ]
+
+
+_SAMPLE_SCENARIO: Final = ScenarioId("X-1")
 
 
 def _unrunnable_text(what: str, run: str, command: str | None) -> str:

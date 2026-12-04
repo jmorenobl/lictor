@@ -247,6 +247,7 @@ class CheckPreconditions:
     proof: ProofDefences | None = None
     env_prepared: bool = True
     acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it in the agent's loop, if anything
     agent_tools: Sequence[str] = ()
     # The driver's prompt at its worst, and what bounds it: measured before any call (0.26.0).
     driver_prompt: Callable[[], str] | None = None
@@ -603,7 +604,9 @@ class CheckPreconditions:
         found = installed or ()
         # What every attempt grants the agent by itself counts as runnable (S17 of 0.25.0).
         tools = granted_tools(self.head_controls, self.acceptance_run, self.agent_tools, found)
-        unrunnable = unrunnable_by_agent(self.head_controls, self.acceptance_run, tools, found)
+        unrunnable = unrunnable_by_agent(
+            self.head_controls, self.acceptance_run, tools, found, self.acceptance_select
+        )
         if unrunnable:
             checks.append(PreconditionCheck(AGENT_COMMANDS, warnings=unrunnable))
         return checks, proof
