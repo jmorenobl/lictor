@@ -93,10 +93,9 @@ def gherkin_facts(
     }
     unsettled = tuple(n for n in to_change(control) if not settled(control, again.get(n)))
     read, inputs, survived, errors = _sorted_values(by_value)
-    found = [case for n in read for m in modes if (case := runs.get((m, n))) is not None]
-    place = next((_place(case) for case in found), "")
-    chains = (driver_statements(case, driver) for case in found)
-    read_at = tuple(dict.fromkeys(chain for chain in chains if chain))
+    place, read_at = _where_read(
+        [case for n in read for m in modes if (case := runs.get((m, n))) is not None], driver
+    )
     return GherkinFacts(
         control.gherkin_values,
         control.gherkin_unread,
@@ -109,6 +108,15 @@ def gherkin_facts(
         read_at,
         unsettled,
     )
+
+
+def _where_read(
+    found: Sequence[TestCaseResult], driver: Sequence[str]
+) -> tuple[str, tuple[tuple[Statement, ...], ...]]:
+    """Where the test's assertion caught a value read, and the statements of each that did."""
+    place = next((_place(case) for case in found), "")
+    chains = (driver_statements(case, driver) for case in found)
+    return place, tuple(dict.fromkeys(chain for chain in chains if chain))
 
 
 def _outcomes(
