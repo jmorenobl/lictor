@@ -12,6 +12,16 @@ from lictor.domain.controls import whole_acceptance_runs
 from lictor.domain.model import AgentResult, AgentRole, Event
 
 
+def tokens_data(result: AgentResult) -> dict[str, int]:
+    """A call's tokens as the journal and the run's totals keep them."""
+    return {
+        "input": result.tokens.input,
+        "output": result.tokens.output,
+        "cache_read": result.tokens.cache_read,
+        "cache_write": result.tokens.cache_write,
+    }
+
+
 def denial_targets(result: AgentResult) -> list[dict[str, str]]:
     """Serialize the tool calls the backend refused."""
     return [{"tool": d.tool, "target": d.target} for d in result.permission_denials]
@@ -113,12 +123,7 @@ def agent_finished_event(
             "permission_denials": denial_targets(result),
             "model": call.model,
             "cli_version": call.cli_version,
-            "tokens": {
-                "input": result.tokens.input,
-                "output": result.tokens.output,
-                "cache_read": result.tokens.cache_read,
-                "cache_write": result.tokens.cache_write,
-            },
+            "tokens": tokens_data(result),
             "cost_usd": result.cost_usd or 0.0,
             "cost_kind": result.cost_kind,
             "num_turns": result.num_turns,

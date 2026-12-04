@@ -294,6 +294,9 @@ def test_d26_agent_gets_runnable_commands_including_acceptance(
 
     require(agent.prompts["IVA-001"], "el agente debía recibir el prompt")
     # One command a line after the rule (F83).
-    rules = agent.prompts["IVA-001"][0].split("antes de terminar:\n")[1].split("\n\n")[0]
+    prompt = agent.prompts["IVA-001"][0]
+    rules = prompt.split("no las relances sin haber cambiado nada.\n")[1].split("\n\n")[0]
     assert "{out}" not in rules, rules
     assert "  - `uv run pytest tests/acceptance -q`" in rules.splitlines(), rules
+    # While it works, its scenario's test alone (principle 6 of the test pattern).
+    assert "con `uv run pytest tests/acceptance -q -k test_iva_001`" in prompt, prompt

@@ -29,6 +29,7 @@ from lictor.application.ports import (
 )
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
+from lictor.application.usecases.agent_events import tokens_data
 from lictor.application.usecases.build_report import BuildReport, BuildReportRequest
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
 from lictor.application.usecases.commit_green import CommitGreen, CommitGreenRequest
@@ -1348,12 +1349,7 @@ def _scenario_of(state: GraphState, sid: str) -> Scenario | None:
 def _agent_totals(result: AgentResult) -> dict[str, Any]:
     """What one agent call adds to the run's totals."""
     return {
-        "tokens": {
-            "input": result.tokens.input,
-            "output": result.tokens.output,
-            "cache_read": result.tokens.cache_read,
-            "cache_write": result.tokens.cache_write,
-        },
+        "tokens": tokens_data(result),
         "cost_usd": result.cost_usd or 0.0,
         "agent_duration_ms": result.duration_ms,
         "verify_duration_ms": 0,
