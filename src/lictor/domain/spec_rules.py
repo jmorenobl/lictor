@@ -286,20 +286,48 @@ def _overlap(file: str, step: StepSeen, begun: tuple[str, int]) -> SpecProblem:
 
 # The control and format characters a person may mean, and still can't see in a step.
 _HIDDEN_CATEGORIES = ("Cc", "Cf")
+# The last code point a four-digit escape can write; past it, the escape takes eight.
+_LAST_SHORT_ESCAPE = 0xFFFF
 
 
 def _hidden(char: str) -> bool:
     return unicodedata.category(char) in _HIDDEN_CATEGORIES
 
 
-def _hidden_in(text: str) -> list[str]:
-    """The code points of the characters of `text` nobody sees, each once and in order."""
-    return list(dict.fromkeys(f"U+{ord(char):04X}" for char in text if _hidden(char)))
+def _escape(char: str) -> str:
+    """The escape of a character, as a step written with escapes would carry it."""
+    code = ord(char)
+    return f"\\u{code:04x}" if code <= _LAST_SHORT_ESCAPE else f"\\U{code:08x}"
 
 
-def _shown(text: str) -> str:
-    """`text` with each character nobody sees written as its escape, so a message shows it."""
-    return "".join(f"\\u{ord(char):04x}" if _hidden(char) else char for char in text)
+def _shown(text: str, marks: bool) -> str:
+    """`text` with each character nobody sees, and with `marks` each combining mark, escaped."""
+    return "".join(
+        _escape(char) if _hidden(char) or (marks and unicodedata.combining(char)) else char
+        for char in text
+    )
+
+
+def _hidden_problem(file: str, step: StepSeen) -> SpecProblem | None:
+    """Why a step's text holds what nobody sees, or None."""
+    hidden = [char for char in dict.fromkeys(step.text) if _hidden(char)]
+    if hidden:
+        codes = ", ".join(f"U+{ord(char):04X}" for char in hidden)
+        what, example, marks = f"un carácter que no se ve ({codes})", _escape(hidden[0]), False
+    elif unicodedata.normalize("NFC", step.text) != step.text:
+        mark = next(char for char in step.text if unicodedata.combining(char))
+        what, example = "una letra con su acento aparte (no está en NFC)", _escape(mark)
+        marks = True
+    else:
+        return None
+    return SpecProblem(
+        file,
+        step.line,
+        f"el paso «{_shown(step.text, marks)}» tiene {what}",
+        f"Si el escenario lo quiere, escríbelo como escape ({example}) y di en hints que el driver "
+        "convierte los escapes antes de llamar a la interfaz; si no, quítalo.",
+        blocking=False,
+    )
 
 
 def hidden_characters(files: Sequence[FeatureFile]) -> list[SpecProblem]:
@@ -308,29 +336,15 @@ def hidden_characters(files: Sequence[FeatureFile]) -> list[SpecProblem]:
     A zero-width space, a byte order mark or a letter with a combining accent look like nothing,
     or like their composed form, in a review and in a diff; an editor may also drop or normalize
     them on save, which changes the scenario without anyone seeing it. A warning: the scenario
-    may mean them, and then an escape the driver converts says so where it can be read.
+    may mean them, and then an escape the driver converts, as `hints` asks, says so where it can
+    be read. Only the text of steps is read, not their tables or doc strings.
     """
-    problems: list[SpecProblem] = []
-    for feature in files:
-        for step in feature.steps:
-            hidden = _hidden_in(step.text)
-            if hidden:
-                what = f"un carácter que no se ve ({', '.join(hidden)})"
-            elif unicodedata.normalize("NFC", step.text) != step.text:
-                what = "una letra con su acento aparte (no está en NFC)"
-            else:
-                continue
-            problems.append(
-                SpecProblem(
-                    feature.file,
-                    step.line,
-                    f"el paso «{_shown(step.text)}» tiene {what}",
-                    "Escríbelo como escape (\\u200b) y que el driver lo convierta, o quítalo si no "
-                    "lo pide el escenario.",
-                    blocking=False,
-                )
-            )
-    return problems
+    return [
+        problem
+        for feature in files
+        for step in feature.steps
+        if (problem := _hidden_problem(feature.file, step)) is not None
+    ]
 
 
 def spec_problems(files: Sequence[FeatureFile]) -> list[SpecProblem]:

@@ -92,7 +92,7 @@ cargar.
 - En el Gherkin no va interfaz: ni módulos ni funciones.
 - Si `hints` remite a un fichero de indicaciones (lo que ese fichero diga vale como si estuviera
   aquí), en `hints` va solo dónde está y qué hito es: nunca una decisión que el fichero también
-  tome. Si se contradicen, el agente recibe los dos sin saber cuál manda.
+  tome. Si se contradicen, el prompt dice que vale el fichero, y nada avisa del choque.
 - Lo que `hints` deja como opcional («puede pasar a…») no se hace: el refactor trabaja solo en lo
   que cambió su escenario. Lo que se quiera, como escenario o como regla obligatoria.
 
