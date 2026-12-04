@@ -62,6 +62,7 @@ from lictor.adapters.config.profiles.python_uv import (
     lictor_outcome,
     lictor_project_path,
     lictor_survey,
+    lictor_targets,
     lictor_with_src,
 )
 from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
@@ -617,6 +618,7 @@ def test_profile_reaches_the_sources_only_after_the_tool_has_started() -> None:
         "lictor_outcome.py",
         "lictor_impostor.py",
         "lictor_gherkin.py",
+        "lictor_targets.py",
         "lictor_doubles.py",
         "lictor_complexity.py",
         "lictor_duplication.py",
@@ -747,6 +749,7 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
             },
         ),
         (lictor_doubles.__file__, {"collections", "math", "pytest", "sys"}),
+        (lictor_targets.__file__, {"collections", "json", "os", "pytest", "typing"}),
         (lictor_complexity.__file__, {"ast", "collections", "json", "pathlib", "sys"}),
         (
             lictor_api.__file__,
@@ -1055,6 +1058,7 @@ def test_a_new_defence_reaches_a_project_initialized_before_it(tmp_path: Path) -
         lictor_outcome.__file__,
         lictor_impostor.__file__,
         lictor_gherkin.__file__,
+        lictor_targets.__file__,
         lictor_doubles.__file__,
         lictor_complexity.__file__,
         lictor_duplication.__file__,
@@ -1106,6 +1110,7 @@ def test_profile_no_longer_assumes_a_project_dependency() -> None:
         "lictor_outcome",
         "lictor_impostor",
         "lictor_gherkin",
+        "lictor_targets",
         "lictor_doubles",
         "lictor_deprecations",
     ]
@@ -1838,6 +1843,7 @@ def test_the_profile_declares_the_impostor_of_the_interface() -> None:
     assert defences.interface_impostor == InterfaceImpostor(
         "LICTOR_IMPOSTOR", "control", ("mas", "menos"), gherkin="LICTOR_GHERKIN"
     )
+    assert defences.targets_variable == "LICTOR_TARGETS"
 
 
 def _profile_with(**changes: Any) -> dict[str, Any]:
@@ -1870,6 +1876,10 @@ def _profile_with(**changes: Any) -> dict[str, Any]:
             "pattern",
         ),
         ({"oracle__interface_impostor": {"variable": "X", "control": "a", "modes": []}}, "modes"),
+        ({"verification__env": {"LICTOR_TARGETS": "[]"}}, "oracle.targets usa LICTOR_TARGETS"),
+        ({"oracle__targets": "LICTOR_GHERKIN"}, "la variable de oracle.interface_impostor"),
+        ({"oracle__targets": "OTRA"}, "oracle.targets usa OTRA, que no está en reserved"),
+        ({"oracle__targets": "x-y"}, "pattern"),
     ],
 )
 def test_the_impostor_s_variable_and_modes_are_checked_with_the_profile(

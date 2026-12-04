@@ -567,6 +567,7 @@ def bootstrap_runtime(
         impostors=defences.impostors,
         declared_impostors=defences.declared_impostors,
         interface_impostor=defences.interface_impostor,
+        targets_variable=defences.targets_variable,
         # The refactor after each implemented green (ADR-0010), unless the project turned it off.
         refactor_scenario=(
             RefactorScenario(vcs, executor, spec_source, active_event_log, active_clock)

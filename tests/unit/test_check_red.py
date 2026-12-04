@@ -1035,6 +1035,7 @@ class _ImpostorRunner(_SuiteRunner):
         self.reports = reports
         self.sources: list[str] = []
         self.told: list[dict[str, Any]] = []
+        self.targets: list[list[str] | None] = []
 
     def run(
         self,
@@ -1054,6 +1055,10 @@ class _ImpostorRunner(_SuiteRunner):
             key = f"interfaz-{told['mode']}"
         else:
             key = next(k for k in self.reports if k in source)
+        targets = (env or {}).get("LICTOR_TARGETS")
+        self.targets.append(json.loads(targets) if targets else None)
+        if targets and f"{key} solos" in self.reports:
+            key = f"{key} solos"  # what the run with the new tests alone reports
         self.report, self.code = self.reports[key]
         return super().run(cmd, cwd, timeout_s, env)
 
@@ -1116,6 +1121,80 @@ def test_check_red_seals_a_driver_whose_new_tests_fail_with_some_impostor(tmp_pa
     impostor_log = (step / "impostor-1" / "acceptance.log").read_text(encoding="utf-8")
     assert impostor_log.startswith("Comando: ")
     assert (step / "impostor-2" / "acceptance.xml").is_file()
+
+
+def _caught_by_a_constant_each() -> dict[str, tuple[str, int]]:
+    return {
+        "raise NotImplementedError": (_suite(_RED), 1),
+        "return None": (
+            _suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002")),
+            1,
+        ),
+        "return True": (
+            _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002", "assertion")),
+            1,
+        ),
+    }
+
+
+def test_the_constants_after_the_first_run_the_new_tests_alone_when_a_witness_allows_it(
+    tmp_path: Path,
+) -> None:
+    """The first constant runs the whole acceptance, and again with the new tests alone: each
+    ended the same, so the next constants run them alone, judged by what they reported."""
+    use_case, request, event_log, spec_source, runner = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    alone = ["IVA-001", "IVA-002"]
+    assert runner.targets == [None, None, alone, alone]  # red, whole, witness, the second
+    spec_source.write_seal.assert_called_once()
+    step = runner.paths[0].parent
+    assert [p.parent.name for p in runner.paths[1:]] == [
+        "impostor-1",
+        "impostor-1-solos",
+        "impostor-2",
+    ]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["apart"] == []
+    assert (step / "impostor-1-solos" / "acceptance.xml").is_file()
+
+
+def test_a_new_test_that_ends_otherwise_alone_keeps_the_constants_on_the_whole_acceptance(
+    tmp_path: Path,
+) -> None:
+    """Alone, IVA-001 passes with the no-op where the whole acceptance caught it: it depends on
+    what other tests leave, and a constant's proof has no control of its own. The rest run the
+    whole acceptance, and the measure names it."""
+    reports = {
+        **_caught_by_a_constant_each(),
+        "return None solos": (_suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")), 0),
+    }
+    use_case, request, event_log, _, runner = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    assert runner.targets == [None, None, ["IVA-001", "IVA-002"], None]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["apart"] == ["IVA-001"]
+
+
+def test_without_a_variable_for_the_targets_every_constant_runs_the_whole_acceptance(
+    tmp_path: Path,
+) -> None:
+    use_case, request, event_log, _, runner = _impostor_check(
+        tmp_path, _caught_by_a_constant_each()
+    )
+
+    assert use_case.execute(request).ok is True
+
+    assert runner.targets == [None, None, None]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["apart"] is None
 
 
 _PASSES = (_suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002")), 1)
@@ -2193,7 +2272,9 @@ class _GherkinRunner(_InterfaceRunner):
         raw = (env or {}).get("LICTOR_GHERKIN")
         gherkin = json.loads(raw) if raw else None
         self.gherkins.append(gherkin)
-        if gherkin is not None and "targets" in gherkin:
+        targets = (env or {}).get("LICTOR_TARGETS")
+        self.targets.append(json.loads(targets) if targets else None)
+        if gherkin is not None and targets:
             name = (
                 "bis"
                 if gherkin["mode"] == "control"
@@ -2205,16 +2286,18 @@ class _GherkinRunner(_InterfaceRunner):
         return super().run(cmd, cwd, timeout_s, env)
 
     gherkins: list[dict[str, Any] | None]
+    targets: list[list[str] | None]
 
 
 def _gherkin_check(
     tmp_path: Path, reports: dict[str, tuple[str, int]]
 ) -> tuple[CheckRed, CheckRedRequest, MagicMock, _GherkinRunner]:
     use_case, request, event_log, _, _, _ = _interface_check(
-        tmp_path, reports, interface_impostor=_WITH_GHERKIN
+        tmp_path, reports, interface_impostor=_WITH_GHERKIN, targets_variable="LICTOR_TARGETS"
     )
     runner = _GherkinRunner(reports)
     runner.gherkins = []
+    runner.targets = []
     use_case.environment.runner = runner
     return use_case, request, event_log, runner
 
@@ -2248,10 +2331,11 @@ def test_check_red_a_test_that_reads_only_its_scenario_s_value_goes_to_the_perso
         {"mode": "control"},
         None,
         None,
-        {"mode": "control", "targets": ["IVA-002"]},
-        {"mode": "mas", "target": 0, "targets": ["IVA-002"]},
-        {"mode": "menos", "target": 0, "targets": ["IVA-002"]},
+        {"mode": "control"},
+        {"mode": "mas", "target": 0},
+        {"mode": "menos", "target": 0},
     ]
+    assert runner.targets[1:] == [None, None, None, ["IVA-002"], ["IVA-002"], ["IVA-002"]]
     step = runner.paths[0].parent
     assert {p.parent.name for p in runner.paths[4:]} == {
         "gherkin-control-bis",
@@ -2446,7 +2530,8 @@ class _GivenRunner(_ImpostorRunner):
     ) -> CommandOutput:
         raw = (env or {}).get("LICTOR_GHERKIN")
         told = json.loads(raw) if raw else {}
-        self.given.append(told)
+        targets = (env or {}).get("LICTOR_TARGETS")
+        self.given.append({**told, "targets": json.loads(targets) if targets else None})
         if told.get("given"):
             target = told.get("given_target")
             key = "dado-control" if target is None else f"dado-{told['mode']}-{target}"
@@ -2486,7 +2571,7 @@ def _given_check(
     tmp_path: Path, reports: dict[str, tuple[str, int]]
 ) -> tuple[CheckRed, CheckRedRequest, MagicMock, _GivenRunner]:
     use_case, request, event_log, _, _ = _impostor_check(
-        tmp_path, reports, interface_impostor=_WITH_GHERKIN
+        tmp_path, reports, interface_impostor=_WITH_GHERKIN, targets_variable="LICTOR_TARGETS"
     )
     runner = _GivenRunner(reports)
     runner.given = []

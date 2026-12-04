@@ -120,6 +120,9 @@ class DriverMeasures:
     interface: Mapping[str, InterfaceMeasure] | None = None
     declared: Mapping[str, DeclaredMeasure] | None = None
     given: Mapping[str, GivenFacts] | None = None  # what the Given values reach (S55)
+    # The new tests that ended otherwise alone than in the whole acceptance, with the first
+    # constant: the other constants ran the whole acceptance for them. None: not compared.
+    apart: tuple[str, ...] | None = None
 
 
 def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
@@ -240,6 +243,7 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "interface": _section(measures.interface, _interface_record),
         "declared": _section(measures.declared, _declared_record),
         "given": _section(measures.given, _given_record),
+        "apart": None if measures.apart is None else list(measures.apart),
     }
 
 
