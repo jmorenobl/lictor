@@ -307,6 +307,7 @@ def test_the_record_of_the_interface_keeps_what_weighed_it() -> None:
         "errors": [2],
         "place": "tests/acceptance/test_x.py:12",
         "read_at": ["tests/acceptance/test_x.py:10:12;tests/acceptance/test_x.py:3:"],
+        "unsettled": [],
     }
     assert record["A-3"]["gherkin"] is None
 

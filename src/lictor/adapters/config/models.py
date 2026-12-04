@@ -530,6 +530,9 @@ class ProfileOracle(BaseModel):
     # tests are judged by what they do with them, not by a failure's class (ADR-0021).
     declared_impostors: bool = False
     interface_impostor: InterfaceImpostorConfig | None = None
+    # The variable that tells the profile's plugins which scenarios a run of the red check judges,
+    # for it to run their tests alone; without one, every run is of the whole acceptance.
+    targets: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
 
 
 class ProjectVerification(BaseModel):
@@ -1081,19 +1084,22 @@ class Profile(BaseModel):
 
     @model_validator(mode="after")
     def _validate_impostor_variable(self) -> Self:
-        """The impostor's variable belongs to it alone: nothing else may fix or inherit it."""
-        impostor = self.oracle.interface_impostor
-        if impostor is None:
-            return self
+        """The impostors' variables belong to them alone: nothing else may fix or inherit them."""
+        oracle = self.oracle
+        told: list[tuple[str, str]] = []
+        if oracle.interface_impostor is not None:
+            told += [("oracle.interface_impostor", v) for v in oracle.interface_impostor.variables]
+        if oracle.targets is not None:
+            if oracle.targets in (variable for _, variable in told):
+                raise ValueError("oracle.targets usa la variable de oracle.interface_impostor")
+            told.append(("oracle.targets", oracle.targets))
         verification = self.verification
         taken = {*verification.env, *verification.inherit, verification.plugin_variable}
-        for variable in impostor.variables:
+        for field_name, variable in told:
             if variable in taken:
-                msg = f"oracle.interface_impostor usa {variable}, que fija verification"
-                raise ValueError(msg)
+                raise ValueError(f"{field_name} usa {variable}, que fija verification")
             if not any(fnmatchcase(variable, p) for p in verification.reserved):
-                msg = f"oracle.interface_impostor usa {variable}, que no está en reserved"
-                raise ValueError(msg)
+                raise ValueError(f"{field_name} usa {variable}, que no está en reserved")
         return self
 
     @model_validator(mode="after")

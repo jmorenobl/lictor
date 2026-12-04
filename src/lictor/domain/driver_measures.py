@@ -120,6 +120,9 @@ class DriverMeasures:
     interface: Mapping[str, InterfaceMeasure] | None = None
     declared: Mapping[str, DeclaredMeasure] | None = None
     given: Mapping[str, GivenFacts] | None = None  # what the Given values reach (S55)
+    # The new tests that ended otherwise alone than in the whole acceptance, with the first
+    # constant: the other constants ran the whole acceptance for them. None: not compared.
+    apart: tuple[str, ...] | None = None
 
 
 def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
@@ -240,6 +243,7 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "interface": _section(measures.interface, _interface_record),
         "declared": _section(measures.declared, _declared_record),
         "given": _section(measures.given, _given_record),
+        "apart": None if measures.apart is None else list(measures.apart),
     }
 
 
@@ -299,6 +303,7 @@ def _gherkin_record(facts: GherkinFacts) -> dict[str, object]:
         "errors": list(facts.errors),
         "place": facts.place,
         "read_at": [statements_text(chain) for chain in facts.read_at],
+        "unsettled": list(facts.unsettled),
     }
 
 
@@ -463,14 +468,19 @@ def _gherkin_from(raw: object) -> GherkinFacts | None:
     numbers = _every(raw, _GHERKIN_NUMBERS, _numbers)
     unread, place = _step_values_from(raw.get("unread")), raw.get("place")
     read_at = raw.get("read_at", [])
+    unsettled = raw.get("unsettled", [])  # absent before 0.29.0
     if counts is None or numbers is None or unread is None or not isinstance(place, str):
+        return None
+    if not _numbers(unsettled):
         return None
     if not _names(read_at):
         return None
     values, unreceived = counts
     read, inputs, survived, errors = (tuple(n) for n in numbers)
     chains = tuple(statements_from_text(chain) for chain in read_at)
-    return GherkinFacts(values, unread, unreceived, read, inputs, survived, errors, place, chains)
+    return GherkinFacts(
+        values, unread, unreceived, read, inputs, survived, errors, place, chains, tuple(unsettled)
+    )
 
 
 def _every[T](

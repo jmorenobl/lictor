@@ -123,6 +123,27 @@ def test_what_differs_between_two_controls_isn_t_an_input() -> None:
     assert reached_the_interface(changed, CONTROL, None)
 
 
+def test_what_the_tests_that_ran_before_did_isn_t_an_input() -> None:
+    """A run of a value holds fewer tests than the first control: a lazy first call, or a count
+    that depends on which tests ran before, moves with them. The second control, with the same
+    tests as the change, is the base, and the first only masks."""
+    again = _case(trace="0:ll:,1:aa:x1.y7,2:bb:z1")  # same tests as the change: one more call
+    lazy = _case("failure", trace="0:ll:,1:aa:x1.y7,2:bb:z1")
+
+    assert not reached_the_interface(lazy, CONTROL, again)
+    assert reached_the_interface(_case("failure", trace="0:ll:,1:aa:x2.y7,2:bb:z1"), CONTROL, again)
+
+
+def test_a_run_without_the_second_control_of_its_tests_tells_nothing() -> None:
+    caught = _case("failure", trace=TRACE, altered=True, kind="assertion", step="then")
+    runs = {(mode, n): caught for mode in MODES for n in to_change(CONTROL)}
+
+    facts = gherkin_facts(CONTROL, {}, runs, MODES, DRIVER)
+
+    assert facts.read == ()
+    assert facts.errors == to_change(CONTROL)
+
+
 @pytest.mark.parametrize(
     ("trace", "status", "reached"),
     [
@@ -140,7 +161,12 @@ def test_the_calls_are_compared_one_by_one(trace: str, status: Status, reached: 
 def _facts(**runs: TestCaseResult | None) -> GherkinFacts:
     """Each run by `<mode>_<number>`."""
     by_key = {(key.split("_")[0], int(key.split("_")[1])): case for key, case in runs.items()}
-    return gherkin_facts(CONTROL, None, by_key, MODES, DRIVER)
+    return gherkin_facts(CONTROL, _again(CONTROL), by_key, MODES, DRIVER)
+
+
+def _again(control: TestCaseResult) -> dict[int, TestCaseResult | None]:
+    """The control as the second control of every value: nothing changes by itself."""
+    return dict.fromkeys(to_change(control), control)
 
 
 def test_a_value_caught_in_every_mode_is_read_and_says_where() -> None:
@@ -356,7 +382,7 @@ def _weighed(modes: dict[str, TestCaseResult], read: str | dict[int, str]) -> In
     proof = interface_proof(control, modes, (STEP,))
     chains = read if isinstance(read, dict) else {0: read, 1: read}
     runs = {(mode, n): _read(chain) for n, chain in chains.items() for mode in MODES}
-    facts = gherkin_facts(replace(CONTROL), None, runs, MODES, (STEP,))
+    facts = gherkin_facts(replace(CONTROL), _again(CONTROL), runs, MODES, (STEP,))
     return weighed_proof(proof, facts, control)
 
 
@@ -540,3 +566,49 @@ def test_where_nothing_was_read_there_is_no_place() -> None:
     facts = _facts(mas_0=failed, menos_0=failed, mas_1=None, menos_1=None)
 
     assert (facts.place, facts.read_at) == ("", ())
+
+
+def test_a_second_control_that_ended_otherwise_than_the_first_settles_nothing() -> None:
+    """Alone with fewer tests, the test fails in its Then whatever its value: it depends on what
+    the others left. Its caught runs aren't the value's doing, and nothing is read."""
+    failing = _case("failure", trace=TRACE, kind="assertion", step="then", frame=OWN, line="12")
+    runs = {(mode, n): CAUGHT for mode in MODES for n in to_change(CONTROL)}
+
+    facts = gherkin_facts(CONTROL, dict.fromkeys(to_change(CONTROL), failing), runs, MODES, DRIVER)
+
+    assert facts.read == ()
+    assert facts.unsettled == to_change(CONTROL)
+    assert not facts.every_value_read
+
+
+def test_a_second_control_that_stopped_earlier_gives_no_input() -> None:
+    """Its trace is shorter: compared with it, every run would look like an input."""
+    stopped = _case("failure", trace="1:aa:x1.y1", kind="error", step="when")
+    survived = _case(trace=TRACE, altered=True)
+    runs = {(mode, n): survived for mode in MODES for n in to_change(CONTROL)}
+
+    facts = gherkin_facts(CONTROL, dict.fromkeys(to_change(CONTROL), stopped), runs, MODES, DRIVER)
+
+    assert facts.inputs == ()
+    assert not facts.every_value_read
+
+
+def test_a_value_read_beside_one_unsettled_value_doesn_t_make_every_value_read() -> None:
+    runs = {(mode, n): CAUGHT for mode in MODES for n in to_change(CONTROL)}
+    again: dict[int, TestCaseResult | None] = {0: CONTROL, 1: None}
+
+    facts = gherkin_facts(CONTROL, again, runs, MODES, DRIVER)
+
+    assert (facts.read, facts.unsettled) == ((0,), (1,))
+    assert not facts.every_value_read
+
+
+def test_a_call_of_the_first_control_masks_only_the_same_call() -> None:
+    """The first control ran other tests, so its calls may be shifted: one of another function at
+    the same index, with as many arguments, masks nothing."""
+    again = _case(trace="0:ll:k1.k2,1:aa:x1.y1")  # same tests as the change: a lazy call first
+    # Its call 1 has as many arguments as the change's call 1, all different, but isn't the same.
+    first = _case(trace="1:aa:x1.y9,2:bb:z1.w1")
+    changed = _case("failure", trace="0:ll:k1.k2,1:aa:x2.y1")
+
+    assert reached_the_interface(changed, first, again)

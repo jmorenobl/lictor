@@ -9,6 +9,7 @@ from lictor.domain.stub_proof import (
     STUB_LIMITS_NOTE,
     StubOutcome,
     StubProof,
+    apart_from_the_suite,
     caught,
     stub_proof,
     stub_reason,
@@ -287,3 +288,18 @@ def test_the_person_reads_the_known_limits_and_what_was_sealed_unchecked() -> No
     # S60: whatever the impostor of the interface said, the reason is the same.
     assert "una implementación que no haga nada también los cumple" in note
     assert "no se puede alterar" not in note
+
+
+def test_a_test_that_ends_otherwise_alone_than_in_the_whole_acceptance_is_apart() -> None:
+    whole = {"A-1": THEN, "B-1": THEN, "C-1": PASSED, "D-1": THEN}
+    # Alone, A-1 still fails in its Then, though with another message: the same end.
+    alone = {"A-1": _failed("assertion", message="otro"), "B-1": PASSED, "C-1": GIVEN}
+
+    apart = apart_from_the_suite(whole, alone, ["A-1", "B-1", "C-1", "D-1"], DRIVER)
+
+    # D-1 wasn't reported alone: nothing says it ends the same.
+    assert apart == ("B-1", "C-1", "D-1")
+
+
+def test_a_test_neither_run_reported_is_apart() -> None:
+    assert apart_from_the_suite({}, {}, ["A-1"], DRIVER) == ("A-1",)

@@ -117,10 +117,12 @@ from lictor.domain.rules import (
 from lictor.domain.stub_proof import (
     STUB_LIMITS_NOTE,
     StubProof,
+    apart_from_the_suite,
     stub_proof,
     stub_reason,
     stub_verdict,
 )
+from lictor.domain.value_runs import ValueGroup, value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
 
 _REGISTER_HINT = (
@@ -189,6 +191,8 @@ class CheckRedRequest:
     impostors: Impostors | None = None
     declared_impostors: bool = False  # the driver's own constants, judged without a plugin
     interface_impostor: InterfaceImpostor | None = None
+    # The variable that tells the profile's plugins the scenarios a run judges (None: run them all).
+    targets_variable: str | None = None
     suppressions: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
     # The `attempt` controls: the blocking ones the driver's commit passes before the seal (G3).
@@ -281,6 +285,29 @@ class _Told:
     mode: str
     trace: bool = False
     gherkin: Mapping[str, object] | None = None
+    targets: Sequence[str] | None = None  # the tests it runs alone (None: the whole acceptance)
+
+
+@dataclass(frozen=True)
+class _Changes:
+    """What the runs of one value change: in which modes, and whether it is a Given's (S55)."""
+
+    modes: tuple[str, ...]
+    given: bool = False
+
+    def told(self, mode: str, number: int) -> dict[str, object]:
+        if self.given:
+            return {"mode": mode, "given": True, "given_target": number}
+        return {"mode": mode, "target": number}
+
+
+@dataclass
+class _ValueRuns:
+    """What the runs of the values reported: each number's second control, and each change, by
+    mode and number."""
+
+    again: dict[int, Mapping[str, TestCaseResult]] = field(default_factory=dict)
+    changed: dict[tuple[str, int], Mapping[str, TestCaseResult]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -490,7 +517,9 @@ class CheckRed:
         """Run the stubs' impostors over a fresh driver's new pending tests, and measure them."""
         if not (request.driver_fresh and request.impostors and registration.new_pending):
             return None, registration
-        rejection, stubs, runs = self._check_impostors(request, step_dir, rev, tree, registration)
+        rejection, stubs, runs, apart = self._check_impostors(
+            request, step_dir, rev, tree, registration
+        )
         if rejection is not None or not runs or request.impostors is None:
             return rejection, replace(registration, stub_impostors=stubs)
         judged = self._judge_stubs(request, step_dir, rev, registration, runs)
@@ -502,7 +531,7 @@ class CheckRed:
             found = stub_measures(
                 registration.new_pending, runs, request.oracle.driver, proofs, interface
             )
-            measures = replace(measures, stubs=found)
+            measures = replace(measures, stubs=found, apart=apart)
         registration = replace(
             registration,
             stub_impostors=stubs,
@@ -550,41 +579,52 @@ class CheckRed:
     def _weigh_givens(
         self, proving: "_Proving", control: Mapping[str, TestCaseResult]
     ) -> dict[str, GivenFacts] | _Rejection:
-        """A second control and one run per value, over the tests with a value to change."""
+        """One run per value, in the impostor's first mode (whether a call changes needs no
+        second one), each over the tests with a value of its number, beside a second control."""
         targets = given_targets(control)
-        again: Mapping[str, TestCaseResult] = {}
-        changed: dict[int, Mapping[str, TestCaseResult]] = {}
-        if targets:
-            told = {"mode": proving.impostor.control, "given": True}
-            where = proving.evidence("dado", f"{proving.impostor.control}-bis")
-            ran = self._gherkin_run(proving, where, told, targets)
-            if isinstance(ran, _Rejection):
-                return ran
-            again = ran
-            found = self._changed_givens(proving, targets, control)
-            if isinstance(found, _Rejection):
-                return found
-            changed = found
+        groups = value_groups({sid: control[sid].given.alterable for sid in targets})
+        told = {"mode": proving.impostor.control, "given": True}
+        changes = _Changes((proving.impostor.modes[0],), given=True)
+        ran = self._value_runs(proving, "dado", groups, told, changes)
+        if isinstance(ran, _Rejection):
+            return ran
         return {
-            sid: given_facts(case, again.get(sid), {n: r.get(sid) for n, r in changed.items()})
+            sid: given_facts(
+                case,
+                {n: run.get(sid) for n, run in ran.again.items()},
+                {n: run.get(sid) for (_, n), run in ran.changed.items()},
+            )
             for sid, case in control.items()
         }
 
-    def _changed_givens(
-        self, proving: "_Proving", targets: Sequence[str], control: Mapping[str, TestCaseResult]
-    ) -> dict[int, Mapping[str, TestCaseResult]] | _Rejection:
-        """One run per Given value any target can change, in the impostor's first mode: whether
-        a call changes needs no second one."""
-        mode = proving.impostor.modes[0]
-        changed: dict[int, Mapping[str, TestCaseResult]] = {}
-        for number in sorted({n for sid in targets for n in control[sid].given.alterable}):
-            told = {"mode": mode, "given": True, "given_target": number}
-            where = proving.evidence("dado", f"{mode}-{number}")
-            ran = self._gherkin_run(proving, where, told, targets)
-            if isinstance(ran, _Rejection):
-                return ran
-            changed[number] = ran
-        return changed
+    def _value_runs(
+        self,
+        proving: "_Proving",
+        impostor: str,
+        groups: Sequence[ValueGroup],
+        control: Mapping[str, object],
+        changes: "_Changes",
+    ) -> "_ValueRuns | _Rejection":
+        """For each group, a second control of its tests, then one run per number and mode over
+        them alone: each run is compared with the control of the same tests (ADR-0016)."""
+        found = _ValueRuns()
+        for index, group in enumerate(groups, start=1):
+            bis = f"{proving.impostor.control}-bis" + ("" if index == 1 else f"-{index}")
+            again = self._gherkin_run(
+                proving, proving.evidence(impostor, bis), control, group.tests
+            )
+            if isinstance(again, _Rejection):
+                return again
+            for number in group.numbers:
+                found.again[number] = again
+                for mode in changes.modes:
+                    where = proving.evidence(impostor, f"{mode}-{number}")
+                    told = changes.told(mode, number)
+                    ran = self._gherkin_run(proving, where, told, group.tests)
+                    if isinstance(ran, _Rejection):
+                        return ran
+                    found.changed[(mode, number)] = ran
+        return found
 
     def _deleted_by_driver(self, request: CheckRedRequest) -> list[str]:
         """The paths the driver's tree removes from HEAD."""
@@ -1091,22 +1131,23 @@ class CheckRed:
         rev: str,
         tree: Path,
         registration: _Registration,
-    ) -> tuple[_Rejection | None, int, _StubRuns]:
+    ) -> tuple[_Rejection | None, int, _StubRuns, tuple[str, ...] | None]:
         """Prove each new test uses what the interface returns: with constants, it must fail.
 
         Without a stub to replace there is nothing to run, and the count says so instead of
-        passing it (ADR-0011, point 7). It also gives back what each run reported.
+        passing it (ADR-0011, point 7). It also gives back what each run reported, and the new
+        tests that ended otherwise alone than in the whole acceptance.
         """
         impostors = request.impostors
         if impostors is None:
-            return None, 0, []
+            return None, 0, [], None
         stubs = self._impersonate(tree, request.oracle, impostors.pattern, None)
         if stubs == 0:
-            return _without_stubs(registration), 0, []
-        rejection, runs = self._run_stub_impostors(
+            return _without_stubs(registration), 0, [], None
+        rejection, runs, apart = self._run_stub_impostors(
             request, step_dir, rev, impostors, registration.new_pending
         )
-        return rejection, stubs, runs
+        return rejection, stubs, runs, apart
 
     def _run_stub_impostors(
         self,
@@ -1115,39 +1156,104 @@ class CheckRed:
         rev: str,
         impostors: Impostors,
         new_pending: Sequence[str],
-    ) -> tuple[_Rejection | None, _StubRuns]:
+    ) -> tuple[_Rejection | None, _StubRuns, tuple[str, ...] | None]:
         """Run the acceptance with each constant in place of the stubs (ADR-0012).
 
         A run that crashed or didn't map tells nothing and counts for no test; if every one did,
-        the driver is rejected. A run that kept a stub is the driver's to fix, as before.
+        the driver is rejected. A run that kept a stub is the driver's to fix, as before. The
+        first constant runs the whole acceptance, and the rest the new tests alone when a witness
+        says each ends alone as in it (`_witness`); it also gives back the tests that didn't.
         """
         runs: _StubRuns = []
         problems: list[str] = []
+        targets: tuple[str, ...] | None = None
+        apart: tuple[str, ...] | None = None
         for index, constant in enumerate(impostors.replacements, start=1):
-            run_dir = step_dir / f"impostor-{index}"
-            run_dir.mkdir()
-            with verification_tree(self.vcs, rev, request.project_root) as clone:
-                self._impersonate(clone, request.oracle, impostors.pattern, constant.code)
-                command, output, tampered = self._run_acceptance_suite(
-                    request, run_dir / "acceptance.xml", clone
-                )
-            broken = self._after_run(request, run_dir, (command, output, tampered))
-            if broken is not None:
-                return broken, runs
-            results, problem, kept = self._impostor_results(request, run_dir, output)
-            if kept is not None:
-                reason = f"No se pudo construir el impostor {constant.name!r}: {kept}"
-                return _Rejection("impostor", reason, output=format_output(output)), runs
+            ran = self._constant_run(
+                request, step_dir / f"impostor-{index}", rev, (impostors, constant), targets
+            )
+            if isinstance(ran, _Rejection):
+                return ran, runs, apart
+            results, problem = ran
             if problem is not None:
                 problems.append(f"con {constant.name}: {problem}")
-                continue
-            runs.append((constant.name, results))
+            else:
+                runs.append((constant.name, results))
+            if index == 1 and problem is None:
+                # A first run that told nothing has nothing to compare: the rest run whole.
+                witness = self._witness(request, step_dir, rev, new_pending, results)
+                if isinstance(witness, _Rejection):
+                    return witness, runs, apart
+                targets, apart = witness
         if not runs:
             reason = "Ninguna ejecución con los stubs sustituidos dio resultado: " + "; ".join(
                 problems
             )
-            return _Rejection("impostor", reason), runs
-        return None, runs
+            return _Rejection("impostor", reason), runs, apart
+        return None, runs, apart
+
+    def _witness(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        rev: str,
+        new_pending: Sequence[str],
+        whole: Mapping[str, TestCaseResult],
+    ) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None] | _Rejection:
+        """Run the first constant again over the new tests alone, and compare each with the whole
+        acceptance: the other constants run them alone only if none ended otherwise.
+
+        A constant's proof has no control of its own (`stub_proof`): a test that fails alone
+        only for what other tests leave would look caught. Without a variable to tell the
+        plugins, or another constant to run, there is nothing to compare. It gives the tests the
+        rest run alone (None: the whole acceptance) and those that ended otherwise.
+        """
+        impostors = request.impostors
+        if impostors is None or not impostors.replacements[1:] or not new_pending:
+            return None, None
+        if request.targets_variable is None:
+            return None, None
+        ran = self._constant_run(
+            request,
+            step_dir / "impostor-1-solos",
+            rev,
+            (impostors, impostors.replacements[0]),
+            tuple(new_pending),
+        )
+        if isinstance(ran, _Rejection):
+            return ran
+        alone, problem = ran
+        if problem is not None:
+            return None, None  # the witness told nothing: the rest run whole, nothing compared
+        apart = apart_from_the_suite(whole, alone, new_pending, request.oracle.driver)
+        return (None if apart else tuple(new_pending)), apart
+
+    def _constant_run(
+        self,
+        request: CheckRedRequest,
+        run_dir: Path,
+        rev: str,
+        constant: tuple[Impostors, StubConstant],
+        targets: Sequence[str] | None,
+    ) -> tuple[Mapping[str, TestCaseResult], str | None] | _Rejection:
+        """One run with the stubs at a constant, in a clean clone: over `targets` alone, or the
+        whole acceptance. It gives what it reported of them, or why it tells nothing."""
+        impostors, replacement = constant
+        run_dir.mkdir()
+        with verification_tree(self.vcs, rev, request.project_root) as clone:
+            self._impersonate(clone, request.oracle, impostors.pattern, replacement.code)
+            command, output, tampered = self._run_acceptance_suite(
+                request, run_dir / "acceptance.xml", clone, _targets_env(request, targets)
+            )
+        broken = self._after_run(request, run_dir, (command, output, tampered))
+        if broken is not None:
+            return broken
+        ids = targets if targets is not None else request.all_scenario_ids
+        results, problem, kept = self._impostor_results(request, run_dir, output, ids)
+        if kept is not None:
+            reason = f"No se pudo construir el impostor {replacement.name!r}: {kept}"
+            return _Rejection("impostor", reason, output=format_output(output))
+        return results, problem
 
     def _prove_or_reject(
         self,
@@ -1241,7 +1347,8 @@ class CheckRed:
         control: Mapping[str, TestCaseResult],
     ) -> dict[str, GherkinFacts] | _Rejection:
         """Change each value the Then steps of an unproved test read from the Gherkin, alone and
-        once per mode, over those tests only; a second control tells what changes by itself.
+        once per mode, each run over the tests with a value of its number; a second control of
+        the same tests tells what changes by itself.
 
         A test with a value its Then never reads needs no run: that is a fact of its code.
         """
@@ -1251,36 +1358,21 @@ class CheckRed:
         if not targets:
             return facts
         face = proving.impostor
-        where = proving.evidence("gherkin", f"{face.control}-bis")
-        again = self._gherkin_run(proving, where, {"mode": face.control}, targets)
-        if isinstance(again, _Rejection):
-            return again
-        changed = self._changed_values(proving, targets, control)
-        if isinstance(changed, _Rejection):
-            return changed
+        groups = value_groups({sid: to_change(control[sid]) for sid in targets})
+        ran = self._value_runs(
+            proving, "gherkin", groups, {"mode": face.control}, _Changes(face.modes)
+        )
+        if isinstance(ran, _Rejection):
+            return ran
         for sid in targets:
             facts[sid] = gherkin_facts(
                 control[sid],
-                again.get(sid),
-                {key: run.get(sid) for key, run in changed.items()},
+                {n: run.get(sid) for n, run in ran.again.items()},
+                {key: run.get(sid) for key, run in ran.changed.items()},
                 face.modes,
                 proving.request.oracle.driver,
             )
         return facts
-
-    def _changed_values(
-        self, proving: "_Proving", targets: Sequence[str], control: Mapping[str, TestCaseResult]
-    ) -> dict[tuple[str, int], Mapping[str, TestCaseResult]] | _Rejection:
-        """One run per value any target can change and per mode, over the targets alone."""
-        changed: dict[tuple[str, int], Mapping[str, TestCaseResult]] = {}
-        numbers = sorted({n for sid in targets for n in to_change(control[sid])})
-        for number, mode in ((n, m) for n in numbers for m in proving.impostor.modes):
-            where = proving.evidence("gherkin", f"{mode}-{number}")
-            ran = self._gherkin_run(proving, where, {"mode": mode, "target": number}, targets)
-            if isinstance(ran, _Rejection):
-                return ran
-            changed[(mode, number)] = ran
-        return changed
 
     def _gherkin_run(
         self,
@@ -1291,9 +1383,7 @@ class CheckRed:
     ) -> Mapping[str, TestCaseResult] | _Rejection:
         """One run of `targets` alone, with the interface in control, tracing, and the Gherkin
         told `gherkin`; a run that told nothing counts for none of them."""
-        told = _Told(
-            proving.impostor.control, trace=True, gherkin={**gherkin, "targets": list(targets)}
-        )
+        told = _Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
         ran = self._impostor_run(proving, run_dir, told)
         if isinstance(ran, _Rejection):
             return ran
@@ -1317,7 +1407,7 @@ class CheckRed:
                 "trace": told.trace,
                 "root": str(clone),
             }
-            env = {impostor.variable: json.dumps(face)}
+            env = {impostor.variable: json.dumps(face), **_targets_env(request, told.targets)}
             if told.gherkin is not None and impostor.gherkin is not None:
                 env[impostor.gherkin] = json.dumps(told.gherkin)
             command, output, tampered = self._run_acceptance_suite(
@@ -1404,9 +1494,14 @@ class CheckRed:
         return found
 
     def _impostor_results(
-        self, request: CheckRedRequest, run_dir: Path, output: CommandOutput
+        self,
+        request: CheckRedRequest,
+        run_dir: Path,
+        output: CommandOutput,
+        ids: Sequence[ScenarioId | str],
     ) -> tuple[Mapping[str, TestCaseResult], str | None, str | None]:
-        """What one run of a constant reported, why it tells nothing, and a stub it kept."""
+        """What one run of a constant reported of `ids`, why it tells nothing, and a stub it
+        kept."""
         junit = self.reader.read(run_dir / "acceptance.xml")
         cases = report_cases(junit)
         execution = Execution.of(output, request.acceptance_timeout_s)
@@ -1417,10 +1512,7 @@ class CheckRed:
         kept = impostor_problem(None, None, cases)
         try:
             mapped = map_test_cases_to_scenarios(
-                cases,
-                [_scenario_str(s) for s in request.all_scenario_ids],
-                request.link,
-                request.scenario_files,
+                cases, [_scenario_str(s) for s in ids], request.link, request.scenario_files
             )
         except DriverError as exc:
             return {}, str(exc), kept
@@ -1717,6 +1809,13 @@ def _person_hint(judged: Mapping[str, InterfaceProof], ids: str, *, final: bool)
     if unreadable(judged):
         return f"{_NO_RETRY} {_READ_THEM_HINT}" if final else _READ_THEM_HINT
     return (_UNDECIDED_HINT if final else _REGISTER_HINT).format(ids=ids)
+
+
+def _targets_env(request: CheckRedRequest, targets: Sequence[str] | None) -> dict[str, str]:
+    """The variable that tells the profile's plugins which scenarios a run judges alone."""
+    if targets is None or request.targets_variable is None:
+        return {}
+    return {request.targets_variable: json.dumps(list(targets))}
 
 
 def _gherkin_targets(

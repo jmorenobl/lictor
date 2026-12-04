@@ -240,3 +240,30 @@ already existed.
 accepted unchecked, and the person reads it. The verdict in `lictor.driver.measured.v1` for such a
 test is `sin_comprobar`, a value it already had. The way to a proved test is the skill's: a
 negative Then also checks something the When changes, and then the no-op stub fails it.
+
+## Amendment for 0.29.0 (2026-12-04): the constants after the first run the new tests alone
+
+**Context.** Each constant ran the whole acceptance. In a real project that was 4 runs of 1,383
+tests for 65 new ones (142 s of a 745 s red check). A constant's proof has no control of its own:
+`stub_proof` accepts a test whose Then's assertion fails with some constant. A test that fails
+alone only because of what other tests leave would therefore look caught.
+
+**Decision.**
+
+1. The first constant (the no-op) still runs the whole acceptance. It is the run that sends a test
+   to the interface, and the one that sees a kept stub whichever test reaches it.
+2. With the profile's `oracle.targets`, the first constant runs again over the new pending tests
+   alone (`impostor-1-solos`), as a witness.
+3. If every new test ended there as in the whole run (`caught`), the other constants run the new
+   tests alone and map only them.
+4. If some test ended otherwise, it depends on other tests: the other constants run the whole
+   acceptance, and `driver.measured` names the test in `apart`.
+5. The red itself always runs whole: it judges greens, collaterals, regressions and tests without
+   a scenario.
+
+**Consequences.** One more run, of the new tests alone, and the rest of the constants cost about as
+much as those tests. A dependency between tests that only shows with another constant isn't seen
+by the witness: its Then would fail alone with that constant and pass with it in the whole
+acceptance, ending like the first constant in both.
+`generic`, whose constants the driver declares (ADR-0021), runs them as before: its profile
+declares no `oracle.targets`.

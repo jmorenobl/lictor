@@ -217,3 +217,32 @@ costs nothing more. In projects whose tests pass objects of no value to the code
 stay unjudged; looking inside such objects would change what the trace says of the Then's values
 too (point 4 above), and is left for a measured pass. The skill's rule stays: a Given's value is
 not the parameter's default, or at least one scenario uses another.
+
+## Amendment for 0.29.0 (2026-12-04): each value's run holds only the tests that have it
+
+**Context.** The runs that change one value at a time ran every target test, and the test with the
+most values set how many runs there were. In a real project the Given values of one driver attempt
+made 59 runs of all 65 new tests (350 s of a 745 s red check), for one test with 57 values.
+
+**Decision.**
+
+1. A value's run holds only the tests with a value of its number. The numbers are grouped
+   (`value_groups`): a number joins a group that holds every test it needs while it needs at least
+   half of them, or opens a group of its own.
+2. Each group has a second control of its own tests, and that control is the base of the
+   comparison (`reached_the_interface`). The first control, run with other tests, only masks what
+   changes by itself. Without this, a lazy first call, or a sequence or counter that depends on
+   which tests ran before, would look like the value's doing: a false input, which for a Then can
+   weigh a verdict. A run counts only beside a second control that ended as the first (status and
+   failing step): one that didn't, or didn't report the test, means the test depends on the tests
+   it ran beside. Its runs tell nothing, and the value is `unsettled`, which keeps the test from
+   having every value read: a test that fails alone whatever its value would otherwise look as if
+   it caught every change. The first control masks only a call of the same function.
+3. Which tests a run holds goes through the profile's `oracle.targets` (`LICTOR_TARGETS`, plugin
+   `lictor_targets`), shared with the stubs' runs (ADR-0012, amendment for 0.29.0). It deselects
+   only when each scenario told keeps a test; otherwise everything runs, as before. The Gherkin's
+   plugin no longer deselects.
+
+**Consequences.** A test now runs beside fewer tests than in the whole acceptance. The comparison
+is between runs with the same tests, so what the others leave doesn't count. `lictor check` and a
+sealed driver are unchanged: neither runs these impostors.

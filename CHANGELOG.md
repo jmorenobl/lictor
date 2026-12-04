@@ -27,6 +27,20 @@ en su significado se anota en «Cambiado».
   refactor oyen cuántos hay; el driver sigue nombrando los de los `.feature` que lee enteros, porque
   solo así sabe cuáles de sus escenarios ya tienen test, y cuenta los de los ficheros integrados.
 
+- **El control rojo ejecuta menos tests en cada comprobación de un driver nuevo.** Cada ejecución
+  que cambia un valor de un Dado o de un Entonces corre solo los tests que tienen ese valor, junto
+  a un segundo control de esos mismos tests; antes las corría con todos los tests nuevos, y el test
+  con más valores fijaba cuántas había. Las constantes de los stubs, tras la primera, corren solo
+  los tests nuevos cuando un testigo (la primera constante, otra vez con ellos solos) muestra que
+  cada uno acaba igual que en la aceptación entera; si alguno no, siguen con la aceptación entera y
+  `driver.measured` lo nombra en `apart`. El rojo sigue entero. En un proyecto real eran 59
+  ejecuciones de 65 tests y 4 de 1 383 en un control rojo de 745 s.
+- **`python-uv` trae el plugin `lictor_targets`**, que deselecciona los tests de otros escenarios
+  cuando Lictor se lo pide y solo si cada escenario conserva su test; el perfil lo declara en
+  `oracle.targets`. El del Gherkin ya no deselecciona. Un perfil sin `oracle.targets` ejecuta todo,
+  como antes.
+||||||| a92ef95
+
 ### Añadido
 
 - **El informe compara los turnos de cada llamada con su límite.** La sección «Turnos del agente»

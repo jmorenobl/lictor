@@ -81,7 +81,7 @@ def test_an_argument_that_changes_by_itself_doesn_t_count() -> None:
 def test_the_facts_name_each_value_without_effect_and_count_what_wasn_t_judged() -> None:
     runs = {0: _case("0:aaaaaa:11111111,2:bbbbbb:22222222", altered=True), 1: None}
 
-    facts = given_facts(_CONTROL, _CONTROL, runs)
+    facts = given_facts(_CONTROL, dict.fromkeys((0, 1), _CONTROL), runs)
 
     assert facts == GivenFacts(
         values=2, unused=(StepValue("la espera es de 10 minutos", "espera", "10"),), unjudged=1
@@ -92,3 +92,20 @@ def test_only_tests_with_a_value_to_change_are_targets() -> None:
     none = TestCaseResult(name="t", properties={GHERKIN_GIVEN_ALTERABLE_PROPERTY: ""})
 
     assert given_targets({"PRE-001": _CONTROL, "PRE-002": none}) == ["PRE-001"]
+
+
+def test_a_run_without_the_second_control_of_its_tests_is_unjudged() -> None:
+    runs = {0: _case("0:aaaaaa:11111111,2:bbbbbb:22222222", altered=True)}
+
+    facts = given_facts(_CONTROL, {1: _CONTROL}, runs)
+
+    assert facts == GivenFacts(values=2, unused=(), unjudged=2)
+
+
+def test_a_second_control_that_ended_otherwise_leaves_the_value_unjudged() -> None:
+    changed = _case("0:aaaaaa:11111111,2:bbbbbb:22222222", altered=True)
+    passed_alone = _case("0:aaaaaa:11111111,2:bbbbbb:22222222", status="passed")
+
+    facts = given_facts(_CONTROL, {0: passed_alone, 1: passed_alone}, {0: changed, 1: changed})
+
+    assert facts == GivenFacts(values=2, unused=(), unjudged=2)

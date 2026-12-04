@@ -76,6 +76,21 @@ def caught(case: TestCaseResult | None, driver: Sequence[str]) -> Caught:
     return "no_aserta"
 
 
+def apart_from_the_suite(
+    whole: Mapping[str, TestCaseResult],
+    alone: Mapping[str, TestCaseResult],
+    ids: Sequence[str],
+    driver: Sequence[str],
+) -> tuple[str, ...]:
+    """The tests that ended otherwise run alone than with the whole acceptance, over the same
+    code: they depend on what other tests leave, and only the whole acceptance judges them.
+
+    A test either run didn't report ended otherwise too: nothing says it would end the same.
+    """
+    ends = {sid: (caught(whole.get(sid), driver), caught(alone.get(sid), driver)) for sid in ids}
+    return tuple(sid for sid, (a, b) in ends.items() if a != b or "sin_resultado" in (a, b))
+
+
 @dataclass(frozen=True)
 class StubProof:
     """What the constants said of one test, and what to tell the agent when they reject it."""

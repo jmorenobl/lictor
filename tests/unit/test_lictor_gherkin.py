@@ -143,7 +143,6 @@ def _told(monkeypatch: pytest.MonkeyPatch, **told: Any) -> lictor_gherkin._Gherk
     gherkin = lictor_gherkin._Gherkin(
         told["mode"],
         told.get("target"),
-        told.get("targets"),
         given=told.get("given", False),
         given_target=told.get("given_target"),
     )
@@ -217,38 +216,6 @@ def test_without_pytest_bdd_s_functions_it_says_nothing(
     _then("el total es 12", _compares, {"total": 12})
 
     assert gherkin.then.values == 0
-
-
-def _item(*tags: str) -> SimpleNamespace:
-    return SimpleNamespace(iter_markers=lambda: [SimpleNamespace(name=t) for t in tags])
-
-
-def test_targets_keep_only_their_tests_when_the_tags_tell_them_apart(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _told(monkeypatch, mode=MORE, target=0, targets=["ENR-005"])
-    deselected: list[Any] = []
-
-    def told_deselected(items: list[Any]) -> None:
-        deselected.extend(items)
-
-    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=told_deselected))
-    wanted, other = _item("ENR-005", "lento"), _item("ENR-001")
-    items = [wanted, other]
-
-    lictor_gherkin.pytest_collection_modifyitems(config, items)
-
-    assert (items, deselected) == ([wanted], [other])
-
-
-def test_tags_that_don_t_reach_the_marks_run_everything(monkeypatch: pytest.MonkeyPatch) -> None:
-    _told(monkeypatch, mode=MORE, target=0, targets=["ENR-005"])
-    items = [_item(), _item("x")]
-    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=None))
-
-    lictor_gherkin.pytest_collection_modifyitems(config, items)
-
-    assert len(items) == 2
 
 
 def test_what_it_reports_of_each_test(monkeypatch: pytest.MonkeyPatch) -> None:

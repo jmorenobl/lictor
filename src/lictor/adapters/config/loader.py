@@ -80,6 +80,7 @@ class Defences:
     impostors: Impostors | None = None
     declared_impostors: bool = False
     interface_impostor: InterfaceImpostor | None = None
+    targets_variable: str | None = None  # tells the plugins the scenarios a red check run judges
     # What a project needs before a run, and how to read what its controls see (ADR-0015).
     needs_plugins: dict[str, str] = field(default_factory=dict)
     plugins_noted: dict[str, str] = field(default_factory=dict)
@@ -961,6 +962,7 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
         impostors=_impostors(profile.oracle),
         declared_impostors=profile.oracle.declared_impostors,
         interface_impostor=_interface_impostor(profile.oracle),
+        targets_variable=profile.oracle.targets,
         needs_plugins=dict(profile.acceptance.needs_plugins) if profile.acceptance else {},
         plugins_noted=dict(profile.verification.plugins_noted),
         survey_run=profile.survey.run if profile.survey is not None else None,

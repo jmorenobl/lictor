@@ -8,9 +8,9 @@ takes, converted, and its data table and doc string. For each one it says whethe
 reads it, a fact of its bytecode (a closure that captures it reads it), and with a mode other than
 the control it changes only the value numbered `target`, before the step runs: a number one more
 or less in its own format, a date a day, a list an element, a text, the last cell of a table.
-With `targets` (scenario IDs) it deselects every other test, when the tags tell them apart. Told
-`given`, it numbers the values the Given steps receive too, apart, and changes `given_target`: if
-changing one changes no call of the driver's to the interface, the code never received it (S55).
+Which tests run is `lictor_targets`'s, told apart. Told `given`, it numbers the values the Given
+steps receive too, apart, and changes `given_target`: if changing one changes no call of the
+driver's to the interface, the code never received it (S55).
 
 It reports, as JUnit properties, how many values there were, which could be changed, which the
 step never reads (with the step and the value, so the agent can be told), how many the parser
@@ -203,14 +203,12 @@ class _Gherkin:
         self,
         mode: str,
         target: int | None,
-        targets: list[str] | None,
         *,
         given: bool = False,
         given_target: int | None = None,
     ) -> None:
         self.mode = mode
         self.target = target
-        self.targets = targets
         self.given_on = given
         self.given_target = given_target
         self.reset()
@@ -268,11 +266,9 @@ def _from_environment() -> _Gherkin | None:
     if not told:
         return None
     data = json.loads(told)
-    targets = data.get("targets")
     return _Gherkin(
         str(data["mode"]),
         _number(data.get("target")),
-        None if targets is None else [str(t) for t in targets],
         given=bool(data.get("given")),
         given_target=_number(data.get("given_target")),
     )
@@ -283,19 +279,6 @@ def _number(value: Any) -> int | None:
 
 
 GHERKIN = _from_environment()
-
-
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Keep only the tests of `targets`, when their tags (pytest-bdd's marks) tell them apart."""
-    if GHERKIN is None or GHERKIN.targets is None:
-        return
-    wanted = set(GHERKIN.targets)
-    kept = [item for item in items if wanted & {mark.name for mark in item.iter_markers()}]
-    if not kept:
-        return  # the tags don't reach the marks: every test runs, and only the targets count
-    dropped = [item for item in items if item not in kept]
-    config.hook.pytest_deselected(items=dropped)
-    items[:] = kept
 
 
 @pytest.hookimpl(tryfirst=True)

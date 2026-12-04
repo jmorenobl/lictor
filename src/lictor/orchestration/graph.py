@@ -333,6 +333,7 @@ class GraphContext:
     impostors: Impostors | None = None
     declared_impostors: bool = False
     interface_impostor: InterfaceImpostor | None = None
+    targets_variable: str | None = None
     # The controls only `lictor check` runs: a run names them, in `run.started` and the reason.
     check_controls: tuple[Control, ...] = ()
     # Only to ask which plugins load, so the agent hears of no minimum the run skips (F55).
@@ -776,6 +777,7 @@ class _GraphNodes:
                     controls=self.ctx.controls,
                     retired_ids=state.get("retired", []),
                     interface_impostor=self.ctx.interface_impostor,
+                    targets_variable=self.ctx.targets_variable,
                     suppressions=self.ctx.suppressions,
                     banned_patterns=self.ctx.banned_patterns,
                     earlier_rejections=rejections_from_record(state.get("driver_rejections")),
