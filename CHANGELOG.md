@@ -9,6 +9,24 @@ en su significado se anota en «Cambiado».
 
 ### Cambiado
 
+- **El agente comprueba su escenario mientras trabaja, y cada orden una vez antes de terminar.**
+  En un proyecto real de 1 240 escenarios, el agente de implementación lanzó la aceptación entera
+  15 veces en una ejecución, a 28,7 s cada una, y Lictor la repetía justo después. El perfil dice
+  ahora cómo acotarla al test de un escenario (`acceptance.agent_select`; en `python-uv`,
+  `-k test_{scenario_name}`), que va detrás de la orden de aceptación que use el proyecto. El
+  prompt pide comprobar el escenario con ella, usar la aceptación entera si no selecciona nada,
+  comprobar también el escenario que se rompió si el intento anterior falló en la aceptación, y
+  ejecutar cada comprobación una vez antes de terminar, sin repetirla si no ha cambiado nada. El
+  refactor que no cambia nada termina sin ejecutar las comprobaciones. La verificación no cambia:
+  sigue ejecutando la aceptación entera. `doctor` avisa si las herramientas del agente no admiten
+  la orden acotada. El selector no entra en la huella de la configuración: corregirlo no impide
+  reanudar.
+
+- **Los prompts cuentan los escenarios en verde en lugar de nombrarlos todos.** La lista crecía con
+  el proyecto (unos 4 000 tokens por llamada con 1 240 escenarios). La implementación y el
+  refactor oyen cuántos hay; el driver sigue nombrando los de los `.feature` que lee enteros, porque
+  solo así sabe cuáles de sus escenarios ya tienen test, y cuenta los de los ficheros integrados.
+
 - **El control rojo ejecuta menos tests en cada comprobación de un driver nuevo.** Cada ejecución
   que cambia un valor de un Dado o de un Entonces corre solo los tests que tienen ese valor, junto
   a un segundo control de esos mismos tests; antes las corría con todos los tests nuevos, y el test
@@ -21,6 +39,15 @@ en su significado se anota en «Cambiado».
   cuando Lictor se lo pide y solo si cada escenario conserva su test; el perfil lo declara en
   `oracle.targets`. El del Gherkin ya no deselecciona. Un perfil sin `oracle.targets` ejecuta todo,
   como antes.
+||||||| a92ef95
+
+### Añadido
+
+- **El informe compara los turnos de cada llamada con su límite.** La sección «Turnos del agente»
+  de `report.md` da, por papel, las llamadas, el máximo de turnos, el límite, cuántas llegaron al
+  80 % o más, cuántas se cortaron, cuántas de ellas se perdieron (su intento no pasó la
+  verificación) y lo que costaron, y cuántas veces lanzó el agente la aceptación entera. Si alguna llegó cerca del límite, avisa de `backend.max_turns`, que es el mismo para los
+  tres papeles. `agent.finished` guarda `max_turns` y `whole_acceptance_runs`.
 
 ## [0.28.0] - 2026-12-03
 

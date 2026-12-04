@@ -4,8 +4,10 @@ import pytest
 
 from lictor.domain.prompt_lists import (
     Role,
+    driver_greens_rule,
     forbidden_rule,
     greens_rule,
+    loop_rule,
     protected_rule,
     suppressions_rule,
 )
@@ -67,23 +69,49 @@ def test_without_forbidden_paths_there_is_no_rule(role: Role) -> None:
     assert forbidden_rule([], role, ["conftest.py"], ["tests/"]) == ""
 
 
-def test_the_greens_of_each_role() -> None:
-    assert greens_rule(["A-1", "A-2"], "driver") == (
-        "- Los escenarios A-1, A-2 ya funcionan y sus tests deben pasar.\n"
+def test_the_implementer_and_the_refactor_hear_the_greens_counted() -> None:
+    assert greens_rule(2, "implement") == (
+        "- Los 2 escenarios en verde deben seguir funcionando: Lictor lo comprueba con la "
+        "aceptación entera.\n"
     )
-    assert greens_rule(["A-1"], "implement") == (
-        "- Estos escenarios ya funcionan y deben seguir funcionando: A-1.\n"
+    assert greens_rule(1, "implement") == (
+        "- El escenario en verde debe seguir funcionando: Lictor lo comprueba con la aceptación "
+        "entera.\n"
     )
-    assert greens_rule(["A-1", "A-2"], "refactor") == (
-        "- No cambies el comportamiento. Todos estos escenarios funcionan y deben seguir "
-        "funcionando: A-1, A-2.\n"
+    assert greens_rule(1240, "refactor") == (
+        "- No cambies el comportamiento: los 1240 escenarios en verde deben seguir funcionando, "
+        "y Lictor lo comprueba con la aceptación entera.\n"
     )
 
 
 def test_without_greens_only_the_refactor_keeps_a_rule() -> None:
-    assert greens_rule([], "driver") == ""
-    assert greens_rule([], "implement") == ""
-    assert greens_rule([], "refactor") == "- No cambies el comportamiento.\n"
+    assert greens_rule(0, "implement") == ""
+    assert greens_rule(0, "refactor") == "- No cambies el comportamiento.\n"
+    assert driver_greens_rule([], 0) == ""
+
+
+def test_the_driver_names_the_greens_of_the_files_it_reads_whole() -> None:
+    """A file with a pending scenario comes whole: only the names say which have a test."""
+    assert driver_greens_rule(["A-1", "A-2"], 0) == (
+        "- Los escenarios A-1, A-2 ya funcionan y sus tests deben pasar.\n"
+    )
+    assert driver_greens_rule(["A-1"], 1240) == (
+        "- Los escenarios A-1 ya funcionan y sus tests deben pasar, como los 1240 de los "
+        "ficheros integrados.\n"
+    )
+    assert driver_greens_rule(["A-1"], 1) == (
+        "- Los escenarios A-1 ya funcionan y sus tests deben pasar, como el de un fichero "
+        "integrado.\n"
+    )
+
+
+def test_the_greens_of_integrated_files_alone_are_counted() -> None:
+    assert driver_greens_rule([], 30) == (
+        "- Los 30 escenarios de los ficheros integrados ya funcionan y sus tests deben pasar.\n"
+    )
+    assert driver_greens_rule([], 1) == (
+        "- El escenario de un fichero integrado ya funciona y su test debe pasar.\n"
+    )
 
 
 def test_the_driver_touches_nothing_protected_besides_its_paths() -> None:
@@ -91,3 +119,16 @@ def test_the_driver_touches_nothing_protected_besides_its_paths() -> None:
         "- No implementes la funcionalidad. No toques features/, lictor.json.\n"
     )
     assert protected_rule([]) == "- No implementes la funcionalidad.\n"
+
+
+def test_the_loop_checks_the_scenario_and_after_an_acceptance_failure_the_one_it_broke() -> None:
+    command = "uv run x -k test_iva_001"
+
+    assert loop_rule(command, after_acceptance=False) == (
+        f"- Mientras trabajas, comprueba el escenario con `{command}`; si no selecciona ningún "
+        "test, usa la aceptación entera.\n"
+    )
+    assert loop_rule(command, after_acceptance=True).endswith(
+        "Si el intento anterior falló en otro escenario, compruébalo también.\n"
+    )
+    assert loop_rule(None, after_acceptance=True) == ""

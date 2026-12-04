@@ -497,6 +497,7 @@ def bootstrap_runtime(
         proof=proof_defences(defences, attempt_controls),
         env_prepared=bool(defences.verification.prepare),
         acceptance_run=active_config.acceptance.run,
+        acceptance_select=active_config.acceptance.agent_select,
         agent_tools=active_config.agent_tools,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         # From the graph's own context, defined below: it measures the prompt a call would get.
@@ -532,6 +533,7 @@ def bootstrap_runtime(
         max_driver_attempts=active_config.limits.max_driver_attempts,
         error_max_chars=active_config.limits.error_max_chars,
         acceptance_run=active_config.acceptance.run,
+        acceptance_select=active_config.acceptance.agent_select,
         acceptance_timeout_s=active_config.acceptance.timeout_s,
         controls=attempt_controls,
         check_controls=check_controls,

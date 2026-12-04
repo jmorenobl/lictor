@@ -240,11 +240,49 @@ def test_error_block_is_shown_even_if_a_failed_call_kept_the_attempt_at_zero(
     assert "fallo de L2" in executor.run.call_args.args[0].prompt
 
 
+def test_the_loop_checks_the_scenario_and_everything_once_before_ending(tmp_path: Path) -> None:
+    """Principle 6 of the test pattern: the whole acceptance once, the scenario's test meanwhile."""
+    _, executor, _ = _execute(
+        tmp_path, AgentResult(status="ok"), scenario_check="make acc SCENARIO=IVA-001"
+    )
+
+    prompt = executor.run.call_args.args[0].prompt
+    loop = prompt.index(
+        "- Mientras trabajas, comprueba el escenario con `make acc SCENARIO=IVA-001`"
+    )
+    assert loop < prompt.index("- Antes de terminar, comprueba tu trabajo con estas órdenes")
+    assert "Si el intento anterior falló en otro escenario" not in prompt
+    assert "{bucle}" not in prompt
+
+
+def test_after_an_acceptance_failure_the_loop_checks_the_scenario_it_broke(tmp_path: Path) -> None:
+    _, executor, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        attempt=1,
+        scenario_check="make acc SCENARIO=IVA-001",
+        last_error="IVA-002 dejó de pasar",
+        failed_at="acceptance",
+    )
+
+    assert "Si el intento anterior falló en otro escenario, compruébalo también." in (
+        executor.run.call_args.args[0].prompt
+    )
+
+
+def test_without_a_narrowed_check_the_loop_says_nothing(tmp_path: Path) -> None:
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert "Mientras trabajas" not in prompt
+    assert "{bucle}" not in prompt
+
+
 def test_prompt_falls_back_when_the_profile_has_no_commands(tmp_path: Path) -> None:
     _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
 
     prompt = executor.run.call_args.args[0].prompt
-    assert "antes de terminar:\n  - los tests del proyecto\n" in prompt
+    assert "no las relances sin haber cambiado nada.\n  - los tests del proyecto\n" in prompt
     assert "Bash solo admite órdenes que empiecen por: ninguna." in prompt
 
 
@@ -684,7 +722,7 @@ def test_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> None:
     prompt = executor.run.call_args.args[0].prompt
     # F83: what Bash admits comes from the tools, by prefix; what checks the work, one per line.
     assert "Bash solo admite órdenes que empiecen por: `make`." in prompt
-    assert "antes de terminar:\n  - `make test`\n" in prompt
+    assert "no las relances sin haber cambiado nada.\n  - `make test`\n" in prompt
     assert "un intérprete o un script" in prompt
     assert "Lee con Read, Grep y Glob" in prompt
     # S31: the agent tried pipes and `;` first, and each denial cost turns.

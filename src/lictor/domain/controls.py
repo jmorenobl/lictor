@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from lictor.domain.errors import ConfigError
+from lictor.domain.model import ScenarioId
 from lictor.domain.reports import ReportFormat
 from lictor.domain.rules import minimum_text, missing_plugin
 from lictor.domain.stages import ATTEMPT, CHECK, Stage
@@ -183,6 +184,92 @@ def without_report(run: str) -> str | None:
     return shlex.join(kept)
 
 
+def scenario_check(
+    acceptance_run: str, select: str | None, scenario: ScenarioId, agent_tools: Sequence[str]
+) -> str | None:
+    """The acceptance narrowed to one scenario's test, for the agent's loop, or None.
+
+    The selector goes after `run` as it is now, so a project that changes `run` keeps it valid.
+    Nothing is decided with it: the agent runs every check once before it ends, and the
+    verification runs the whole acceptance. Only what the agent's tools admit, as any check.
+    """
+    if not select:
+        return None
+    base = without_report(acceptance_run)
+    if base is None:
+        return None
+    narrowed = select.replace("{scenario_name}", scenario.normalized).replace(
+        "{scenario}", scenario.value
+    )
+    command = f"{base} {narrowed}"
+    return command if allowed_by(command, agent_tools) else None
+
+
+def whole_acceptance_runs(
+    commands: Sequence[str], acceptance_run: str, select: str | None = None
+) -> int:
+    """How many of the agent's commands ran the whole acceptance: a measure, not a verdict.
+
+    One counts when it names, in order, what the acceptance runs (its leading words and its
+    paths: `make acceptance tests/acceptance`), whatever options it adds or drops (`-x`, `-n auto`,
+    `--tb short`), and narrows nothing: no option of the selector (`-k`, also `-ktest_x` and
+    `--run=x`), no `--deselect`, and no path inside the acceptance's (`tests/acceptance/x.py`,
+    `tests/acceptance::x`). A trailing `/` is the same path. What can't be split counts nothing.
+    """
+    base = without_report(acceptance_run) if acceptance_run else None
+    required = _required(base) if base is not None else None
+    if not required:
+        return 0
+    narrowing = (*_select_options(select), "--deselect")
+    return sum(1 for command in commands if _runs_whole(command, required, narrowing))
+
+
+def _split(command: str) -> list[str] | None:
+    try:
+        return [token.rstrip("/") or token for token in shlex.split(command)]
+    except ValueError:
+        return None
+
+
+def _required(base: str) -> tuple[str, ...] | None:
+    """The words that make a command the acceptance: those before its first option, and every
+    path among the rest. An option's value that isn't a path (`auto` of `-n auto`) isn't one."""
+    tokens = _split(base)
+    if tokens is None:
+        return None
+    leading = 0
+    while leading < len(tokens) and not tokens[leading].startswith("-"):
+        leading += 1
+    paths = [t for t in tokens[leading:] if not t.startswith("-") and _path_like(t)]
+    return (*tokens[:leading], *paths)
+
+
+def _path_like(token: str) -> bool:
+    return "/" in token or token.startswith(".")
+
+
+def _select_options(select: str | None) -> tuple[str, ...]:
+    """The options a selector narrows with: each of its tokens that starts with `-`."""
+    tokens = _split(select) if select else None
+    return tuple(t.split("=", 1)[0] for t in tokens or () if t.startswith("-"))
+
+
+def _runs_whole(command: str, required: Sequence[str], narrowing: Sequence[str]) -> bool:
+    tokens = _split(command)
+    if tokens is None or _narrows(tokens, required, narrowing):
+        return False
+    found = iter(tokens)
+    return all(word in found for word in required)
+
+
+def _narrows(tokens: Sequence[str], required: Sequence[str], narrowing: Sequence[str]) -> bool:
+    """Whether a command picks part of the acceptance: by an option, or by a path inside it."""
+    if any(token.startswith(option) for token in tokens for option in narrowing):
+        return True
+    inside = [(f"{path}/", f"{path}::") for path in required if _path_like(path)]
+    return any(token.startswith(prefixes) for token in tokens for prefixes in inside)
+
+
 @dataclass(frozen=True)
 class AgentFix:
     """A command with which the agent leaves done what a blocking control checks."""
@@ -293,6 +380,7 @@ def unrunnable_by_agent(
     acceptance_run: str,
     agent_tools: Sequence[str],
     installed: Collection[str],
+    select: str | None = None,
 ) -> tuple[str, ...]:
     """What decides an attempt that the agent's tools don't let it check, as warnings (D10).
 
@@ -306,11 +394,33 @@ def unrunnable_by_agent(
     ]
     if acceptance_run:
         found.append(("la aceptación", acceptance_run, without_report(acceptance_run)))
-    return tuple(
+    warnings = [
         _unrunnable_text(what, run, command)
         for what, run, command in found
         if command is None or not allowed_by(command, agent_tools)
-    )
+    ]
+    return (*warnings, *_unnarrowed(acceptance_run, select, agent_tools))
+
+
+def _unnarrowed(acceptance_run: str, select: str | None, agent_tools: Sequence[str]) -> list[str]:
+    """Why the agent's loop runs the whole acceptance despite a selector: its tools refuse it.
+
+    Its rule may be the exact one each attempt grants for the whole acceptance (S17), which no
+    narrowed command meets; a prefix rule admits it.
+    """
+    if not (acceptance_run and select) or without_report(acceptance_run) is None:
+        # Without a command to narrow, the acceptance's own warning says why.
+        return []
+    if scenario_check(acceptance_run, select, _SAMPLE_SCENARIO, agent_tools) is not None:
+        return []
+    return [
+        f"agent_tools no deja al agente acotar la aceptación a su escenario (`{select}`): "
+        "mientras trabaja ejecutará la aceptación entera. Dale una regla por prefijo de la "
+        "orden de la aceptación."
+    ]
+
+
+_SAMPLE_SCENARIO: Final = ScenarioId("X-1")
 
 
 def _unrunnable_text(what: str, run: str, command: str | None) -> str:

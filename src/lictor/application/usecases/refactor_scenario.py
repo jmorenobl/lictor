@@ -20,7 +20,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.usecases.agent_events import AgentCall
+from lictor.application.usecases.agent_events import started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import REFACTOR_API
 from lictor.domain.complexity import OverLimit, refactor_complexity_text
@@ -93,6 +93,9 @@ class RefactorScenarioRequest:
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
+    # The acceptance as the run has it: the journal counts the agent's whole runs of it.
+    acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # Where the code is: the refactor may change only what its scenario changed there (F84).
     code_paths: CodePaths = NO_CODE
 
@@ -163,18 +166,12 @@ class RefactorScenario:
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
             )
-            started = AgentCall(
-                run_id=request.run_id,
-                scenario_id=sid,
-                role=ROLE,
-                attempt=request.attempt_slot,
-                signal="",
-                model=request.model,
-                cli_version="",
-                prompt_sha=prompt_sha,
-                raw_path=raw_path,
-                project_root=request.project_root,
-                prompt=save_prompt(raw_path, prompt, request.project_root),
+            started = started_call(
+                request,
+                task,
+                sid,
+                request.attempt_slot,
+                save_prompt(raw_path, prompt, request.project_root),
             )
             # A single attempt: the call is always recorded under the green's, whatever it means.
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
@@ -217,7 +214,7 @@ class RefactorScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "refactor"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "refactor"),
-            "{regla_verdes}": greens_rule(request.green_ids, "refactor"),
+            "{regla_verdes}": greens_rule(len(request.green_ids), "refactor"),
             **agent_command_lines(
                 request.allowed_tools,
                 request.check_commands,

@@ -462,6 +462,32 @@ class TestClaudeCLIRun:
         assert res.permission_denials[0].target.startswith("sed -i ")
         assert res.tokens.output > 0
 
+    def test_the_commands_the_agent_gave_bash_are_kept_in_order(self, tmp_path: Path) -> None:
+        """What the report counts the agent's whole runs of the acceptance from."""
+
+        def asked(*items: dict[str, Any]) -> dict[str, Any]:
+            return {"type": "assistant", "message": {"content": list(items)}}
+
+        def tool(name: str, **fields: Any) -> dict[str, Any]:
+            return {"type": "tool_use", "name": name, "input": fields}
+
+        stdout = _stream(
+            asked({"type": "text", "text": "voy"}, tool("Bash", command="make test")),
+            asked(tool("Read", file_path="/a"), tool("Bash", command="make lint")),
+            asked(tool("Bash", description="sin orden")),
+            {"type": "assistant", "message": "forma desconocida"},
+            {"type": "user", "message": {"content": [tool("Bash", command="no es del agente")]}},
+            _result(),
+        )
+
+        assert _run(tmp_path, stdout).bash_commands == ("make test", "make lint")
+
+    def test_the_real_stream_gives_its_bash_command(self, tmp_path: Path) -> None:
+        res = _run(tmp_path, CAPTURE_2_1_317.read_text(encoding="utf-8"))
+
+        assert len(res.bash_commands) == 1
+        assert res.bash_commands[0].startswith("find . -path ./.venv -prune")
+
     def test_stderr_is_kept_beside_the_raw_output_without_a_result_event(
         self, tmp_path: Path
     ) -> None:

@@ -4,11 +4,23 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
-from lictor.domain.model import AgentResult, AgentRole, Event
+from lictor.domain.controls import whole_acceptance_runs
+from lictor.domain.model import AgentResult, AgentRole, AgentTask, Event
+
+
+def tokens_data(result: AgentResult) -> dict[str, int]:
+    """A call's tokens as the journal and the run's totals keep them."""
+    return {
+        "input": result.tokens.input,
+        "output": result.tokens.output,
+        "cache_read": result.tokens.cache_read,
+        "cache_write": result.tokens.cache_write,
+    }
 
 
 def denial_targets(result: AgentResult) -> list[dict[str, str]]:
@@ -65,6 +77,50 @@ class AgentCall:
     raw_path: Path
     project_root: Path
     prompt: Mapping[str, str] | None = None  # the file the prompt was saved to, and its hash
+    max_turns: int = 0  # the call's limit, which the report sets its turns against
+    # The acceptance as the run has it: what the agent's whole runs of it are counted against.
+    acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it: a run with it isn't a whole one
+
+
+class CallRequest(Protocol):
+    """What a request to call the agent says of the run, shared by the driver, the implementer
+    and the refactor."""
+
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def project_root(self) -> Path: ...
+    @property
+    def acceptance_run(self) -> str: ...
+    @property
+    def acceptance_select(self) -> str | None: ...
+
+
+def started_call(
+    request: CallRequest,
+    task: AgentTask,
+    scenario_id: str | None,
+    attempt: int,
+    prompt: Mapping[str, str] | None,
+) -> AgentCall:
+    """The call about to start, from its request and its task, as the journal will tell it."""
+    return AgentCall(
+        run_id=request.run_id,
+        scenario_id=scenario_id,
+        role=task.role,
+        attempt=attempt,
+        signal="",
+        model=task.model,
+        cli_version="",
+        prompt_sha=task.prompt_sha,
+        raw_path=task.raw_path,
+        project_root=request.project_root,
+        prompt=prompt,
+        max_turns=task.max_turns,
+        acceptance_run=request.acceptance_run,
+        acceptance_select=request.acceptance_select,
+    )
 
 
 def agent_started_event(clock: Clock, call: AgentCall, max_attempts: int) -> Event:
@@ -109,15 +165,14 @@ def agent_finished_event(
             "permission_denials": denial_targets(result),
             "model": call.model,
             "cli_version": call.cli_version,
-            "tokens": {
-                "input": result.tokens.input,
-                "output": result.tokens.output,
-                "cache_read": result.tokens.cache_read,
-                "cache_write": result.tokens.cache_write,
-            },
+            "tokens": tokens_data(result),
             "cost_usd": result.cost_usd or 0.0,
             "cost_kind": result.cost_kind,
             "num_turns": result.num_turns,
+            "max_turns": call.max_turns,
+            "whole_acceptance_runs": whole_acceptance_runs(
+                result.bash_commands, call.acceptance_run, call.acceptance_select
+            ),
             "duration_ms": result.duration_ms,
             "prompt_sha": call.prompt_sha,
             "prompt": dict(call.prompt) if call.prompt else None,

@@ -17,8 +17,8 @@ Reglas:
   un intérprete o un script incluidos, se deniega y te cuesta turnos.
 - Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
   permitida. Lee su salida entera, sin filtrarla.
-{regla_verdes}- Comprueba siempre tu trabajo con estas órdenes, y asegúrate de que todas pasen sin errores
-  antes de terminar:
+{regla_verdes}{bucle}- Antes de terminar, comprueba tu trabajo con estas órdenes y asegúrate de que todas pasen sin
+  errores. Lictor las repite todas después: no las relances sin haber cambiado nada.
 {comprobaciones}
 {arreglos}
 {medidas}

@@ -38,11 +38,14 @@ from lictor.domain.controls import (
     refactor_measures,
     refactor_measures_text,
     runnable_fixes,
+    scenario_check,
     unrunnable_by_agent,
     verification_steps,
+    whole_acceptance_runs,
     without_report,
 )
 from lictor.domain.errors import ConfigError
+from lictor.domain.model import ScenarioId
 from lictor.domain.stages import ATTEMPT, CHECK, Stage
 from lictor.domain.verdicts import VerdictRule
 
@@ -735,3 +738,110 @@ def test_an_opt_out_is_not_warned_of_and_a_wildcard_is_told_why() -> None:
         "`[`, que en una regla son comodines, así que no se le concede tal cual. Dale un "
         'agent_run sin ellos, o "agent": false si no debe comprobarlo.',
     )
+
+
+_PYTEST = "uv run pytest tests/acceptance -q --junitxml {out}"
+_BY_PREFIX = ["Bash(uv run pytest:*)"]
+
+
+def test_the_loop_narrows_the_acceptance_as_it_is_now_to_the_scenarios_test() -> None:
+    narrowed = scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId("IVA-001"), _BY_PREFIX)
+
+    assert narrowed == "uv run pytest tests/acceptance -q -k test_iva_001"
+    assert (
+        scenario_check(
+            "uv run pytest tests/bdd -n auto --junitxml {out}",
+            "-k {scenario}",
+            ScenarioId("NIF-2"),
+            _BY_PREFIX,
+        )
+        == "uv run pytest tests/bdd -n auto -k NIF-2"
+    )
+
+
+def test_without_a_selector_or_a_rule_that_admits_it_the_loop_runs_it_whole() -> None:
+    exact = [f"Bash({_PYTEST.replace(' --junitxml {out}', '')})"]
+
+    assert scenario_check(_PYTEST, None, ScenarioId("IVA-001"), _BY_PREFIX) is None
+    assert scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId("IVA-001"), exact) is None
+    assert (
+        scenario_check("sh -c 'x' {out}", "{scenario}", ScenarioId("IVA-001"), ["Bash(sh:*)"])
+        is None
+    )
+
+
+def test_doctor_warns_of_a_selector_the_agents_tools_refuse() -> None:
+    """An exact rule for the whole acceptance (S17) admits no narrowed command."""
+    exact = ["Bash(uv run pytest tests/acceptance -q)"]
+
+    [told] = unrunnable_by_agent([], _PYTEST, exact, (), "-k test_{scenario_name}")
+
+    assert "no deja al agente acotar la aceptación a su escenario" in told
+    assert unrunnable_by_agent([], _PYTEST, _BY_PREFIX, (), "-k test_{scenario_name}") == ()
+    assert unrunnable_by_agent([], _PYTEST, exact, (), None) == ()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run pytest tests/acceptance -q",
+        "uv run pytest tests/acceptance -x --tb=short",
+        "uv run pytest tests/acceptance -q -n auto",
+        "uv run pytest tests/acceptance --maxfail 1 --tb short -p no:cacheprovider",
+        "uv run pytest tests/acceptance/ -q",
+        "uv run pytest tests/acceptance tests/unit",
+    ],
+)
+def test_a_whole_run_adds_or_drops_options_and_still_counts(command: str) -> None:
+    """A measure of the agent's loop: what it runs, whatever options it adds or drops."""
+    assert whole_acceptance_runs([command], _PYTEST, "-k test_{scenario_name}") == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run pytest tests/acceptance -q -k test_iva_001",
+        "uv run pytest tests/acceptance -q -ktest_iva_001",
+        "uv run pytest tests/acceptance --deselect=tests/acceptance/test_a.py::x",
+        "uv run pytest tests/acceptance/test_iva.py -q",
+        "uv run pytest tests/acceptance::test_iva_001",
+        "uv run pytest tests/unit -q",
+        "uv run pytest",
+        "uv run pytest 'tests/acceptance",
+    ],
+)
+def test_a_narrowed_or_other_run_doesnt_count(command: str) -> None:
+    assert whole_acceptance_runs([command], _PYTEST, "-k test_{scenario_name}") == 0
+
+
+def test_a_selector_glued_to_its_value_narrows_too() -> None:
+    """Outside pytest the selector is often `-run=<x>`: a run with it isn't a whole one."""
+    run = "go test ./... -json -o {out}"
+
+    assert (
+        whole_acceptance_runs(["go test ./... -json -run=TestIVA_001"], run, "-run={scenario}") == 0
+    )
+    assert whole_acceptance_runs(["go test ./... -json"], run, "-run={scenario}") == 1
+
+
+def test_a_project_that_runs_the_acceptance_in_parallel_counts_it_without_the_option() -> None:
+    run = "uv run pytest tests/acceptance -n auto --junitxml {out}"
+
+    assert whole_acceptance_runs(["uv run pytest tests/acceptance -q"], run) == 1
+    assert whole_acceptance_runs(["uv run pytest tests/acceptance"], "") == 0
+
+
+def test_a_selector_without_a_command_to_narrow_is_not_blamed_on_the_tools() -> None:
+    """A positional `{out}` leaves no command at all: the acceptance's warning says so."""
+    found = unrunnable_by_agent([], "sh -c 'x' {out}", ["Bash(sh:*)"], (), "{scenario}")
+
+    assert len(found) == 1
+    assert "acotar" not in found[0]
+
+
+@pytest.mark.parametrize(("sid", "name"), [("OR-1", "test_or_1"), ("NOT-2", "test_not_2")])
+def test_an_id_spelled_as_a_keyword_is_one_identifier_for_the_selector(sid: str, name: str) -> None:
+    """`-k` reads `or` and `not` as operators only as separate words: `test_or_1` is one name."""
+    narrowed = scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId(sid), _BY_PREFIX)
+
+    assert narrowed == f"uv run pytest tests/acceptance -q -k {name}"
