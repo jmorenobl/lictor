@@ -1033,7 +1033,9 @@ def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
     # Retention is read only when a run starts: changing it mustn't keep one from resuming.
     # So are the blind spots a person accepts: only the reports read them (ADR-0015), and the
     # rule files the person reviewed: only `doctor` reads them. The rules themselves count (F79).
-    # The budget is each invocation's own: a resume may bring another (S61).
+    # The budget is each invocation's own: a resume may bring another (S61). The selector of the
+    # agent's loop decides nothing, and one that selects nothing is found mid-run: fixing it
+    # mustn't keep the run from resuming.
     project = config.model_dump(
         mode="json",
         exclude={
@@ -1041,6 +1043,7 @@ def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
             "blind_spots": True,
             "conventions": {"reviewed"},
             "limits": {"budget"},
+            "acceptance": {"agent_select"},
         },
     )
     payload = {"config": project, "defences": resolved}

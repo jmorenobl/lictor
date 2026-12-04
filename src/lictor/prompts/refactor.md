@@ -36,5 +36,5 @@ Reglas:
 Si la verificación no pasa, Lictor descarta tu cambio y el escenario sigue en verde: un descarte no
 le cuesta nada al escenario. Se descarta un refactor que cambie el comportamiento, toque lo que no
 puedes tocar{descartes}. Si el código ya cumple los objetivos, dejarlo como está es un
-resultado válido: entonces termina sin ejecutar ninguna orden, porque un refactor sin cambios no se
-verifica.
+resultado válido: entonces termina sin ejecutar las comprobaciones, porque un refactor sin cambios
+no se verifica.

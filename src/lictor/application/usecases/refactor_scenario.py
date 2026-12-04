@@ -95,6 +95,7 @@ class RefactorScenarioRequest:
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
     acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # Where the code is: the refactor may change only what its scenario changed there (F84).
     code_paths: CodePaths = NO_CODE
 
@@ -179,6 +180,7 @@ class RefactorScenario:
                 prompt=save_prompt(raw_path, prompt, request.project_root),
                 max_turns=request.max_turns,
                 acceptance_run=request.acceptance_run,
+                acceptance_select=request.acceptance_select,
             )
             # A single attempt: the call is always recorded under the green's, whatever it means.
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(

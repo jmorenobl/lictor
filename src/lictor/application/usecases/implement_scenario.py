@@ -89,6 +89,7 @@ class ImplementScenarioRequest:
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
     acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
     scenario_check: str | None = None
 
@@ -183,6 +184,7 @@ class ImplementScenario:
                 prompt=prompt_file,
                 max_turns=request.max_turns,
                 acceptance_run=request.acceptance_run,
+                acceptance_select=request.acceptance_select,
             )
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
                 task,

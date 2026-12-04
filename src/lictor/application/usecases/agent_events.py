@@ -79,6 +79,7 @@ class AgentCall:
     max_turns: int = 0  # the call's limit, which the report sets its turns against
     # The acceptance as the run has it: what the agent's whole runs of it are counted against.
     acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it: a run with it isn't a whole one
 
 
 def agent_started_event(clock: Clock, call: AgentCall, max_attempts: int) -> Event:
@@ -129,7 +130,7 @@ def agent_finished_event(
             "num_turns": result.num_turns,
             "max_turns": call.max_turns,
             "whole_acceptance_runs": whole_acceptance_runs(
-                result.bash_commands, call.acceptance_run
+                result.bash_commands, call.acceptance_run, call.acceptance_select
             ),
             "duration_ms": result.duration_ms,
             "prompt_sha": call.prompt_sha,

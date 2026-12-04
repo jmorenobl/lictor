@@ -33,6 +33,7 @@ CALL = AgentCall(
     prompt={"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
     max_turns=40,
     acceptance_run="suite tests/acceptance -q --junitxml {out}",
+    acceptance_select="-k test_{scenario_name}",
 )
 RESULT = AgentResult(
     status="ok",

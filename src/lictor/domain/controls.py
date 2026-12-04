@@ -205,29 +205,68 @@ def scenario_check(
     return command if allowed_by(command, agent_tools) else None
 
 
-def whole_acceptance_runs(commands: Sequence[str], acceptance_run: str) -> int:
+def whole_acceptance_runs(
+    commands: Sequence[str], acceptance_run: str, select: str | None = None
+) -> int:
     """How many of the agent's commands ran the whole acceptance: a measure, not a verdict.
 
-    One counts when its arguments that aren't options are those of the acceptance as the agent
-    runs it: options may come or go (`-x`, `-q`), but a path to one file or a selector's value
-    (`-k test_iva_001`) makes another list, so a narrowed run doesn't count. What can't be split
-    counts as nothing.
+    One counts when it names, in order, what the acceptance runs (its leading words and its
+    paths: `uv run pytest tests/acceptance`), whatever options it adds or drops (`-x`, `-n auto`,
+    `--tb short`), and narrows nothing: no option of the selector (`-k`, also `-ktest_x` and
+    `--run=x`), no `--deselect`, and no path inside the acceptance's (`tests/acceptance/x.py`,
+    `tests/acceptance::x`). A trailing `/` is the same path. What can't be split counts nothing.
     """
     base = without_report(acceptance_run) if acceptance_run else None
-    if base is None:
+    required = _required(base) if base is not None else None
+    if not required:
         return 0
-    expected = _positional(base)
-    if expected is None:
-        return 0
-    return sum(1 for command in commands if _positional(command) == expected)
+    narrowing = (*_select_options(select), "--deselect")
+    return sum(1 for command in commands if _runs_whole(command, required, narrowing))
 
 
-def _positional(command: str) -> tuple[str, ...] | None:
+def _split(command: str) -> list[str] | None:
     try:
-        tokens = shlex.split(command)
+        return [token.rstrip("/") or token for token in shlex.split(command)]
     except ValueError:
         return None
-    return tuple(token for token in tokens if not token.startswith("-"))
+
+
+def _required(base: str) -> tuple[str, ...] | None:
+    """The words that make a command the acceptance: those before its first option, and every
+    path among the rest. An option's value that isn't a path (`auto` of `-n auto`) isn't one."""
+    tokens = _split(base)
+    if tokens is None:
+        return None
+    leading = 0
+    while leading < len(tokens) and not tokens[leading].startswith("-"):
+        leading += 1
+    paths = [t for t in tokens[leading:] if not t.startswith("-") and _path_like(t)]
+    return (*tokens[:leading], *paths)
+
+
+def _path_like(token: str) -> bool:
+    return "/" in token or token.startswith(".")
+
+
+def _select_options(select: str | None) -> tuple[str, ...]:
+    """The options a selector narrows with: each of its tokens that starts with `-`."""
+    tokens = _split(select) if select else None
+    return tuple(t.split("=", 1)[0] for t in tokens or () if t.startswith("-"))
+
+
+def _runs_whole(command: str, required: Sequence[str], narrowing: Sequence[str]) -> bool:
+    tokens = _split(command)
+    if tokens is None:
+        return False
+    if any(t.startswith(option) for t in tokens for option in narrowing):
+        return False
+    paths = [r for r in required if _path_like(r)]
+    if any(
+        t != p and (t.startswith(f"{p}/") or t.startswith(f"{p}::")) for t in tokens for p in paths
+    ):
+        return False
+    found = iter(tokens)
+    return all(word in found for word in required)
 
 
 @dataclass(frozen=True)
@@ -368,7 +407,8 @@ def _unnarrowed(acceptance_run: str, select: str | None, agent_tools: Sequence[s
     Its rule may be the exact one each attempt grants for the whole acceptance (S17), which no
     narrowed command meets; a prefix rule admits it.
     """
-    if not (acceptance_run and select):
+    if not (acceptance_run and select) or without_report(acceptance_run) is None:
+        # Without a command to narrow, the acceptance's own warning says why.
         return []
     if scenario_check(acceptance_run, select, _SAMPLE_SCENARIO, agent_tools) is not None:
         return []

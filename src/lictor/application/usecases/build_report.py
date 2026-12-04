@@ -542,7 +542,7 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
     return f"`{first.replace('`', "'")}`" if first else ""
 
 
-def _turns_call(role: str, data: Mapping[str, Any]) -> TurnsCall:
+def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> TurnsCall:
     """What a finished call says of its turns; one written before 0.29.0 has no limit."""
     return TurnsCall(
         role=role,
@@ -551,6 +551,8 @@ def _turns_call(role: str, data: Mapping[str, Any]) -> TurnsCall:
         cut=data.get("status") == "max_turns",
         cost_usd=float(data.get("cost_usd") or 0.0),
         whole_acceptance=int(data.get("whole_acceptance_runs") or 0),
+        scenario=scenario,
+        attempt=int(data.get("attempt") or 0),
     )
 
 
@@ -1338,7 +1340,7 @@ class BuildReport:
             # Its process never ran: no call of the agent, told apart so the journal adds up (S41).
             info["not_started"] += 1
             return
-        info["turns"].add(_turns_call(role, ev.data))
+        info["turns"].add(_turns_call(role, sid, ev.data))
         scen = info["driver"] if sid is None else info["scenarios"].get(sid)
         if sid is not None and role == REFACTOR_ROLE:
             scen = _refactor_of(info, sid)
@@ -1350,6 +1352,9 @@ class BuildReport:
         controls = recorded_controls(ev.data.get("controls"))
         acceptance = acceptance_from_record(ev.data.get("acceptance"))
         refactor = ev.data.get("role") == REFACTOR_ROLE
+        attempt = ev.data.get("attempt")
+        if ev.data.get("ok") and isinstance(attempt, int):
+            info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
         owner = _verified_owner(info, sid, refactor=refactor)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)

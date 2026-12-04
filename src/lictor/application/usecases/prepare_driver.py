@@ -93,6 +93,7 @@ class PrepareDriverRequest:
     integrated_green_ids: Sequence[str] = ()
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
     acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it, which no whole run carries
 
 
 @dataclass(frozen=True)
@@ -276,6 +277,7 @@ class PrepareDriver:
             prompt=prompt_file,
             max_turns=request.max_turns,
             acceptance_run=request.acceptance_run,
+            acceptance_select=request.acceptance_select,
         )
         self.event_log.append(agent_started_event(self.clock, started, request.max_driver_attempts))
         outcome = self._run_in_copy(task, request)

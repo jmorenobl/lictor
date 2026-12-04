@@ -781,17 +781,67 @@ def test_doctor_warns_of_a_selector_the_agents_tools_refuse() -> None:
     assert unrunnable_by_agent([], _PYTEST, exact, (), None) == ()
 
 
-def test_a_whole_run_of_the_acceptance_is_one_with_the_same_arguments_but_options() -> None:
-    """A measure of the agent's loop: options come and go, a selector's value or a file doesn't."""
-    commands = [
+@pytest.mark.parametrize(
+    "command",
+    [
         "uv run pytest tests/acceptance -q",
         "uv run pytest tests/acceptance -x --tb=short",
-        "uv run pytest tests/acceptance -q -k test_iva_001",
-        "uv run pytest tests/acceptance/test_iva.py -q",
-        "uv run pytest tests/unit -q",
-        "uv run pytest 'tests/acceptance",
-    ]
+        "uv run pytest tests/acceptance -q -n auto",
+        "uv run pytest tests/acceptance --maxfail 1 --tb short -p no:cacheprovider",
+        "uv run pytest tests/acceptance/ -q",
+        "uv run pytest tests/acceptance tests/unit",
+    ],
+)
+def test_a_whole_run_adds_or_drops_options_and_still_counts(command: str) -> None:
+    """A measure of the agent's loop: what it runs, whatever options it adds or drops."""
+    assert whole_acceptance_runs([command], _PYTEST, "-k test_{scenario_name}") == 1
 
-    assert whole_acceptance_runs(commands, _PYTEST) == 2
-    assert whole_acceptance_runs(commands, "") == 0
-    assert whole_acceptance_runs(commands, "sh -c 'x' {out}") == 0
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run pytest tests/acceptance -q -k test_iva_001",
+        "uv run pytest tests/acceptance -q -ktest_iva_001",
+        "uv run pytest tests/acceptance --deselect=tests/acceptance/test_a.py::x",
+        "uv run pytest tests/acceptance/test_iva.py -q",
+        "uv run pytest tests/acceptance::test_iva_001",
+        "uv run pytest tests/unit -q",
+        "uv run pytest",
+        "uv run pytest 'tests/acceptance",
+    ],
+)
+def test_a_narrowed_or_other_run_doesnt_count(command: str) -> None:
+    assert whole_acceptance_runs([command], _PYTEST, "-k test_{scenario_name}") == 0
+
+
+def test_a_selector_glued_to_its_value_narrows_too() -> None:
+    """Outside pytest the selector is often `-run=<x>`: a run with it isn't a whole one."""
+    run = "go test ./... -json -o {out}"
+
+    assert (
+        whole_acceptance_runs(["go test ./... -json -run=TestIVA_001"], run, "-run={scenario}") == 0
+    )
+    assert whole_acceptance_runs(["go test ./... -json"], run, "-run={scenario}") == 1
+
+
+def test_a_project_that_runs_the_acceptance_in_parallel_counts_it_without_the_option() -> None:
+    run = "uv run pytest tests/acceptance -n auto --junitxml {out}"
+
+    assert whole_acceptance_runs(["uv run pytest tests/acceptance -q"], run) == 1
+    assert whole_acceptance_runs(["uv run pytest tests/acceptance"], "") == 0
+
+
+def test_a_selector_without_a_command_to_narrow_is_not_blamed_on_the_tools() -> None:
+    """A positional `{out}` leaves no command at all: the acceptance's warning says so."""
+    found = unrunnable_by_agent([], "sh -c 'x' {out}", ["Bash(sh:*)"], (), "{scenario}")
+
+    assert len(found) == 1
+    assert "acotar" not in found[0]
+
+
+@pytest.mark.parametrize(("sid", "name"), [("OR-1", "test_or_1"), ("NOT-2", "test_not_2")])
+def test_an_id_spelled_as_a_keyword_is_one_identifier_for_the_selector(sid: str, name: str) -> None:
+    """`-k` reads `or` and `not` as operators only as separate words: `test_or_1` is one name."""
+    narrowed = scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId(sid), _BY_PREFIX)
+
+    assert narrowed == f"uv run pytest tests/acceptance -q -k {name}"

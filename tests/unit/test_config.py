@@ -1222,6 +1222,16 @@ def test_fingerprint_ignores_the_budget_which_each_invocation_brings(tmp_path: P
     assert _fingerprint(_project(tmp_path, limits={"max_attempts": 4})) != before
 
 
+def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> None:
+    """It decides nothing, and fixing one that selects nothing mustn't refuse the resume."""
+    run = "uv run pytest tests/acceptance -q --junitxml {out}"
+    before = _fingerprint(_project(tmp_path, acceptance={"run": run}))
+
+    assert _fingerprint(_project(tmp_path, acceptance={"run": run, "agent_select": None})) == before
+    changed = {"run": run.replace("-q", "-x")}
+    assert _fingerprint(_project(tmp_path, acceptance=changed)) != before
+
+
 @pytest.mark.parametrize("keep", [0, -1])
 def test_at_least_one_run_is_kept(keep: int) -> None:
     with pytest.raises(ValidationError):

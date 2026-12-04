@@ -1284,6 +1284,9 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
     events = [
         _turned(_call(None, 1, 2.5, tokens), num_turns=78, max_turns=80),
         _turned(_call("IVA-001", 1, 1.87, tokens), num_turns=40, max_turns=40, status="max_turns"),
+        _event("lictor.verify.finished.v2", {"attempt": 1, "ok": False}, "IVA-001"),
+        _turned(_call("IVA-002", 1, 1.5, tokens), num_turns=40, max_turns=40, status="max_turns"),
+        _event("lictor.verify.finished.v2", {"attempt": 1, "ok": True}, "IVA-002"),
         _turned(
             _call("IVA-001", 2, 0.9, tokens),
             num_turns=25,
@@ -1296,11 +1299,12 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
     section = _report(tmp_path, events).split("## Turnos del agente")[1].split("\n## ")[0]
 
     lines = section.strip().splitlines()
+    # IVA-002's cut attempt passed its verification, and was committed: not lost.
     assert lines[2:4] == [
-        "| driver | 1 | 78 | 80 | 1 | 0 | 0,00 $ | 0 |",
-        "| implementación | 2 | 40 | 40 | 1 | 1 | 1,87 $ | 2 |",
+        "| driver | 1 | 78 | 80 | 1 | 0 | — | — | 0 |",
+        "| implementación | 3 | 40 | 40 | 2 | 2 | 1 | 1,87 $ | 2 |",
     ]
-    assert lines[-1].startswith("- ⚠ 2 llamadas llegaron al 80 %")
+    assert lines[-1].startswith("- ⚠ 3 llamadas llegaron al 80 %")
 
 
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
