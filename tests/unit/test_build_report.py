@@ -1266,6 +1266,43 @@ def test_the_report_says_how_long_each_control_took(tmp_path: Path) -> None:
     ]
 
 
+def _turned(call: Event, **fields: object) -> Event:
+    return Event(
+        id=call.id,
+        type=call.type,
+        source=call.source,
+        time=call.time,
+        runid=call.runid,
+        scenarioid=call.scenarioid,
+        data={**call.data, **fields},
+    )
+
+
+def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) -> None:
+    """The cut attempts cost 3.74 $ and 9.18 $ in two runs of a real project, and nothing said."""
+    tokens = {"input": 1, "output": 1}
+    events = [
+        _turned(_call(None, 1, 2.5, tokens), num_turns=78, max_turns=80),
+        _turned(_call("IVA-001", 1, 1.87, tokens), num_turns=40, max_turns=40, status="max_turns"),
+        _turned(
+            _call("IVA-001", 2, 0.9, tokens),
+            num_turns=25,
+            max_turns=40,
+            status="ok",
+            whole_acceptance_runs=2,
+        ),
+    ]
+
+    section = _report(tmp_path, events).split("## Turnos del agente")[1].split("\n## ")[0]
+
+    lines = section.strip().splitlines()
+    assert lines[2:4] == [
+        "| driver | 1 | 78 | 80 | 1 | 0 | 0,00 $ | 0 |",
+        "| implementación | 2 | 40 | 40 | 1 | 1 | 1,87 $ | 2 |",
+    ]
+    assert lines[-1].startswith("- ⚠ 2 llamadas llegaron al 80 %")
+
+
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 

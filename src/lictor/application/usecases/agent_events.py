@@ -8,6 +8,7 @@ from pathlib import Path
 from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
+from lictor.domain.controls import whole_acceptance_runs
 from lictor.domain.model import AgentResult, AgentRole, Event
 
 
@@ -65,6 +66,9 @@ class AgentCall:
     raw_path: Path
     project_root: Path
     prompt: Mapping[str, str] | None = None  # the file the prompt was saved to, and its hash
+    max_turns: int = 0  # the call's limit, which the report sets its turns against
+    # The acceptance as the run has it: what the agent's whole runs of it are counted against.
+    acceptance_run: str = ""
 
 
 def agent_started_event(clock: Clock, call: AgentCall, max_attempts: int) -> Event:
@@ -118,6 +122,10 @@ def agent_finished_event(
             "cost_usd": result.cost_usd or 0.0,
             "cost_kind": result.cost_kind,
             "num_turns": result.num_turns,
+            "max_turns": call.max_turns,
+            "whole_acceptance_runs": whole_acceptance_runs(
+                result.bash_commands, call.acceptance_run
+            ),
             "duration_ms": result.duration_ms,
             "prompt_sha": call.prompt_sha,
             "prompt": dict(call.prompt) if call.prompt else None,

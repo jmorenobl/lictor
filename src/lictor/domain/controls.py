@@ -205,6 +205,31 @@ def scenario_check(
     return command if allowed_by(command, agent_tools) else None
 
 
+def whole_acceptance_runs(commands: Sequence[str], acceptance_run: str) -> int:
+    """How many of the agent's commands ran the whole acceptance: a measure, not a verdict.
+
+    One counts when its arguments that aren't options are those of the acceptance as the agent
+    runs it: options may come or go (`-x`, `-q`), but a path to one file or a selector's value
+    (`-k test_iva_001`) makes another list, so a narrowed run doesn't count. What can't be split
+    counts as nothing.
+    """
+    base = without_report(acceptance_run) if acceptance_run else None
+    if base is None:
+        return 0
+    expected = _positional(base)
+    if expected is None:
+        return 0
+    return sum(1 for command in commands if _positional(command) == expected)
+
+
+def _positional(command: str) -> tuple[str, ...] | None:
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    return tuple(token for token in tokens if not token.startswith("-"))
+
+
 @dataclass(frozen=True)
 class AgentFix:
     """A command with which the agent leaves done what a blocking control checks."""

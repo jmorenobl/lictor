@@ -41,6 +41,7 @@ from lictor.domain.controls import (
     scenario_check,
     unrunnable_by_agent,
     verification_steps,
+    whole_acceptance_runs,
     without_report,
 )
 from lictor.domain.errors import ConfigError
@@ -778,3 +779,19 @@ def test_doctor_warns_of_a_selector_the_agents_tools_refuse() -> None:
     assert "no deja al agente acotar la aceptación a su escenario" in told
     assert unrunnable_by_agent([], _PYTEST, _BY_PREFIX, (), "-k test_{scenario_name}") == ()
     assert unrunnable_by_agent([], _PYTEST, exact, (), None) == ()
+
+
+def test_a_whole_run_of_the_acceptance_is_one_with_the_same_arguments_but_options() -> None:
+    """A measure of the agent's loop: options come and go, a selector's value or a file doesn't."""
+    commands = [
+        "uv run pytest tests/acceptance -q",
+        "uv run pytest tests/acceptance -x --tb=short",
+        "uv run pytest tests/acceptance -q -k test_iva_001",
+        "uv run pytest tests/acceptance/test_iva.py -q",
+        "uv run pytest tests/unit -q",
+        "uv run pytest 'tests/acceptance",
+    ]
+
+    assert whole_acceptance_runs(commands, _PYTEST) == 2
+    assert whole_acceptance_runs(commands, "") == 0
+    assert whole_acceptance_runs(commands, "sh -c 'x' {out}") == 0

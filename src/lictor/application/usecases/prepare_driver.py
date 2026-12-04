@@ -91,6 +91,8 @@ class PrepareDriverRequest:
     integrated_files: Sequence[str] = ()
     # The greens of those files: counted in the prompt, never named, as their files are a line.
     integrated_green_ids: Sequence[str] = ()
+    # The acceptance as the run has it: the journal counts the agent's whole runs of it.
+    acceptance_run: str = ""
 
 
 @dataclass(frozen=True)
@@ -272,6 +274,8 @@ class PrepareDriver:
             raw_path=raw_path,
             project_root=request.project_root,
             prompt=prompt_file,
+            max_turns=request.max_turns,
+            acceptance_run=request.acceptance_run,
         )
         self.event_log.append(agent_started_event(self.clock, started, request.max_driver_attempts))
         outcome = self._run_in_copy(task, request)

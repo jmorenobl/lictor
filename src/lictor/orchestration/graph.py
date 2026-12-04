@@ -278,6 +278,7 @@ class _AgentCall(_AgentLimits):
     ci_only: str
     paths_driver: Sequence[str]
     suppressions: Sequence[str]
+    acceptance_run: str
 
 
 @dataclass(frozen=True)
@@ -657,6 +658,7 @@ class _GraphNodes:
             ci_only=state.get("ci_only_rule", ""),
             paths_driver=self.ctx.paths_driver,
             suppressions=self.ctx.suppressions,
+            acceptance_run=self.ctx.acceptance_run,
         )
 
     def _write_rules(self) -> "_WriteRules":
@@ -698,6 +700,7 @@ class _GraphNodes:
             reopened_ids=state.get("reopened", []),
             retired_ids=state.get("retired", []),
             integrated_files=integrated,
+            acceptance_run=self.ctx.acceptance_run,
             integrated_green_ids=[
                 sid for sid, file in _scenario_files(state).items() if file in integrated
             ],

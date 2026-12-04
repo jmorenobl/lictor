@@ -31,6 +31,8 @@ CALL = AgentCall(
     raw_path=Path("/p/.lictor/runs/R1/IVA-001/002-implement.json"),
     project_root=Path("/p"),
     prompt={"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+    max_turns=40,
+    acceptance_run="suite tests/acceptance -q --junitxml {out}",
 )
 RESULT = AgentResult(
     status="ok",
@@ -42,6 +44,11 @@ RESULT = AgentResult(
     exit_code=0,
     stderr_path=Path("/p/.lictor/runs/R1/IVA-001/002-implement.stderr.log"),
     permission_denials=(PermissionDenial(tool="Bash", target="git push"),),
+    bash_commands=(
+        "suite tests/acceptance -q",
+        "suite tests/acceptance -q -k test_iva_001",
+        "suite tests/acceptance -x",
+    ),
 )
 
 
@@ -67,6 +74,8 @@ def test_agent_finished_event_records_the_whole_call() -> None:
         "cost_usd": 0.5,
         "cost_kind": "estimated",
         "num_turns": 6,
+        "max_turns": 40,
+        "whole_acceptance_runs": 2,
         "duration_ms": 700,
         "prompt_sha": "sha256:p",
         "prompt": {"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},

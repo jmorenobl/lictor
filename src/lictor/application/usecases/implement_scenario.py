@@ -87,6 +87,8 @@ class ImplementScenarioRequest:
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
+    # The acceptance as the run has it: the journal counts the agent's whole runs of it.
+    acceptance_run: str = ""
     # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
     scenario_check: str | None = None
 
@@ -179,6 +181,8 @@ class ImplementScenario:
                 raw_path=raw_path,
                 project_root=request.project_root,
                 prompt=prompt_file,
+                max_turns=request.max_turns,
+                acceptance_run=request.acceptance_run,
             )
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
                 task,

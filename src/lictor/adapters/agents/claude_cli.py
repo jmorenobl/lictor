@@ -3,7 +3,7 @@
 import errno
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -42,6 +42,27 @@ _NO_AUTO_MEMORY = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 _KEPT_CLAUDE_VARIABLES = frozenset({"CLAUDE_CONFIG_DIR"})
 # What the caller's virtual environment says, which is Lictor's and not the project's.
 _CALLER_VENV_VARIABLES = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT")
+
+
+def _bash_commands(events: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The commands the agent gave Bash, in order, as its assistant messages asked for them.
+
+    A refused one counts too: it was asked for, and cost its turn.
+    """
+    found: list[str] = []
+    for event in events:
+        if event.get("type") != "assistant":
+            continue
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for item in content if isinstance(content, list) else ():
+            if not (isinstance(item, dict) and item.get("type") == "tool_use"):
+                continue
+            tool_input = item.get("input")
+            command = tool_input.get("command") if isinstance(tool_input, dict) else None
+            if item.get("name") == "Bash" and isinstance(command, str):
+                found.append(command)
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -440,6 +461,7 @@ class ClaudeCLI:
             stderr_path=stderr_path,
             cli_version=stream.cli_version,
             project_skills=common["project_skills"],
+            bash_commands=_bash_commands(stream.events),
         )
 
     @staticmethod

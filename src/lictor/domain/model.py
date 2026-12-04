@@ -197,6 +197,7 @@ class AgentResult:
     stderr_path: Path | None = None
     cli_version: str = ""  # as the backend reported it when the call started
     project_skills: tuple[str, ...] = ()  # the project's skills the backend loaded; never any
+    bash_commands: tuple[str, ...] = ()  # what the agent gave Bash, in order, refused or not
 
 
 @dataclass(frozen=True)
