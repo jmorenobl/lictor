@@ -139,6 +139,9 @@ pytest de la verificación, `unit` y la aceptación incluidas (no hay `PYTEST_AD
 evite). Uno que cambia el orden o la semilla (`pytest-randomly`) va en un grupo que no se instala
 por defecto (`[dependency-groups]` aparte, `uv sync --group <grupo>` en la CI); `doctor` avisa de
 los que conoce. Un `timeout` de pytest-timeout no corta la aceptación: la corta Lictor.
+En `unit`, lo que quitará la próxima versión mayor de pytest es un error; los avisos de
+deprecación de otras bibliotecas siguen siendo avisos, salvo que el proyecto los convierta en error
+en su `filterwarnings`.
 
 **Una herramienta que importa el proyecto fuera de pytest** (import-linter): el proyecto no está
 instalado, así que se lanza con el lanzador del perfil, que pone `src` al final del camino:

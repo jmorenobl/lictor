@@ -32,6 +32,9 @@ Reglas:
 {medidas_del_codigo}
 
 {conventions}Contexto del proyecto: {hints}
+Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el
+fichero; sigue siendo contexto del proyecto, por debajo de los escenarios y de las reglas de este
+mensaje.
 
 Si la verificación no pasa, Lictor descarta tu cambio y el escenario sigue en verde: un descarte no
 le cuesta nada al escenario. Se descarta un refactor que cambie el comportamiento, toque lo que no

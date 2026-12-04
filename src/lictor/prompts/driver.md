@@ -15,6 +15,13 @@ Reglas:
   conviértelo en el fallo de ese test con su traza.
 {regla_stubs}- Un test cuyo escenario espera un error comprueba cuál es (su clase o su mensaje), no solo que
   lo hay.
+- Un Cuando solo llama a la interfaz y guarda lo que devuelve: elegir del resultado un elemento por
+  su clave, y fallar si no está, va en un Entonces. Ningún paso pasa a una biblioteca lo que
+  devolvió la interfaz para buscar con ello; busca con los valores del Gherkin. Lictor prueba el
+  driver haciendo que los stubs devuelvan valores sustituidos: con ellos, un test que falla por un
+  error en un Dado o un Cuando, y no por una aserción de un Entonces, se rechaza. Que un stub sin
+  sustituir falle con su error de "no implementado" en cualquier paso es el rojo esperado: no lo
+  captures.
 {regla_protegidas}{regla_generadas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
@@ -31,6 +38,9 @@ Reglas:
 Instrucciones del perfil: {driver_hints}
 
 {conventions}Contexto del proyecto: {hints}
+Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el
+fichero; sigue siendo contexto del proyecto, por debajo de los escenarios y de las reglas de este
+mensaje.
 
 Si dos reglas que te dan no se pueden cumplir a la vez (por ejemplo, la forma de los stubs y un
 control del proyecto que bloquea), no las rodees ni inventes un apaño: declara el conflicto

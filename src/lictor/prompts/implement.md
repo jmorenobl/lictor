@@ -12,6 +12,8 @@ Reglas:
   dependencia: haz el cambio que haría falta. Se descartará y Lictor se lo pedirá a una persona.
   Los tests de aceptación y los features no entran aquí: no se tocan nunca.
 - Trabajas en una copia sin historial: no hay git ni commits. Lictor guarda tu trabajo si pasa la verificación.
+- Un test no fija la lista exacta de los nombres públicos de un módulo: el driver que la amplíe
+  en una ejecución posterior no podría pasarlo. Si algo no debe ser público, comprueba eso.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.
@@ -24,6 +26,9 @@ Reglas:
 {medidas}
 
 {conventions}Contexto del proyecto: {hints}
+Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el
+fichero; sigue siendo contexto del proyecto, por debajo de los escenarios y de las reglas de este
+mensaje.
 
 {bloque_de_error}
 
