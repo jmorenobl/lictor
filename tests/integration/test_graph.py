@@ -914,7 +914,9 @@ def test_the_worst_drivers_prompt_names_a_feature_whose_scenarios_are_all_green(
 
     assert "@IVA-001" not in prompt
     assert "integrado, con todos sus escenarios en verde" in prompt
-    assert "IVA-001" in prompt.split("x" * context.error_max_chars)[0]
+    # Its greens are counted, not named: the line already says its driver is sealed.
+    assert "IVA-001" not in prompt
+    assert "escenarios de los ficheros integrados ya funcionan" in prompt
 
 
 def test_a_driver_whose_process_couldnt_start_pauses_without_a_retry(tmp_path: Path) -> None:
