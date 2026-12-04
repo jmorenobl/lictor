@@ -29,9 +29,9 @@ from lictor.domain.errors import CandidateError
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
+    driver_greens_rule,
     filled,
     forbidden_rule,
-    greens_rule,
     protected_rule,
     suppressions_rule,
 )
@@ -89,6 +89,8 @@ class PrepareDriverRequest:
 
     # The feature files whose every scenario is green and none reopened: named, not whole (S65).
     integrated_files: Sequence[str] = ()
+    # The greens of those files: counted in the prompt, never named, as their files are a line.
+    integrated_green_ids: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -129,6 +131,13 @@ def _command_lines(request: PrepareDriverRequest) -> dict[str, str]:
     lines = agent_command_lines(request.allowed_tools, request.check_commands, request.fixes, None)
     fixes = lines["{arreglos}"]
     return {**lines, "{arreglos}": f"{fixes}\n" if fixes else ""}
+
+
+def _greens(request: PrepareDriverRequest) -> str:
+    """The greens of the files the driver reads whole, named; those of the integrated, counted."""
+    integrated = set(request.integrated_green_ids)
+    listed = [sid for sid in request.green_ids if sid not in integrated]
+    return driver_greens_rule(listed, len(request.green_ids) - len(listed))
 
 
 def _changed_lines(request: PrepareDriverRequest) -> str:
@@ -350,7 +359,7 @@ class PrepareDriver:
             "{regla_stubs}": declared_stubs_rule(request.declared_impostors),
             # The driver's call has no copy of the profile's files: what names them can't run.
             **_command_lines(request),
-            "{regla_verdes}": greens_rule(request.green_ids, "driver"),
+            "{regla_verdes}": _greens(request),
             # The reopened and the retired, each on its line; nothing without either (S23).
             "{reabiertos}": _changed_lines(request),
             "{driver_hints}": request.driver_hints,

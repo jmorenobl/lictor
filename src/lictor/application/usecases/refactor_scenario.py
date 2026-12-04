@@ -217,7 +217,7 @@ class RefactorScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "refactor"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "refactor"),
-            "{regla_verdes}": greens_rule(request.green_ids, "refactor"),
+            "{regla_verdes}": greens_rule(len(request.green_ids), "refactor"),
             **agent_command_lines(
                 request.allowed_tools,
                 request.check_commands,

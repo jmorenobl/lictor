@@ -675,6 +675,9 @@ class _GraphNodes:
     def driver_request(self, state: GraphState) -> PrepareDriverRequest:
         """What the driver's call is built from; `worst_driver_prompt` builds it the same way."""
         green_ids = [sid for sid, st in state.get("status", {}).items() if st == "green"]
+        integrated = integrated_files(
+            _scenario_files(state), state.get("status", {}), state.get("reopened", [])
+        )
         return PrepareDriverRequest(
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
@@ -691,9 +694,10 @@ class _GraphNodes:
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
             retired_ids=state.get("retired", []),
-            integrated_files=integrated_files(
-                _scenario_files(state), state.get("status", {}), state.get("reopened", [])
-            ),
+            integrated_files=integrated,
+            integrated_green_ids=[
+                sid for sid, file in _scenario_files(state).items() if file in integrated
+            ],
             driver_attempts=state.get("driver_attempts", 0),
             last_error=state.get("last_error"),
             failed_at=state.get("last_failed_at"),

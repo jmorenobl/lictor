@@ -217,7 +217,7 @@ class ImplementScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "implement"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "implement"),
-            "{regla_verdes}": greens_rule(request.green_ids, "implement"),
+            "{regla_verdes}": greens_rule(len(request.green_ids), "implement"),
             **agent_command_lines(
                 request.allowed_tools,
                 request.check_commands,
