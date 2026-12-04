@@ -23,8 +23,8 @@ Reglas:
   un intérprete o un script incluidos, se deniega y te cuesta turnos.
 - Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
   permitida. Lee su salida entera, sin filtrarla.
-- Comprueba siempre tu trabajo con estas órdenes, y asegúrate de que todas pasen sin errores
-  antes de terminar:
+- Antes de terminar, comprueba tu trabajo con estas órdenes y asegúrate de que todas pasen sin
+  errores. Lictor las repite todas después: no las relances sin haber cambiado nada.
 {comprobaciones}
 {arreglos}
 {medidas}
@@ -36,4 +36,5 @@ Reglas:
 Si la verificación no pasa, Lictor descarta tu cambio y el escenario sigue en verde: un descarte no
 le cuesta nada al escenario. Se descarta un refactor que cambie el comportamiento, toque lo que no
 puedes tocar{descartes}. Si el código ya cumple los objetivos, dejarlo como está es un
-resultado válido.
+resultado válido: entonces termina sin ejecutar las comprobaciones, porque un refactor sin cambios
+no se verifica.

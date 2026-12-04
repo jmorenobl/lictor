@@ -29,6 +29,7 @@ from lictor.application.ports import (
 )
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
+from lictor.application.usecases.agent_events import tokens_data
 from lictor.application.usecases.build_report import BuildReport, BuildReportRequest
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
 from lictor.application.usecases.commit_green import CommitGreen, CommitGreenRequest
@@ -70,6 +71,7 @@ from lictor.domain.controls import (
     Control,
     agent_commands,
     granted_tools,
+    scenario_check,
 )
 from lictor.domain.driver_rejections import (
     DriverRejection,
@@ -277,6 +279,8 @@ class _AgentCall(_AgentLimits):
     ci_only: str
     paths_driver: Sequence[str]
     suppressions: Sequence[str]
+    acceptance_run: str
+    acceptance_select: str | None
 
 
 @dataclass(frozen=True)
@@ -315,6 +319,8 @@ class GraphContext:
     event_log: EventLog
     clock: Clock
     profile_name: str = ""
+    # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
+    acceptance_select: str | None = None
     # The branch of a linked worktree, which the person integrates; "" in a normal checkout.
     result_branch: str = ""
     build_report: BuildReport | None = None
@@ -654,6 +660,8 @@ class _GraphNodes:
             ci_only=state.get("ci_only_rule", ""),
             paths_driver=self.ctx.paths_driver,
             suppressions=self.ctx.suppressions,
+            acceptance_run=self.ctx.acceptance_run,
+            acceptance_select=self.ctx.acceptance_select,
         )
 
     def _write_rules(self) -> "_WriteRules":
@@ -675,6 +683,9 @@ class _GraphNodes:
     def driver_request(self, state: GraphState) -> PrepareDriverRequest:
         """What the driver's call is built from; `worst_driver_prompt` builds it the same way."""
         green_ids = [sid for sid, st in state.get("status", {}).items() if st == "green"]
+        integrated = integrated_files(
+            _scenario_files(state), state.get("status", {}), state.get("reopened", [])
+        )
         return PrepareDriverRequest(
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
@@ -691,9 +702,12 @@ class _GraphNodes:
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
             retired_ids=state.get("retired", []),
-            integrated_files=integrated_files(
-                _scenario_files(state), state.get("status", {}), state.get("reopened", [])
-            ),
+            integrated_files=integrated,
+            acceptance_run=self.ctx.acceptance_run,
+            acceptance_select=self.ctx.acceptance_select,
+            integrated_green_ids=[
+                sid for sid, file in _scenario_files(state).items() if file in integrated
+            ],
             driver_attempts=state.get("driver_attempts", 0),
             last_error=state.get("last_error"),
             failed_at=state.get("last_failed_at"),
@@ -892,6 +906,12 @@ class _GraphNodes:
                     green_ids=green_ids,
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
+                    scenario_check=scenario_check(
+                        self.ctx.acceptance_run,
+                        self.ctx.acceptance_select,
+                        scenario.id,
+                        self._agent_tools(),
+                    ),
                     hints=self.ctx.hints,
                     conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),
@@ -1332,12 +1352,7 @@ def _scenario_of(state: GraphState, sid: str) -> Scenario | None:
 def _agent_totals(result: AgentResult) -> dict[str, Any]:
     """What one agent call adds to the run's totals."""
     return {
-        "tokens": {
-            "input": result.tokens.input,
-            "output": result.tokens.output,
-            "cache_read": result.tokens.cache_read,
-            "cache_write": result.tokens.cache_write,
-        },
+        "tokens": tokens_data(result),
         "cost_usd": result.cost_usd or 0.0,
         "agent_duration_ms": result.duration_ms,
         "verify_duration_ms": 0,

@@ -95,7 +95,7 @@ def test_the_prompt_names_the_scenario_its_commit_and_the_profiles_goals(tmp_pat
     assert "El commit de ese escenario cambió: src/iva.py, tests/unit/test_iva.py." in task.prompt
     assert "- Funciones cortas." in task.prompt
     assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in task.prompt
-    assert "deben seguir funcionando: IVA-001" in task.prompt
+    assert "el escenario en verde debe seguir funcionando" in task.prompt
     assert "{" not in task.prompt.replace("{out}", "")
     vcs.changed_paths.assert_called_once_with("padre", "verde")
 
@@ -285,7 +285,7 @@ def test_the_refactor_hears_both_measures_of_the_code_in_their_order(tmp_path: P
     assert "más tokens en clones que el verde en todo el proyecto (300)" in prompt
     assert sum(line.startswith("Mídel") for line in lines) == 2
     assert "{medidas_del_codigo}" not in prompt
-    checks = prompt.split("antes de terminar:\n")[1].split("\n\n")[0]
+    checks = prompt.split("no las relances sin haber cambiado nada.\n")[1].split("\n\n")[0]
     assert "/repetido.py src`" in checks
 
 
@@ -411,7 +411,7 @@ def test_the_refactor_prompt_has_every_rule_in_place(tmp_path: Path) -> None:
 
     prompt = _task(executor).prompt
     assert "{regla_" not in prompt
-    assert "- No cambies el comportamiento. Todos estos escenarios funcionan" in prompt
+    assert "- No cambies el comportamiento: el escenario en verde debe seguir funcionando" in prompt
 
 
 def test_the_refactor_prompt_names_the_tests_only_the_ci_runs(tmp_path: Path) -> None:

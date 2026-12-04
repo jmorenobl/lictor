@@ -58,20 +58,73 @@ def forbidden_rule(
     return f"- Tampoco crees ni modifiques, en ninguna carpeta: {paths}.\n"
 
 
-def greens_rule(green_ids: Sequence[str], role: Role) -> str:
-    """The scenarios already green, which must stay so; the refactor's rule stands without them."""
+_CHECKED_WHOLE: Final = "Lictor lo comprueba con la aceptación entera"
+
+
+def _greens_count(count: int) -> str:
+    if count == 1:
+        return "el escenario en verde debe seguir funcionando"
+    return f"los {count} escenarios en verde deben seguir funcionando"
+
+
+def greens_rule(count: int, role: Literal["implement", "refactor"]) -> str:
+    """The scenarios already green, counted, not named: the verification runs them all.
+
+    A list of every green grew with the project and told the agent nothing it could act on: the
+    acceptance decides, whatever the prompt names. The refactor's rule stands without them.
+    """
     if role == "refactor":
-        named = (
-            f" Todos estos escenarios funcionan y deben seguir funcionando: {_listed(green_ids)}."
-            if green_ids
-            else ""
-        )
-        return f"- No cambies el comportamiento.{named}\n"
-    if not green_ids:
+        kept = f": {_greens_count(count)}, y {_CHECKED_WHOLE}" if count else ""
+        return f"- No cambies el comportamiento{kept}.\n"
+    if not count:
         return ""
-    if role == "driver":
-        return f"- Los escenarios {_listed(green_ids)} ya funcionan y sus tests deben pasar.\n"
-    return f"- Estos escenarios ya funcionan y deben seguir funcionando: {_listed(green_ids)}.\n"
+    said = _greens_count(count)
+    return f"- {said[0].upper()}{said[1:]}: {_CHECKED_WHOLE}.\n"
+
+
+def driver_greens_rule(listed: Sequence[str], integrated: int) -> str:
+    """The greens whose tests the driver must keep: named in a file it reads whole, counted in
+    the integrated ones, which it reads as a line each (S65).
+
+    A file with a pending scenario comes whole, and only the names tell the driver which of its
+    scenarios already have a test: without them it could write a second one.
+    """
+    rest = (
+        f"los {integrated} de los ficheros integrados"
+        if integrated != 1
+        else "el de un fichero integrado"
+    )
+    if listed:
+        tail = f", como {rest}" if integrated else ""
+        return f"- Los escenarios {_listed(listed)} ya funcionan y sus tests deben pasar{tail}.\n"
+    if not integrated:
+        return ""
+    if integrated == 1:
+        return "- El escenario de un fichero integrado ya funciona y su test debe pasar.\n"
+    return (
+        f"- Los {integrated} escenarios de los ficheros integrados ya funcionan y sus tests "
+        "deben pasar.\n"
+    )
+
+
+def loop_rule(scenario_check: str | None, after_acceptance: bool) -> str:
+    """What the implementer runs while it works: its scenario's test, not the whole acceptance.
+
+    Each whole run grew with the project, and the verification repeats it anyway (principle 6 of
+    the test pattern). A selector that picks nothing falls back to the whole acceptance. After a
+    failure in the acceptance, the scenario that broke is checked too: the narrowed run misses it.
+    """
+    if scenario_check is None:
+        return ""
+    again = (
+        " Si el intento anterior falló en otro escenario, compruébalo también."
+        if after_acceptance
+        else ""
+    )
+    return (
+        f"- Mientras trabajas, comprueba el escenario con `{scenario_check}`; si no selecciona "
+        f"ningún test, usa la aceptación entera.{again}\n"
+    )
 
 
 def protected_rule(protected: Sequence[str]) -> str:

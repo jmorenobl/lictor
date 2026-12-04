@@ -93,6 +93,12 @@ una sola vez. Solo mide si el proyecto tiene `pytest-cov`; sin él, `unit` corre
 muestra `coverage` como omitido, no como fallido. Si la persona quiere medir cobertura, o un
 mínimo, que lo añada antes del run con `uv add --dev pytest-cov`.
 
+**El agente comprueba su escenario mientras trabaja.** El perfil acota la aceptación con
+`acceptance.agent_select` (`-k test_{scenario_name}`), que va detrás de la orden de aceptación que
+use el proyecto: si cambia `acceptance.run` (otra carpeta, `-n auto`), lo hereda igual. Si sus tests
+no se llaman `test_<id>`, escribe otro selector en `lictor.json` o `"agent_select": null`, y el
+agente usará la aceptación entera. La verificación ejecuta siempre la aceptación entera.
+
 **`lint` y `format` miran todo el proyecto**, también ficheros de la persona y los bloques de código
 de los `.md` (ruff los formatea). Si fallan en HEAD por un fichero fuera de `paths.writable`, solo
 la persona puede arreglarlo: formatéalo en un commit suyo, o déjalo fuera con `extend-exclude` en

@@ -71,6 +71,7 @@ from lictor.domain.results import (
 from lictor.domain.rewritten import NOTHING_REWRITTEN, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
 from lictor.domain.stub_proof import unchecked_note
+from lictor.domain.turns import Turns, TurnsCall
 from lictor.domain.unexecuted import (
     UNEXECUTED,
     UNEXECUTED_TITLE,
@@ -539,6 +540,20 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
     if len(first) > _DENIED_TARGET_CHARS or len(lines) > 1:
         first = f"{first[:_DENIED_TARGET_CHARS]}…"
     return f"`{first.replace('`', "'")}`" if first else ""
+
+
+def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> TurnsCall:
+    """What a finished call says of its turns; one written before 0.29.0 has no limit."""
+    return TurnsCall(
+        role=role,
+        turns=int(data.get("num_turns") or 0),
+        limit=int(data.get("max_turns") or 0),
+        cut=data.get("status") == "max_turns",
+        cost_usd=float(data.get("cost_usd") or 0.0),
+        whole_acceptance=int(data.get("whole_acceptance_runs") or 0),
+        scenario=scenario,
+        attempt=int(data.get("attempt") or 0),
+    )
 
 
 def _note_durations(
@@ -1096,6 +1111,7 @@ class BuildReport:
             "already_met": [],
             "driver_names": [],
             "durations": Durations(),
+            "turns": Turns(),
             "stub_unchecked": [],
             "unchecked_why": "",
             "driver_exempt": [],
@@ -1324,6 +1340,7 @@ class BuildReport:
             # Its process never ran: no call of the agent, told apart so the journal adds up (S41).
             info["not_started"] += 1
             return
+        info["turns"].add(_turns_call(role, sid, ev.data))
         scen = info["driver"] if sid is None else info["scenarios"].get(sid)
         if sid is not None and role == REFACTOR_ROLE:
             scen = _refactor_of(info, sid)
@@ -1335,6 +1352,9 @@ class BuildReport:
         controls = recorded_controls(ev.data.get("controls"))
         acceptance = acceptance_from_record(ev.data.get("acceptance"))
         refactor = ev.data.get("role") == REFACTOR_ROLE
+        attempt = ev.data.get("attempt")
+        if ev.data.get("ok") and isinstance(attempt, int):
+            info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
         owner = _verified_owner(info, sid, refactor=refactor)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
@@ -1457,6 +1477,7 @@ class BuildReport:
             lines.extend(info["attempts"])
 
         lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
+        lines.extend(["", "## Turnos del agente", *info["turns"].lines()])
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]

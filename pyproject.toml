@@ -151,6 +151,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_generated.py",
     "tests/unit/test_rewritten.py",
     "tests/unit/test_durations.py",
+    "tests/unit/test_turns.py",
     "tests/unit/test_driver_measures.py",
     "tests/unit/test_stub_proof.py",
     "tests/unit/test_declared_stubs.py",

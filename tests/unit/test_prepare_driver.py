@@ -520,6 +520,23 @@ def _prompt(executor: MagicMock) -> str:
     return task.prompt
 
 
+def test_the_greens_of_integrated_files_are_counted_not_named(tmp_path: Path) -> None:
+    """Their files are a line each (S65): naming every green grew the prompt with the project."""
+    _, executor, _ = _execute_driver(
+        tmp_path,
+        AgentResult(status="ok"),
+        green_ids=["IVA-001", "NIF-001", "NIF-002"],
+        integrated_files=["features/nif.feature"],
+        integrated_green_ids=["NIF-001", "NIF-002"],
+    )
+
+    lines = [line for line in _prompt(executor).splitlines() if "ya funcionan" in line]
+    assert lines == [
+        "- Los escenarios IVA-001 ya funcionan y sus tests deben pasar, como los 2 de los "
+        "ficheros integrados."
+    ]
+
+
 def test_driver_prompt_names_greens_and_reopened_scenarios(tmp_path: Path) -> None:
     _, executor, _ = _execute_driver(
         tmp_path, AgentResult(status="ok"), green_ids=["IVA-002"], reopened_ids=["IVA-001"]
@@ -628,7 +645,10 @@ def test_driver_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> No
     prompt = _prompt(executor)
     # F83: Bash by prefix; its call has no copy of the profile's files, so what names them goes.
     assert "Bash solo admite órdenes que empiecen por: `make`." in prompt
-    assert "El proyecto se comprueba con:\n  - `make lint`\n  - `make test`\n" in prompt
+    assert (
+        "El proyecto se comprueba con estas órdenes; no las relances sin haber cambiado nada:\n"
+        "  - `make lint`\n  - `make test`\n"
+    ) in prompt
     assert "lictor_files" not in prompt
     assert "un intérprete o un script" in prompt
     assert "Lee con Read, Grep y Glob" in prompt

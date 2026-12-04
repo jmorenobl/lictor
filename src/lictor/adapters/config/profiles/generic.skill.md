@@ -14,6 +14,12 @@ Para cualquier lenguaje que deje un informe JUnit (Go, Node, Python sin `uv` o s
   significan «fallaron tests»), `code_paths` (dónde está el código, dentro de `paths.writable`) y
   `agent_tools` (lo que el agente puede ejecutar: la aceptación y cada control, con la misma
   orden; si no, se le caen de la lista y `doctor` avisa en «Órdenes del agente»).
+- **`acceptance.agent_select` acota la aceptación al test de un escenario** mientras el agente
+  trabaja: va detrás de `acceptance.run` sin su informe, con `{scenario}` (el ID tal cual) o
+  `{scenario_name}` (en minúsculas y con `_`). Sin él, el agente lanza la aceptación entera en cada
+  comprobación, lo que en un proyecto grande cuesta minutos por llamada. No decide nada: la
+  verificación ejecuta siempre la aceptación entera. Necesita una regla por prefijo en
+  `agent_tools`, o `doctor` avisa.
 - **Los stubs fallan con el texto `lictor: no implementado` y llevan sus constantes**, con la
   firma del código terminado. La línea que falla va sola dentro de su función, y acaba con un
   comentario `lictor-impostor: <A> | <B>`: dos sentencias que la sustituyen devolviendo dos
@@ -69,6 +75,7 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
   "acceptance": {
     "run": "gotestsum --junitfile {out} -- ./acceptance/...",
     "failure_exit_codes": [1],
+    "agent_select": "-run '(?i)test_{scenario_name}'",
     "driver_hints": "…(receta de Go, abajo)…"
   },
   "controls": [
@@ -87,7 +94,9 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
 
 **Go:**
 
-- Aceptación: `gotestsum --junitfile {out} -- ./acceptance/...`, `failure_exit_codes: [1]`. Un
+- Aceptación: `gotestsum --junitfile {out} -- ./acceptance/...`, `failure_exit_codes: [1]`, y
+  `agent_select: "-run '(?i)test_{scenario_name}'"`: `-run` es una expresión regular, `(?i)` casa
+  `Test_IVA_001` con `test_iva_001`, y las comillas evitan que la shell lea los paréntesis. Un
   driver que no compila deja un único caso del paquete: el reintento recibe el error del
   compilador.
 - Entorno **sin `prepare`**: las cachés de Go cambian en cada compilación, y con `prepare` el hash

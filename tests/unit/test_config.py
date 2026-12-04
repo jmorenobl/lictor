@@ -1,5 +1,6 @@
 import ast
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -591,6 +592,47 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
     assert loaded.acceptance.failure_exit_codes == [1, 2]
 
 
+def _project_acceptance(tmp_path: Path, acceptance: dict[str, object]) -> LictorConfig:
+    config = tmp_path / "lictor.json"
+    config.write_text(
+        json.dumps({"profile": "python-uv@0.3", "acceptance": acceptance}), encoding="utf-8"
+    )
+    return load_config(config)
+
+
+def test_a_project_that_changes_the_acceptance_keeps_the_profiles_selector(
+    tmp_path: Path,
+) -> None:
+    """The selector goes after `run` as it is now: `-n auto` or another folder keep it valid."""
+    loaded = _project_acceptance(
+        tmp_path, {"run": "uv run pytest tests/bdd -n auto --junitxml {out}"}
+    )
+
+    assert loaded.acceptance.agent_select == load_profile("python-uv").acceptance.agent_select
+    assert loaded.acceptance.agent_select == "-k test_{scenario_name}"
+
+
+def test_a_project_may_write_its_own_selector_or_none(tmp_path: Path) -> None:
+    own = _project_acceptance(tmp_path, {"run": "x {out}", "agent_select": "-k {scenario}"})
+    none = _project_acceptance(tmp_path, {"run": "x {out}", "agent_select": None})
+
+    assert own.acceptance.agent_select == "-k {scenario}"
+    assert none.acceptance.agent_select is None
+
+
+@pytest.mark.parametrize(
+    ("select", "says"),
+    [
+        ("-k foo", "{scenario}"),
+        ("-k {scenario} --junitxml {out}", "no lleva"),
+        ("-k '{scenario}", "trocear"),
+    ],
+)
+def test_a_selector_names_its_scenario_and_no_report(select: str, says: str) -> None:
+    with pytest.raises(ValidationError, match=re.escape(says)):
+        AcceptanceConfig(run="suite {out}", agent_select=select)
+
+
 def test_profile_declares_how_verification_stays_out_of_the_agents_reach() -> None:
     profile = load_profile("python-uv")
     env = profile.verification.env
@@ -1178,6 +1220,16 @@ def test_fingerprint_ignores_the_budget_which_each_invocation_brings(tmp_path: P
     budget = {"budget": {"cost_usd": 5.0, "minutes": 30}}
     assert _fingerprint(_project(tmp_path, limits=budget)) == before
     assert _fingerprint(_project(tmp_path, limits={"max_attempts": 4})) != before
+
+
+def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> None:
+    """It decides nothing, and fixing one that selects nothing mustn't refuse the resume."""
+    run = "uv run pytest tests/acceptance -q --junitxml {out}"
+    before = _fingerprint(_project(tmp_path, acceptance={"run": run}))
+
+    assert _fingerprint(_project(tmp_path, acceptance={"run": run, "agent_select": None})) == before
+    changed = {"run": run.replace("-q", "-x")}
+    assert _fingerprint(_project(tmp_path, acceptance=changed)) != before
 
 
 @pytest.mark.parametrize("keep", [0, -1])

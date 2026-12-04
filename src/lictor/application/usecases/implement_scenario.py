@@ -13,7 +13,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.usecases.agent_events import AgentCall
+from lictor.application.usecases.agent_events import started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.complexity import implementer_complexity_text
@@ -36,7 +36,13 @@ from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
-from lictor.domain.prompt_lists import filled, forbidden_rule, greens_rule, suppressions_rule
+from lictor.domain.prompt_lists import (
+    filled,
+    forbidden_rule,
+    greens_rule,
+    loop_rule,
+    suppressions_rule,
+)
 from lictor.domain.rules import error_for_agent
 
 _STOPPED_EARLY_NOTES: dict[str, str] = {
@@ -81,6 +87,11 @@ class ImplementScenarioRequest:
     conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
+    # The acceptance as the run has it: the journal counts the agent's whole runs of it.
+    acceptance_run: str = ""
+    acceptance_select: str | None = None  # what narrows it, which no whole run carries
+    # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
+    scenario_check: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,18 +170,8 @@ class ImplementScenario:
                 raw_path=raw_path,
             )
             prompt_file = save_prompt(raw_path, prompt, request.project_root)
-            started = AgentCall(
-                run_id=request.run_id,
-                scenario_id=request.scenario.id.value,
-                role="implement",
-                attempt=request.attempt + 1,
-                signal="",
-                model=request.model,
-                cli_version="",
-                prompt_sha=prompt_sha,
-                raw_path=raw_path,
-                project_root=request.project_root,
-                prompt=prompt_file,
+            started = started_call(
+                request, task, request.scenario.id.value, request.attempt + 1, prompt_file
             )
             turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
                 task,
@@ -217,7 +218,8 @@ class ImplementScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "implement"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "implement"),
-            "{regla_verdes}": greens_rule(request.green_ids, "implement"),
+            "{regla_verdes}": greens_rule(len(request.green_ids), "implement"),
+            "{bucle}": loop_rule(request.scenario_check, request.failed_at == "acceptance"),
             **agent_command_lines(
                 request.allowed_tools,
                 request.check_commands,
