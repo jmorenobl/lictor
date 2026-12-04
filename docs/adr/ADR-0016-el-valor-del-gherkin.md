@@ -233,7 +233,11 @@ made 59 runs of all 65 new tests (350 s of a 745 s red check), for one test with
    comparison (`reached_the_interface`). The first control, run with other tests, only masks what
    changes by itself. Without this, a lazy first call, or a sequence or counter that depends on
    which tests ran before, would look like the value's doing: a false input, which for a Then can
-   weigh a verdict. A run whose second control didn't report the test tells nothing.
+   weigh a verdict. A run counts only beside a second control that ended as the first (status and
+   failing step): one that didn't, or didn't report the test, means the test depends on the tests
+   it ran beside. Its runs tell nothing, and the value is `unsettled`, which keeps the test from
+   having every value read: a test that fails alone whatever its value would otherwise look as if
+   it caught every change. The first control masks only a call of the same function.
 3. Which tests a run holds goes through the profile's `oracle.targets` (`LICTOR_TARGETS`, plugin
    `lictor_targets`), shared with the stubs' runs (ADR-0012, amendment for 0.29.0). It deselects
    only when each scenario told keeps a test; otherwise everything runs, as before. The Gherkin's

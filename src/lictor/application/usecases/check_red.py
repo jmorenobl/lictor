@@ -1179,7 +1179,8 @@ class CheckRed:
                 problems.append(f"con {constant.name}: {problem}")
             else:
                 runs.append((constant.name, results))
-            if index == 1:
+            if index == 1 and problem is None:
+                # A first run that told nothing has nothing to compare: the rest run whole.
                 witness = self._witness(request, step_dir, rev, new_pending, results)
                 if isinstance(witness, _Rejection):
                     return witness, runs, apart
@@ -1221,7 +1222,10 @@ class CheckRed:
         )
         if isinstance(ran, _Rejection):
             return ran
-        apart = apart_from_the_suite(whole, ran[0], new_pending, request.oracle.driver)
+        alone, problem = ran
+        if problem is not None:
+            return None, None  # the witness told nothing: the rest run whole, nothing compared
+        apart = apart_from_the_suite(whole, alone, new_pending, request.oracle.driver)
         return (None if apart else tuple(new_pending)), apart
 
     def _constant_run(

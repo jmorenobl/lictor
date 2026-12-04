@@ -566,3 +566,49 @@ def test_where_nothing_was_read_there_is_no_place() -> None:
     facts = _facts(mas_0=failed, menos_0=failed, mas_1=None, menos_1=None)
 
     assert (facts.place, facts.read_at) == ("", ())
+
+
+def test_a_second_control_that_ended_otherwise_than_the_first_settles_nothing() -> None:
+    """Alone with fewer tests, the test fails in its Then whatever its value: it depends on what
+    the others left. Its caught runs aren't the value's doing, and nothing is read."""
+    failing = _case("failure", trace=TRACE, kind="assertion", step="then", frame=OWN, line="12")
+    runs = {(mode, n): CAUGHT for mode in MODES for n in to_change(CONTROL)}
+
+    facts = gherkin_facts(CONTROL, dict.fromkeys(to_change(CONTROL), failing), runs, MODES, DRIVER)
+
+    assert facts.read == ()
+    assert facts.unsettled == to_change(CONTROL)
+    assert not facts.every_value_read
+
+
+def test_a_second_control_that_stopped_earlier_gives_no_input() -> None:
+    """Its trace is shorter: compared with it, every run would look like an input."""
+    stopped = _case("failure", trace="1:aa:x1.y1", kind="error", step="when")
+    survived = _case(trace=TRACE, altered=True)
+    runs = {(mode, n): survived for mode in MODES for n in to_change(CONTROL)}
+
+    facts = gherkin_facts(CONTROL, dict.fromkeys(to_change(CONTROL), stopped), runs, MODES, DRIVER)
+
+    assert facts.inputs == ()
+    assert not facts.every_value_read
+
+
+def test_a_value_read_beside_one_unsettled_value_doesn_t_make_every_value_read() -> None:
+    runs = {(mode, n): CAUGHT for mode in MODES for n in to_change(CONTROL)}
+    again: dict[int, TestCaseResult | None] = {0: CONTROL, 1: None}
+
+    facts = gherkin_facts(CONTROL, again, runs, MODES, DRIVER)
+
+    assert (facts.read, facts.unsettled) == ((0,), (1,))
+    assert not facts.every_value_read
+
+
+def test_a_call_of_the_first_control_masks_only_the_same_call() -> None:
+    """The first control ran other tests, so its calls may be shifted: one of another function at
+    the same index, with as many arguments, masks nothing."""
+    again = _case(trace="0:ll:k1.k2,1:aa:x1.y1")  # same tests as the change: a lazy call first
+    # Its call 1 has as many arguments as the change's call 1, all different, but isn't the same.
+    first = _case(trace="1:aa:x1.y9,2:bb:z1.w1")
+    changed = _case("failure", trace="0:ll:k1.k2,1:aa:x2.y1")
+
+    assert reached_the_interface(changed, first, again)

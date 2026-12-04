@@ -52,11 +52,15 @@ class GherkinFacts:
     place: str = ""  # where the test's assertion caught a changed value: `file:line`
     # The statements, from the step's own, of each assertion that caught a value read (F85).
     read_at: tuple[tuple[Statement, ...], ...] = ()
+    # Values whose second control didn't end as the first: the test depends on what the tests it
+    # ran beside leave, and nothing its runs said counts (amendment of 0.29.0).
+    unsettled: tuple[int, ...] = ()
 
     @property
     def every_value_read(self) -> bool:
-        """Each value that isn't an input is read, and at least one is."""
-        return bool(self.read) and not self.survived
+        """Each value that isn't an input is read, and at least one is, all beside a second
+        control that ended as the first."""
+        return bool(self.read) and not self.survived and not self.unsettled
 
 
 def static_facts(control: TestCaseResult) -> GherkinFacts:
@@ -84,7 +88,7 @@ def gherkin_facts(
     by_value = {
         number: [
             value_outcome(
-                with_control(runs.get((mode, number)), again.get(number)),
+                with_control(runs.get((mode, number)), control, again.get(number)),
                 control,
                 again.get(number),
                 driver,
@@ -93,6 +97,7 @@ def gherkin_facts(
         ]
         for number in to_change(control)
     }
+    unsettled = tuple(n for n in to_change(control) if not settled(control, again.get(n)))
     read, inputs, survived, errors = _sorted_values(by_value)
     found = [case for n in read for m in modes if (case := runs.get((m, n))) is not None]
     place = next((_place(case) for case in found), "")
@@ -108,6 +113,7 @@ def gherkin_facts(
         errors,
         place,
         read_at,
+        unsettled,
     )
 
 
@@ -154,12 +160,21 @@ def value_outcome(
     return "cazado" if own and case.failed_step == THEN else "error"
 
 
+def settled(control: TestCaseResult, again: TestCaseResult | None) -> bool:
+    """Whether the second control, run with fewer tests, ended as the first: if it didn't, the
+    test depends on what the others leave, and a failure beside it isn't the value's doing."""
+    if again is None:
+        return False
+    return (again.status, again.failed_step) == (control.status, control.failed_step)
+
+
 def with_control(
-    case: TestCaseResult | None, again: TestCaseResult | None
+    case: TestCaseResult | None, control: TestCaseResult, again: TestCaseResult | None
 ) -> TestCaseResult | None:
-    """A changed run counts only beside a second control with the same tests: compared with the
-    first, run with others, what the other tests did would look like the value's doing."""
-    return case if again is not None else None
+    """A changed run counts only beside a second control with the same tests that ended as the
+    first: compared with the first, run with others, what the other tests did would look like
+    the value's doing, and beside one that ended otherwise, the test's own end isn't the value's."""
+    return case if settled(control, again) else None
 
 
 def reached_the_interface(
@@ -188,8 +203,9 @@ def _same_call(mine: str, theirs: str, again: str | None) -> bool:
     (where, args), (their_where, their_args) = _call(mine), _call(theirs)
     if where != their_where or len(args) != len(their_args):
         return False
-    masks = _call(again)[1] if again is not None else their_args
-    if len(masks) != len(their_args):
+    # The first control ran other tests: its call at the same index masks only if it's the same.
+    mask_where, masks = _call(again) if again is not None else (where, their_args)
+    if mask_where != where or len(masks) != len(their_args):
         masks = their_args
     return all(a == b or b != c for a, b, c in zip(args, their_args, masks, strict=True))
 

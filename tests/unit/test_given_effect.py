@@ -100,3 +100,12 @@ def test_a_run_without_the_second_control_of_its_tests_is_unjudged() -> None:
     facts = given_facts(_CONTROL, {1: _CONTROL}, runs)
 
     assert facts == GivenFacts(values=2, unused=(), unjudged=2)
+
+
+def test_a_second_control_that_ended_otherwise_leaves_the_value_unjudged() -> None:
+    changed = _case("0:aaaaaa:11111111,2:bbbbbb:22222222", altered=True)
+    passed_alone = _case("0:aaaaaa:11111111,2:bbbbbb:22222222", status="passed")
+
+    facts = given_facts(_CONTROL, {0: passed_alone, 1: passed_alone}, {0: changed, 1: changed})
+
+    assert facts == GivenFacts(values=2, unused=(), unjudged=2)

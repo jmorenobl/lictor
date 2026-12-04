@@ -85,11 +85,10 @@ def apart_from_the_suite(
     """The tests that ended otherwise run alone than with the whole acceptance, over the same
     code: they depend on what other tests leave, and only the whole acceptance judges them.
 
-    A test a run didn't report ended otherwise too: nothing says it would end the same.
+    A test either run didn't report ended otherwise too: nothing says it would end the same.
     """
-    return tuple(
-        sid for sid in ids if caught(whole.get(sid), driver) != caught(alone.get(sid), driver)
-    )
+    ends = {sid: (caught(whole.get(sid), driver), caught(alone.get(sid), driver)) for sid in ids}
+    return tuple(sid for sid, (a, b) in ends.items() if a != b or "sin_resultado" in (a, b))
 
 
 @dataclass(frozen=True)

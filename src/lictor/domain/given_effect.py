@@ -60,7 +60,7 @@ def given_facts(
     the second control of that run's tests (`again`, by number)."""
     values = control.given.values
     outcomes = {
-        n: given_outcome(with_control(runs.get(n), again.get(n)), control, again.get(n))
+        n: given_outcome(with_control(runs.get(n), control, again.get(n)), control, again.get(n))
         for n in control.given.alterable
     }
     unused = tuple(values[n] for n, o in outcomes.items() if o == "sin_efecto" and n < len(values))

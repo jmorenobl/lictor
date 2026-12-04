@@ -299,3 +299,7 @@ def test_a_test_that_ends_otherwise_alone_than_in_the_whole_acceptance_is_apart(
 
     # D-1 wasn't reported alone: nothing says it ends the same.
     assert apart == ("B-1", "C-1", "D-1")
+
+
+def test_a_test_neither_run_reported_is_apart() -> None:
+    assert apart_from_the_suite({}, {}, ["A-1"], DRIVER) == ("A-1",)

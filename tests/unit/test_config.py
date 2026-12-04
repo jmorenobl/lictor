@@ -1843,7 +1843,8 @@ def test_the_profile_declares_the_impostor_of_the_interface() -> None:
     assert defences.interface_impostor == InterfaceImpostor(
         "LICTOR_IMPOSTOR", "control", ("mas", "menos"), gherkin="LICTOR_GHERKIN"
     )
-    assert defences.targets_variable == "LICTOR_TARGETS"
+    # The plugin reads a fixed name: another would be valid and narrow nothing.
+    assert defences.targets_variable == lictor_targets.VARIABLE
 
 
 def _profile_with(**changes: Any) -> dict[str, Any]:

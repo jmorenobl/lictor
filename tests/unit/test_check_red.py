@@ -1183,6 +1183,43 @@ def test_a_new_test_that_ends_otherwise_alone_keeps_the_constants_on_the_whole_a
     assert measured.data["apart"] == ["IVA-001"]
 
 
+def test_a_first_constant_that_told_nothing_has_no_witness_and_the_rest_run_whole(
+    tmp_path: Path,
+) -> None:
+    reports = {
+        **_caught_by_a_constant_each(),
+        "return None": ("", 2),
+        "return True": (
+            _suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002", "assertion")),
+            1,
+        ),
+    }
+    use_case, request, event_log, _, runner = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    assert runner.targets == [None, None, None]  # red, the first constant, the second: no witness
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["apart"] is None
+
+
+def test_a_witness_that_told_nothing_leaves_the_rest_on_the_whole_acceptance(
+    tmp_path: Path,
+) -> None:
+    reports = {**_caught_by_a_constant_each(), "return None solos": ("", 2)}
+    use_case, request, event_log, _, runner = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    assert runner.targets == [None, None, ["IVA-001", "IVA-002"], None]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["apart"] is None
+
+
 def test_without_a_variable_for_the_targets_every_constant_runs_the_whole_acceptance(
     tmp_path: Path,
 ) -> None:
