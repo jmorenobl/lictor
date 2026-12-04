@@ -256,17 +256,18 @@ def _select_options(select: str | None) -> tuple[str, ...]:
 
 def _runs_whole(command: str, required: Sequence[str], narrowing: Sequence[str]) -> bool:
     tokens = _split(command)
-    if tokens is None:
-        return False
-    if any(t.startswith(option) for t in tokens for option in narrowing):
-        return False
-    paths = [r for r in required if _path_like(r)]
-    if any(
-        t != p and (t.startswith(f"{p}/") or t.startswith(f"{p}::")) for t in tokens for p in paths
-    ):
+    if tokens is None or _narrows(tokens, required, narrowing):
         return False
     found = iter(tokens)
     return all(word in found for word in required)
+
+
+def _narrows(tokens: Sequence[str], required: Sequence[str], narrowing: Sequence[str]) -> bool:
+    """Whether a command picks part of the acceptance: by an option, or by a path inside it."""
+    if any(token.startswith(option) for token in tokens for option in narrowing):
+        return True
+    inside = [(f"{path}/", f"{path}::") for path in required if _path_like(path)]
+    return any(token.startswith(prefixes) for token in tokens for prefixes in inside)
 
 
 @dataclass(frozen=True)

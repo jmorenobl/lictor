@@ -49,20 +49,26 @@ def _bash_commands(events: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
 
     A refused one counts too: it was asked for, and cost its turn.
     """
-    found: list[str] = []
-    for event in events:
-        if event.get("type") != "assistant":
-            continue
-        message = event.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        for item in content if isinstance(content, list) else ():
-            if not (isinstance(item, dict) and item.get("type") == "tool_use"):
-                continue
-            tool_input = item.get("input")
-            command = tool_input.get("command") if isinstance(tool_input, dict) else None
-            if item.get("name") == "Bash" and isinstance(command, str):
-                found.append(command)
-    return tuple(found)
+    items = [item for event in events for item in _assistant_items(event)]
+    return tuple(command for item in items if (command := _bash_command(item)) is not None)
+
+
+def _assistant_items(event: Mapping[str, Any]) -> list[Any]:
+    if event.get("type") != "assistant":
+        return []
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return content if isinstance(content, list) else []
+
+
+def _bash_command(item: Any) -> str | None:
+    if not (isinstance(item, dict) and item.get("type") == "tool_use"):
+        return None
+    if item.get("name") != "Bash":
+        return None
+    tool_input = item.get("input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return command if isinstance(command, str) else None
 
 
 @dataclass(frozen=True)
