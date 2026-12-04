@@ -40,20 +40,24 @@ def value_groups(values: Mapping[str, Iterable[int]]) -> tuple[ValueGroup, ...]:
             having.setdefault(number, set()).add(sid)
     groups: list[tuple[set[str], list[int]]] = []
     for number in sorted(having, key=lambda n: (-len(having[n]), n)):
-        needs = having[number]
-        joined = next(
-            (
-                numbers
-                for tests, numbers in groups
-                if needs <= tests and len(needs) * _SHARE_OF_THE_GROUP >= len(tests)
-            ),
-            None,
-        )
+        joined = _joined(groups, having[number])
         if joined is None:
-            groups.append((needs, [number]))
+            groups.append((having[number], [number]))
         else:
             joined.append(number)
     return tuple(
         ValueGroup(tuple(sid for sid in order if sid in tests), tuple(sorted(numbers)))
         for tests, numbers in groups
+    )
+
+
+def _joined(groups: list[tuple[set[str], list[int]]], needs: set[str]) -> list[int] | None:
+    """The numbers of the first group that holds every test of `needs`, at least half of its own."""
+    return next(
+        (
+            numbers
+            for tests, numbers in groups
+            if needs <= tests and len(needs) * _SHARE_OF_THE_GROUP >= len(tests)
+        ),
+        None,
     )

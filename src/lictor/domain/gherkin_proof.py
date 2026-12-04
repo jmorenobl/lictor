@@ -86,15 +86,9 @@ def gherkin_facts(
     it tells what changes in the driver's calls by itself. Without it, those runs tell nothing.
     """
     by_value = {
-        number: [
-            value_outcome(
-                with_control(runs.get((mode, number)), control, again.get(number)),
-                control,
-                again.get(number),
-                driver,
-            )
-            for mode in modes
-        ]
+        number: _outcomes(
+            control, again.get(number), [runs.get((m, number)) for m in modes], driver
+        )
         for number in to_change(control)
     }
     unsettled = tuple(n for n in to_change(control) if not settled(control, again.get(n)))
@@ -115,6 +109,19 @@ def gherkin_facts(
         read_at,
         unsettled,
     )
+
+
+def _outcomes(
+    control: TestCaseResult,
+    again: TestCaseResult | None,
+    changed: Sequence[TestCaseResult | None],
+    driver: Sequence[str],
+) -> list[ValueOutcome]:
+    """What each mode's run of one value says, beside that value's second control."""
+    return [
+        value_outcome(with_control(case, control, again), control, again, driver)
+        for case in changed
+    ]
 
 
 def _sorted_values(
