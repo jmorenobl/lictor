@@ -1,15 +1,16 @@
 # Ideas
 
-Lo que se está pensando para Lictor y todavía no se ha decidido. Una idea no es una decisión ni
-está en el roadmap: cuando se decide, pasa a una ADR de `docs/adr/` y su fichero lo dice en la
-cabecera, con el número de la ADR.
+What is being considered for Lictor and hasn't been decided yet. An idea is neither a decision
+nor on the roadmap: once decided, it becomes an ADR in `docs/adr/`, and its file says so in its
+header, with the ADR's number.
 
-Cada fichero empieza por su estado y su fecha:
+Each file starts with its status and its date:
 
-- **En estudio:** se está pensando; puede cambiar entera.
-- **Decidida:** pasó a una ADR, que es la que vale.
-- **Descartada:** se queda, con el porqué, para no volver a pensarla desde cero.
+- **Under study:** being thought through; it may change entirely.
+- **Decided:** it became an ADR, which is what holds.
+- **Discarded:** it stays, with the reason, so it isn't thought through again from scratch.
 
-| Idea | Estado |
+| Idea | Status |
 |:--|:--|
-| [Skills y metodología](skills-y-metodologia.md) | En estudio |
+| [Skills y metodología](skills-y-metodologia.md) (in Spanish) | Under study |
+| [Bootstrapping a project](bootstrapping-a-project.md) | Under study |
