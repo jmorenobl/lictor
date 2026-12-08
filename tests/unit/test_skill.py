@@ -307,6 +307,11 @@ def test_a_profile_listed_without_its_skill_file_says_so() -> None:
         "eso es configuración tuya, no un escenario",
         "`lictor doctor`",
         "`hints`",
+        # 0.31.0: whether a run goes on is told by its reason and `status`, never by its code.
+        "**Si un run sigue o ha terminado no lo dice el código de salida.**",
+        "**un run terminado no se reanuda.**",
+        "`.git/info/exclude` no cuenta",
+        "| 1 | Error interno de Lictor |",
     ],
 )
 def test_the_content_states_the_rules_the_skill_never_breaks(rule: str) -> None:

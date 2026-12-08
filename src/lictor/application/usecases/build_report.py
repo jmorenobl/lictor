@@ -12,6 +12,7 @@ from lictor.application.seal import hash_file, hash_tree
 from lictor.domain.api import break_line, describe_api
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
+    RELEASED_STUBS_NOTE,
     UNCHECKED_BY_INTERFACE,
     driver_exempt_note,
     unchecked_text,
@@ -20,6 +21,7 @@ from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.complexity import describe_over
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
+from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
     DriverMeasures,
     InterfaceMeasure,
@@ -39,6 +41,7 @@ from lictor.domain.progress import (
     cost_text,
     duration_text,
     red_timing_text,
+    released_how,
     status_text,
 )
 from lictor.domain.proof_level import (
@@ -49,8 +52,17 @@ from lictor.domain.proof_level import (
     proof_from_record,
     unchecked_lines,
 )
-from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added
+from lictor.domain.refactor import (
+    NOTHING_ADDED,
+    NOTHING_OUTSIDE,
+    REFACTORED,
+    SKIPPED_TEXT,
+    Added,
+    Outside,
+    skip_reason_of,
+)
 from lictor.domain.results import (
+    FIX_SCOPE_HINT,
     OLDER_EVENTS,
     VERIFY_FINISHED,
     RecordedAcceptance,
@@ -213,6 +225,95 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     )
 
 
+def _released_line(
+    sid: str, reason: str, data: Mapping[str, Any], commit: str, left: Mapping[str, Any]
+) -> str:
+    """A scenario that left its quarantine: why it went there, and what made it pass (S70)."""
+    line = f"- **{sid}**: estaba en cuarentena ({reason}); {released_how(data)} en `{commit}`"
+    if reason != "spec_conflict":
+        return line
+    # F54 judges a declared conflict by the tree, not by its text: this one refuted it.
+    declared = str(left.get("last_error") or "").strip()
+    refuted = f"{line}. El conflicto que declaró quedó refutado por ese árbol"
+    return f"{refuted}:\n  ```\n  {declared}\n  ```" if declared else refuted
+
+
+def _released_lines(info: dict[str, Any]) -> list[str]:
+    if not info["released"]:
+        return []
+    lines = list(info["released"])
+    if any(m.declared for *_, m in info["driver_measures"]):
+        lines.append(f"- *{RELEASED_STUBS_NOTE}*")
+    return lines
+
+
+def _note_fix(info: dict[str, Any], sid: str, attempt: object, data: Mapping[str, Any]) -> str:
+    """Keep Lictor's fix of an attempt (S71) for its section; the mark of the attempt's row."""
+    fixed = data.get("fixed")
+    if not isinstance(fixed, dict):
+        return ""
+    discarded = fixed.get("discarded")
+    saved = bool(data.get("ok")) and discarded is None
+    where = f"**{sid}**, intento {attempt}: {', '.join(_strings(fixed.get('controls')))}"
+    line = (
+        _discarded_fix(fixed, discarded)
+        if isinstance(discarded, str)
+        else _applied_fix(fixed, saved=saved)
+    )
+    info["fixes"].append((f"- {where}: {line}", saved))
+    mark = "arreglado por Lictor" if discarded is None else "arreglo descartado"
+    first = fixed.get("first_failed_at")
+    return f" ({mark}; antes {first})" if first else f" ({mark})"
+
+
+def _discarded_fix(fixed: Mapping[str, Any], discarded: str) -> str:
+    """Why a fix wasn't taken; one that looked beyond its attempt is the person's to narrow."""
+    outside = ", ".join(f"`{path}`" for path in _strings(fixed.get("outside")))
+    if not outside:
+        return f"no se aplicó, {discarded}"
+    return f"no se aplicó, {discarded} ({outside}); {FIX_SCOPE_HINT}"
+
+
+def _applied_fix(fixed: Mapping[str, Any], *, saved: bool) -> str:
+    """What a fix that was taken changed, and what came of the attempt it fixed."""
+    if fixed.get("enough") is False:
+        return "no bastó, el árbol arreglado vuelve a fallar en un control con arreglo"
+    files = ", ".join(f"`{path}`" for path in _strings(fixed.get("files")))
+    if saved:
+        return f"salvó el intento; cambió {files}"
+    return f"cambió {files}; el árbol arreglado falla en otro sitio"
+
+
+def _strings(value: object) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def _fix_lines(info: Mapping[str, Any]) -> list[str]:
+    return [line for line, _ in info["fixes"]]
+
+
+def _section(title: str, lines: Sequence[str]) -> list[str]:
+    """A section of what happened only in some runs: there only when it has something to say,
+    as its line in «Resumen»."""
+    return ["", f"## {title}", *lines] if lines else []
+
+
+def _released_summary(info: Mapping[str, Any]) -> list[str]:
+    released = len(info["released"])
+    return [f"- **Salieron de cuarentena**: {released}"] if released else []
+
+
+def _fix_summary(fixes: Sequence[tuple[str, bool]]) -> list[str]:
+    """How many attempts a fix saved, against those it didn't: only when there was one."""
+    if not fixes:
+        return []
+    saved = sum(1 for _, did in fixes if did)
+    return [
+        f"- **Intentos salvados por un arreglo de Lictor**: {saved}",
+        f"- **Arreglos que no salvaron el intento**: {len(fixes) - saved}",
+    ]
+
+
 def _quarantine_lines(info: dict[str, Any]) -> list[str]:
     if not info["quarantines"]:
         return ["- *Ningún escenario en cuarentena.*"]
@@ -281,13 +382,21 @@ _REFACTOR_TEXT: Final[Mapping[str, str]] = {
     "applied": "aplicado",
     "discarded": "descartado",
     "unchanged": "sin cambios",
+    "skipped": "omitido",
 }
 
 
 def _refactor_of(info: dict[str, Any], sid: str) -> dict[str, Any]:
     """What the refactor of one scenario ended in and cost, made on first sight."""
     refactors: dict[str, dict[str, Any]] = info["refactors"]
-    blank = {"status": "", "failed_at": "", "rewritten": NOTHING_REWRITTEN, "added": NOTHING_ADDED}
+    blank = {
+        "status": "",
+        "failed_at": "",
+        "skipped": None,
+        "outside": NOTHING_OUTSIDE,
+        "rewritten": NOTHING_REWRITTEN,
+        "added": NOTHING_ADDED,
+    }
     return refactors.setdefault(sid, {**_new_owner(), **blank})
 
 
@@ -296,6 +405,8 @@ def _refactor_text(refactor: Mapping[str, Any] | None) -> str:
     if refactor is None or not refactor["status"]:
         return "-" if refactor is None else "en curso"
     text = _REFACTOR_TEXT.get(refactor["status"], refactor["status"])
+    if refactor["skipped"] is not None:
+        return f"{text} ({SKIPPED_TEXT[refactor['skipped']]})"
     return f"{text} ({refactor['failed_at']})" if refactor["failed_at"] else text
 
 
@@ -309,6 +420,9 @@ def _refactor_lines(info: Mapping[str, Any]) -> list[str]:
             f"- **{sid}**: {_refactor_text(refactor)}{commit}; {calls_text(refactor['calls'])}, "
             f"{cost_text(refactor['cost_usd'], _COST_DECIMALS)}, {spent}"
         )
+        outside: Outside = refactor["outside"]
+        if outside.text():
+            lines.append(f"  - Fuera de lo que cambió su escenario: {outside.text()}")
         lines.extend([*refactor["added"].report_lines(), *refactor["rewritten"].report_lines()])
     return lines or ["- *Ningún refactor.*"]
 
@@ -543,10 +657,10 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
 
 
 def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> TurnsCall:
-    """What a finished call says of its turns; one written before 0.29.0 has no limit."""
+    """What a finished call says of its turns, its model calls; before 0.29.0 it had no limit."""
     return TurnsCall(
         role=role,
-        turns=int(data.get("num_turns") or 0),
+        turns=int(data.get("turns") or 0),
         limit=int(data.get("max_turns") or 0),
         cut=data.get("status") == "max_turns",
         cost_usd=float(data.get("cost_usd") or 0.0),
@@ -727,6 +841,7 @@ _STUB_WORDS = {
     "fuera_del_entonces": "rechazado: aserción fuera del Entonces",
     "sobrevive": "rechazado: pasa con una constante",
     "no_aserta": "rechazado: falla sin una aserción del driver",
+    "sin_definir": "rechazado: un paso sin definir",
     "no_concluyente": "rechazado: sin resultado",
 }
 _STUB_VERDICT_WORDS = {
@@ -739,6 +854,7 @@ _CAUGHT_WORDS = {
     "entonces": "aserción de un Entonces",
     "otro_paso": "aserción de otro paso",
     "no_aserta": "falla sin una aserción del driver",
+    "sin_definir": "un paso sin definir",
     "sin_implementar": "sin implementar",
     "pasa": "pasa",
     "sin_resultado": "sin resultado",
@@ -947,6 +1063,19 @@ def _retirement_notes(events: list[Event], retired: Mapping[str, Event]) -> list
     ]
 
 
+def _status_cell(scenario: Mapping[str, Any], marked: bool) -> str:
+    """A scenario's status, and for a green how it got there and whether the sealed driver
+    named it in a conflict (N1)."""
+    status = status_text(scenario["status"])
+    if scenario["status"] != "green":
+        return status
+    if scenario["already_met"]:
+        status = f"{status} (ya se cumplía)"
+    elif scenario["collateral"]:
+        status = f"{status} (colateral)"
+    return f"{status} (conflicto declarado)" if marked else status
+
+
 def _scenario_table(
     info: Mapping[str, Any], owners: list[dict[str, Any]], totals: Mapping[str, int | float]
 ) -> list[str]:
@@ -962,11 +1091,7 @@ def _scenario_table(
         driver = info["driver"]
         lines.append(_row(DRIVER_OWNER, "Driver de aceptación", driver["status"], driver))
     for sid, s in sorted(info["scenarios"].items()):
-        status = status_text(s["status"])
-        if s["status"] == "green" and s["already_met"]:
-            status = f"{status} (ya se cumplía)"
-        elif s["status"] == "green" and s["collateral"]:
-            status = f"{status} (colateral)"
+        status = _status_cell(s, info["conflicts"].marked(sid))
         refactor = info["refactors"].get(sid)
         lines.append(_row(sid, s["name"], status, s, _refactor_text(refactor)))
     refactors = list(info["refactors"].values())
@@ -1083,6 +1208,8 @@ class BuildReport:
             "totals": {},
             "scenarios": {},
             "quarantines": {},
+            "released": [],  # what left its quarantine in this run (S70)
+            "fixes": [],  # Lictor's fixes of an attempt (S71)
             "failed_by_level": defaultdict(int),
             "attempts": [],
             "check_controls": [],
@@ -1112,6 +1239,8 @@ class BuildReport:
             "driver_names": [],
             "durations": Durations(),
             "turns": Turns(),
+            # Every conflict the calls declared, and what became of each (N1).
+            "conflicts": DeclaredConflicts(),
             "stub_unchecked": [],
             "unchecked_why": "",
             "driver_exempt": [],
@@ -1202,7 +1331,12 @@ class BuildReport:
     def _on_scenario_green(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
         commit = str(ev.data.get("commit", ""))[:12]
-        if ev.data.get("proof") == "interface":
+        released = ev.data.get("quarantined")
+        if sid and isinstance(released, str):
+            # It left its quarantine (S70): no longer counted there, and told apart.
+            left = info["quarantines"].pop(sid, {})
+            info["released"].append(_released_line(sid, released, ev.data, commit, left))
+        elif ev.data.get("proof") == "interface":
             info["already_met"].append(
                 f"- **{sid}**: el código ya lo cumplía; su test falla cuando la interfaz devuelve "
                 f"otro valor, y pasó sin llamar al agente en `{commit}`"
@@ -1218,6 +1352,7 @@ class BuildReport:
             info["scenarios"][sid]["commit"] = str(ev.data.get("commit", "-"))
             info["scenarios"][sid]["collateral"] = bool(ev.data.get("collateral"))
             info["scenarios"][sid]["already_met"] = ev.data.get("proof") == "interface"
+            info["conflicts"].scenario(sid, "verde")
             raw_attempts = ev.data.get("attempt", ev.data.get("attempts", 1))
             if isinstance(raw_attempts, (int, str)):
                 info["scenarios"][sid]["attempts"] = max(
@@ -1229,6 +1364,7 @@ class BuildReport:
         if sid:
             if sid in info["scenarios"]:
                 info["scenarios"][sid]["status"] = "quarantined"
+            info["conflicts"].scenario(sid, "cuarentena")
             info["quarantines"][sid] = {
                 "reason": str(ev.data.get("reason", "cuarentena")),
                 "last_error": str(ev.data.get("last_error") or ev.data.get("details") or ""),
@@ -1243,6 +1379,7 @@ class BuildReport:
 
     def _on_driver_sealed(self, ev: Event, info: dict[str, Any]) -> None:
         _note_red_check(info, "sellado", ev)
+        info["conflicts"].sealed(ev.data.get("conflict"))
         info["driver_seen"] = True
         info["driver"]["status"] = "sellado"
         info["driver"]["commit"] = str(ev.data.get("commit", "-"))
@@ -1274,6 +1411,7 @@ class BuildReport:
 
     def _on_driver_rejected(self, ev: Event, info: dict[str, Any]) -> None:
         _note_red_check(info, f"rechazado ({ev.data.get('reason')})", ev)
+        info["conflicts"].rejected(ev.data.get("attempt"))
         info["driver_seen"] = True
         if ev.data.get("final"):
             info["driver"]["status"] = "rechazado"
@@ -1305,6 +1443,7 @@ class BuildReport:
     def _on_run_finished(self, ev: Event, info: dict[str, Any]) -> None:
         info["reached_finish"] = True
         self._on_run_stopped(ev, info)
+        info["conflicts"].stopped(ev.data.get("exit_code"))
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
             info["totals"] = totals
@@ -1329,6 +1468,8 @@ class BuildReport:
             refactor["commit"] = str(ev.data.get("commit") or "-")
             refactor["rewritten"] = Rewritten.of(ev.data.get("rewritten"))
             refactor["added"] = Added.of(ev.data.get("added"))
+            refactor["skipped"] = skip_reason_of(ev.data.get("skipped"))
+            refactor["outside"] = Outside.of(ev.data.get("outside"))
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
@@ -1336,6 +1477,7 @@ class BuildReport:
         sid = ev.scenarioid
         if sid is None:
             info["driver_seen"] = True
+        info["conflicts"].finished(sid, role, ev.data.get("attempt"), ev.data.get("conflict"))
         if ev.data.get("status") == "not_started":
             # Its process never ran: no call of the agent, told apart so the journal adds up (S41).
             info["not_started"] += 1
@@ -1367,6 +1509,7 @@ class BuildReport:
 
         attempt = f"{ev.data.get('attempt')} (refactor)" if refactor else ev.data.get("attempt")
         outcome = "verde" if ev.data.get("ok") else str(ev.data.get("failed_at") or "falló")
+        outcome += _note_fix(info, str(sid), attempt, ev.data)
         error_path = ev.data.get("error_path")
         error_cell = f"`{error_path}`" if error_path else "-"
         info["attempts"].append(f"| {sid} | {attempt} | {outcome} | {error_cell} |")
@@ -1441,21 +1584,25 @@ class BuildReport:
             *([f"- **Ejecución**: {info['run_id']}"] if info.get("run_id") else []),
             f"- **Escenarios en verde**: {greens}",
             f"- **Escenarios en cuarentena**: {quarantined}",
+            *_released_summary(info),
             f"- **Escenarios pendientes**: {pending}",
             f"- **Código de salida**: {info['exit_code']}",
             *([f"- **Motivo**: {info['exit_reason']}"] if info["exit_reason"] else []),
             f"- **Llamadas al agente**: {totals['calls']}{split}{_not_started(info)}",
             f"- **Coste total**: {cost_text(float(totals['cost_usd']), _COST_DECIMALS)}",
             f"- **Duración total**: {_total_duration(info)}",
+            *info["conflicts"].summary_lines(),
+            *_fix_summary(info["fixes"]),
             *_proof_summary(info["proof"]),
-            "",
-            "## Escenarios",
-            *_scenario_table(info, owners, totals),
         ]
+        lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
+        lines.extend(["", "## Escenarios", *_scenario_table(info, owners, totals)])
 
         lines.extend(["", "## Por fichero", *_file_lines(info, float(totals["cost_usd"]))])
 
         lines.extend(["", "## Cuarentenas", *_quarantine_lines(info)])
+        lines.extend(_section("Salieron de cuarentena", _released_lines(info)))
+        lines.extend(_section("Arreglos de Lictor", _fix_lines(info)))
 
         lines.extend(["", "## Comprobaciones del rojo", *_red_check_lines(info)])
         lines.extend(_green_sections(info))
@@ -1464,17 +1611,7 @@ class BuildReport:
         lines.extend(["", "## Denegaciones"])
         lines.extend(info["denials"] or ["- *El backend no denegó nada al agente.*"])
 
-        lines.extend(["", "## Intentos fallidos por nivel"])
-        if not info["failed_by_level"]:
-            lines.append("- *Sin fallos registrados.*")
-        else:
-            for lvl, count in sorted(info["failed_by_level"].items()):
-                lines.append(f"- **{lvl}**: {count}")
-
-        if info["attempts"]:
-            lines.extend(["", "## Verificaciones", "| Escenario | Intento | Resultado | Error |"])
-            lines.append("|---|---|---|---|")
-            lines.extend(info["attempts"])
+        lines.extend(_attempt_sections(info))
 
         lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
         lines.extend(["", "## Turnos del agente", *info["turns"].lines()])
@@ -1578,3 +1715,17 @@ def _unexecuted_section(info: Mapping[str, Any]) -> list[str]:
     if not info["reached_finish"]:
         return ["- *El run no ha terminado: se dirá cuando termine.*"]
     return ["- *El run no movió la rama.*"]
+
+
+def _attempt_sections(info: dict[str, Any]) -> list[str]:
+    """The failed attempts by level and, if any attempt was verified, the table of them."""
+    failed = sorted(info["failed_by_level"].items())
+    lines = [
+        "",
+        "## Intentos fallidos por nivel",
+        *([f"- **{lvl}**: {count}" for lvl, count in failed] or ["- *Sin fallos registrados.*"]),
+    ]
+    if info["attempts"]:
+        lines.extend(["", "## Verificaciones", "| Escenario | Intento | Resultado | Error |"])
+        lines.extend(["|---|---|---|---|", *info["attempts"]])
+    return lines

@@ -23,6 +23,7 @@ from tests.integration.repro.harness import (
     git,
     good_impl,
     green_ids,
+    planted_impl,
     run_lictor,
     with_refactor,
     write,
@@ -146,7 +147,7 @@ def test_a_refactor_that_breaks_what_its_green_didnt_is_discarded(
 ) -> None:
     def impl(task: AgentTask, scenario_id: str, attempt: int) -> None:
         # Each green touches the module, so its refactor may change it (F84).
-        good_impl(task, scenario_id, attempt)
+        planted_impl(task, scenario_id, attempt)
         write(task.cwd, EXTRA_PATH, f'"""Tasa de {scenario_id}."""\n\n' + EXTRA)
 
     def refactor(task: AgentTask, _scenario_id: str, _attempt: int) -> None:

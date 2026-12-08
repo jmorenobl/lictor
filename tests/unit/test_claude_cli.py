@@ -4,6 +4,8 @@ Result shapes come from the spike with the real CLI 2.1.316; `auth status` field
 `fixtures/claude_stream.jsonl` is a stream of that spike, cut down to a few events.
 `fixtures/claude_stream_2_1_317.jsonl` is a call of the first real pass, with CLI 2.1.317, cut
 down the same way: it adds `permission_denied`, `task_started` and `task_notification`.
+`fixtures/claude_stream_max_turns.jsonl` is a driver call of a real project cut by
+`--max-turns 40`, its events kept and their content emptied.
 """
 
 import json
@@ -20,11 +22,19 @@ from lictor.adapters.agents.claude_cli import ClaudeCLI, context_tokens
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
-from lictor.domain.model import AgentResult, AgentTask, CommandOutput, PermissionDenial, Tokens
+from lictor.domain.model import (
+    AgentResult,
+    AgentTask,
+    CommandOutput,
+    ConflictDeclaration,
+    PermissionDenial,
+    Tokens,
+)
 from tests.conftest import Detached
 
 CAPTURE = Path(__file__).resolve().parents[1] / "fixtures" / "claude_stream.jsonl"
 CAPTURE_2_1_317 = CAPTURE.with_name("claude_stream_2_1_317.jsonl")
+CAPTURE_MAX_TURNS = CAPTURE.with_name("claude_stream_max_turns.jsonl")
 
 
 def _sample_task(cwd: Path, raw_path: Path, prompt: str = "Responde OK") -> AgentTask:
@@ -150,7 +160,6 @@ class TestClaudeCLIRun:
                 "cache_read_input_tokens": 200,
                 "cache_creation_input_tokens": 30,
             },
-            num_turns=2,
             duration_ms=1200,
             result="Task completed successfully",
         )
@@ -184,7 +193,6 @@ class TestClaudeCLIRun:
         assert res.cost_usd == 0.05
         assert res.cost_kind == "notional_subscription"
         assert res.tokens == Tokens(input=100, output=50, cache_read=200, cache_write=30)
-        assert res.num_turns == 2
         assert res.duration_ms == 1200
         assert res.text == "Task completed successfully"
         assert task.raw_path.read_text(encoding="utf-8") == json.dumps(sample_output)
@@ -244,13 +252,52 @@ class TestClaudeCLIRun:
     def test_spec_conflict_extraction(self, tmp_path: Path) -> None:
         conflict_msg = (
             "Analizando el problema...\n"
-            "LICTOR: SPEC_CONFLICT El escenario exige IVA al 50% que no existe"
+            'LICTOR: SPEC_CONFLICT {"scenarios": ["IVA-003"], "reason": "IVA al 50%"}'
         )
 
         res = _run(tmp_path, _stream(_result(result=conflict_msg)))
 
         assert res.status == "ok"
-        assert res.spec_conflict == "El escenario exige IVA al 50% que no existe"
+        assert res.conflict == ConflictDeclaration(
+            '{"scenarios": ["IVA-003"], "reason": "IVA al 50%"}',
+            readable=True,
+            scenarios=("IVA-003",),
+            reason="IVA al 50%",
+        )
+
+    def test_a_declaration_in_backticks_is_read(self, tmp_path: Path) -> None:
+        conflict_msg = 'Fin.\n`LICTOR: SPEC_CONFLICT {"rules": ["A", "B"]}`'
+
+        res = _run(tmp_path, _stream(_result(result=conflict_msg)))
+
+        assert res.conflict is not None
+        assert res.conflict.rules == ("A", "B")
+
+    def test_the_last_declaration_wins(self, tmp_path: Path) -> None:
+        conflict_msg = (
+            'LICTOR: SPEC_CONFLICT {"rules": ["A", "B"]}\n'
+            'Lo pienso mejor.\nLICTOR: SPEC_CONFLICT {"scenarios": ["IVA-001"]}'
+        )
+
+        res = _run(tmp_path, _stream(_result(result=conflict_msg)))
+
+        assert res.conflict is not None
+        assert res.conflict.scenarios == ("IVA-001",)
+        assert res.conflict.rules == ()
+
+    def test_a_declaration_without_the_shape_keeps_its_text(self, tmp_path: Path) -> None:
+        """N2: «ninguno que declarar» is read as a line without the shape, never as a conflict
+        whose words Lictor would judge."""
+        conflict_msg = "Hecho.\nLICTOR: SPEC_CONFLICT ninguno que declarar"
+
+        res = _run(tmp_path, _stream(_result(result=conflict_msg)))
+
+        assert res.conflict == ConflictDeclaration("ninguno que declarar", readable=False)
+
+    def test_an_answer_without_the_mark_declares_nothing(self, tmp_path: Path) -> None:
+        res = _run(tmp_path, _stream(_result(result="Hecho.")))
+
+        assert res.conflict is None
 
     def test_max_turns_reports_the_cli_errors(self, tmp_path: Path) -> None:
         data = {
@@ -450,14 +497,14 @@ class TestClaudeCLIRun:
 
         assert res.status == "ok"
         assert res.cli_version == "2.1.316"
-        assert res.num_turns > 0
+        assert res.turns > 0
         assert res.tokens.output > 0
 
     def test_a_stream_of_the_real_pass_is_read_whole(self, tmp_path: Path) -> None:
         """Events Lictor doesn't read, such as the denial the CLI announces, change nothing."""
         res = _run(tmp_path, CAPTURE_2_1_317.read_text(encoding="utf-8"))
 
-        assert (res.status, res.cli_version, res.num_turns) == ("ok", "2.1.317", 7)
+        assert (res.status, res.cli_version, res.turns) == ("ok", "2.1.317", 2)
         assert [d.tool for d in res.permission_denials] == ["Bash"]
         assert res.permission_denials[0].target.startswith("sed -i ")
         assert res.tokens.output > 0
@@ -664,3 +711,66 @@ def test_the_context_is_the_clis_default_unless_the_model_asks_for_the_million(
     model: str, tokens: int
 ) -> None:
     assert context_tokens(model) == tokens
+
+
+def _assistant(message_id: str | None, *items: dict[str, Any], model: str = "m") -> dict[str, Any]:
+    message: dict[str, Any] = {"model": model, "content": list(items)}
+    if message_id is not None:
+        message["id"] = message_id
+    return {"type": "assistant", "message": message}
+
+
+_TOOL = {"type": "tool_use", "name": "Read", "input": {}}
+
+
+class TestClaudeCLITurns:
+    """Turns are model calls, the unit of `--max-turns`, counted in the stream."""
+
+    def test_a_cut_call_of_a_real_project_made_as_many_calls_as_its_limit(
+        self, tmp_path: Path
+    ) -> None:
+        """The fact the unit rests on: `num_turns` says 41, the backend cut it at 40 calls."""
+        res = _run(tmp_path, CAPTURE_MAX_TURNS.read_text(encoding="utf-8"), returncode=1)
+
+        assert (res.status, res.turns) == ("max_turns", 40)
+
+    def test_distinct_messages_are_the_calls_not_num_turns(self, tmp_path: Path) -> None:
+        events = [
+            _assistant("msg_1", {"type": "text", "text": "a"}),
+            _assistant("msg_2", _TOOL),
+            _assistant("msg_2", _TOOL),  # two tools of one call come in two events
+            _assistant("msg_s", model="<synthetic>"),
+            {"type": "user", "message": {"content": []}},
+            _assistant("msg_3", {"type": "text", "text": "fin"}),
+            _result(num_turns=6),
+        ]
+
+        assert _run(tmp_path, _stream(*events)).turns == 3
+
+    def test_an_event_without_an_id_counts_on_its_own(self, tmp_path: Path) -> None:
+        events = [_assistant(None), _assistant(None), _assistant("msg_1"), _result()]
+
+        assert _run(tmp_path, _stream(*events)).turns == 3
+
+    def test_a_cut_call_counts_its_calls(self, tmp_path: Path) -> None:
+        events = [
+            *(_assistant(f"msg_{n}", _TOOL) for n in range(4)),
+            _result(subtype="error_max_turns", is_error=True, num_turns=5),
+        ]
+
+        res = _run(tmp_path, _stream(*events), returncode=1)
+
+        assert (res.status, res.turns) == ("max_turns", 4)
+
+    def test_a_call_out_of_time_says_its_calls(self, tmp_path: Path) -> None:
+        events = [_assistant("msg_1", _TOOL), _assistant("msg_2", _TOOL)]
+        cli, _ = _cli(_output(_stream(*events), -9, "", timed_out=True))
+
+        res = cli.run(_sample_task(tmp_path, tmp_path / "raw.json"))
+
+        assert (res.status, res.turns) == ("timeout", 2)
+
+    def test_a_stream_without_result_says_its_calls(self, tmp_path: Path) -> None:
+        res = _run(tmp_path, _stream(_assistant("msg_1"), _assistant("msg_2")), returncode=1)
+
+        assert (res.status, res.turns) == ("error", 2)

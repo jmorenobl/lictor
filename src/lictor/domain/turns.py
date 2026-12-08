@@ -2,18 +2,22 @@
 
 The turns of an implementation call grow with the project, and a call cut by its limit is lost
 when its tree doesn't verify: in a real project two runs lost 3.74 $ and 9.18 $ that way while
-nothing said how close the calls came. Each role shares one limit, `backend.max_turns`, so the
-section says it by role: raising it for the implementer raises it for the driver too. It also
-counts how many times the agent ran the whole acceptance, which its loop should do once.
+nothing said how close the calls came. A turn is a model call, the unit the backend's limit
+counts, and each role has its own limit (`backend.max_turns.<role>`), so the section says it by
+role and its warning names the key of each role that came close. It also counts how many times
+the agent ran the whole acceptance, which its loop should do once.
 """
 
 from dataclasses import dataclass, field
 from typing import Final
 
+from lictor.domain.model import AgentRole, TurnLimits
 from lictor.domain.progress import cost_text
 
 # A call at this share of its limit or past it is close to being cut.
 NEAR_SHARE: Final = 0.8
+# `doctor`'s line with each role's limit: never a warning.
+TURN_LIMITS_CHECK: Final = "Turnos por llamada"
 
 _ROLE_TEXT: Final = {"driver": "driver", "implement": "implementación", "refactor": "refactor"}
 _HEADER: Final = (
@@ -86,7 +90,7 @@ class Turns:
         if not roles:
             return ["- *Ninguna llamada al agente.*"]
         rows = [self._row(name, role) for name, role in roles]
-        near = sum(role.near for _, role in roles)
+        near = [(name, role.near) for name, role in roles if role.near]
         if not near:
             return [*_HEADER, *rows]
         return [*_HEADER, *rows, "", _warning(near)]
@@ -104,10 +108,19 @@ class Turns:
         )
 
 
-def _warning(near: int) -> str:
-    calls = "1 llamada llegó" if near == 1 else f"{near} llamadas llegaron"
+def limits_detail(limits: TurnLimits) -> str:
+    """What `doctor` says of each role's limit, as `report.md` names the roles."""
+    roles: tuple[AgentRole, ...] = ("driver", "implement", "refactor")
+    return " · ".join(f"{_ROLE_TEXT[role]} {limits.for_role(role)}" for role in roles)
+
+
+def _warning(near: list[tuple[str, int]]) -> str:
+    """Name the limit of each role that came close: each role has its own."""
+    total = sum(calls for _, calls in near)
+    calls = "1 llamada llegó" if total == 1 else f"{total} llamadas llegaron"
+    keys = " y ".join(f"`backend.max_turns.{name}`" for name, _ in near)
     return (
-        f"- ⚠ {calls} al 80 % de su límite de turnos o lo pasaron. Un intento cortado se pierde "
-        "si su árbol no pasa la verificación: valora subir `backend.max_turns`, que es el mismo "
-        "para el driver, la implementación y el refactor."
+        f"- ⚠ {calls} al 80 % de su límite de turnos o lo pasaron (un turno es una llamada al "
+        "modelo). Un intento cortado se pierde si su árbol no pasa la verificación: valora "
+        f"subir {keys}."
     )

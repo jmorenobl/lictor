@@ -65,15 +65,6 @@ func Valido(nif string) bool {
 	return nif[8] == letras[n%23]
 }
 """
-# Same behaviour, the number taken out of the loop: what a refactor of the scenario's file does.
-GO_REFACTORED = GO_IMPL.replace(
-    "\tn := 0\n\tfor _, c := range nif[:8] {\n\t\tif c < '0' || c > '9' {\n\t\t\treturn false\n"
-    "\t\t}\n\t\tn = n*10 + int(c-'0')\n\t}\n\treturn nif[8] == letras[n%23]\n}\n",
-    "\tn, ok := numero(nif[:8])\n\treturn ok && nif[8] == letras[n%23]\n}\n\n"
-    "func numero(cifras string) (int, bool) {\n\tn := 0\n\tfor _, c := range cifras {\n"
-    "\t\tif c < '0' || c > '9' {\n\t\t\treturn 0, false\n\t\t}\n\t\tn = n*10 + int(c-'0')\n"
-    "\t}\n\treturn n, true\n}\n",
-)
 # Reads nothing it computes: any implementation passes it.
 GO_LENIENT = (
     "package nif\n\n// Valido dice si la letra del NIF es la que toca.\n"

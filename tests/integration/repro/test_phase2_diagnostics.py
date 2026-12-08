@@ -31,7 +31,7 @@ from tests.integration.repro.harness import (
     events_of,
     git,
     good_driver,
-    good_impl,
+    good_impl_leaving,
     no_op_change,
     require,
     run_lictor,
@@ -289,7 +289,8 @@ def test_m4_quarantine_exit_names_the_scenario(
 
     def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
         if scenario_id != "IVA-001":
-            good_impl(task, scenario_id)
+            # The rest of the run mustn't meet IVA-001: it would leave its quarantine (S70).
+            good_impl_leaving("IVA-001")(task, scenario_id)
 
     outcome = run_lictor(root, Agent(impl=impl))
 
@@ -309,7 +310,7 @@ def test_m4_spec_conflict_keeps_the_agents_reason(
         if scenario_id == "IVA-001":
             no_op_change(task)
         else:
-            good_impl(task, scenario_id, attempt)
+            good_impl_leaving("IVA-001")(task, scenario_id, attempt)
 
     agent = Agent(impl=impl)
     agent.executor.scenario_modes["IVA-001"] = "conflict"

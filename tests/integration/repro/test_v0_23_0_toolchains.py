@@ -24,9 +24,7 @@ from tests.integration.repro.harness import (
 from tests.integration.repro.toolchains import (
     GO_DRIVER_PATH,
     GO_IMPL,
-    GO_REFACTORED,
     GO_STUB,
-    GO_UNIT_PATH,
     NODE_DRIVER,
     NODE_DRIVER_PATH,
     NODE_IMPL,
@@ -56,28 +54,18 @@ def _go_impl(source: str = GO_IMPL) -> object:
     return impl
 
 
-def _go_refactor(task: AgentTask, _scenario_id: str, _attempt: int = 1) -> None:
-    """Improves the scenario's file and adds a case to the unit test beside the code."""
-    write(task.cwd, "nif/nif.go", GO_REFACTORED)
-    unit = (task.cwd / GO_UNIT_PATH).read_text(encoding="utf-8")
-    write(
-        task.cwd,
-        GO_UNIT_PATH,
-        unit
-        + '\nfunc TestValidoCorto(t *testing.T) {\n\tif Valido("1") {\n\t\tt.Fatal()\n\t}\n}\n',
-    )
-
-
 def _cli(*args: str) -> str:
     result = CliRunner().invoke(app, list(args))
     return result.output
 
 
-def test_go_reaches_green_with_its_refactor_and_every_report_says_its_level(
+def test_go_reaches_green_skips_a_refactor_nothing_measures_and_every_report_says_its_level(
     tmp_path: Path,
 ) -> None:
+    """The profile measures no Go code, so the refactor is never called (amendment of 0.31.0 of
+    ADR-0010): enabled, it is skipped for lack of measures, and the run says so."""
     root = go_project(tmp_path / "nif", refactor={"enabled": True})
-    agent = Agent(driver=_go_driver(go_driver()), impl=_go_impl(), refactor=_go_refactor)
+    agent = Agent(driver=_go_driver(go_driver()), impl=_go_impl())
 
     doctor = _cli("doctor", "--cwd", str(root))
     outcome = run_lictor(root, agent)
@@ -86,11 +74,13 @@ def test_go_reaches_green_with_its_refactor_and_every_report_says_its_level(
     assert "⚠ Nivel de prueba: resultado leído" in doctor
     assert "⚠ Órdenes del agente" not in doctor
     assert outcome == Outcome(0)
-    assert agent.calls == ["driver", "NIF-001", "refactor:NIF-001"]
+    assert agent.calls == ["driver", "NIF-001"]
     assert green_ids(root) == ["NIF-001", "NIF-002"]
     assert go_false_greens(root) == []
     refactored = events_of(root, "scenario.refactored")
-    assert [e["data"]["outcome"] for e in refactored] == ["applied"]
+    assert [(e["data"]["outcome"], e["data"]["skipped"]) for e in refactored] == [
+        ("skipped", "no_measures")
+    ]
     started = events_of(root, "run.started")[0]["data"]
     assert started["proof"]["level"] == "resultado_leido"
     report = (root / ".lictor" / "report.md").read_text(encoding="utf-8")

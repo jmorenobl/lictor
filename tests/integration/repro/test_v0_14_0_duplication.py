@@ -20,8 +20,9 @@ from tests.integration.repro.harness import (
     events_of,
     false_greens,
     git,
-    good_impl,
     green_ids,
+    planted_code,
+    planted_impl,
     run_lictor,
     with_refactor,
     write,
@@ -111,8 +112,9 @@ def test_the_refactor_hears_the_clones_its_green_left_and_removing_one_is_applie
     assert "{lictor_files}" not in first
     assert measured[0].splitlines()[1].startswith("100 tokens en clones")
     assert _outcomes(root)["IVA-001"] == ("applied", None)
-    [second] = agent.prompts["refactor:IVA-002"]
-    assert "- Ningún clon en lo que cambió este escenario." in second
+    # No clone on IVA-002's lines, nor a function above the limit: no call (amendment of 0.31.0).
+    assert agent.prompts["refactor:IVA-002"] == []
+    assert _outcomes(root)["IVA-002"] == ("skipped", None)
     assert false_greens(root) == []
 
 
@@ -121,11 +123,11 @@ def test_a_refactor_that_leaves_more_repeated_code_is_discarded_and_the_green_st
     make_project: ProjectFactory,
 ) -> None:
     def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        _with(task, scenario_id, REPEATED)
+        write(task.cwd, MODULE_PATH, planted_code(scenario_id) + REPEATED)
 
     root = make_project()
 
-    assert run_lictor(root, Agent(impl=good_impl, refactor=refactor)) == Outcome(0)
+    assert run_lictor(root, Agent(impl=planted_impl, refactor=refactor)) == Outcome(0)
 
     assert green_ids(root) == ALL
     assert _outcomes(root) == dict.fromkeys(ALL, ("discarded", "L0-regresión"))

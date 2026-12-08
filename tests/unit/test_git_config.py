@@ -6,9 +6,32 @@ from lictor.domain.git_config import (
     changed_keys,
     config_change_text,
     config_entries,
+    guarded_control_file,
     inert_key,
     watched,
 )
+
+
+@pytest.mark.parametrize(
+    ("name", "guarded"),
+    [
+        # Another tool writes it to exclude its worktrees; nothing verified reads it.
+        ("info/exclude", False),
+        # The rest of `info/` decides what git sees or captures.
+        ("info/attributes", True),
+        ("info/grafts", True),
+        ("info/sparse-checkout", True),
+        # The name is matched whole.
+        ("info/exclude.tmp", True),
+        ("info/exclude/x", True),
+        ("exclude", True),
+        ("hooks/pre-commit", True),
+        ("config", True),
+        ("HEAD", True),
+    ],
+)
+def test_only_info_exclude_is_left_to_whoever_writes_it(name: str, guarded: bool) -> None:
+    assert guarded_control_file(name) is guarded
 
 
 @pytest.mark.parametrize(

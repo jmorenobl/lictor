@@ -28,7 +28,7 @@ from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
-from lictor.domain.model import CommandOutput, Health, PreconditionProblem
+from lictor.domain.model import CommandOutput, Health, PreconditionProblem, TurnLimits
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
@@ -527,6 +527,17 @@ def test_doctor_says_nothing_when_controls_and_guidance_agree(
     names = [check.name for check in report.checks]
     assert "Controles sobre el commit del driver" not in names
     assert "Indicaciones" not in names
+
+
+def test_doctor_tells_each_roles_turn_limit_and_never_warns(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(parts.use_case, turn_limits=TurnLimits(implement=60))
+
+    assert "Turnos por llamada" not in [c.name for c in parts.use_case.execute(RUN).checks]
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    [turns] = [check for check in report.checks if check.name == "Turnos por llamada"]
+    assert (turns.detail, turns.warnings) == ("driver 100 · implementación 60 · refactor 40", ())
 
 
 def test_doctor_says_nothing_of_a_project_without_the_skill(tmp_path: Path, bin_dir: Path) -> None:

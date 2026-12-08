@@ -23,7 +23,14 @@ from lictor.application.usecases.preconditions import (
 )
 from lictor.bootstrap import BootstrapResult
 from lictor.domain.budget import Budget
+from lictor.domain.declared_conflict import (
+    conflict_record,
+    judge_declaration,
+    read_declaration,
+    sealed_conflict_note,
+)
 from lictor.domain.model import Event, PreconditionProblem
+from lictor.domain.progress import RunProgress, StatusView
 from lictor.domain.rules import ANCHOR_FORMAT
 from lictor.domain.run_standing import refusal_text
 from lictor.resumption import resume_refusal
@@ -355,6 +362,29 @@ def test_a_paused_run_exits_by_why_it_stopped_and_records_it(
     assert "src/a.py cambió" in err
 
 
+@pytest.mark.parametrize("reason", ["branch_blocked", "budget", "rate_limited"])
+def test_a_pause_after_a_seal_with_a_conflict_tells_it(
+    reason: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F3 of the review: every exit after the seal tells the conflict, the pauses' too."""
+    conflict = judge_declaration(
+        read_declaration('{"scenarios": ["RIT-003"]}'),
+        role="driver",
+        pending={"RIT-003"},
+        driver_roots=(),
+    )
+    sealed = {"sealed_conflict": conflict_record(conflict)}
+    snapshot = _snapshot(sealed, "pause", interrupts=[SimpleNamespace(value={"reason": reason})])
+    runtime = _Runtime()
+
+    cli._paused_exit_code(runtime.as_bootstrap(), "r1", snapshot)
+
+    note = sealed_conflict_note(conflict)
+    [stop] = runtime.stops()
+    assert str(stop["reason"]).endswith(note)
+    assert capsys.readouterr().err.count(note) == 1
+
+
 def test_a_blocked_branch_keeps_its_detail_in_the_recorded_reason() -> None:
     runtime = _Runtime()
 
@@ -372,3 +402,21 @@ def test_the_commands_budget_goes_over_what_lictor_json_writes() -> None:
     assert cli._RunBudget(2.0).over(written) == Budget(2.0, 30)
     assert cli._RunBudget(minutes=10).over(written) == Budget(5.0, 10)
     assert cli._RunBudget().over(written) == written
+
+
+def test_status_json_gives_the_reasons_of_what_is_still_in_quarantine() -> None:
+    """M5 of the code review: the state keeps the reason of a scenario that left (S70)."""
+    view = StatusView(
+        run_id="r",
+        next_nodes=(),
+        values={
+            "status": {"A": "green", "B": "quarantined"},
+            "reasons": {"A": "spec_conflict", "B": "intentos agotados"},
+        },
+        progress=RunProgress(),
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+
+    assert cli._status_payload(view, [])["reasons"] == {"B": "intentos agotados"}

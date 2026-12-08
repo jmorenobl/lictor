@@ -9,6 +9,7 @@ on `"driver": false` comes with any control, whichever attempt it rejected.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from lictor.domain.declared_conflict import DeclaredConflict, conflict_text
 from lictor.domain.head_controls import driver_controls_note
 
 
@@ -19,11 +20,14 @@ class DriverRejection:
     attempt: int
     kind: str
     controls: tuple[str, ...] = ()
+    # A conflict it declared that didn't stop it, as `rejection_note` tells it (N1).
+    declared: str | None = None
 
 
 # What each kind of rejection says in one line; any other is named as it is.
 _KIND_TEXT: Mapping[str, str] = {
     "regla_del_rojo": "el rojo no es válido",
+    "paso_sin_definir": "un paso del Gherkin no tiene definición",
     "impostor": "un test no comprueba lo que devuelven los stubs",
     "sin_prueba": "un escenario nuevo que ya pasa no tiene prueba",
     "sin_escenario": "hay tests de ningún escenario",
@@ -40,8 +44,11 @@ def _line(rejection: DriverRejection) -> str:
     if rejection.kind == "control" and rejection.controls:
         names = ", ".join(f"'{cid}'" for cid in rejection.controls)
         noun = "el control" if len(rejection.controls) == 1 else "los controles"
-        return f"- Intento {rejection.attempt}: no pasa {noun} {names}."
-    return f"- Intento {rejection.attempt}: {_KIND_TEXT.get(rejection.kind, rejection.kind)}."
+        cause = f"no pasa {noun} {names}"
+    else:
+        cause = _KIND_TEXT.get(rejection.kind, rejection.kind)
+    declared = f" ({rejection.declared})" if rejection.declared else ""
+    return f"- Intento {rejection.attempt}: {cause}{declared}."
 
 
 def driver_exhausted_reason(
@@ -59,28 +66,34 @@ def driver_exhausted_reason(
     return "\n\n".join(parts)
 
 
-def driver_conflict_reason(conflict: str, error: str) -> str:
+def driver_conflict_reason(conflict: DeclaredConflict, error: str) -> str:
     """Why the run stops when a driver that declared a conflict couldn't be sealed (S37)."""
     return (
-        f"El driver declara un conflicto: {conflict.strip()}\n"
+        f"El driver declara un conflicto {conflict_text(conflict)}\n"
         f"Su intento no se pudo sellar:\n{error.strip()}"
     )
 
 
-def unjudged_conflict_reason(conflict: str, error: str) -> str:
+def unjudged_conflict_reason(conflict: DeclaredConflict, error: str) -> str:
     """Why the run stops when a driver that declared a conflict ran out of attempts the
     environment left unjudged: the environment is the cause, and the conflict is still open."""
     return (
         f"{error.strip()}\n\n"
         "El driver declaró además un conflicto, que no se juzgó porque su intento no llegó a "
-        f"verificarse: {conflict.strip()}"
+        f"verificarse: {conflict_text(conflict)}"
     )
 
 
 def rejections_record(rejections: Sequence[DriverRejection]) -> list[dict[str, object]]:
     """The rejections as the graph's state keeps them."""
     return [
-        {"attempt": r.attempt, "kind": r.kind, "controls": list(r.controls)} for r in rejections
+        {
+            "attempt": r.attempt,
+            "kind": r.kind,
+            "controls": list(r.controls),
+            **({"declared": r.declared} if r.declared else {}),
+        }
+        for r in rejections
     ]
 
 
@@ -96,6 +109,9 @@ def _rejection(item: object) -> DriverRejection | None:
     if not isinstance(item, Mapping):
         return None
     attempt, kind, controls = item.get("attempt"), item.get("kind"), item.get("controls", [])
+    declared = item.get("declared")
     if not isinstance(attempt, int) or not isinstance(kind, str) or not isinstance(controls, list):
         return None
-    return DriverRejection(attempt, kind, tuple(str(cid) for cid in controls))
+    if declared is not None and not isinstance(declared, str):
+        return None
+    return DriverRejection(attempt, kind, tuple(str(cid) for cid in controls), declared)

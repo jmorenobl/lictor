@@ -1,8 +1,10 @@
 """RefactorScenario: the agent improves what an implemented scenario left, keeping behaviour.
 
-It runs once after each implemented green (ADR-0010), in a fresh copy of HEAD like any attempt.
-What it left is verified by `VerifyAttempt` with the `refactor` role; this use case only makes the
-call and says what it left.
+It runs after each implemented green that has something to ask (ADR-0010, amendment of 0.31.0),
+in a fresh copy of HEAD like any attempt: when the measures of the code find nothing on the
+green's lines, or nothing measures the code, it makes no call and says why. What it left is
+verified by `VerifyAttempt` with the `refactor` role; this use case only makes the call and says
+what it left.
 """
 
 import hashlib
@@ -43,13 +45,23 @@ from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.model import AgentResult, AgentRole, AgentSignal, AgentTask, Scenario
 from lictor.domain.prompt_lists import filled, forbidden_rule, greens_rule, suppressions_rule
-from lictor.domain.refactor import Measure, discards_text, guards_tests, unit_tests_rule
+from lictor.domain.refactor import (
+    Measure,
+    Outside,
+    SkipReason,
+    discards_text,
+    guards_tests,
+    unit_tests_rule,
+)
 from lictor.domain.refactor_scope import (
     NO_CODE,
     CodePaths,
     RefactorScope,
+    outside_counts,
     outside_scope,
+    refactor_need,
     scope_rule,
+    skip_reason,
 )
 
 ROLE: Final[AgentRole] = "refactor"
@@ -114,6 +126,14 @@ class RefactorScenarioResult:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class RefactorSkipped:
+    """A refactor with nothing to ask, never called: why, and what the measures found outside."""
+
+    reason: SkipReason
+    outside: Outside
+
+
 class RefactorScenario:
     """Use case to make the refactor call after a scenario turned green."""
 
@@ -131,12 +151,22 @@ class RefactorScenario:
         self.event_log = event_log
         self.clock = clock
 
-    def execute(self, request: RefactorScenarioRequest) -> RefactorScenarioResult:
-        """Verify the seal, call the agent in a copy of HEAD and read what it left."""
+    def execute(self, request: RefactorScenarioRequest) -> RefactorScenarioResult | RefactorSkipped:
+        """Verify the seal, call the agent in a copy of HEAD and read what it left.
+
+        With nothing to ask there is no call, no prompt and no evidence: only why.
+        """
         if not self.spec_source.verify_seal(request.project_root, request.paths_driver):
             raise SealTamperedError(
                 "La especificación o el driver cambiaron fuera de Lictor. "
                 "Edición manual detectada; ejecución terminada."
+            )
+        scope = green_scope(self.vcs, request.refactor_of, request.baseline, request.code_paths)
+        code = code_controls(request.controls)
+        reason = skip_reason(refactor_need(scope, request.baseline, code))
+        if reason is not None:
+            return RefactorSkipped(
+                reason, outside_counts(baseline_findings(request.baseline), scope)
             )
         green = _green_reports(request)
         template = (
@@ -149,7 +179,7 @@ class RefactorScenario:
         prompt_sha = f"sha256:{hashlib.sha256(template.encode('utf-8')).hexdigest()}"
         with agent_files_dir(request.project_root, request.agent_files, green) as files_dir:
             files = str(files_dir) if files_dir is not None else None
-            prompt = self._prompt(request, template, files)
+            prompt = self._prompt(request, template, files, scope)
 
             sid = request.scenario.id.value
             prefix = attempt_prefix(request.project_root, request.run_id, sid, request.attempt_slot)
@@ -174,7 +204,9 @@ class RefactorScenario:
                 save_prompt(raw_path, prompt, request.project_root),
             )
             # A single attempt: the call is always recorded under the green's, whatever it means.
-            turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
+            turn = AgentTurns(
+                self.vcs, self.executor, self.event_log, self.clock, request.paths_driver
+            ).take(
                 task,
                 started,
                 max_attempts=1,
@@ -194,13 +226,18 @@ class RefactorScenario:
             error=outcome.error if rejected else None,
         )
 
-    def _prompt(self, request: RefactorScenarioRequest, template: str, files: str | None) -> str:
+    def _prompt(
+        self,
+        request: RefactorScenarioRequest,
+        template: str,
+        files: str | None,
+        scope: RefactorScope,
+    ) -> str:
         measures = _runnable_measures(request, files)
         code = code_controls(request.controls)
         own = [cmd for c in code if (cmd := agent_command(c, files)) is not None]
         parent = self.vcs.parent_of(request.refactor_of)
         changed = self.vcs.changed_paths(parent, request.refactor_of) if parent else []
-        scope = green_scope(self.vcs, request.refactor_of, request.baseline, request.code_paths)
         replacements = {
             "{repo}": request.project_root.name,
             "{id}": request.scenario.id.value,

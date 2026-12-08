@@ -212,6 +212,11 @@ QUARANTINED_STUBS_NOTE: Final = (
     f"Los stubs de un escenario en cuarentena siguen en la rama con la marca «{STUB_MARK}» y sus "
     f"constantes («{IMPOSTOR_MARK}»): se quitan al implementarlo."
 )
+# A scenario that left its quarantine passed without the agent removing anything (S70).
+RELEASED_STUBS_NOTE: Final = (
+    f"Un escenario que salió de cuarentena pasó sin que nadie quitara sus stubs: busca en la rama "
+    f"la marca «{STUB_MARK}» y sus constantes («{IMPOSTOR_MARK}») que queden sin usar."
+)
 
 
 def driver_exempt_note(control_ids: Sequence[str]) -> str:

@@ -24,6 +24,7 @@ from lictor.application.usecases.agent_events import (
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome, IntegritySnapshot
 from lictor.domain.controls import AgentFix, agent_command_lines, agent_tools_with_files
 from lictor.domain.conventions import conventions_block
+from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
@@ -65,6 +66,8 @@ class PrepareDriverRequest:
     green_ids: Sequence[str]
     driver_attempts: int
     reopened_ids: Sequence[str] = ()
+    # The scenarios not green, new and reopened: the IDs a conflict it declares may name (N1).
+    pending_ids: Sequence[str] = ()
     # Green in git and no longer in the specification: their tests go (S23).
     retired_ids: Sequence[str] = ()
     last_error: str | None = None
@@ -109,6 +112,7 @@ class PrepareDriverResult:
     tree: str | None = None
     error: str | None = None
     failed_at: str | None = None
+    conflict: DeclaredConflict | None = None  # what the call declared, judged
 
 
 def already_met_line(interface_impostor: bool) -> str:
@@ -271,10 +275,16 @@ class PrepareDriver:
 
         agent_failures = count_agent_failures(agent_result.status, request.agent_failures)
 
+        conflict = judged_answer(
+            agent_result.conflict,
+            role="driver",
+            pending=set(request.pending_ids),
+            driver_roots=request.paths_driver,
+        )
         agent_signal = classify_agent(
             agent_result.status,
             agent_failures,
-            spec_conflict=bool(agent_result.spec_conflict),
+            spec_conflict=conflict is not None and conflict.stops,
             tampered=bool(outcome.tampered),
             unreadable=outcome.unreadable is not None,
         )
@@ -288,7 +298,10 @@ class PrepareDriver:
             cli_version=agent_result.cli_version,
         )
         event = agent_finished_event(
-            self.clock, call, agent_result, extra={"reverted_files": reverted}
+            self.clock,
+            call,
+            agent_result,
+            extra={"reverted_files": reverted, **conflict_data(conflict)},
         )
         self.event_log.append(event)
         if agent_result.permission_denials:
@@ -306,6 +319,7 @@ class PrepareDriver:
             tree=outcome.tree,
             error=outcome.error if agent_signal == "rejected" else None,
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
+            conflict=conflict,
         )
 
     @staticmethod

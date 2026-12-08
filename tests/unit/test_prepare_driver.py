@@ -12,6 +12,7 @@ from lictor.application.usecases.prepare_driver import (
     PrepareDriverResult,
 )
 from lictor.domain.controls import AgentFix
+from lictor.domain.declared_conflict import conflict_record, read_declaration
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import Generated
 from lictor.domain.model import (
@@ -61,7 +62,7 @@ def test_prepare_driver_executes_task_and_emits_event(tmp_path: Path) -> None:
     executor = MagicMock(spec=Executor)
     agent_result = AgentResult(
         status="ok",
-        num_turns=3,
+        turns=3,
         duration_ms=1200,
         tokens=Tokens(input=100, output=50),
         cost_usd=0.01,
@@ -310,6 +311,54 @@ def test_prepare_driver_signal(
     result, _, _ = _execute_driver(tmp_path, AgentResult(status=status), failures)
 
     assert (result.agent_signal, result.driver_attempts, result.agent_failures) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "signal", "kind"),
+    [
+        ('{"scenarios": ["RIT-003", "CON-006"]}', "spec_conflict", "scenarios"),
+        ('{"rules": ["a", "b"]}', "spec_conflict", "rules"),
+        ('{"driver": ["tests/acceptance/test_rit.py"]}', "spec_conflict", "driver"),
+        # N1: no pending scenario named, and N2: nothing declared, never stop the driver.
+        ('{"scenarios": ["CON-006"]}', "ok", "no_id"),
+        ('{"scenarios": [], "rules": []}', "ok", "empty"),
+        ("ninguno que declarar", "ok", "unformed"),
+    ],
+)
+def test_the_driver_stops_only_for_a_conflict_lictor_can_check(
+    tmp_path: Path, text: str, signal: str, kind: str
+) -> None:
+    agent = AgentResult(status="ok", conflict=read_declaration(text))
+
+    result, _, event_log = _execute_driver(tmp_path, agent, pending_ids=["RIT-003"])
+
+    assert result.agent_signal == signal
+    assert result.conflict is not None
+    assert result.conflict.kind == kind
+    events = [call.args[0] for call in event_log.append.call_args_list]
+    [finished] = [e for e in events if e.type == "lictor.agent.finished.v1"]
+    assert finished.data["conflict"] == conflict_record(result.conflict)
+
+
+def test_a_driver_that_declares_nothing_records_no_conflict(tmp_path: Path) -> None:
+    result, _, event_log = _execute_driver(tmp_path, AgentResult(status="ok"))
+
+    assert result.conflict is None
+    events = [call.args[0] for call in event_log.append.call_args_list]
+    [finished] = [e for e in events if e.type == "lictor.agent.finished.v1"]
+    assert "conflict" not in finished.data
+
+
+def test_the_driver_hears_the_generic_traps_and_the_shape_of_a_conflict(tmp_path: Path) -> None:
+    """N5 of 0.31.0: what cost a real project 10,27 $ of rejected driver calls, told once."""
+    _, executor, _ = _execute_driver(tmp_path, AgentResult(status="ok"))
+
+    prompt = " ".join(_prompt(executor).split())
+    assert 'no deja escapar el "no encontrado" del código que ya existe' in prompt
+    assert "nunca dentro de una función que ya recorre un escenario en verde" in prompt
+    assert "Cada paso de cada escenario pendiente tiene su definición" in prompt
+    assert 'LICTOR: SPEC_CONFLICT {"scenarios": ["<ID pendiente>"' in prompt
+    assert "si no lo hay, no la escribas" in prompt
 
 
 def test_prepare_driver_tampering_with_the_repository_is_rejected(tmp_path: Path) -> None:

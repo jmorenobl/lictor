@@ -25,6 +25,7 @@ from lictor.domain.results import (
     CommandOutcome,
     ControlEntry,
     Executed,
+    FixRecord,
     Judged,
     NotExecuted,
     Outcome,
@@ -55,6 +56,7 @@ from lictor.domain.results import (
     control_from_record,
     control_record,
     failure_of,
+    fix_failed_reason,
     from_failed_run,
     nothing_to_measure,
     passed,
@@ -632,3 +634,52 @@ def test_an_attempt_is_judged_unless_the_environment_or_the_acceptance_left_it_u
     assert VerifyResult(ok=False, failed_at="acceptance", acceptance=crashed).judged is False
     reported = AcceptanceRun(_RAN, Reported(JUnitReport((_PASS,))))
     assert VerifyResult(ok=False, failed_at="acceptance", acceptance=reported).judged is True
+
+
+_FIX = FixRecord(
+    controls=("lint", "format"),
+    commands=("lnt --fix", "fmt"),
+    first_failed_at="format",
+    first_error_path=".lictor/runs/r/A/001-verify/error.txt",
+    files=("src/a.py",),
+)
+
+
+def test_a_fix_record_keeps_what_ran_and_why_for_the_journal() -> None:
+    discarded = replace(_FIX, discarded="cambió ficheros que el intento no tocó", outside=("x",))
+    assert discarded.record() == {
+        "controls": ["lint", "format"],
+        "commands": ["lnt --fix", "fmt"],
+        "files": ["src/a.py"],
+        "first_failed_at": "format",
+        "first_error_path": ".lictor/runs/r/A/001-verify/error.txt",
+        "discarded": "cambió ficheros que el intento no tocó",
+        "outside": ["x"],
+        "enough": True,
+    }
+    assert _FIX.applied is True
+    assert discarded.applied is False
+
+
+def test_a_fix_record_tells_the_agent_what_came_of_the_fix() -> None:
+    assert _FIX.note() == (
+        "Lictor aplicó el arreglo de lint, format y verificó de nuevo el árbol entero."
+    )
+    assert replace(_FIX, discarded="no cambió nada").note() == (
+        "Lictor no aplicó el arreglo de lint, format: no cambió nada."
+    )
+    assert replace(_FIX, enough=False).note() == (
+        "Lictor aplicó el arreglo de lint, format y la verificación vuelve a fallar en un control "
+        "que tiene arreglo: el arreglo no basta, y no se aplica dos veces."
+    )
+
+
+def test_a_fix_that_failed_says_how() -> None:
+    assert fix_failed_reason("fmt", 2) == "`fmt` salió con 2"
+    assert fix_failed_reason("fmt", -9, timed_out=True) == (
+        "`fmt` no acabó en el tiempo de su control"
+    )
+
+
+def test_a_verify_result_has_no_fix_by_default() -> None:
+    assert VerifyResult(ok=True).fixed is None

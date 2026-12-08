@@ -204,6 +204,56 @@ def good_impl(task: AgentTask, scenario_id: str, _attempt: int = 1) -> None:
     write(task.cwd, MODULE_PATH, GOOD_BY_SCENARIO[scenario_id])
 
 
+# Each scenario's own operator: three bodies of other tokens, so no two make a clone.
+_PLANTED_OPERATOR = {"IVA-001": " and ", "IVA-002": " or ", "IVA-003": " and -"}
+
+
+def planted(scenario_id: str) -> str:
+    """A function of complexity 11, above the profile's limit of 10, for the green to write.
+
+    A refactor is only called when the measures find something on the lines its green changed
+    (amendment of 0.31.0 of ADR-0010): a case about what the refactor does needs one there. Each
+    scenario writes its own, so each green has one; one operand after another adds 1 each.
+    """
+    number = scenario_id.removeprefix("IVA-")
+    body = _PLANTED_OPERATOR[scenario_id].join(["a", "b"] * 5 + ["a"])
+    return f'\n\ndef _ramas_{number}(a: int, b: int) -> int:\n    """Ramas."""\n    return {body}\n'
+
+
+def planted_code(scenario_id: str) -> str:
+    """A scenario's green with the function each green so far planted (`planted`)."""
+    done = [sid for sid in GOOD_BY_SCENARIO if sid <= scenario_id]
+    return GOOD_BY_SCENARIO[scenario_id] + "".join(planted(sid) for sid in done)
+
+
+def planted_impl(task: AgentTask, scenario_id: str, _attempt: int = 1) -> None:
+    """`good_impl`, with a finding on each green's lines for its refactor to be asked."""
+    write(task.cwd, MODULE_PATH, planted_code(scenario_id))
+
+
+# The line of each scenario's function in the good code: the good code of a scenario keeps the
+# lines of the earlier ones.
+GOOD_LINES = {
+    "IVA-001": "return round(importe * 1.21, 2)",
+    "IVA-002": "return round(importe * 1.10, 2)",
+    "IVA-003": "return importe < 0",
+}
+
+
+def good_impl_leaving(unmet: str) -> Impl:
+    """Implement each scenario as `good_impl` does, but never `unmet`'s function.
+
+    A quarantined scenario the later greens' code meets leaves its quarantine as a collateral
+    (S70): a case about the quarantine itself needs the rest of the run not to meet it.
+    """
+
+    def impl(task: AgentTask, scenario_id: str, _attempt: int = 1) -> None:
+        code = GOOD_BY_SCENARIO[scenario_id]
+        write(task.cwd, MODULE_PATH, code.replace(GOOD_LINES[unmet], "raise NotImplementedError"))
+
+    return impl
+
+
 def no_refactor(_task: AgentTask, _scenario_id: str, _attempt: int = 1) -> None:
     """Leave the code as it is: the refactor ends unchanged."""
 

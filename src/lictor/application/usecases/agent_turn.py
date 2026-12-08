@@ -5,6 +5,7 @@ for the run (`classify_agent`) and its events. What differs between roles is the
 attempt the call belongs to once it ends.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from lictor.application.usecases.agent_events import (
     tamper_event,
 )
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome, IntegritySnapshot
+from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import AgentSignal, AgentTask
 from lictor.domain.rules import classify_agent, count_agent_failures, keeps_attempt
@@ -31,6 +33,7 @@ class AgentTurn:
     signal: AgentSignal
     failures: int
     keeps: bool  # the backend failed, not the work: the attempt isn't spent
+    conflict: DeclaredConflict | None = None  # what the call declared, judged
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,7 @@ class AgentTurns:
     executor: Executor
     event_log: EventLog
     clock: Clock
+    driver_roots: Sequence[str] = ()  # where a path a declaration names is the driver's
 
     def take(
         self,
@@ -51,16 +55,25 @@ class AgentTurns:
         agent_failures: int,
         attempt_if_kept: int,
     ) -> AgentTurn:
-        """Run the call and record it; one that keeps its attempt is recorded under the old one."""
+        """Run the call and record it; one that keeps its attempt is recorded under the old one.
+
+        Its scenario is implicit in what it declares: anything but an empty declaration stops it.
+        """
         self.event_log.append(agent_started_event(self.clock, started, max_attempts))
         outcome = self._run_in_copy(task, started.project_root)
         result = outcome.agent_result
 
         failures = count_agent_failures(result.status, agent_failures)
+        conflict = judged_answer(
+            result.conflict,
+            role=task.role,
+            pending={started.scenario_id} if started.scenario_id else set(),
+            driver_roots=self.driver_roots,
+        )
         signal = classify_agent(
             result.status,
             failures,
-            spec_conflict=bool(result.spec_conflict),
+            spec_conflict=conflict is not None and conflict.stops,
             tampered=bool(outcome.tampered),
             unreadable=bool(outcome.unreadable),
         )
@@ -71,13 +84,13 @@ class AgentTurns:
             signal=signal,
             cli_version=result.cli_version,
         )
-        event = agent_finished_event(self.clock, call, result)
+        event = agent_finished_event(self.clock, call, result, extra=conflict_data(conflict))
         self.event_log.append(event)
         if result.permission_denials:
             self.event_log.append(denial_event(result, event))
         if outcome.tampered:
             self.event_log.append(tamper_event(event, outcome.tampered))
-        return AgentTurn(outcome, signal, failures, keeps)
+        return AgentTurn(outcome, signal, failures, keeps, conflict)
 
     def _run_in_copy(self, task: AgentTask, project_root: Path) -> AgentCopyOutcome:
         snapshot = IntegritySnapshot(project_root / ".lictor", project_root, self.vcs)

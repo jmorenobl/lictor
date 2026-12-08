@@ -28,6 +28,7 @@ from lictor.domain.controls import (
 )
 from lictor.domain.conventions import MAX_CONVENTIONS_CHARS, too_long_message
 from lictor.domain.generated import generated_problem
+from lictor.domain.model import TurnLimits
 from lictor.domain.rules import carved_out
 from lictor.domain.stages import ATTEMPT, Stage
 
@@ -624,9 +625,11 @@ AGENT_RUN_DESCRIPTION = (
 )
 AGENT_FIX_DESCRIPTION = (
     "La orden con la que el agente deja hecho lo que este control comprueba (un formateador), "
-    "que se le da solo mientras el control bloquea en cada intento. La verificación nunca la "
-    "ejecuta, y tiene que estar permitida por agent_tools. Quien cambia run la escribe también, "
-    "o null."
+    "que se le da solo mientras el control bloquea en cada intento, y tiene que estar permitida "
+    "por agent_tools. Si este control es el primero que bloquea un intento, Lictor la ejecuta una "
+    "vez en un clon del candidato y verifica de nuevo el árbol entero; el arreglo se descarta si "
+    "cambia ficheros que el intento no tocó. Quien cambia run la escribe también, con los mismos "
+    "ficheros, o null."
 )
 
 
@@ -921,6 +924,36 @@ class ControlChange(BaseModel):
         return _reject_allow_empty_field(data)
 
 
+_TURN_DEFAULTS: Final = TurnLimits()
+_TURN_UNIT = "Un turno es una llamada al modelo; varias herramientas en paralelo son una."
+
+
+class TurnLimitsConfig(BaseModel):
+    """Turnos que puede usar cada llamada al agente, por papel."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    driver: int = Field(
+        default=_TURN_DEFAULTS.driver,
+        gt=0,
+        description=f"Turnos de cada llamada del driver, que escribe los tests. {_TURN_UNIT}",
+    )
+    implement: int = Field(
+        default=_TURN_DEFAULTS.implement,
+        gt=0,
+        description=f"Turnos de cada intento de implementación. {_TURN_UNIT}",
+    )
+    refactor: int = Field(
+        default=_TURN_DEFAULTS.refactor,
+        gt=0,
+        description=f"Turnos de cada refactor tras un verde. {_TURN_UNIT}",
+    )
+
+    def limits(self) -> TurnLimits:
+        """The limits as the domain takes them."""
+        return TurnLimits(driver=self.driver, implement=self.implement, refactor=self.refactor)
+
+
 class BackendConfig(BaseModel):
     """Configuración del backend de agente."""
 
@@ -929,8 +962,20 @@ class BackendConfig(BaseModel):
     kind: BackendKind = "claude-cli"
     model: str = DEFAULT_MODEL
     auth: BackendAuth = "subscription"
-    max_turns: int = Field(default=40, gt=0)
+    max_turns: TurnLimitsConfig = Field(default_factory=TurnLimitsConfig)
     timeout_s: int = Field(default=1800, gt=0)
+
+    @field_validator("max_turns", mode="before")
+    @classmethod
+    def _reject_one_limit_for_all(cls, value: object) -> object:
+        if isinstance(value, int) and not isinstance(value, bool):
+            msg = (
+                f"backend.max_turns ya no es un número para todos ({value}): cada papel tiene "
+                'el suyo, p. ej. {"driver": 100, "implement": 80, "refactor": 40}, y basta '
+                "con dar los que cambian"
+            )
+            raise ValueError(msg)
+        return value
 
     @field_validator("model")
     @classmethod

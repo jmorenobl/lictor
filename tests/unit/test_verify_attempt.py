@@ -1472,7 +1472,7 @@ def test_verify_chains_the_pending_scenarios_the_candidate_also_turns_green(
         tmp_path,
         runner,
         all_scenario_ids=("IVA-001", "IVA-002", "IVA-003"),
-        pending_scenario_ids=("IVA-001", "IVA-002", "IVA-003"),
+        collateral_candidates=("IVA-001", "IVA-002", "IVA-003"),
     )
     assert isinstance(verifier.vcs, FakeVcs)
 
@@ -1498,7 +1498,7 @@ def test_verify_without_collateral_leaves_the_candidate_alone(tmp_path: Path) ->
         runner,
         all_scenario_ids=("IVA-001", "IVA-002", "IVA-003"),
         green_scenario_ids=("IVA-002",),
-        pending_scenario_ids=("IVA-001", "IVA-003"),
+        collateral_candidates=("IVA-001", "IVA-003"),
     )
 
     result = verifier.execute(req)
@@ -1888,7 +1888,7 @@ def _refactor(tmp_path: Path, runner: FakeRunner, **overrides: Any) -> tuple[Ver
         runner,
         role="refactor",
         green_scenario_ids=("IVA-001",),
-        pending_scenario_ids=("IVA-002",),
+        collateral_candidates=("IVA-002",),
         refactor_of="green-sha",
         **overrides,
     )
@@ -2070,3 +2070,249 @@ def test_a_refactor_whose_green_has_no_code_left_to_guard_fails_its_scope(
 
     assert result.failed_at == "L0-alcance"
     assert "code_exclude (*.py) excluye todos los ficheros" in (result.condensed_error or "")
+
+
+# S71: a failure the profile can fix is fixed once, and verified whole.
+_FORMAT = CommandControl("format", "L1", "fmt --check", "exit-code", agent_fix="fmt")
+
+
+class _Formatter(_PlantingRunner):
+    """`fmt --check` fails until `fmt` ran; `fmt` can also fail or touch the run's state."""
+
+    def __init__(
+        self, *, fix_code: int = 0, fixes: bool = True, tamper: Path | None = None
+    ) -> None:
+        super().__init__({"suite": (_GREEN_REPORT, 0)})
+        self.fix_code, self.fixes, self.tamper = fix_code, fixes, tamper
+        self.formatted = False
+        self.fix_cwds: list[Path] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if list(cmd) == ["fmt"]:
+            self.fix_cwds.append(cwd)
+            self.formatted = self.fixes
+            if self.tamper is not None:
+                self.tamper.write_text("{}", encoding="utf-8")
+            FakeRunner.run(self, cmd, cwd, timeout_s, env)
+            return CommandOutput(returncode=self.fix_code, stdout="", stderr="")
+        if list(cmd) == ["fmt", "--check"]:
+            FakeRunner.run(self, cmd, cwd, timeout_s, env)
+            failed = not self.formatted
+            return CommandOutput(returncode=int(failed), stdout="mal formado" * failed, stderr="")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+class _FixingVcs(FakeVcs):
+    """A repository whose clone, after a fix, reads as a tree of its own."""
+
+    def __init__(self, fixed_files: Sequence[str]) -> None:
+        super().__init__(changed_files=["src/code.py"])
+        self.fixed_files = list(fixed_files)
+        self.changes_tree = True
+        self.captured: list[Path] = []
+        self.trees: list[str] = []
+
+    def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
+        self.captured.append(workdir)
+        return "fixed-tree" if self.changes_tree else "fake-tree"
+
+    def changed_paths(self, base: str, head: str) -> list[str]:
+        assert (base, head) == ("fake-tree", "fixed-tree")
+        return list(self.fixed_files)
+
+    def commit_tree(
+        self,
+        tree: str,
+        message: str,
+        trailers: Mapping[str, str | Sequence[str]] | None = None,
+        *,
+        parent: str | None = None,
+        empty: bool = False,
+    ) -> Candidate:
+        if parent is None:
+            self.trees.append(tree)
+        return super().commit_tree(tree, message, trailers, parent=parent, empty=empty)
+
+
+def _fixing(
+    tmp_path: Path,
+    runner: _Formatter,
+    fixed_files: Sequence[str] = ("src/code.py",),
+    controls: Sequence[Control] = (_FORMAT,),
+    **overrides: Any,
+) -> tuple[VerifyAttempt, VerifyAttemptRequest, _FixingVcs]:
+    verifier, req = _verify(tmp_path, runner, controls=tuple(controls), **overrides)
+    vcs = _FixingVcs(fixed_files)
+    verifier.vcs = vcs
+    return verifier, req, vcs
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor"])
+def test_a_failure_the_profile_can_fix_is_fixed_once_and_verified_whole(
+    tmp_path: Path, role: str
+) -> None:
+    runner = _Formatter()
+    refactor = {"refactor_of": "green-sha", "green_scenario_ids": ("IVA-001",)}
+    verifier, req, vcs = _fixing(
+        tmp_path, runner, role=role, **(refactor if role == "refactor" else {})
+    )
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    assert result.fixed is not None
+    assert (result.fixed.applied, result.fixed.files) == (True, ("src/code.py",))
+    assert (result.fixed.first_failed_at, result.fixed.controls) == ("format", ("format",))
+    # The fixed tree is a candidate of its own, verified whole: format twice, the suite once.
+    assert vcs.trees == ["agent-tree", "fixed-tree"]
+    assert vcs.candidate_trailers is not None
+    assert vcs.candidate_trailers["Lictor-Fixed"] == "format"
+    checks = [call["cmd"] for call in runner.calls]
+    assert checks == [["fmt", "--check"], ["fmt"], ["fmt", "--check"], checks[-1]]
+    assert checks[-1][0] == "suite"
+    # In a clone of its own, never the project or the agent's copy, and kept as evidence.
+    assert runner.fix_cwds == vcs.captured
+    assert verifier.project_root not in runner.fix_cwds[0].parents
+    step = verifier.project_root / result.evidence["path"]
+    assert (step / "fix" / "format.log").is_file()
+    assert (step / "fix" / "files.txt").read_text(encoding="utf-8") == "src/code.py\n"
+    assert (step / "fixed-verify").is_dir()
+
+
+def test_a_fixed_green_points_its_readers_at_the_reports_of_the_verification_that_decided(
+    tmp_path: Path,
+) -> None:
+    """I1 of the code review: the step's own directory only has what ran before the fix, and
+    the refactor's baseline and the end-of-run survey read the reports where it says."""
+    unit = CommandControl("unit", "L2", "unit-tests {out}", "junit")
+    runner = _Formatter()
+    runner.reports["unit-tests"] = (_GREEN_REPORT, 0)
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_FORMAT, unit))
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    assert result.reports == f"{result.evidence['path']}/fixed-verify"
+    reports = verifier.project_root / result.reports
+    assert (reports / "acceptance.xml").is_file()
+    assert (reports / "control_unit.xml").is_file()
+    assert not (verifier.project_root / result.evidence["path"] / "acceptance.xml").exists()
+
+
+def test_a_verification_without_a_fix_has_its_reports_in_its_own_step(tmp_path: Path) -> None:
+    verifier, req = _verify(tmp_path, _PlantingRunner({"suite": (_GREEN_REPORT, 0)}))
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert result.reports == result.evidence["path"]
+    assert (verifier.project_root / result.reports / "acceptance.xml").is_file()
+
+
+def test_a_control_without_a_fix_runs_no_fix(tmp_path: Path) -> None:
+    lint = CommandControl("lint", "L1", "fmt --check", "exit-code")
+    runner = _Formatter()
+    verifier, req, vcs = _fixing(tmp_path, runner, controls=(lint, _FORMAT))
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at, result.fixed) == (False, "lint", None)
+    assert vcs.captured == []
+
+
+def test_a_fix_that_changes_nothing_leaves_the_first_failure(tmp_path: Path) -> None:
+    runner = _Formatter(fixes=False)
+    verifier, req, vcs = _fixing(tmp_path, runner)
+    vcs.changes_tree = False
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, "format")
+    assert result.fixed is not None
+    assert result.fixed.discarded == "no cambió nada"
+    assert (result.condensed_error or "").endswith(
+        "Lictor no aplicó el arreglo de format: no cambió nada."
+    )
+    assert vcs.trees == ["agent-tree"]
+
+
+def test_a_fix_whose_command_fails_leaves_the_first_failure(tmp_path: Path) -> None:
+    runner = _Formatter(fix_code=2)
+    verifier, req, vcs = _fixing(tmp_path, runner)
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, "format")
+    assert result.fixed is not None
+    assert result.fixed.discarded == "`fmt` salió con 2"
+    assert vcs.captured == []
+
+
+def test_a_fix_that_touches_what_the_attempt_didnt_is_discarded(tmp_path: Path) -> None:
+    """F4: an `agent_fix` wider than its `run` would get the sealed driver blamed on the agent."""
+    runner = _Formatter()
+    verifier, req, vcs = _fixing(
+        tmp_path, runner, fixed_files=("src/code.py", "tests/acceptance/test_iva.py")
+    )
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, "format")
+    assert result.fixed is not None
+    assert result.fixed.discarded == "cambió ficheros que el intento no tocó"
+    assert result.fixed.outside == ("tests/acceptance/test_iva.py",)
+    assert vcs.trees == ["agent-tree"]
+    assert "tests/acceptance" not in (result.condensed_error or "")
+
+
+def test_a_fix_that_changes_the_runs_state_fails_the_attempt_at_l0_estado(tmp_path: Path) -> None:
+    seal = tmp_path / ".lictor" / "seal.json"
+    runner = _Formatter(tamper=seal)
+    verifier, req, _ = _fixing(tmp_path, runner)
+    sealed = seal.read_text(encoding="utf-8")
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, "L0-estado")
+    assert ".lictor/seal.json" in (result.condensed_error or "")
+    assert seal.read_text(encoding="utf-8") == sealed
+    assert result.fixed is not None
+    assert result.fixed.applied is False
+
+
+def test_a_fixed_tree_that_fails_elsewhere_gives_that_error(tmp_path: Path) -> None:
+    unit = CommandControl("unit", "L2", "unit-tests", "exit-code")
+    runner = _Formatter()
+    runner.reports["unit-tests"] = ("", 1)
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_FORMAT, unit))
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, "unit")
+    assert result.fixed is not None
+    assert (result.fixed.applied, result.fixed.enough) == (True, True)
+    assert "Lictor aplicó el arreglo de format y verificó de nuevo" in (
+        result.condensed_error or ""
+    )
+
+
+def test_a_fix_that_isnt_enough_is_not_applied_twice(tmp_path: Path) -> None:
+    """F83: a `run` and an `agent_fix` that don't look at the same files."""
+    runner = _Formatter()
+    verifier, req, _ = _fixing(tmp_path, runner)
+    runner.fixes = False  # `fmt` runs and the tree changes, but `fmt --check` still fails
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, "format")
+    assert result.fixed is not None
+    assert result.fixed.enough is False
+    assert [call["cmd"] for call in runner.calls].count(["fmt"]) == 1
+    # Told once (M1 of the code review): the second verification already said it.
+    assert (result.condensed_error or "").count("el arreglo no basta") == 1

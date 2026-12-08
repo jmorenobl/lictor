@@ -78,6 +78,7 @@ from lictor.domain.api import API_ACCEPT_HINT, describe_api
 from lictor.domain.budget import Budget
 from lictor.domain.complexity import describe_over, over_limit
 from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ReaderControl
+from lictor.domain.declared_conflict import with_sealed_conflict
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.errors import (
     CandidateError,
@@ -112,6 +113,7 @@ from lictor.domain.rules import (
     describe_score,
     precondition_exit_code,
     retired_name,
+    standing_reasons,
 )
 from lictor.domain.run_branches import (
     RUN_BRANCH_PREFIX,
@@ -904,6 +906,7 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
     if not interrupts:
         return None
     pause_reason = interrupts[0].value.get("reason")
+    sealed = state_snapshot.values.get("sealed_conflict")
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
         reason = (
@@ -911,9 +914,7 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
             f"{interrupts[0].value.get('detail', '')} "
             "Resuélvelo y vuelve a lanzar `lictor run`; lo verificado se conserva."
         )
-        typer.echo(reason, err=True)
-        _record_stop(runtime, run_id, code, reason)
-        return code
+        return _paused_stop(runtime, run_id, code, reason, "", sealed)
     if pause_reason == "budget":
         code = int(ExitCode.BUDGET)
         reason = (
@@ -921,9 +922,7 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
             f"escenario en curso y {interrupts[0].value.get('detail', '')}. Vuelve a lanzar "
             "`lictor run` para seguir, con otro presupuesto si hace falta."
         )
-        typer.echo(reason, err=True)
-        _record_stop(runtime, run_id, code, reason)
-        return code
+        return _paused_stop(runtime, run_id, code, reason, "", sealed)
     if pause_reason == "agent_not_started":
         code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
         reason = (
@@ -944,8 +943,15 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
             "Vuelve a lanzar `lictor run` cuando se renueve."
         )
     detail = str(interrupts[0].value.get("detail", ""))
-    typer.echo(f"{reason}\n{detail}".strip(), err=True)
-    _record_stop(runtime, run_id, code, reason)
+    return _paused_stop(runtime, run_id, code, reason, detail, sealed)
+
+
+def _paused_stop(
+    runtime: BootstrapResult, run_id: str, code: int, reason: str, detail: str, sealed: object
+) -> int:
+    """Tell and record why a run paused, with the conflict its driver was sealed with (N1)."""
+    typer.echo(with_sealed_conflict(f"{reason}\n{detail}".strip(), sealed), err=True)
+    _record_stop(runtime, run_id, code, with_sealed_conflict(reason, sealed))
     return code
 
 
@@ -1949,7 +1955,8 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
         "driver_attempts": values.get("driver_attempts", 0),
         "max_driver_attempts": view.max_driver_attempts,
         "status": values.get("status", {}),
-        "reasons": values.get("reasons", {}),
+        # What is still in quarantine: the state keeps the reason of one that left it (S70).
+        "reasons": standing_reasons(values.get("status", {}), values.get("reasons", {})),
         "totals": values.get("totals", {}),
         "calls": progress.calls,
         "cost_usd": round(progress.cost_usd, 6),

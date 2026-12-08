@@ -53,7 +53,15 @@ def test_it_moves_the_branch_and_records_the_refactor_only() -> None:
         "commit": "r0",
         "failed_at": None,
         "collateral": [],
-        "rewritten": {"earlier": {}, "driver": {}},  # no green named, nothing to compare
+        # No green named, nothing to compare.
+        "rewritten": {
+            "base": "",
+            "ref": None,
+            "prior": {},
+            "prior_driver": {},
+            "driver": {},
+            "work": {},
+        },
         "added": {"names": [], "modules": []},
     }
     vcs.line_origins.assert_not_called()
@@ -73,27 +81,60 @@ def test_the_collaterals_of_a_refactor_are_green_and_say_where_they_came_from() 
     assert green.data["commit"] == "r0"
     assert green.data["collateral"] is True
     assert green.data["after_refactor"] == "IVA-001"
+    assert "quarantined" not in green.data
+
+
+def test_a_collateral_that_was_quarantined_says_why_it_was() -> None:
+    """S70: a quarantine the refactor's tree makes pass leaves it, with its reason."""
+    use_case, _, event_log = _use_case()
+
+    use_case.execute(
+        replace(_request(collateral=("IVA-002", "IVA-003")), released={"IVA-003": "spec_conflict"})
+    )
+
+    _, plain, released = _events(event_log)
+    assert "quarantined" not in plain.data
+    assert released.data["quarantined"] == "spec_conflict"
+    assert released.data["after_refactor"] == "IVA-001"
 
 
 def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
-    """S63, S43: the lines of its parent the refactor rewrote, by who wrote them."""
+    """S63, S43, S88: the lines of its parent the refactor rewrote, by who wrote them and on
+    which side of the run's base."""
     use_case, vcs, event_log = _use_case()
     vcs.line_origins.return_value = [
         LineOrigin("src/prestamos.py", 4, "g" * 40, "feat(IVA-001): verde"),
         LineOrigin("src/prestamos.py", 9, "e" * 40, "feat: anterior"),
+        LineOrigin("src/prestamos.py", 15, "w" * 40, "feat(IVA-000): verde"),
         LineOrigin("src/tarifas.py", 2, "d" * 40, DRIVER_COMMIT_MESSAGE),
     ]
+    vcs.commits_since.return_value = frozenset({"g" * 40, "w" * 40, "d" * 40})
 
     added = Added(("p.plazo",), ("src/p/ayudas.py",))
-    use_case.execute(replace(_request(), refactor_of="g" * 40, added=added))
+    request = replace(_request(), refactor_of="g" * 40, added=added, base="base", base_ref="main")
+    use_case.execute(request)
 
     vcs.line_origins.assert_called_once_with("verde", "r0")
+    vcs.commits_since.assert_called_once_with("base", "verde")
     (event,) = _events(event_log)
     assert event.data["rewritten"] == {
-        "earlier": {"src/prestamos.py": [[9, 9]]},
+        "base": "base",
+        "ref": "main",
+        "prior": {"src/prestamos.py": [[9, 9]]},
+        "prior_driver": {},
         "driver": {"src/tarifas.py": [[2, 2]]},
+        "work": {"src/prestamos.py": [[15, 15]]},
     }
     assert event.data["added"] == {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
+
+
+def test_without_a_base_nothing_is_compared() -> None:
+    use_case, vcs, _ = _use_case()
+
+    use_case.execute(replace(_request(), refactor_of="g" * 40))
+
+    vcs.line_origins.assert_not_called()
+    vcs.commits_since.assert_not_called()
 
 
 def test_after_a_crash_the_branch_is_already_there() -> None:

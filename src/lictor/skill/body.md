@@ -189,11 +189,13 @@ ejecutar, y el run lo salta.
      informe: el agente no ve lo que no bloquea, y medir sin umbral no cambia lo que hace. El
      número lo decide la persona, y se escribe siempre como `min_score`: un umbral que la
      herramienta lea de la configuración del proyecto no se aplica en la verificación.
-   - **Turnos** (`backend.max_turns`, 40 por defecto): los que puede usar cada llamada al agente,
-     el mismo límite para el driver, la implementación y el refactor. Una llamada cortada cuyo
-     trabajo no pasa la verificación pierde el intento entero. En un hito que construye una pieza
-     grande, o cuando «Turnos del agente» de `report.md` avisa de llamadas cerca del límite,
-     propón subirlo antes del run.
+   - **Turnos** (`backend.max_turns`): los que puede usar cada llamada al agente, con un límite
+     por papel: `{"driver": 100, "implement": 80, "refactor": 40}` por defecto, y basta con
+     escribir los que cambian. Un turno es una llamada al modelo; varias herramientas en paralelo
+     son una. Una llamada cortada cuyo trabajo no pasa la verificación pierde el intento entero.
+     Propón subir `driver` antes de una fase con muchos escenarios nuevos, porque escribe los
+     tests de todos; y el de cualquier papel cuando «Turnos del agente» de `report.md` avisa de
+     llamadas cerca de su límite. Cambiarlo no impide reanudar un run en pausa.
    - **Cuándo corre cada control** (`stage`). Por defecto, `"attempt"`: en cada intento de un
      run, y el agente recibe su fallo. Con `"stage": "check"` el run no lo ejecuta y solo corre en
      `lictor check`. Propón `check` cuando el agente no necesita ver el fallo para corregir su
@@ -217,16 +219,24 @@ ejecutar, y el run lo salta.
    lanzado por la persona: afirma que esos escenarios ya se cumplen sin que Lictor lo pruebe.
    `lictor doctor` dice en «Nivel de prueba» lo que vale un verde con este perfil, y lo que no
    comprueba: díselo a la persona antes del primer run.
+   Antes de redactar sobre código que ya existe, repasa con la persona qué hace ya (sus tests, el
+   código) y marca en el borrador los escenarios que lo describen. Si «Nivel de prueba» dice que
+   este perfil no prueba un escenario ya cumplido, el run lo descubre tras pagar el driver y para
+   con 10: regístralos antes. Registrar afirma que se cumple; no le da un test del driver: si su
+   no regresión importa, que la persona tenga el suyo en una ruta protegida.
 5. Antes de dar el comando, compara `features/` y `hints` con `conventions`, y dile a la persona
    cada choque: en el prompt gana un valor literal del escenario (claves en español de una salida),
    y después `hints`, sobre las reglas del proyecto. Que decida qué cambia.
 6. Dale el comando: `lictor run`, o `lictor run --branch <nombre>`.
    Va en su propio worktree y rama, `lictor/<nombre>`: la persona puede seguir haciendo commits.
-   `lictor status`, en otra terminal, dice por dónde va. Tras cada verde que implementa, un
-   refactor aparte mejora el diseño sin cambiar el comportamiento, solo en el código que cambió
-   su escenario (otro fichero que ya existía lo descarta en `L0-alcance`): entra como un commit
-   `refactor(<ID>)` propio o se descarta, y el verde se queda; `"refactor": {"enabled": false}` lo
-   apaga. Al acabar, la persona integra la rama (un merge o una pull request) y
+   `lictor status`, en otra terminal, dice por dónde va. Tras cada verde que implementa, si las
+   medidas del código (complejidad, duplicación) encuentran algo en lo que cambió su escenario, un
+   refactor aparte mejora el diseño sin cambiar el comportamiento, solo en ese código (otro
+   fichero que ya existía lo descarta en `L0-alcance`): entra como un commit `refactor(<ID>)`
+   propio o se descarta, y el verde se queda; `"refactor": {"enabled": false}` lo apaga. Sin
+   hallazgos no se llama («omitido» en el informe), y un perfil sin controles que midan el código
+   no refactoriza nunca, salvo que el proyecto declare uno: las reglas de refactor del proyecto
+   (`hints`, `conventions`) solo llegan al agente junto a un hallazgo medido. Al acabar, la persona integra la rama (un merge o una pull request) y
    `lictor retire <nombre>` retira el worktree. Retira antes de borrar la rama: una pull
    request integrada con `--delete-branch` puede llevarse el worktree. La evidencia del run queda
    además en `.lictor/retired/` desde que termina.
@@ -253,16 +263,31 @@ ejecutar, y el run lo salta.
   y de `.git/config` sus claves. Lo que un editor con git abierto escribe bajo una rama
   (`vscode-merge-base`) no cuenta; si sale otra clave sin que ningún control la escriba, puede ser
   otra herramienta abierta sobre el repositorio: ciérrala y relanza.
+  `.git/info/exclude` no cuenta: otras herramientas lo escriben al crear sus worktrees. Lo demás
+  de `.git/hooks/`, `.git/info/` y las claves vigiladas de `.git/config` sí: mientras un run va,
+  y sobre todo en su arranque (hasta la primera línea de un agente), que nada escriba ahí; ramas,
+  commits y worktrees en otra terminal no molestan. Por ejemplo, si el arranque sale con 10 por
+  eso, no se gastó nada, pero el run ha terminado (`lictor status` lo dice): se relanza con
+  `lictor run --new --branch <nombre>`.
 
 | Código | Significa | Qué hacer |
 |---|---|---|
-| 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre |
-| 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
+| 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre. Si la última línea dice «El driver declaró un conflicto… y se selló igual», revisar antes con ella esos escenarios: «Conflictos declarados» en el informe dice qué choca y por qué |
+| 1 | Error interno de Lictor | No es del proyecto: guarda la salida y `.lictor/journal.jsonl`, y avisa |
+| 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime; si dice que se paró antes de avanzar la rama, es una pausa: resolverlo y volver a lanzar `lictor run`. Si no: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
 | 11 | El agente declaró un conflicto de especificación, o el driver uno entre dos reglas que no puede cumplir a la vez | Leer el motivo en el informe y revisar con la persona los escenarios, o las dos reglas que nombra el driver |
-| 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver |
-| 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si no se pudo lanzar el proceso del agente, el motivo trae el error del sistema: relanzar lo repite hasta corregirlo |
+| 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver. Solo cuenta lo que sigue en cuarentena: una que el código de un verde o un refactor posterior hizo pasar sale sola («Salieron de cuarentena»). Un intento que solo fallaba en un control con `agent_fix` lo arregla Lictor una vez; «Arreglos de Lictor» dice cuáles salvó y, de uno descartado, qué ficheros tocaba fuera del intento, para ajustar su `agent_fix` |
+| 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si el agente no está disponible o no se pudo lanzar su proceso, el run queda en pausa y `lictor run` lo reanuda una vez corregido (en el segundo caso el motivo trae el error del sistema, y relanzar lo repite hasta corregirlo); si falló al arrancar, antes de ningún agente, el run ha terminado |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |
 | 60 | Presupuesto de la invocación (`--max-cost`, `--max-minutes`, `limits.budget`) | Volver a lanzar `lictor run`: reanuda con otro presupuesto igual |
+
+**Si un run sigue o ha terminado no lo dice el código de salida.** Lo dicen el motivo que imprime
+y `lictor status`. Un motivo que pide volver a lanzar `lictor run` es una pausa: el run se reanuda
+donde quedó, sin repetir lo verificado. Si `lictor status` dice que ha terminado:
+**un run terminado no se reanuda.** Arregla lo que diga el motivo (en un commit de la persona; un
+arreglo en el worktree del run va en su rama), integra los verdes de su rama y lanza
+`lictor run --new --branch <nombre>`, que solo hace los pendientes. Sin verdes que guardar,
+`--new` basta.
 
 **Reanudar no ve lo que confirmes después.** La ejecución trabaja en su worktree, desde el commit en
 que empezó, y `lictor run` la reanuda ahí: un arreglo de la persona confirmado después en su rama

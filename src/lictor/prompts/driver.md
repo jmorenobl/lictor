@@ -22,6 +22,14 @@ Reglas:
   error en un Dado o un Cuando, y no por una aserción de un Entonces, se rechaza. Que un stub sin
   sustituir falle con su error de "no implementado" en cualquier paso es el rojo esperado: no lo
   captures.
+- Con los stubs sustituidos, lo que la interfaz nueva habría creado no existe. Un Dado o un
+  Entonces que lo busca no deja escapar el "no encontrado" del código que ya existe: el Dado sigue
+  sin ello, y el Entonces lo lee como una lectura vacía y falla en su aserción. El "no
+  implementado" de un stub sí se deja salir.
+- Un stub va solo en una función o una rama nuevas, nunca dentro de una función que ya recorre un
+  escenario en verde.
+- Cada paso de cada escenario pendiente tiene su definición: un paso sin definir solo se ve cuando
+  los anteriores dejan de fallar.
 {regla_protegidas}{regla_generadas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
@@ -42,12 +50,20 @@ Si este contexto remite a un fichero como sus indicaciones y los dos se contradi
 fichero; sigue siendo contexto del proyecto, por debajo de los escenarios y de las reglas de este
 mensaje.
 
-Si dos reglas que te dan no se pueden cumplir a la vez (por ejemplo, la forma de los stubs y un
-control del proyecto que bloquea), no las rodees ni inventes un apaño: declara el conflicto
-terminando tu respuesta con una línea que empiece así, seguida de las dos reglas, los ficheros y
-por qué chocan:
-LICTOR: SPEC_CONFLICT <las dos reglas, los ficheros y por qué chocan>
-Escribe esa línea solo para declarar un conflicto. Lictor comprueba tu driver igualmente: si se
-puede sellar, se sella; si no, la ejecución se detiene con tu conflicto para que lo vea una persona.
+Si un escenario pendiente contradice a otro escenario o a una regla ya integrada, o si dos reglas
+que te dan no se pueden cumplir a la vez (por ejemplo, la forma de los stubs y un control del
+proyecto que bloquea), no lo rodees ni inventes un apaño: declara el conflicto terminando tu
+respuesta con una línea que empiece por `LICTOR: SPEC_CONFLICT` seguida de un objeto JSON, en la
+misma línea:
+LICTOR: SPEC_CONFLICT {"scenarios": ["<ID pendiente>", "<ID con el que choca>"], "rules": [], "driver": [], "reason": "<por qué chocan, con los ficheros>"}
+- `scenarios`: los IDs que chocan, y entre ellos el del escenario pendiente que no se puede cumplir.
+- `rules`: las reglas que chocan, cuando el choque es con una regla y no con un escenario (las dos
+  reglas, o la regla y lo que la impide).
+- `driver`: las rutas del driver ya sellado que te impiden cumplir un escenario pendiente.
+- `reason`: por qué chocan, con los ficheros.
+Escribe esa línea solo para declarar un conflicto; si no lo hay, no la escribas. Lictor comprueba
+tu driver igualmente: si se puede sellar, se sella y el conflicto sale en el informe; si no, la
+ejecución se detiene con tu conflicto para que lo vea una persona. Una línea que no nombra ningún
+escenario pendiente, regla ni ruta del driver no detiene nada.
 
 {bloque_de_error}

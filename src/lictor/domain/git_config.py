@@ -35,6 +35,23 @@ def config_entries(listed: str) -> ConfigEntries:
     return tuple(entries)
 
 
+# The control files whose writer keeps them (0.31.0, N10): `info/exclude` is read by nothing
+# Lictor verifies. Verification runs in a clean clone made without a template, the agent works in
+# an export of HEAD with no `.git`, and `capture` lists the untracked files with the tree's
+# `.gitignore` files and the profile's patterns only. What writes it is another tool of the
+# person's: one that creates its worktrees inside the repository and excludes them there.
+UNGUARDED_CONTROL_FILES: Final = frozenset({"info/exclude"})
+
+
+def guarded_control_file(name: str) -> bool:
+    """Whether a control file, named as in a normal checkout (`info/exclude`), is guarded.
+
+    The name is matched whole: `info/exclude.tmp` and the rest of `info/` (`attributes`,
+    `grafts`, `sparse-checkout`), which decide what git sees or captures, stay guarded.
+    """
+    return name not in UNGUARDED_CONTROL_FILES
+
+
 def inert_key(key: str, branch: str) -> bool:
     """Whether a change of `key` leaves what git does for the run on `branch` as it was."""
     section, _, rest = key.partition(".")

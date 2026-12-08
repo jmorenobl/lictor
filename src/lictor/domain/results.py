@@ -212,6 +212,69 @@ def judges_conflict(failed_at: str | None) -> bool:
 
 
 @dataclass(frozen=True)
+class FixRecord:
+    """What Lictor's one fix of an attempt did (S71): the profile's `agent_fix` it ran, and why.
+
+    A fix that was taken (`discarded` None) gave the tree the verification judged whole again;
+    one that wasn't leaves the first failure, with the reason. `enough` is False when the fixed
+    tree failed again at a control with a fix: there is no second one.
+    """
+
+    controls: tuple[str, ...]  # whose `agent_fix` ran, in order
+    commands: tuple[str, ...]
+    first_failed_at: str  # where the attempt failed before the fix
+    first_error_path: str | None
+    files: tuple[str, ...] = ()  # what the fix changed
+    discarded: str | None = None  # why the fixed tree wasn't taken
+    outside: tuple[str, ...] = ()  # what it changed that the attempt hadn't
+    enough: bool = True
+
+    @property
+    def applied(self) -> bool:
+        return self.discarded is None
+
+    def note(self) -> str:
+        """What the agent reads besides the error: Lictor's fix is the agent's to know of."""
+        named = ", ".join(self.controls)
+        if self.discarded is not None:
+            return f"Lictor no aplicó el arreglo de {named}: {self.discarded}."
+        if not self.enough:
+            return (
+                f"Lictor aplicó el arreglo de {named} y la verificación vuelve a fallar en un "
+                "control que tiene arreglo: el arreglo no basta, y no se aplica dos veces."
+            )
+        return f"Lictor aplicó el arreglo de {named} y verificó de nuevo el árbol entero."
+
+    def record(self) -> dict[str, object]:
+        """What the journal keeps, in `verify.finished` and the green it gave."""
+        return {
+            "controls": list(self.controls),
+            "commands": list(self.commands),
+            "files": list(self.files),
+            "first_failed_at": self.first_failed_at,
+            "first_error_path": self.first_error_path,
+            "discarded": self.discarded,
+            "outside": list(self.outside),
+            "enough": self.enough,
+        }
+
+
+def fix_failed_reason(command: str, returncode: int, *, timed_out: bool = False) -> str:
+    """Why a fix whose command didn't end well is not taken."""
+    if timed_out:
+        return f"`{command}` no acabó en el tiempo de su control"
+    return f"`{command}` salió con {returncode}"
+
+
+FIX_UNCHANGED: Final = "no cambió nada"
+# The files go to the journal and the report, where the person reads them; the agent, only this.
+FIX_OUTSIDE: Final = "cambió ficheros que el intento no tocó"
+FIX_SCOPE_HINT: Final = (
+    "su `agent_fix` mira más ficheros que su `run`: acota los dos a los mismos en lictor.json"
+)
+
+
+@dataclass(frozen=True)
 class VerifyResult:
     """Aggregated result of all verification steps for an attempt."""
 
@@ -225,10 +288,14 @@ class VerifyResult:
     error_path: str | None = None
     candidate: Candidate | None = None
     evidence: dict[str, str] = field(default_factory=dict)
+    # Where the verification that decided wrote its reports, relative to the project: the step's
+    # directory, or the one of the verification of Lictor's fix inside it (S71).
+    reports: str | None = None
     collateral: tuple[str, ...] = ()  # pending scenarios the candidate also turns green
     failure: tuple[str, str] | None = None  # kind and origin of the scenario's failed test
     # The scenario the sealed driver's report gave several cases, with their names (G1 of 0.23.2).
     ambiguous: tuple[str, tuple[str, ...]] | None = None
+    fixed: FixRecord | None = None  # Lictor's one fix of the attempt, if it ran one (S71)
 
     @property
     def judged(self) -> bool:

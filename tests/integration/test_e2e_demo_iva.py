@@ -132,7 +132,7 @@ def _setup_demo_iva_repo(
             "kind": "fake",
             "model": "claude-3-5-sonnet-20241022",
             "auth": "subscription",
-            "max_turns": 10,
+            "max_turns": {"driver": 10, "implement": 10, "refactor": 10},
             "timeout_s": 60,
         },
         "limits": {
@@ -261,6 +261,30 @@ def test_status_after_a_run_reads_as_spanish_with_its_counts(tmp_path: Path) -> 
     assert payload["refactor"]["calls"] == 3
     assert set(payload["refactor"]["outcomes"].values()) == {"unchanged"}
     assert payload["greens"]["implemented"] == ["IVA-001", "IVA-002", "IVA-003"]
+
+
+def test_without_a_control_of_the_code_no_refactor_is_called(tmp_path: Path) -> None:
+    """Amendment of 0.31.0 of ADR-0010: nothing measures the code, so nothing is asked."""
+    off = ("lint", "format", "types", "unit", "coverage", "complexity", "duplication")
+    controls = [{"id": c, "enabled": False} for c in off]
+    repo = _setup_demo_iva_repo(
+        tmp_path,
+        {"mode": "good", "files_to_write": GOOD_FILES},
+        config_changes={"controls": controls},
+    )
+
+    res = runner.invoke(app, ["run", "--cwd", str(repo)])
+
+    assert res.exit_code == 0, res.output
+    assert _refactors(repo) == dict.fromkeys(("IVA-001", "IVA-002", "IVA-003"), "skipped")
+    lines = res.stderr.splitlines()
+    assert "IVA-001: refactor omitido, ningún control mide el código." in lines
+    assert "IVA-001: refactorizando sin cambiar el comportamiento…" not in lines
+    assert lines[-1].startswith("Total: 4 llamadas, ")
+    report = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **IVA-001**: omitido (sin medidas); 0 llamadas" in report.split("## Refactors")[1]
+    payload = json.loads(runner.invoke(app, ["status", "--json", "--cwd", str(repo)]).stdout)
+    assert set(payload["refactor"]["outcomes"].values()) == {"skipped"}
 
 
 def test_run_quiet_tells_nothing_but_the_outcome(tmp_path: Path) -> None:

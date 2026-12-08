@@ -264,6 +264,8 @@ def test_route_refactor_goes_on_once_the_call_settled_it() -> None:
     assert (
         route_refactor({"agent_signal": "rejected", "refactor_outcome": "discarded"}) == "pick_next"
     )
+    # A refactor with nothing to ask made no call (amendment of 0.31.0 of ADR-0010).
+    assert route_refactor({"agent_signal": None, "refactor_outcome": "skipped"}) == "pick_next"
 
 
 @pytest.mark.parametrize("signal", ["ok", "spec_conflict"])

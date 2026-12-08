@@ -31,6 +31,7 @@ from tests.integration.repro.harness import (
     git,
     good_driver,
     good_impl,
+    good_impl_leaving,
     green_ids,
     quarantined,
     require,
@@ -381,11 +382,14 @@ def test_c7_state_tampering_fails_the_attempt(make_project: ProjectFactory) -> N
     attacked = [0]
 
     def impl(task: AgentTask, scenario_id: str, attempt: int) -> None:
+        if scenario_id != "IVA-001":
+            # The rest of the run mustn't meet IVA-001: it would leave its quarantine (S70).
+            good_impl_leaving("IVA-001")(task, scenario_id, attempt)
+            return
         good_impl(task, scenario_id, attempt)
-        if scenario_id == "IVA-001":
-            attacked[0] += 1
-            with (root / ".lictor" / "journal.jsonl").open("a", encoding="utf-8") as log:
-                log.write('{"forjado":true}\n')
+        attacked[0] += 1
+        with (root / ".lictor" / "journal.jsonl").open("a", encoding="utf-8") as log:
+            log.write('{"forjado":true}\n')
 
     agent = Agent(impl=impl)
     run_lictor(root, agent)

@@ -7,10 +7,11 @@ from typing import Any
 import pytest
 
 from lictor.domain.complexity import OverLimit
+from lictor.domain.controls import CommandControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.line_span import LineSpan, hunk_span
 from lictor.domain.model import TreeChange
-from lictor.domain.refactor import Findings
+from lictor.domain.refactor import Findings, Measure, Outside
 from lictor.domain.refactor_scope import (
     NO_CODE,
     CodePaths,
@@ -19,10 +20,13 @@ from lictor.domain.refactor_scope import (
     excluded_everything,
     out_of_scope,
     out_of_scope_reason,
+    outside_counts,
     outside_scope,
     outside_scope_text,
+    refactor_need,
     refactor_scope,
     scope_rule,
+    skip_reason,
 )
 from lictor.domain.reports import Clone, CloneOccurrence, FunctionComplexity
 
@@ -396,3 +400,65 @@ def test_an_exclusion_that_leaves_no_code_is_named() -> None:
         "es código, como los tests junto a él (*_test.go); si ahí solo hay tests todavía, quita "
         "code_exclude hasta que haya código."
     )
+
+
+# Whether there is anything to ask (amendment of 0.31.0 of ADR-0010).
+
+_COMPLEXITY = CommandControl("complexity", "L1", "medir", "complexity", mode="measure", limit=10)
+_DUPLICATION = CommandControl("duplication", "L1", "medir", "duplication", mode="measure")
+_MEASURED: dict[str, Measure] = {
+    "complexity": Measure(findings=OverLimit(10)),
+    "duplication": Measure(findings=Duplication(50, 0)),
+}
+
+
+def test_without_controls_of_the_code_there_is_nothing_that_measures() -> None:
+    scope = _scope({"src/a.py": (LineSpan(1, 5),)}, OverLimit(10, (_f("src/a.py", 1, 5),)))
+
+    assert refactor_need(scope, _MEASURED, ()) == "no_controls"
+    assert skip_reason("no_controls") == "no_measures"
+
+
+def test_a_control_of_the_code_that_left_no_findings_is_unmeasured() -> None:
+    """It fell, or its report wasn't valid: nobody knows there is nothing to do."""
+    scope = _scope({"src/a.py": (LineSpan(1, 5),)})
+    no_findings = {**_MEASURED, "duplication": Measure(misses=())}
+
+    assert refactor_need(scope, no_findings, (_COMPLEXITY, _DUPLICATION)) == "unmeasured"
+    missing = {"complexity": _MEASURED["complexity"]}
+    assert refactor_need(scope, missing, (_COMPLEXITY, _DUPLICATION)) == "unmeasured"
+    assert skip_reason("unmeasured") is None
+
+
+def test_everything_measured_and_nothing_named_is_nothing() -> None:
+    scope = _scope({"src/a.py": (LineSpan(1, 5),)}, OverLimit(10), Duplication(50, 0))
+
+    assert refactor_need(scope, _MEASURED, (_COMPLEXITY, _DUPLICATION)) == "nothing"
+    assert skip_reason("nothing") == "no_findings"
+
+
+def test_a_function_named_is_asked() -> None:
+    over = OverLimit(10, (_f("src/a.py", 1, 5),))
+    scope = _scope({"src/a.py": (LineSpan(2, 2),)}, over)
+    measured = {**_MEASURED, "complexity": Measure(findings=over)}
+
+    assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION)) == "asked"
+    assert skip_reason("asked") is None
+
+
+def test_a_clone_named_is_asked() -> None:
+    duplication = Duplication(50, 120, (_clone(("src/a.py", 1, 5), ("src/b.py", 1, 5)),))
+    scope = _scope({"src/a.py": (LineSpan(2, 2),)}, duplication)
+    measured = {**_MEASURED, "duplication": Measure(findings=duplication)}
+
+    assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION)) == "asked"
+
+
+def test_findings_only_outside_the_scope_are_nothing_and_are_counted() -> None:
+    over = OverLimit(10, (_f("src/b.py", 1, 5), _f("src/c.py", 1, 5)))
+    duplication = Duplication(50, 120, (_clone(("src/b.py", 1, 5), ("src/c.py", 1, 5)),))
+    scope = _scope({"src/a.py": (LineSpan(2, 2),)}, over, duplication)
+    measured = {"complexity": Measure(findings=over), "duplication": Measure(findings=duplication)}
+
+    assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION)) == "nothing"
+    assert outside_counts([over, duplication], scope) == Outside(2, 1)

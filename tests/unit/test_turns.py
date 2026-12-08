@@ -1,6 +1,7 @@
 """The turns of each role's calls against their limit, and what the lost cut ones cost."""
 
-from lictor.domain.turns import NEAR_SHARE, Turns, TurnsCall
+from lictor.domain.model import TurnLimits
+from lictor.domain.turns import NEAR_SHARE, Turns, TurnsCall, limits_detail
 
 
 def _turns(*calls: TurnsCall) -> Turns:
@@ -30,7 +31,23 @@ def test_each_role_says_its_calls_its_most_turns_and_what_the_lost_ones_cost() -
         "| implementación | 3 | 40 | 40 | 2 | 2 | 1 | 1,87 $ | 4 |",
     ]
     assert lines[-1].startswith("- ⚠ 3 llamadas llegaron al 80 % de su límite de turnos")
-    assert "`backend.max_turns`" in lines[-1]
+    assert lines[-1].endswith(
+        "valora subir `backend.max_turns.driver` y `backend.max_turns.implement`."
+    )
+
+
+def test_the_warning_names_only_the_limit_of_the_role_that_came_close() -> None:
+    """Each role has its own limit: a turn is a model call, and the warning says so."""
+    turns = _turns(
+        TurnsCall("driver", 57, 100, cut=False, cost_usd=1.0),
+        TurnsCall("refactor", 32, 40, cut=False, cost_usd=0.2),
+    )
+
+    warning = turns.lines()[-1]
+
+    assert warning.startswith("- ⚠ 1 llamada llegó")
+    assert "un turno es una llamada al modelo" in warning
+    assert warning.endswith("valora subir `backend.max_turns.refactor`.")
 
 
 def test_a_verification_of_another_role_or_scenario_saves_nothing() -> None:
@@ -65,3 +82,9 @@ def test_a_journal_without_the_limit_shows_none_and_warns_only_of_cuts() -> None
 
 def test_without_calls_it_says_so() -> None:
     assert Turns().lines() == ["- *Ninguna llamada al agente.*"]
+
+
+def test_doctor_names_each_roles_limit_as_the_report_names_the_roles() -> None:
+    assert limits_detail(TurnLimits(driver=1, implement=2, refactor=3)) == (
+        "driver 1 · implementación 2 · refactor 3"
+    )

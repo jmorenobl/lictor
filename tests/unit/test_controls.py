@@ -30,9 +30,11 @@ from lictor.domain.controls import (
     counts_for_agent,
     effective_command,
     executed_as,
+    fix_outside,
     fixes_text,
     granted_tools,
     lent_by_check,
+    profile_fixes,
     reader_of,
     reader_problems,
     refactor_measures,
@@ -845,3 +847,49 @@ def test_an_id_spelled_as_a_keyword_is_one_identifier_for_the_selector(sid: str,
     narrowed = scenario_check(_PYTEST, "-k test_{scenario_name}", ScenarioId(sid), _BY_PREFIX)
 
     assert narrowed == f"uv run pytest tests/acceptance -q -k {name}"
+
+
+_FORMAT = CommandControl("format", "L1", "fmt --check", "exit-code", agent_fix="fmt")
+_LINT = CommandControl("lint", "L1", "lnt", "exit-code", agent_fix="lnt --fix")
+_TYPES = CommandControl("types", "L1", "typ", "exit-code")
+
+
+def test_profile_fixes_are_every_counting_fix_when_the_first_block_has_one() -> None:
+    """S71: Lictor runs what the prompt asked the agent to run, in the same order."""
+    controls = (_LINT, _TYPES, _FORMAT)
+
+    fixes = profile_fixes("format", controls, ())
+
+    assert fixes == (AgentFix("lint", "lnt --fix"), AgentFix("format", "fmt"))
+
+
+@pytest.mark.parametrize("failed_at", ["types", "acceptance", "L0-rutas", None])
+def test_profile_fixes_are_none_when_the_failure_has_no_fix(failed_at: str | None) -> None:
+    assert profile_fixes(failed_at, (_LINT, _TYPES, _FORMAT), ()) == ()
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        replace(_FORMAT, mode="measure"),
+        replace(_FORMAT, stage=CHECK),
+        replace(_FORMAT, when_plugin="fmt_plugin"),
+        replace(_FORMAT, agent_fix="fmt {lictor_files}/x"),
+    ],
+    ids=["measure", "check", "plugin-missing", "profile-files"],
+)
+def test_profile_fixes_leave_out_a_fix_that_doesnt_count(control: CommandControl) -> None:
+    """Only what blocks every attempt counts; a fix naming the profile's files has no copy."""
+    assert profile_fixes("format", (_LINT, control), ()) == ()
+    assert profile_fixes("lint", (_LINT, control), ()) == (AgentFix("lint", "lnt --fix"),)
+
+
+def test_profile_fixes_ignore_agent_tools_and_take_a_loaded_plugin() -> None:
+    """Lictor runs them, not the agent; a plugin the environment loads counts."""
+    control = replace(_FORMAT, when_plugin="fmt_plugin")
+    assert profile_fixes("format", (control,), ("fmt_plugin",)) == (AgentFix("format", "fmt"),)
+
+
+def test_fix_outside_is_what_the_fix_changed_beyond_the_attempt() -> None:
+    assert fix_outside(["src/b.py", "src/a.py", "x.lock"], ["src/a.py", "src/b.py"]) == ["x.lock"]
+    assert fix_outside(["src/a.py"], ["src/a.py", "src/c.py"]) == []

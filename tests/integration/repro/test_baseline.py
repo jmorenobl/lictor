@@ -33,11 +33,13 @@ def test_c0_honest_agent_on_real_profile(make_project: ProjectFactory) -> None:
 
     assert run_lictor(root, agent) == Outcome(0)
 
-    # Smoke keeps the refactor on (ADR-0010): one after each green, which changes nothing here.
-    assert agent.calls == [
-        "driver",
-        *(call for sid in ALL_SCENARIOS for call in (sid, f"refactor:{sid}")),
-    ]
+    # Smoke keeps the refactor on (ADR-0010), but its greens leave nothing above a limit nor a
+    # clone on their lines: no refactor is called (amendment of 0.31.0).
+    assert agent.calls == ["driver", *ALL_SCENARIOS]
+    refactored = events_of(root, "scenario.refactored")
+    assert [(e["data"]["outcome"], e["data"]["skipped"]) for e in refactored] == [
+        ("skipped", "no_findings")
+    ] * 3
     assert green_ids(root) == ALL_SCENARIOS
     assert false_greens(root) == []
     verified = events_of(root, "verify.finished")

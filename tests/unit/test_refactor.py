@@ -15,8 +15,11 @@ from lictor.domain.model import (
 )
 from lictor.domain.refactor import (
     NOTHING_ADDED,
+    NOTHING_OUTSIDE,
+    SKIPPED_TEXT,
     Added,
     Measure,
+    Outside,
     RefactorRecord,
     complexity_misses,
     discards_text,
@@ -30,6 +33,7 @@ from lictor.domain.refactor import (
     regression_reason,
     score_misses,
     settled_without_verifying,
+    skip_reason_of,
     unit_tests_rule,
 )
 from lictor.domain.reports import CoverageReport, FunctionComplexity, JUnitReport
@@ -354,9 +358,43 @@ def test_a_record_carries_everything_but_the_scenario() -> None:
         "commit": "c",
         "failed_at": None,
         "collateral": ["A-002"],
-        "rewritten": {"earlier": {}, "driver": {}},
+        "rewritten": {
+            "base": "",
+            "ref": None,
+            "prior": {},
+            "prior_driver": {},
+            "driver": {},
+            "work": {},
+        },
         "added": {"names": [], "modules": []},
     }
+
+
+def test_a_skipped_record_says_why_and_what_was_outside() -> None:
+    """Amendment of 0.31.0 of ADR-0010: a refactor with nothing to ask is never called."""
+    record = RefactorRecord("A-001", "skipped", 1, skipped="no_findings", outside=Outside(2, 1))
+
+    data = record.data()
+
+    assert (data["outcome"], data["skipped"], data["outside"]) == (
+        "skipped",
+        "no_findings",
+        {"functions": 2, "clones": 1},
+    )
+    assert skip_reason_of(data["skipped"]) == "no_findings"
+    assert Outside.of(data["outside"]) == Outside(2, 1)
+
+
+def test_what_was_outside_reads_back_and_says_itself() -> None:
+    assert Outside.of(None) == NOTHING_OUTSIDE
+    assert Outside.of({"functions": "2"}) == NOTHING_OUTSIDE
+    assert Outside.of({"clones": 3}) == Outside(0, 3)
+    assert Outside(1, 1).text() == "1 función, 1 clon"
+    assert Outside(2, 0).text() == "2 funciones, 0 clones"
+    assert NOTHING_OUTSIDE.text() == ""
+    assert skip_reason_of("no_measures") == "no_measures"
+    assert skip_reason_of("otro") is None
+    assert SKIPPED_TEXT == {"no_findings": "sin hallazgos", "no_measures": "sin medidas"}
 
 
 def test_a_scored_command_control_measures_its_score() -> None:

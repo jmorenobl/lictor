@@ -38,6 +38,7 @@ Caught = Literal[
     "entonces",  # an assertion of the driver, in a Then
     "otro_paso",  # an assertion of the driver, in another step or outside one
     "no_aserta",  # it failed, but not by an assertion of the driver
+    "sin_definir",  # a step of its scenario has no definition: it never reached the rest
     "sin_implementar",  # a stub was still there
     "pasa",  # it passed
     "sin_resultado",  # the run has no result for it
@@ -49,6 +50,7 @@ StubOutcome = Literal[
     "fuera_del_entonces",  # some constant made an assertion of the driver fail, never in a Then
     "sobrevive",  # it passed with some constant, and no constant made its assertion fail
     "no_aserta",  # it failed with every constant, never by an assertion of the driver
+    "sin_definir",  # some constant's run reached a step with no definition
     "no_concluyente",  # no run with the stubs replaced told anything of it
 ]
 
@@ -68,6 +70,8 @@ def caught(case: TestCaseResult | None, driver: Sequence[str]) -> Caught:
         return "sin_resultado"
     if case.status == "passed":
         return "pasa"
+    if case.undefined_steps:
+        return "sin_definir"
     kind = case.failure_kind
     if kind == NOT_IMPLEMENTED:
         return "sin_implementar"
@@ -101,6 +105,7 @@ class StubProof:
 
 # How a constant that rejects a test was caught, and what C then says: the most telling first.
 _REJECTIONS: tuple[tuple[Caught, StubOutcome], ...] = (
+    ("sin_definir", "sin_definir"),
     ("otro_paso", "fuera_del_entonces"),
     ("pasa", "sobrevive"),
     ("no_aserta", "no_aserta"),
@@ -137,6 +142,8 @@ def stub_proof(
 def _detail(outcome: StubOutcome, constant: StubConstant, case: TestCaseResult | None) -> str:
     if outcome == "sobrevive" or case is None:
         return constant.name
+    if outcome == "sin_definir":
+        return ", ".join(str(step) for step in case.undefined_steps)
     seen = said(f"devolviendo {constant.name}", case.message)
     step = STEP_PLACE[case.failed_step]
     if outcome == "fuera_del_entonces":
@@ -186,6 +193,12 @@ _REASONS: Mapping[str, str] = {
         "entonces. Esos valores los pone Lictor para comprobar el test: no los trates aparte."
     ),
     "no_concluyente": "{head}, y no se pudo comprobar con los stubs sustituidos: {detail}.",
+    # A profile that only hears of it once the steps before it pass: the stubs at the red hid it.
+    "sin_definir": (
+        "{head}, " + _REPLACED + ", llega a un paso sin definición: {detail}. Define en el "
+        "driver cada paso de cada escenario pendiente: un paso sin definir solo se ve cuando los "
+        "anteriores dejan de fallar."
+    ),
     # In the way to the interface the stubs aren't wrapped: no call from the When or the Then means
     # nothing it checks comes from code that already exists, not that it never calls the interface.
     "sin_codigo": (

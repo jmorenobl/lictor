@@ -20,6 +20,7 @@ from lictor.domain.model import (
     AgentResult,
     AgentStatus,
     AgentTask,
+    ConflictDeclaration,
     Event,
     PermissionDenial,
     Scenario,
@@ -131,7 +132,7 @@ def test_tampering_is_not_a_backend_failure(tmp_path: Path) -> None:
 
     def tamper(_task: AgentTask) -> AgentResult:
         journal.write_text("forjado\n", encoding="utf-8")
-        return AgentResult(status="ok", text="hecho", num_turns=7)
+        return AgentResult(status="ok", text="hecho", turns=7)
 
     result, _, _ = _execute(tmp_path, MagicMock(side_effect=tamper), agent_failures=1)
 
@@ -142,7 +143,7 @@ def test_tampering_is_not_a_backend_failure(tmp_path: Path) -> None:
     assert result.attempt == 2
     assert result.agent_failures == 0
     assert result.agent_result.status == "ok"
-    assert result.agent_result.num_turns == 7
+    assert result.agent_result.turns == 7
     assert journal.read_text(encoding="utf-8") == "", "se restaura"
 
 
@@ -391,7 +392,7 @@ def test_implement_scenario_success(tmp_path: Path) -> None:
     executor = MagicMock(spec=Executor)
     agent_result = AgentResult(
         status="ok",
-        num_turns=2,
+        turns=2,
         duration_ms=800,
         tokens=Tokens(input=50, output=20),
         cost_usd=0.005,
@@ -466,7 +467,7 @@ def test_implement_scenario_spec_conflict(tmp_path: Path) -> None:
     executor = MagicMock(spec=Executor)
     executor.run.return_value = AgentResult(
         status="ok",
-        spec_conflict="Contradicción con IVA-002",
+        conflict=ConflictDeclaration("Contradicción con IVA-002", readable=False),
     )
 
     spec_source = MagicMock(spec=SpecSource)
@@ -646,11 +647,40 @@ def test_a_declared_conflict_whose_copy_cant_be_read_stays_a_conflict(tmp_path: 
     # Nothing to verify: the conflict says more than an unreadable copy, and routing quarantines.
     vcs = MagicMock(spec=Vcs)
     vcs.capture.side_effect = CandidateError("repositorio anidado")
-    agent_result = AgentResult(status="ok", spec_conflict="contradice")
+    agent_result = AgentResult(status="ok", conflict=ConflictDeclaration("contradice", False))
     result, _, _ = _execute(tmp_path, agent_result, vcs=vcs)
 
     assert result.agent_signal == "spec_conflict"
     assert result.tree is None
+
+
+@pytest.mark.parametrize(
+    ("declaration", "signal", "kind"),
+    [
+        # Its scenario is implicit: what it names, or the sealed driver, stops it as before.
+        (ConflictDeclaration("{}", True, scenarios=("IVA-002",)), "spec_conflict", "scenarios"),
+        (ConflictDeclaration("{}", True, reason="imposible"), "spec_conflict", "scenarios"),
+        (
+            ConflictDeclaration("{}", True, driver=("tests/acceptance/x.py",)),
+            "spec_conflict",
+            "driver",
+        ),
+        (ConflictDeclaration("prosa", False), "spec_conflict", "unformed"),
+        # N2: the shape with nothing in it declares nothing.
+        (ConflictDeclaration("{}", True), "ok", "empty"),
+    ],
+)
+def test_the_implementer_stops_for_any_declaration_but_an_empty_one(
+    tmp_path: Path, declaration: ConflictDeclaration, signal: str, kind: str
+) -> None:
+    agent_result = AgentResult(status="ok", conflict=declaration)
+    result, _, event_log = _execute(tmp_path, agent_result, paths_driver=["tests/acceptance"])
+
+    assert result.agent_signal == signal
+    assert result.conflict is not None
+    assert result.conflict.kind == kind
+    finished = [e for e in _events(event_log) if e.type == "lictor.agent.finished.v1"]
+    assert finished[0].data["conflict"]["kind"] == kind
 
 
 def test_cli_version_comes_from_the_call_not_from_a_health_check(tmp_path: Path) -> None:

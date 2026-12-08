@@ -2,13 +2,16 @@
 
 import pytest
 
+from lictor.domain.declared_conflict import DeclaredConflict, judge_declaration
 from lictor.domain.driver_rejections import (
     DriverRejection,
     driver_conflict_reason,
     driver_exhausted_reason,
     rejections_from_record,
     rejections_record,
+    unjudged_conflict_reason,
 )
+from lictor.domain.model import ConflictDeclaration
 
 _ARCH = DriverRejection(1, "control", ("arquitectura",))
 _RED = DriverRejection(2, "regla_del_rojo")
@@ -58,11 +61,65 @@ def test_a_state_out_of_its_shape_reads_as_no_rejection(raw: object) -> None:
     assert rejections_from_record(raw) == ()
 
 
+def _conflict(declaration: ConflictDeclaration) -> DeclaredConflict:
+    return judge_declaration(declaration, role="driver", pending={"RIT-003"}, driver_roots=())
+
+
 def test_a_driver_that_declared_a_conflict_is_told_with_it() -> None:
     """S37: the driver stops naming the two rules, instead of working around them."""
-    reason = driver_conflict_reason(" los stubs rompen el control 'arquitectura' ", "falla")
+    declared = ConflictDeclaration(
+        "{}", True, rules=("la forma de los stubs", "arquitectura"), reason="rompen las capas"
+    )
+
+    reason = driver_conflict_reason(_conflict(declared), "falla")
 
     assert reason == (
-        "El driver declara un conflicto: los stubs rompen el control 'arquitectura'\n"
-        "Su intento no se pudo sellar:\nfalla"
+        "El driver declara un conflicto entre reglas (la forma de los stubs; arquitectura): "
+        "rompen las capas\nSu intento no se pudo sellar:\nfalla"
     )
+
+
+def test_a_driver_conflict_names_the_pending_scenario_and_the_others() -> None:
+    declared = ConflictDeclaration("{}", True, scenarios=("CON-006", "RIT-003"))
+
+    reason = driver_conflict_reason(_conflict(declared), "falla")
+
+    assert reason.startswith("El driver declara un conflicto en RIT-003 (con CON-006)\n")
+
+
+def test_a_conflict_the_environment_left_unjudged_is_named() -> None:
+    declared = ConflictDeclaration("{}", True, scenarios=("RIT-003",), reason="choca")
+
+    reason = unjudged_conflict_reason(_conflict(declared), " sin red ")
+
+    assert reason == (
+        "sin red\n\nEl driver declaró además un conflicto, que no se juzgó porque su intento no "
+        "llegó a verificarse: en RIT-003: choca"
+    )
+
+
+def test_a_rejection_that_declared_a_conflict_says_so() -> None:
+    """N1: a conflict with no pending scenario doesn't stop the driver, and isn't lost."""
+    rejection = DriverRejection(
+        1, "regla_del_rojo", declared="declaró un conflicto sin un escenario pendiente (nombra X-1)"
+    )
+
+    reason = driver_exhausted_reason(1, (rejection,), "x")
+
+    assert reason.splitlines()[1] == (
+        "- Intento 1: el rojo no es válido (declaró un conflicto sin un escenario pendiente "
+        "(nombra X-1))."
+    )
+    assert rejections_from_record(rejections_record((rejection,))) == (rejection,)
+
+
+def test_an_undefined_step_has_its_own_line() -> None:
+    reason = driver_exhausted_reason(1, (DriverRejection(1, "paso_sin_definir"),), "x")
+
+    assert "- Intento 1: un paso del Gherkin no tiene definición." in reason
+
+
+def test_a_declared_note_out_of_its_shape_reads_as_no_rejection() -> None:
+    raw = [{"attempt": 1, "kind": "x", "controls": [], "declared": 3}]
+
+    assert rejections_from_record(raw) == ()

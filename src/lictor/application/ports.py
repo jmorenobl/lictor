@@ -184,6 +184,10 @@ class Vcs(Protocol):
         the commit that last wrote it there and its subject."""
         ...
 
+    def commits_since(self, base: str, head: str) -> frozenset[str]:
+        """Return the commits `head` reaches and `base` doesn't: the work since `base`."""
+        ...
+
     def commit_tree(
         self,
         tree: str,
