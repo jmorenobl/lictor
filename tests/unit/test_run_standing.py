@@ -8,6 +8,7 @@ from lictor.domain.run_standing import (
     Resumption,
     Standing,
     WorktreeFacts,
+    assertion_commands,
     broken_reason,
     counts_for_resume,
     decision_commands,
@@ -429,4 +430,40 @@ def test_the_decision_commands_name_the_pending_ids() -> None:
     assert decision_commands(None, ["A", "B"]) == (
         "`lictor run --conflict dismiss`",
         "`lictor run --conflict hold --hold A,B`",
+    )
+
+
+ASSERTING = Resumption("goes_on", awaiting="assertion")
+
+
+def test_a_run_waiting_for_an_assertion_names_both_answers_everywhere() -> None:
+    """0.33.0: `retire`, `run --new` and `status` send to `--assert` or `--no-assert`."""
+    answers = (
+        "afirma con `lictor run --branch f10 --assert <ID>` o deja pendiente con "
+        "`lictor run --branch f10 --no-assert`"
+    )
+
+    assert retire_refusal(ASSERTING, name="f10", branch="lictor/f10") == (
+        "la ejecución de la rama lictor/f10 está pausada: espera que una persona afirme lo que "
+        f"Lictor no pudo probar. No se ha tocado nada: {answers}, o abandónala con "
+        "`lictor retire f10 --abandon`, que guarda su evidencia."
+    )
+    assert replaced_line(ASSERTING, name="f10", own=0, tip="", kept=None) == (
+        "Reemplazada la ejecución anterior de la rama lictor/f10, que está pausada al final y "
+        f"espera que una persona afirme lo que Lictor no pudo probar ({answers})."
+    )
+    assert resumption_lines(ASSERTING, "f10") == (
+        "pausada al final, espera tu afirmación",
+        answers,
+    )
+
+
+def test_the_assertion_commands_name_the_waiting_ids() -> None:
+    assert assertion_commands(None, ["A", "B"]) == (
+        "`lictor run --assert A,B`",
+        "`lictor run --no-assert`",
+    )
+    assert assertion_commands("f10") == (
+        "`lictor run --branch f10 --assert <ID>`",
+        "`lictor run --branch f10 --no-assert`",
     )

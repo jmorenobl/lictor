@@ -275,7 +275,7 @@ def judgement_text(
     """
     regressed = regressions(judgement, accepted_before)
     whole = "\n\n".join(problem.text.strip() for problem in judgement.whole)
-    if len(whole) > max_chars:
+    if len(whole) >= max_chars:  # no room left for a test, not even for «y N más»
         return whole[:max_chars]
     pieces = _pieces(judgement, details, regressed)
     parts = [whole] if whole else []

@@ -16,6 +16,7 @@ from lictor.domain.model import (
 from lictor.domain.rules import (
     AGENT_FAILURE_LIMIT,
     ANCHOR_FORMAT,
+    DECLARED_DRIVER,
     PERSON_ONLY_STREAK,
     STATE_CHANGED_OUTSIDE_COPY,
     SUSPICIOUS_DRIVER,
@@ -68,6 +69,7 @@ from lictor.domain.rules import (
     precondition_exit_code,
     present_scenarios,
     project_unstarted,
+    reason_room,
     red_failure_problem,
     registration_problems,
     registration_subject,
@@ -1040,6 +1042,7 @@ def test_judge_red_reports_a_broken_green_with_its_case() -> None:
     assert not verdict.ok
     assert verdict.problems == ("El escenario G estaba en verde y ahora no pasa: t_failure",)
     assert verdict.cases == (broken,)
+    assert verdict.problem_of == {"G": verdict.problems[0]}
 
 
 def _undefined(*steps: str) -> TestCaseResult:
@@ -2304,6 +2307,7 @@ def test_a_backend_that_couldnt_start_is_unavailable_on_its_first_call() -> None
     [
         ("rate_limited", "rate_limited", "rate_limited"),
         ("blocked", None, "branch_blocked"),
+        ("budget", None, "budget"),
         ("unavailable", "not_started", "agent_not_started"),
         ("unavailable", "auth", "agent_unavailable"),
         ("unavailable", "error", "agent_unavailable"),
@@ -2446,3 +2450,21 @@ def test_the_pause_for_an_assertion_has_its_reason() -> None:
 def test_the_pause_for_a_sealed_conflict_has_its_reason() -> None:
     assert pause_reason("sealed_conflict", None) == "sealed_conflict"
     assert pause_reason("sealed_conflict", "not_started") == "sealed_conflict"
+
+
+def test_a_reason_gets_half_the_room_when_failed_cases_follow_it() -> None:
+    failed = [TestCaseResult("t", status="failure")]
+    passed = [TestCaseResult("t")]
+    # «Falló red_check» and the blank line after it leave 1000 - 15 - 2.
+    assert reason_room("red_check", passed, 1000) == 983
+    assert reason_room("red_check", [], 1000) == 983
+    assert reason_room("red_check", [*passed, *failed], 1000) == 491
+
+
+def test_released_note_says_both_a_refuted_conflict_and_a_refuted_blame_of_the_driver() -> None:
+    reasons = {"A": "spec_conflict", "B": DECLARED_DRIVER, "C": DECLARED_DRIVER}
+
+    assert released_note(["A", "B", "C"], reasons).endswith(
+        " El conflicto declarado en A quedó refutado por ese código. El driver sellado no le "
+        "impedía cumplir B, C, como decía el agente: ese código lo cumple."
+    )

@@ -166,3 +166,31 @@ def test_the_tests_and_the_accepted_ones_survive_the_state() -> None:
 )
 def test_tests_of_another_shape_lose_only_the_list(item: dict[str, object]) -> None:
     assert rejections_from_record([item]) == ()
+
+
+def test_each_attempt_names_its_controls_only_when_they_rejected_it() -> None:
+    both = DriverRejection(1, "control", ("lint", "types"))
+    mapped = DriverRejection(2, "mapeo", ("lint",))
+
+    assert driver_exhausted_reason(2, (both, mapped), "x").splitlines()[1:3] == [
+        "- Intento 1: no pasa los controles 'lint', 'types'.",
+        "- Intento 2: un test no se pudo asociar a su escenario.",
+    ]
+
+
+def test_a_rejection_keeps_only_what_it_has() -> None:
+    assert rejections_record([DriverRejection(1, "mapeo")]) == [
+        {"attempt": 1, "kind": "mapeo", "controls": []}
+    ]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        [{"attempt": 1, "kind": "mapeo"}, {"attempt": 2, "kind": 3, "controls": []}],
+        [{"attempt": 1, "kind": "mapeo"}, "nada"],
+    ],
+)
+def test_one_rejection_that_cant_be_read_loses_the_list(raw: list[object]) -> None:
+    assert rejections_from_record(raw) == ()
+    assert rejections_from_record(raw[:1]) == (DriverRejection(1, "mapeo"),)
