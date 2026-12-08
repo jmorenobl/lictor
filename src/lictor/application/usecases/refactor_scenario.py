@@ -44,7 +44,13 @@ from lictor.domain.duplication import Duplication, refactor_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.model import AgentResult, AgentRole, AgentSignal, AgentTask, Scenario
-from lictor.domain.prompt_lists import filled, forbidden_rule, greens_rule, suppressions_rule
+from lictor.domain.prompt_lists import (
+    filled,
+    forbidden_rule,
+    greens_rule,
+    guarded_rule,
+    suppressions_rule,
+)
 from lictor.domain.refactor import (
     Measure,
     Outside,
@@ -89,6 +95,8 @@ class RefactorScenarioRequest:
     hints: str
     refactor_hints: str
     fixes: Sequence[AgentFix] = ()  # what it runs after its last change, before the checks
+    # The tests a person still has to assert: guarded as greens, and told (0.33.0, A1).
+    guarded_ids: Sequence[str] = ()
     forbidden_paths: Sequence[str] = ()
     controls: Sequence[Control] = ()
     installed_plugins: Sequence[str] = ()
@@ -251,7 +259,8 @@ class RefactorScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "refactor"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "refactor"),
-            "{regla_verdes}": greens_rule(len(request.green_ids), "refactor"),
+            "{regla_verdes}": greens_rule(len(request.green_ids), "refactor")
+            + guarded_rule(request.guarded_ids),
             **agent_command_lines(
                 request.allowed_tools,
                 request.check_commands,

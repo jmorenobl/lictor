@@ -41,6 +41,7 @@ from lictor.domain.prompt_lists import (
     filled,
     forbidden_rule,
     greens_rule,
+    guarded_rule,
     loop_rule,
     suppressions_rule,
 )
@@ -72,6 +73,8 @@ class ImplementScenarioRequest:
     check_commands: Sequence[str]  # what checks its work, from the controls (F83)
     hints: str
     fixes: Sequence[AgentFix] = ()  # what it runs after its last change, before the checks
+    # The tests a person still has to assert: guarded as greens, and told (0.33.0, A1).
+    guarded_ids: Sequence[str] = ()
     last_error: str | None = None
     failed_at: str | None = None
     prompt_template: str | None = None
@@ -223,7 +226,8 @@ class ImplementScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "implement"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "implement"),
-            "{regla_verdes}": greens_rule(len(request.green_ids), "implement"),
+            "{regla_verdes}": greens_rule(len(request.green_ids), "implement")
+            + guarded_rule(request.guarded_ids),
             "{bucle}": loop_rule(request.scenario_check, request.failed_at == "acceptance"),
             **agent_command_lines(
                 request.allowed_tools,

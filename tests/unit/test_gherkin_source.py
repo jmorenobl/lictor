@@ -7,6 +7,7 @@ from lictor.adapters.spec.gherkin_source import (
     GherkinSource,
     compute_seal,
     read_seal,
+    read_seal_unproved,
     verify_seal,
     write_seal,
 )
@@ -276,6 +277,30 @@ Feature: Feature with scenario id tag
         source.load(features_dir)
     assert exc_info.value.exit_code == 10
     assert "la etiqueta @IVA-001 está en la característica" in str(exc_info.value)
+
+
+def test_the_seal_keeps_what_the_driver_was_sealed_without(tmp_path: Path) -> None:
+    """0.33.0: `unproved` travels with the seal, and the seal still verifies only its files."""
+    (tmp_path / "features").mkdir()
+    (tmp_path / "features" / "iva.feature").write_text("Feature: IVA\n", encoding="utf-8")
+    source = GherkinSource()
+
+    data = source.write_seal(tmp_path, "R", [], unproved={"IVA-002": "respecified"})
+
+    assert data["unproved"] == {"IVA-002": "respecified"}
+    assert source.read_seal_unproved(tmp_path) == {"IVA-002": "respecified"}
+    assert verify_seal(tmp_path, []) is True
+    assert compute_seal(tmp_path, "R", [])["unproved"] == {}
+
+
+def test_a_seal_without_unproved_reads_as_none(tmp_path: Path) -> None:
+    assert read_seal_unproved(tmp_path) == {}
+    write_seal(tmp_path, {"files": {}})
+    assert read_seal_unproved(tmp_path) == {}
+    write_seal(tmp_path, {"files": {}, "unproved": ["IVA-001"]})
+    assert read_seal_unproved(tmp_path) == {}
+    write_seal(tmp_path, {"files": {}, "unproved": {"IVA-001": 3}})
+    assert read_seal_unproved(tmp_path) == {"IVA-001": "3"}
 
 
 def test_seal_computation_write_and_verification(tmp_path: Path) -> None:

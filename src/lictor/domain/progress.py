@@ -9,6 +9,14 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from lictor.domain.assertion import (
+    ASSERTION_DECIDED,
+    AWAITING_ASSERTION,
+    SCENARIO_ASSERTED,
+    waiting_tests,
+)
+from lictor.domain.assertion import decided_line as assertion_decided_line
+from lictor.domain.assertion import paused_line as assertion_paused_line
 from lictor.domain.basic_stub_proof import seal_warning
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.conflict_pause import (
@@ -24,6 +32,7 @@ from lictor.domain.declared_conflict import (
     finished_line,
     sealed_line,
 )
+from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
@@ -69,6 +78,8 @@ _NODE_TEXT: Final[Mapping[str, str]] = {
     "commit_refactor": "confirmar el refactor",
     "quarantine": "poner en cuarentena",
     "pause": "pausa",
+    "assert_scenarios": "probar lo que queda por afirmar",
+    "commit_assertions": "registrar la afirmación",
     "report": "escribir el informe",
 }
 REFACTOR_ROLE: Final[str] = "refactor"
@@ -284,6 +295,10 @@ class RunProgress:
     quarantined: list[str] = field(default_factory=list)
     # The pending scenarios a person held on the driver's sealed conflict (0.32.0).
     held: list[str] = field(default_factory=list)
+    # Those the driver was sealed without: their tests pass, unproved (0.33.0).
+    to_assert: list[str] = field(default_factory=list)
+    # Those a person asserted at the end of the run (0.33.0).
+    asserted: list[str] = field(default_factory=list)
     # How each refactor ended (ADR-0010), by scenario: applied, discarded, unchanged or skipped.
     refactors: dict[str, str] = field(default_factory=dict)
     # What a green of the run can be trusted for, as `run.started` kept it (ADR-0020).
@@ -329,6 +344,7 @@ class RunProgress:
             *self.collateral,
             *self.already_met,
             *self.reregistered,
+            *self.asserted,
         }
         return [sid for sid in self.scenario_ids if sid in green]
 
@@ -373,12 +389,10 @@ class RunProgress:
             VERIFY_FINISHED: self._verify_finished,
             "lictor.driver.rejected.v1": self._driver_rejected,
             "lictor.driver.sealed.v1": self._driver_sealed,
-            "lictor.driver.checked.v1": lambda _: [
-                "driver: el driver sellado sigue siendo válido."
-            ],
             "lictor.scenario.reopened.v1": lambda event: [
                 f"{event.scenarioid}: reabierto, su especificación cambió desde su verde."
             ],
+            "lictor.driver.checked.v1": self._driver_checked,
             "lictor.scenario.reregistered.v1": self._reregistered,
             "lictor.scenario.green.v1": self._green,
             "lictor.scenario.quarantined.v1": self._quarantined,
@@ -386,6 +400,8 @@ class RunProgress:
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
+            ASSERTION_DECIDED: lambda event: _line(assertion_decided_line(event.data)),
+            SCENARIO_ASSERTED: self._asserted,
         }
 
     def _owner(self, event: Event) -> Spend:
@@ -491,6 +507,9 @@ class RunProgress:
         timing = red_timing_text(event.data)
         took = f", {timing}" if timing else ""
         lines = [f"driver: sellado ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
+        self.to_assert = _strings(event.data.get("to_assert"))
+        if self.to_assert:
+            lines.append(f"⚠ {to_assert_line(self.to_assert)}")
         unchecked = event.data.get("stub_unchecked")
         ids = [str(sid) for sid in unchecked] if isinstance(unchecked, list) else []
         warning = seal_warning(event.data.get("unchecked_why"), ids)
@@ -500,11 +519,26 @@ class RunProgress:
         conflict = sealed_line(event.data.get("conflict"))
         return [*lines, conflict] if conflict else lines
 
+    def _driver_checked(self, event: Event) -> list[str]:
+        """A sealed driver still valid, and the tests it was sealed without that still pass."""
+        self.to_assert = _strings(event.data.get("to_assert"))
+        lines = ["driver: el driver sellado sigue siendo válido."]
+        return [*lines, f"⚠ {to_assert_line(self.to_assert)}"] if self.to_assert else lines
+
     def _run_stopped(self, event: Event) -> list[str]:
-        """A pause for the driver's sealed conflict says so; the others say it on their exit."""
+        """A pause for a person says so: the driver's sealed conflict, or the assertion at the
+        end; the others say it on their exit."""
+        if event.data.get("pause") == AWAITING_ASSERTION:
+            return [assertion_paused_line(_strings(event.data.get("waiting")))]
         if event.data.get("pause") != SEALED_CONFLICT:
             return []
         return [paused_line(event.data.get("conflict"))]
+
+    def _asserted(self, event: Event) -> list[str]:
+        sid = str(event.scenarioid)
+        self.asserted.append(sid)
+        by = event.data.get("by")
+        return [f"{sid}: verde, afirmado por {by or 'la persona'}; Lictor no lo ha probado."]
 
     def _conflict_decided(self, event: Event) -> list[str]:
         self.held = _strings(event.data.get("held"))
@@ -574,8 +608,12 @@ class RunProgress:
             return []
         greens, quarantined = len(self.greens), len(self.quarantined)
         held = len([sid for sid in self.held if sid not in self.greens])
-        pending = len(self.scenario_ids) - greens - quarantined - held
+        unproved = len(
+            [sid for sid in self.to_assert if sid not in self.greens and sid not in self.held]
+        )
+        pending = len(self.scenario_ids) - greens - quarantined - held - unproved
         kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
+        kept += f", {unproved} sin probar" if unproved else ""
         return [
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
             f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}."
@@ -596,6 +634,7 @@ class StatusView:
     # Whether the run can go on, decided as `run` would, and the name `--branch` gives it.
     resumption: Resumption | None = None
     name: str | None = None
+    asserted: frozenset[str] = frozenset()  # greens a person asserted (0.33.0)
 
 
 _SCENARIO_NODES: Final[frozenset[str]] = frozenset(
@@ -607,6 +646,7 @@ _KINDS: Final[tuple[tuple[str, str, str], ...]] = (
     ("collateral", "colateral", "colaterales"),
     ("already_met", "ya se cumplía", "ya se cumplían"),
     ("reregistered", "registrado de nuevo", "registrados de nuevo"),
+    ("asserted", "afirmado", "afirmados"),
     ("previous", "de antes", "de antes"),
 )
 
@@ -618,6 +658,7 @@ def _green_kind(view: StatusView, sid: str) -> str:
         ("implemented", progress.implemented),
         ("collateral", progress.collateral),
         ("already_met", progress.already_met),
+        ("asserted", progress.asserted),
         ("previous", progress.previous),
     ):
         if sid in members:
@@ -645,7 +686,15 @@ def _state_line(view: StatusView) -> list[str]:
 
 
 def _awaiting_line(view: StatusView) -> list[str]:
-    """The conflict a paused run waits a decision on, and the third way, a new run (0.32.0)."""
+    """The conflict a paused run waits a decision on, and the third way, a new run (0.32.0); or
+    the tests it waits a person's assertion on (0.33.0)."""
+    if view.resumption is not None and view.resumption.awaiting == "assertion":
+        waiting = waiting_tests(view.values.get("assertion_probe"))
+        return [
+            "Pausada al final: Lictor no pudo probar "
+            f"{', '.join(test.sid for test in waiting)}, y lo afirma una persona, nunca el "
+            "agente que orquesta."
+        ]
     if not awaiting_decision(view.next_nodes, view.values):
         return []
     conflict = conflict_from_record(view.values.get("sealed_conflict"))
@@ -658,9 +707,22 @@ def _awaiting_line(view: StatusView) -> list[str]:
     ]
 
 
-def _held(view: StatusView) -> list[str]:
-    raw = view.values.get("held")
-    return [str(sid) for sid in raw] if isinstance(raw, list) else []
+def _excluded(view: StatusView, reason: ExclusionReason) -> list[str]:
+    """The scenarios the run leaves out for that reason, as the checkpoint keeps them."""
+    raw = view.values.get("excluded")
+    return excluded_for(raw, reason) if isinstance(raw, Mapping) else []
+
+
+def _excluded_reasons(view: StatusView) -> dict[str, ExclusionReason]:
+    """Each scenario the run leaves out, with why."""
+    return {sid: why for why in _LEFT_OUT for sid in _excluded(view, why)}
+
+
+# How `lictor status` labels a scenario the run leaves out, by why.
+_LEFT_OUT: Final[Mapping[ExclusionReason, str]] = {
+    "held": "retenido por la persona",
+    "to_assert": "sin probar: lo decide una persona",
+}
 
 
 def _step(view: StatusView) -> str | None:
@@ -704,17 +766,23 @@ def _greens_line(view: StatusView, status: Mapping[str, str]) -> str:
         if counts[kind]
     ]
     detail = f" ({', '.join(parts)})" if parts else ""
-    held = _held_pending(view, status)
-    pending = len(status) - len(greens) - quarantined - held
+    held = _left_out(view, status, "held")
+    unproved = _left_out(view, status, "to_assert")
+    pending = len(status) - len(greens) - quarantined - held - unproved
     return (
         f"Verdes: {len(greens)} de {len(status)}{detail}. En cuarentena: {quarantined}."
-        f"{_held_text(held)} Pendientes: {pending}."
+        f"{_held_text(held)}{_unproved_text(unproved)} Pendientes: {pending}."
     )
 
 
-def _held_pending(view: StatusView, status: Mapping[str, str]) -> int:
-    """The held scenarios still pending: held is a field of its own, never a status (N6)."""
-    return len([sid for sid in _held(view) if status.get(sid) == "pending"])
+def _left_out(view: StatusView, status: Mapping[str, str], reason: ExclusionReason) -> int:
+    """The scenarios left out for a reason and still pending: a field of their own, never a
+    status (N6)."""
+    return len([sid for sid in _excluded(view, reason) if status.get(sid) == "pending"])
+
+
+def _unproved_text(unproved: int) -> str:
+    return f" Sin probar: {unproved}." if unproved else ""
 
 
 def _held_text(held: int) -> str:
@@ -785,12 +853,25 @@ def id_ranges(ids: Sequence[str]) -> str:
 def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     """How a green got there; None for one from before, which shares a line at the end."""
     kind = _green_kind(view, sid)
-    if kind == "previous" and sid not in view.by_hand:
+    if kind == "previous" and sid not in view.by_hand | view.asserted:
         return None
-    label = "registrado a mano" if sid in view.by_hand else _LABELS.get(kind, "")
+    label = _LABELS.get(kind, "")
+    if sid in view.by_hand:
+        label = "registrado a mano"
+    elif sid in view.asserted:
+        label = "afirmado por una persona"
     if sid == current and _step(view) in _REFACTOR_NODES:
         label = f"{label}, refactor en curso" if label else "refactor en curso"
     return label
+
+
+def _labels(view: StatusView, current: object) -> dict[str, str]:
+    """The label of each scenario that isn't green by what it is: the one in course, or one
+    the run leaves out, with why."""
+    labels = {sid: _LEFT_OUT[why] for sid, why in _excluded_reasons(view).items()}
+    if current:
+        labels[str(current)] = "en curso"
+    return labels
 
 
 def _scenario_lines(view: StatusView, status: Mapping[str, str]) -> list[str]:
@@ -804,24 +885,20 @@ def _scenario_lines(view: StatusView, status: Mapping[str, str]) -> list[str]:
     order = [sid for sid in view.progress.scenario_ids if sid in status]
     order += [sid for sid in status if sid not in order]
     current = view.values.get("current") if view.next_nodes else None
-    held = _held(view)
+    labels = _labels(view, current)
     lines = ["Escenarios:"]
     previous: list[str] = []
     waiting: list[str] = []
     for sid in order:
         st = status[sid]
-        label = ""
+        label = labels.get(sid, "")
         if st == "green":
             found = _green_label(view, sid, current)
             if found is None:
                 previous.append(sid)
                 continue
             label = found
-        elif sid == current:
-            label = "en curso"
-        elif sid in held:
-            label = "retenido por la persona"
-        elif st == "pending":
+        elif st == "pending" and not label:
             waiting.append(sid)
             continue
         lines.append(f"  - {sid}: {status_text(st)}{f' ({label})' if label else ''}")
@@ -869,6 +946,24 @@ def api_start_names(record: object) -> frozenset[str]:
     return frozenset(name for name in names if isinstance(name, str))
 
 
+def _line(line: str | None) -> list[str]:
+    return [line] if line else []
+
+
 def _strings(value: object) -> list[str]:
     """The strings of a list read from the journal; nothing from anything else."""
     return [line for line in value if isinstance(line, str)] if isinstance(value, list) else []
+
+
+def to_assert_line(ids: Sequence[str]) -> str:
+    """What the terminal warns of a driver sealed without some tests (0.33.0)."""
+    names = ", ".join(ids)
+    if len(ids) == 1:
+        return (
+            f"{names}: su test pasa y Lictor no pudo probar que compruebe el resultado; queda "
+            "fuera del sello y lo decide una persona."
+        )
+    return (
+        f"{names}: sus tests pasan y Lictor no pudo probar que comprueben el resultado; quedan "
+        "fuera del sello y los decide una persona."
+    )

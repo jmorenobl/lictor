@@ -3,8 +3,10 @@ import pytest
 from lictor.domain.results import VerifyResult, judges_conflict
 from lictor.domain.routing import (
     END,
+    route_assert_scenarios,
     route_build_driver,
     route_commit,
+    route_commit_assertions,
     route_commit_refactor,
     route_implement,
     route_load_spec,
@@ -44,6 +46,49 @@ def test_route_pause_pauses_again_a_sealed_conflict_without_a_decision() -> None
     """M5: anything but a valid decision leaves the signal, and the run waits again."""
     assert route_pause({"agent_signal": "sealed_conflict", "resume_to": "pick_next"}) == "pause"
     assert route_pause({"agent_signal": None, "resume_to": "pick_next"}) == "pick_next"
+
+
+def test_route_pause_pauses_again_an_assertion_without_a_decision() -> None:
+    """0.33.0: only a person's decision over what waits lets the run go on to commit it."""
+    waiting = {"agent_signal": "awaiting_assertion", "resume_to": "commit_assertions"}
+    assert route_pause(waiting) == "pause"
+    decided = {"agent_signal": None, "resume_to": "commit_assertions"}
+    assert route_pause(decided) == "commit_assertions"
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({"exit_code": 10, "agent_signal": "awaiting_assertion"}, END),
+        ({"exit_code": 0}, END),
+        ({"agent_signal": "awaiting_assertion"}, "pause"),
+        ({"agent_signal": "blocked"}, "pause"),
+        ({"agent_signal": None}, "report"),
+        ({"agent_signal": "spec_conflict"}, "report"),
+        ({}, "report"),
+    ],
+)
+def test_route_assert_scenarios(state: dict[str, object], expected: str) -> None:
+    """After the probe at the end: an exit ends, a person asserts at a pause, a branch that can't
+    advance waits, and with nothing to ask the run goes to its report."""
+    assert route_assert_scenarios(state) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({"exit_code": 10, "agent_signal": "blocked"}, END),
+        ({"exit_code": 0}, END),
+        ({"agent_signal": "blocked"}, "pause"),
+        ({"agent_signal": "awaiting_assertion"}, "report"),
+        ({"agent_signal": None}, "report"),
+        ({}, "report"),
+    ],
+)
+def test_route_commit_assertions(state: dict[str, object], expected: str) -> None:
+    """After the assertion's commit: an exit ends, a branch that can't advance waits, else the
+    report."""
+    assert route_commit_assertions(state) == expected
 
 
 def test_route_red_check_last_verify_failed_verifyresult() -> None:

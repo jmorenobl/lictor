@@ -392,7 +392,7 @@ def test_a_resumable_run_is_named_with_its_resume_wherever_it_is_told() -> None:
     )
 
 
-AWAITING = Resumption("goes_on", awaiting=True)
+AWAITING = Resumption("goes_on", awaiting="conflict")
 
 
 def test_a_run_waiting_for_a_decision_names_both_decisions_everywhere() -> None:
@@ -418,7 +418,7 @@ def test_a_run_waiting_for_a_decision_names_both_decisions_everywhere() -> None:
 
 def test_a_refusal_goes_before_the_decision() -> None:
     refused = Resumption(
-        "goes_on", ResumeRefusal("HEAD se movió", "undo_or_start_over"), awaiting=True
+        "goes_on", ResumeRefusal("HEAD se movió", "undo_or_start_over"), awaiting="conflict"
     )
 
     assert "no se puede reanudar" in retire_refusal(refused, name="f10", branch="lictor/f10")

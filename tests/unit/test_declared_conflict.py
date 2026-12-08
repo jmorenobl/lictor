@@ -13,6 +13,7 @@ from lictor.domain.declared_conflict import (
     conflict_subject,
     conflict_text,
     declaration_in,
+    driver_declared_text,
     finished_line,
     judge_declaration,
     judged_answer,
@@ -153,6 +154,63 @@ def test_the_implementer_naming_others_declares_a_conflict_about_its_own() -> No
     assert _own('{"rules": ["a"]}').kind == "rules"
     assert _own('{"driver": ["tests/acceptance/x.py"]}').kind == "driver"
     assert _own("prosa").kind == "unformed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"driver": ["tests/acceptance/test_iva.py"], "reason": "r"}',
+        '{"driver": ["tests/acceptance/test_iva.py"], "rules": ["a"], "reason": "r"}',
+        '{"scenarios": ["RIT-003"], "driver": ["tests/acceptance/test_iva.py"], "reason": "r"}',
+        '{"scenarios": ["CON-006"], "driver": ["src/x.py", "tests/acceptance/t.py"]}',
+    ],
+)
+def test_a_path_of_the_driver_comes_first_for_the_implementer(text: str) -> None:
+    """S68 (0.33.0): with rules or its own scenario, it is the sealed driver it blames."""
+    conflict = _own(text)
+
+    assert (conflict.kind, conflict.stops) == ("driver", True)
+
+
+def test_the_driver_keeps_its_own_precedence() -> None:
+    """For the driver a pending scenario it names comes first, as before."""
+    text = '{"scenarios": ["RIT-003"], "driver": ["tests/acceptance/test_iva.py"]}'
+
+    assert _judge(text).kind == "scenarios"
+
+
+def test_an_implementer_blaming_the_driver_reads_what_a_person_does() -> None:
+    conflict = _own(
+        '{"driver": ["tests/acceptance/test_iva.py", "tests/acceptance/x.py"], '
+        '"reason": "el paso Entonces compara con 0"}'
+    )
+
+    assert driver_declared_text("RIT-003", conflict) == (
+        "el agente dice que el driver sellado le impide cumplir RIT-003: "
+        "`tests/acceptance/test_iva.py`, `tests/acceptance/x.py`; "
+        "`el paso Entonces compara con 0`.\n"
+        "Para seguir: 1. integra la rama del run; 2. corrige el driver en el checkout sin tocar "
+        "el escenario; 3. lanza `lictor run --new`."
+    )
+    bare = _own('{"driver": ["tests/acceptance/test_iva.py"]}')
+    assert driver_declared_text("RIT-003", bare).startswith(
+        "el agente dice que el driver sellado le impide cumplir RIT-003: "
+        "`tests/acceptance/test_iva.py`.\n"
+    )
+
+
+def test_only_the_paths_of_the_driver_are_told_as_the_sealed_drivers() -> None:
+    """N12: a path outside `paths.driver` isn't the sealed driver's; it is told apart, and the
+    record keeps which are."""
+    conflict = _own('{"driver": ["src/iva.py", "tests/acceptance/test_iva.py"]}')
+
+    assert conflict.driver_paths == ("tests/acceptance/test_iva.py",)
+    assert driver_declared_text("RIT-003", conflict).startswith(
+        "el agente dice que el driver sellado le impide cumplir RIT-003: "
+        "`tests/acceptance/test_iva.py` (nombra además `src/iva.py`, fuera del driver).\n"
+    )
+    assert conflict_subject(conflict) == "con el driver sellado (tests/acceptance/test_iva.py)"
+    assert conflict_from_record(conflict_record(conflict)) == conflict
 
 
 def test_an_own_conflict_without_its_scenario_says_so() -> None:

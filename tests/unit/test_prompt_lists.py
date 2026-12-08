@@ -7,6 +7,7 @@ from lictor.domain.prompt_lists import (
     driver_greens_rule,
     forbidden_rule,
     greens_rule,
+    guarded_rule,
     loop_rule,
     protected_rule,
     suppressions_rule,
@@ -132,3 +133,16 @@ def test_the_loop_checks_the_scenario_and_after_an_acceptance_failure_the_one_it
         "Si el intento anterior falló en otro escenario, compruébalo también.\n"
     )
     assert loop_rule(None, after_acceptance=True) == ""
+
+
+def test_the_guarded_tests_are_told_apart_from_the_greens() -> None:
+    """A1 (0.33.0, M6): the prompts count greens; a guarded test isn't one, and is told."""
+    assert guarded_rule([]) == ""
+    assert guarded_rule(["IVA-003"]) == (
+        "- El código ya cumple IVA-003, que espera que una persona lo afirme: no rompas su test; "
+        "la verificación lo comprueba como un verde.\n"
+    )
+    assert guarded_rule(["A", "B"]) == (
+        "- El código ya cumple A, B, que esperan que una persona los afirme: no rompas sus "
+        "tests; la verificación los comprueba como verdes.\n"
+    )

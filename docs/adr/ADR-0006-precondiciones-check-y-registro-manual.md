@@ -1,7 +1,7 @@
 # ADR-0006: Precondiciones comunes, un `lictor check` que significa lo mismo que `run` y el registro manual de escenarios
 
 ## Estado
-Aceptada
+Aceptada. The amendment for 0.33.0 of ADR-0011 changes point 3 (see the note at the end).
 
 ## Contexto
 La auditoría de la v0.1 y el plan de corrección dejaron tres problemas en la frontera entre Lictor y quien lo usa:
@@ -54,3 +54,17 @@ La auditoría de la v0.1 y el plan de corrección dejaron tres problemas en la f
 `agent_commands` ya no existe: las órdenes del agente salen de los controles que bloquean en cada
 intento y de la aceptación, y el arreglo de un control es su `agent_fix` (ADR-0018). Donde esta ADR
 dice `agent_commands`, se lee «las órdenes que la ADR-0018 deriva de los controles».
+
+## Note for 0.33.0 (2026-12-09): `register` needs a test and the verification environment
+
+The amendment for 0.33.0 of ADR-0011 (Proposed — accepted by Fable review (three rounds), pending
+Jorge) changes point 3. `lictor register` no longer records a person's word with nothing behind it:
+it runs the whole acceptance over HEAD in the verification environment (exit 40 without one) and
+finds each asked scenario's test by its ID, as a run does at its end. What the interface's impostor
+proves is registered without asking; what it can't, the person asserts, naming the test and why
+Lictor couldn't judge it, with `Lictor-Asserted-By` and `Lictor-Run: register-<id>`. A scenario
+without a test, or with one that fails, that doesn't check the result or that can't be told apart
+from another's, registers nothing, nor do the others. Adopting a project with code is no longer a
+step before the first run: `lictor run` writes the tests and asks a person at its end for what it
+can't prove. Point 4 stands: a green whose commit carries `Lictor-Asserted-By` is told as asserted
+by that person, with its run when it has one, and one without `Lictor-Run` as registered by hand.

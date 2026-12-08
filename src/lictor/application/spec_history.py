@@ -19,21 +19,33 @@ _FEATURE_SUFFIX = ".feature"
 
 RUN_TRAILER = "Lictor-Run"
 ASSERTED_TRAILER = "Lictor-Asserted-By"
+# The `Lictor-Run` value of what `lictor register` commits: no run, but the same trailer (0.33.0).
+REGISTER_RUN_PREFIX = "register-"
+
+
+def by_register(run: object) -> bool:
+    """Whether a `Lictor-Run` value is one `lictor register` wrote, not a run's."""
+    return isinstance(run, str) and run.startswith(REGISTER_RUN_PREFIX)
 
 
 @dataclass(frozen=True)
 class GreenRecord:
     """The commit that last made a scenario green, and what it demanded there.
 
-    `by_lictor` says whether Lictor made that commit, as its `Lictor-Run` trailer claims; a
-    person who registered it says who in `asserted_by`. Both are only informative: anyone can
-    write a trailer.
+    `run` is the value of its `Lictor-Run` trailer: the run that committed it, or the
+    `register-…` of `lictor register`; a person who asserted it says who in `asserted_by`. Both
+    are only informative: anyone can write a trailer.
     """
 
     commit: str
     spec_hash: str | None
-    by_lictor: bool = True
+    run: str | None = None
     asserted_by: str | None = None
+
+    @property
+    def by_lictor(self) -> bool:
+        """Whether Lictor made that commit, as its `Lictor-Run` trailer claims."""
+        return self.run is not None
 
 
 class SpecHistory:
@@ -54,12 +66,10 @@ class SpecHistory:
         latest = _latest("Scenario", self.vcs)
         retired = _latest(RETIRED_TRAILER, self.vcs)
         latest = {sid: sha for sid, sha in latest.items() if not self._after(sha, retired.get(sid))}
-        by_lictor = {sha for sha, _ in self.vcs.trailer_commits(RUN_TRAILER)}
+        runs = {sha: run[0] for sha, run in self.vcs.trailer_commits(RUN_TRAILER) if run}
         asserted = {sha: who[0] for sha, who in self.vcs.trailer_commits(ASSERTED_TRAILER) if who}
         return {
-            sid: GreenRecord(
-                sha, self._hashes_at(sha).get(sid), sha in by_lictor, asserted.get(sha)
-            )
+            sid: GreenRecord(sha, self._hashes_at(sha).get(sid), runs.get(sha), asserted.get(sha))
             for sid, sha in latest.items()
         }
 

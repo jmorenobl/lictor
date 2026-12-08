@@ -780,7 +780,7 @@ def test_the_stubs_fail_never_return_and_only_fail_their_test_in_any_profile(
     ("interface_impostor", "said", "unsaid"),
     [
         (True, "alterando lo que devuelve la interfaz", "una persona lo registre"),
-        (False, "para para que una persona registre el escenario", "alterando"),
+        (False, "al final del run, una persona lo afirma", "alterando"),
     ],
 )
 def test_the_driver_hears_how_an_already_met_scenario_is_judged(

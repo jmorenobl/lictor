@@ -101,10 +101,16 @@ def test_a_helper_that_parses_on_one_line_and_compares_on_another_goes_to_the_pe
 
     outcome = run_lictor(root, agent)
 
-    assert outcome == Outcome(10), agent.calls
-    assert agent.calls == ["driver"]
-    [rejected] = events_of(root, "driver.rejected")
-    assert rejected["data"]["final"] is True
+    assert outcome == Outcome(11), agent.calls
+    # 0.33.0: the run ends paused for a person, who asserts them or not; never the agent.
+    [paused] = [e for e in events_of(root, "run.stopped") if e["data"].get("pause")]
+    assert paused["data"]["pause"] == "awaiting_assertion"
+    assert paused["data"]["waiting"] == ["IVA-001", "IVA-002"]
+    assert agent.calls == ["driver", "IVA-003"], "the rest of the spec goes on"
+    # 0.33.0: sealed without both, for a person: no attempt of the driver changes it.
+    assert events_of(root, "driver.rejected") == []
+    [sealed] = events_of(root, "driver.sealed")
+    assert sealed["data"]["to_assert"] == ["IVA-001", "IVA-002"]
     assert _measured(root) == {
         "IVA-001": ("solo_el_valor", "no_aserta"),
         "IVA-002": ("solo_el_valor", "no_aserta"),

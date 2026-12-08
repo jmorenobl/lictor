@@ -12,7 +12,9 @@ Whether a declaration stops a role is decided here, by its class:
 - the implementer and the refactor stop for anything but `empty`, which for them is a declaration
   with its three lists and its reason empty. Their scenario is implicit: one naming other
   scenarios, or giving only a reason, is a conflict about their own (`scenarios`), and what
-  blamed the sealed driver before the shape existed still stops.
+  blamed the sealed driver before the shape existed still stops. A path of the driver comes
+  first for them (`driver`, 0.33.0): naming their own scenario too, it is the sealed driver
+  they say stops them, and only a person may change it.
 
 Every declaration but an empty one is told: in the journal, in `report.md` and, for a driver
 that was sealed with it, in the line every exit ends with.
@@ -49,6 +51,7 @@ class DeclaredConflict:
     stops: bool
     pending_ids: tuple[str, ...] = ()  # the pending scenarios it names
     other_ids: tuple[str, ...] = ()  # the scenarios it names that aren't pending
+    driver_paths: tuple[str, ...] = ()  # the paths it names that are the driver's (N12)
 
     @property
     def visible(self) -> bool:
@@ -113,12 +116,22 @@ def declaration_in(answer: str) -> ConflictDeclaration | None:
 
 
 def _checked_kind(
-    declaration: ConflictDeclaration, pending: Collection[str], driver_roots: Sequence[str]
+    declaration: ConflictDeclaration,
+    pending: Collection[str],
+    driver_roots: Sequence[str],
+    *,
+    own: bool,
 ) -> ConflictKind | None:
-    """What it names that Lictor can check: a pending scenario, a path of the driver, or rules."""
+    """What it names that Lictor can check: a pending scenario, a path of the driver, or rules.
+
+    For a role whose scenario is implicit, a path of the driver comes first (S68, 0.33.0).
+    """
+    blames_driver = any(_in_driver(path, driver_roots) for path in declaration.driver)
+    if own and blames_driver:
+        return "driver"
     if any(sid in pending for sid in declaration.scenarios):
         return "scenarios"
-    if any(_in_driver(path, driver_roots) for path in declaration.driver):
+    if blames_driver:
         return "driver"
     return "rules" if declaration.rules else None
 
@@ -133,7 +146,7 @@ def _kind(
     """Its class by its shape; `own` for a role whose scenario is implicit in what it declares."""
     if not declaration.readable:
         return "unformed"
-    checked = _checked_kind(declaration, pending, driver_roots)
+    checked = _checked_kind(declaration, pending, driver_roots, own=own)
     if checked is not None:
         return checked
     named = bool(declaration.scenarios or declaration.driver)
@@ -172,6 +185,7 @@ def judge_declaration(
         kind != "empty" if own else kind in _DRIVER_STOPS,
         pending_ids=tuple(pending) if own and kind == "scenarios" else named,
         other_ids=tuple(sid for sid in declaration.scenarios if sid not in pending),
+        driver_paths=tuple(path for path in declaration.driver if _in_driver(path, driver_roots)),
     )
 
 
@@ -208,7 +222,7 @@ def _subject(conflict: DeclaredConflict, limit: int | None) -> str:
         others = f" (con {_ids(conflict.other_ids)})" if conflict.other_ids else ""
         return f"en {_ids(conflict.pending_ids) or 'su escenario'}{others}"
     if conflict.kind == "driver":
-        return f"con el driver sellado ({_ids(declaration.driver)})"
+        return f"con el driver sellado ({_ids(conflict.driver_paths)})"
     if conflict.kind == "rules":
         return f"entre reglas ({'; '.join(declaration.rules)})"
     if conflict.kind == "no_id":
@@ -218,6 +232,29 @@ def _subject(conflict: DeclaredConflict, limit: int | None) -> str:
     if conflict.kind == "empty":
         return "sin nada que declarar"
     return f"sin la forma pedida: {_quoted(declaration.text, limit)}"
+
+
+def driver_declared_text(sid: str, conflict: DeclaredConflict) -> str:
+    """The quarantine of an implementer that says the sealed driver stops it (S68, 0.33.0).
+
+    Neither the agent nor Lictor may change the sealed driver: a person does, in this order.
+    """
+    declaration = conflict.declaration
+    paths = ", ".join(f"`{path}`" for path in conflict.driver_paths)
+    outside = [path for path in declaration.driver if path not in conflict.driver_paths]
+    also = f" (nombra además {', '.join(f'`{p}`' for p in outside)}, fuera del driver)"
+    reason = f"; `{declaration.reason}`" if declaration.reason else ""
+    return (
+        f"el agente dice que el driver sellado le impide cumplir {sid}: {paths}"
+        f"{also if outside else ''}{reason}.\n{DRIVER_DECLARED_REMEDY}"
+    )
+
+
+# What a person does when the implementer blames the sealed driver: nobody else may change it.
+DRIVER_DECLARED_REMEDY = (
+    "Para seguir: 1. integra la rama del run; 2. corrige el driver en el checkout sin tocar el "
+    "escenario; 3. lanza `lictor run --new`."
+)
 
 
 def conflict_subject(conflict: DeclaredConflict) -> str:
@@ -326,6 +363,7 @@ def conflict_record(conflict: DeclaredConflict) -> dict[str, object]:
         "pending": list(conflict.pending_ids),
         "rules": list(declaration.rules),
         "driver": list(declaration.driver),
+        "driver_paths": list(conflict.driver_paths),
         "reason": declaration.reason,
         "text": declaration.text,
     }
@@ -344,6 +382,9 @@ def conflict_from_record(raw: object) -> DeclaredConflict | None:
     stops, text, pending = raw.get("stops"), raw.get("text", ""), _strings(raw.get("pending"))
     if found is None or not isinstance(stops, bool) or not isinstance(text, str) or pending is None:
         return None
+    driver_paths = _strings(raw.get("driver_paths"))
+    if driver_paths is None:
+        return None
     declaration = _declared(raw, text, found != "unformed")
     if declaration is None:
         return None
@@ -353,6 +394,7 @@ def conflict_from_record(raw: object) -> DeclaredConflict | None:
         stops,
         pending_ids=pending,
         other_ids=tuple(sid for sid in declaration.scenarios if sid not in pending),
+        driver_paths=driver_paths,
     )
 
 

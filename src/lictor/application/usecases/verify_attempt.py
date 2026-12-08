@@ -146,6 +146,8 @@ class VerifyAttemptRequest:
     green_scenario_ids: Sequence[str] = field(default_factory=tuple)
     # What a passing tree may also turn green: the pending and the quarantined (S70).
     collateral_candidates: Sequence[str] = field(default_factory=tuple)
+    # The tests a person still has to assert (0.33.0, A1): guarded as a green's, never turned green.
+    guarded_ids: Sequence[str] = field(default_factory=tuple)
     all_scenario_ids: Sequence[str | ScenarioId] = field(default_factory=tuple)
     scenario_files: Mapping[str, str] = field(default_factory=dict)  # relative to the project
     error_max_chars: int = 4000
@@ -872,7 +874,7 @@ class VerifyAttempt:
         # A refactor has no scenario of its own to turn green: only the greens must stay green.
         target = None if req.role == "refactor" else _scenario_str(req.scenario_id)
         current = mapped.get(target) if target is not None else None
-        failure = acceptance_failure(target, req.green_scenario_ids, mapped)
+        failure = acceptance_failure(target, req.green_scenario_ids, mapped, req.guarded_ids)
         if failure is not None:
             reason, relevant_cases = failure
             failed = current is not None and current.status != "passed"

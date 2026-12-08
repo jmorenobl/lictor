@@ -500,3 +500,12 @@ def test_without_a_control_of_the_code_the_refactor_is_not_called(tmp_path: Path
 
     assert res == RefactorSkipped("no_measures", Outside())
     executor.run.assert_not_called()
+
+
+def test_the_refactor_hears_the_guarded_tests_that_arent_greens(tmp_path: Path) -> None:
+    """A1 (0.33.0, M6)."""
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"), guarded_ids=["IVA-003"])
+
+    assert "- El código ya cumple IVA-003, que espera que una persona lo afirme" in (
+        _task(executor).prompt
+    )

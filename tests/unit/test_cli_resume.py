@@ -52,9 +52,14 @@ class _Vcs:
     parents: dict[str, str] = field(default_factory=dict)
     trees: dict[str, str] = field(default_factory=dict)
     changed: list[str] = field(default_factory=list)
+    # HEAD's trailers, by key: what a registration on the anchor names (0.33.0).
+    trailers: dict[str, list[str]] = field(default_factory=dict)
 
     def get_head_sha(self) -> str:
         return self.head
+
+    def get_trailers(self, key: str, commit_ref: str | None = None) -> list[str]:
+        return list(self.trailers.get(key, []))
 
     def fingerprint(self) -> str:
         return self.repo

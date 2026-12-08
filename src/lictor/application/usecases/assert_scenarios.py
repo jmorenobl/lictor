@@ -1,0 +1,332 @@
+"""What passes at the end, judged again before a person asserts it (0.33.0, amendment of ADR-0011).
+
+One use case for both moments: the node at the end of a run and `lictor register`. The probe runs
+the whole acceptance in a clean clone of a revision, inside `IntegritySnapshot`, as the red check
+does, and finds each asked scenario's test by its ID. A new test that passes goes to the impostor
+of the interface, the same code the red check proves with; a reopened one never does: its test is
+the same one, and only a person knows whether the specification changed only in its wording.
+
+The probe judges; it commits nothing. What the interface proved is registered with one empty
+commit (`commit_proved`), and what a person asserts with another (`commit_asserted`), each with
+the facts the person read, in its body and in its events.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from lictor.application.events import new_event
+from lictor.application.interface_check import (
+    AcceptanceSetup,
+    InterfaceCheck,
+    Proving,
+    RunBroken,
+    ToProve,
+)
+from lictor.application.ports import AuditSink, ReportReader, Vcs
+from lictor.application.run_files import (
+    describe_crash,
+    format_output,
+    new_step_dir,
+    save_output,
+    verification_tree,
+)
+from lictor.application.spec_history import ASSERTED_TRAILER, RUN_TRAILER
+from lictor.application.usecases.verify_attempt import describe_tampering
+from lictor.application.verification_env import VerificationEnvironment
+from lictor.domain.assertion import (
+    SCENARIO_ASSERTED,
+    Moment,
+    ProbedTest,
+    asserted_body,
+    probed,
+    proved_body,
+    proved_subject,
+    why_text,
+)
+from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
+from lictor.domain.model import Candidate, TestCaseResult
+from lictor.domain.reports import JUnitReport
+from lictor.domain.rules import (
+    INTERFACE_PROOF_VALUE,
+    MapLink,
+    RedOracle,
+    registration_subject,
+)
+from lictor.domain.scenario_tests import ScenarioTest, map_scenario_tests
+from lictor.domain.verdicts import Crashed, Execution, trust
+
+ProbeClass = Literal["new", "reopened"]
+SCENARIO_GREEN = "lictor.scenario.green.v1"
+PROOF_TRAILER = "Lictor-Proof"
+
+
+@dataclass(frozen=True)
+class AssertionAcceptance:
+    """Where the project is, how its acceptance runs and is read, and the impostor that proves:
+    the profile's."""
+
+    project_root: Path
+    acceptance_run: str
+    acceptance_timeout_s: int = 600
+    acceptance_failure_exit_codes: Sequence[int] = (1,)
+    oracle: RedOracle = field(default_factory=RedOracle)
+    link: MapLink = "name"
+    interface_impostor: InterfaceImpostor | None = None
+    targets_variable: str | None = None
+
+
+@dataclass(frozen=True)
+class ProbeRequest:
+    """What to judge: these scenarios, by class, over a revision, for a run's evidence."""
+
+    run_id: str
+    classes: Mapping[str, ProbeClass]
+    scenario_ids: Sequence[str]  # the whole specification: a test of another one is no one's
+    scenario_files: Mapping[str, str] = field(default_factory=dict)  # relative to the project
+    rev: str = "HEAD"
+
+
+@dataclass(frozen=True)
+class ProbeError:
+    """Why the probe could judge nothing: the acceptance or the impostor fell, or tampered.
+
+    `environment` says the verification environment couldn't even be built: what only the
+    machine has to fix (40).
+    """
+
+    kind: str
+    cause: str
+    environment: bool = False
+
+
+@dataclass(frozen=True)
+class AssertionProbe:
+    """What the probe found of each asked scenario over one revision."""
+
+    rev: str
+    tests: Mapping[str, ProbedTest] = field(default_factory=dict)
+    error: ProbeError | None = None
+
+    def having(self, *outcomes: str) -> list[ProbedTest]:
+        return [test for test in self.tests.values() if test.outcome in outcomes]
+
+    def record(self) -> dict[str, object]:
+        """What the state keeps: the revision, and each test's outcome and kind (M3)."""
+        return {"head": self.rev, "ids": {sid: t.record() for sid, t in self.tests.items()}}
+
+
+@dataclass(frozen=True)
+class Registered:
+    """A registration's commit, the run whose `Lictor-Run` it carries, and its moment."""
+
+    sha: str
+    run_id: str
+    moment: Moment
+
+
+class AssertScenarios:
+    """Probe what passes, and register what the interface proved or a person asserted."""
+
+    def __init__(
+        self,
+        environment: VerificationEnvironment,
+        vcs: Vcs,
+        reader: ReportReader[JUnitReport],
+        audit: AuditSink,
+        acceptance: AssertionAcceptance,
+    ) -> None:
+        self.environment = environment
+        self.vcs = vcs
+        self.reader = reader
+        self.audit = audit
+        self.project_root = acceptance.project_root
+        self.acceptance = acceptance
+        self.interface = InterfaceCheck(environment, vcs, reader)
+
+    def probe(self, request: ProbeRequest) -> AssertionProbe:
+        """Run the whole acceptance over the revision and judge each scenario asked."""
+        rev = self.vcs.get_head_sha() if request.rev == "HEAD" else request.rev
+        env_problem = self.environment.ensure(request.run_id)
+        if env_problem:
+            return AssertionProbe(rev, error=ProbeError("L0-entorno", env_problem, True))
+        setup = self._setup(request)
+        step_dir = new_step_dir(self.project_root / ".lictor" / "runs" / request.run_id / "assert")
+        found = self._acceptance(setup, request, step_dir, rev)
+        if isinstance(found, ProbeError):
+            return AssertionProbe(rev, error=found)
+        proofs = self._proofs(setup, request, step_dir, rev, found)
+        if isinstance(proofs, ProbeError):
+            return AssertionProbe(rev, error=proofs)
+        tests = {
+            sid: probed(sid, request.classes[sid], found[sid], proofs.get(sid))
+            for sid in request.classes
+        }
+        return AssertionProbe(rev, tests)
+
+    def _setup(self, request: ProbeRequest) -> AcceptanceSetup:
+        accepting = self.acceptance
+        return AcceptanceSetup(
+            project_root=self.project_root,
+            run_id=request.run_id,
+            acceptance_run=accepting.acceptance_run,
+            acceptance_timeout_s=accepting.acceptance_timeout_s,
+            acceptance_failure_exit_codes=accepting.acceptance_failure_exit_codes,
+            scenario_files=request.scenario_files,
+            oracle=accepting.oracle,
+            link=accepting.link,
+            targets_variable=accepting.targets_variable,
+        )
+
+    def _acceptance(
+        self, setup: AcceptanceSetup, request: ProbeRequest, step_dir: Path, rev: str
+    ) -> dict[str, ScenarioTest] | ProbeError:
+        """The whole acceptance in a clean clone of `rev`, each asked scenario's test in it."""
+        out_file = step_dir / "acceptance.xml"
+        with verification_tree(self.vcs, rev, self.project_root) as clone:
+            command, output, tampered = self.interface.run_suite(setup, out_file, clone)
+        save_output(step_dir / "acceptance.log", command, output)
+        if tampered:
+            return ProbeError("L0-estado", describe_tampering(tampered))
+        execution = Execution.of(output, setup.acceptance_timeout_s)
+        trusted = trust(self.reader.read(out_file), execution, setup.acceptance_failure_exit_codes)
+        if isinstance(trusted, Crashed):
+            cause = describe_crash(trusted.reason, format_output(output))
+            return ProbeError("suite_caida", cause)
+        env_problem = self.environment.ensure(request.run_id)
+        if env_problem:
+            return ProbeError("L0-entorno", env_problem)
+        return map_scenario_tests(
+            trusted.cases,
+            list(request.classes),
+            list(request.scenario_ids),
+            setup.link,
+            request.scenario_files,
+        )
+
+    def _proofs(
+        self,
+        setup: AcceptanceSetup,
+        request: ProbeRequest,
+        step_dir: Path,
+        rev: str,
+        found: Mapping[str, ScenarioTest],
+    ) -> dict[str, InterfaceProof] | ProbeError:
+        """What the impostor of the interface proves of each new test that passes; none without
+        one in the profile, and never of a reopened one (ADR-0011)."""
+        impostor = self.acceptance.interface_impostor
+        to_prove = [
+            sid for sid, test in found.items() if request.classes[sid] == "new" and _passes(test)
+        ]
+        if impostor is None or not to_prove:
+            return {}
+        proving = Proving(setup, to_prove, step_dir, rev, impostor, ToProve(to_prove))
+        ran = self.interface.prove(proving)
+        if isinstance(ran, RunBroken):
+            return ProbeError(ran.kind, ran.reason)
+        if ran.untold:
+            cause = "El impostor de la interfaz no dio resultado: " + "; ".join(ran.untold)
+            return ProbeError("impostor", cause)
+        return ran.proofs
+
+    def commit_proved(
+        self, probe: AssertionProbe, ids: Sequence[str], run_id: str, moment: Moment
+    ) -> str:
+        """One empty commit on the probe's revision registering what the interface proved.
+
+        It moves the branch from that revision: if it moved meanwhile, `advance_head` refuses.
+        """
+        names = list(ids)
+        trailers: dict[str, str | list[str]] = {
+            "Scenario": names,
+            "Lictor-Collateral": probe.rev,
+            PROOF_TRAILER: INTERFACE_PROOF_VALUE,
+            RUN_TRAILER: run_id,
+        }
+        subject = registration_subject(names, proved_subject(moment))
+        sha = self._commit(probe.rev, f"{subject}\n\n{proved_body(moment)}", trailers)
+        self.announce_proved(Registered(sha, run_id, moment), names)
+        return sha
+
+    def announce_proved(self, registered: Registered, ids: Sequence[str]) -> None:
+        """Tell the journal what the commit `sha` registered as proved, once per scenario.
+
+        `commit_proved` calls it right after its commit; a pass repeated after a kill between
+        both calls it again, for what it finds already registered (N1).
+        """
+        for sid in ids:
+            data = {
+                "commit": registered.sha,
+                "collateral": True,
+                "proof": "interface",
+                "moment": registered.moment,
+            }
+            self._event(SCENARIO_GREEN, registered.run_id, sid, data)
+
+    def commit_asserted(
+        self,
+        probe: AssertionProbe,
+        ids: Sequence[str],
+        identity: str,
+        run_id: str,
+        moment: Moment,
+    ) -> str:
+        """One empty commit on HEAD registering what a person asserted, with what they read.
+
+        HEAD's tree is the probe's: the caller checks it, and the proved commit may sit between.
+        """
+        tests = [probe.tests[sid] for sid in ids]
+        trailers: dict[str, str | list[str]] = {
+            "Scenario": list(ids),
+            ASSERTED_TRAILER: identity,
+            RUN_TRAILER: run_id,
+        }
+        subject = registration_subject(list(ids), "afirmado por una persona")
+        body = asserted_body(tests, probe.rev, moment)
+        sha = self._commit(self.vcs.get_head_sha(), f"{subject}\n\n{body}", trailers)
+        self.announce_asserted(Registered(sha, run_id, moment), probe, ids, identity)
+        return sha
+
+    def announce_asserted(
+        self, registered: Registered, probe: AssertionProbe, ids: Sequence[str], identity: str
+    ) -> None:
+        """Tell the journal what the commit `sha` registered as asserted, with what the person
+        read, once per scenario; as `announce_proved`, again after a kill between both (N1)."""
+        for test in (probe.tests[sid] for sid in ids):
+            data = {
+                "commit": registered.sha,
+                "by": identity,
+                "test": test.test,
+                "passed_at": probe.rev,
+                "kind": test.kind,
+                "interface": why_text(test.kind),
+                "moment": registered.moment,
+            }
+            self._event(SCENARIO_ASSERTED, registered.run_id, test.sid, data)
+
+    def _commit(self, parent: str, message: str, trailers: Mapping[str, str | list[str]]) -> str:
+        """An empty commit on `parent`, and the branch moved to it from there."""
+        candidate: Candidate = self.vcs.commit_tree(
+            self.vcs.get_tree(parent), message, trailers, parent=parent, empty=True
+        )
+        self.vcs.advance_head(candidate.sha, expected=parent)
+        return candidate.sha
+
+    def _event(self, kind: str, run_id: str, sid: str, data: Mapping[str, object]) -> None:
+        """Append the event, unless the journal already tells this scenario of this commit."""
+        journal = self.audit.event_log
+        told = any(
+            event.type == kind
+            and event.scenarioid == sid
+            and event.data.get("commit") == data["commit"]
+            for event in journal.events(run_id=run_id)
+        )
+        if not told:
+            journal.append(
+                new_event(self.audit.clock, kind, run_id, scenario_id=sid, data=dict(data))
+            )
+
+
+def _passes(test: ScenarioTest) -> bool:
+    return isinstance(test, TestCaseResult) and test.status == "passed"

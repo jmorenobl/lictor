@@ -147,14 +147,14 @@ def test_a_test_that_ignores_the_result_still_stops_the_run(
     assert outcome == Outcome(10), agent.calls
     assert agent.calls == ["driver", "driver"]
     rejected = events_of(root, "driver.rejected")
-    assert {event["data"]["reason"] for event in rejected} == {"sin_prueba"}
+    assert {event["data"]["reason"] for event in rejected} == {"escenarios"}
     error = str(rejected[-1]["data"]["error"])
     assert (
         "pero el Entonces «el total es 121» recibe «121» del escenario y no lo usa: compara con "
         "assert lo que devuelve la interfaz con ese valor." in error
     )
     assert "sin llegar a la interfaz" not in error
-    assert "lictor register" in error
+    assert "lictor register" not in error, "another attempt fixes it: nothing for a person"
     assert green_ids(root) == []
     assert false_greens(root) == []
 

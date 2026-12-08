@@ -1,104 +1,142 @@
 """A person registers scenarios as green: what Lictor can't prove, said by someone who knows.
 
 With a fresh driver, a scenario the code already meets passes exactly like one whose test checks
-nothing, so Lictor never marks it green on its own. This is how a person does, and says so: one
-empty commit with a `Scenario:` per scenario and `Lictor-Asserted-By`, never `Lictor-Run`. What
-the red check guarantees for Lictor's own greens doesn't change.
+nothing, so Lictor never marks it green on its own. This is how a person does, and says so. Since
+0.33.0 the scenario needs a test in HEAD, judged first as the run judges one at its end
+(`AssertScenarios`): what the interface proves is registered as proved, without asking; what it
+can't prove the person asserts, with what they read in the commit; and a scenario without a test,
+whose test fails, or doesn't check the result, isn't registered at all, nor are the others.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from lictor.application.events import new_event
 from lictor.application.ports import AuditSink, Vcs
-from lictor.application.spec_history import ASSERTED_TRAILER, SpecHistory
+from lictor.application.spec_history import SpecHistory
+from lictor.application.usecases.assert_scenarios import (
+    AssertionProbe,
+    AssertScenarios,
+    ProbeClass,
+    ProbeRequest,
+)
+from lictor.domain.assertion import STOPPING, assertion_text, problem_text
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
-from lictor.domain.model import PreconditionProblem
-from lictor.domain.rules import ScenarioClass, registration_problems
-
-_STATEMENTS: dict[ScenarioClass, str] = {
-    "new": (
-        "Afirmas que el código de HEAD ya cumple {sid}. Lictor no lo ha probado: el driver que "
-        "se escriba después solo tendrá que pasarlo, y un test que no comprueba nada también pasa."
-    ),
-    "reopened": (
-        "Afirmas que la especificación de {sid} solo cambió de redacción y que la implementación "
-        "ya cumple la nueva. Lictor no lo ha probado."
-    ),
-}
+from lictor.domain.model import PreconditionProblem, Scenario
+from lictor.domain.rules import registration_problems
 
 
 @dataclass(frozen=True)
 class RegistrationPlan:
-    """What registering would assert, or why it can't be done."""
+    """What registering would register and assert, or why it can't be done."""
 
-    scenarios: dict[str, ScenarioClass] = field(default_factory=dict)
+    probe: AssertionProbe | None = None
     identity: str = ""
     problems: tuple[PreconditionProblem, ...] = ()
+    run_id: str = ""
+
+    @property
+    def proved(self) -> list[str]:
+        return [test.sid for test in self.probe.having("proved")] if self.probe else []
+
+    @property
+    def unproved(self) -> list[str]:
+        return [test.sid for test in self.probe.having("unproved")] if self.probe else []
 
     def statements(self) -> list[str]:
-        return [_STATEMENTS[cls].format(sid=sid) for sid, cls in self.scenarios.items()]
+        """What the person asserts of each test the interface couldn't prove."""
+        if self.probe is None:
+            return []
+        return [
+            f"Afirmas que {assertion_text(t.sid, t.test, t.kind, 'register')}."
+            for t in self.probe.having("unproved")
+        ]
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """What a plan starts from: the identity, and each asked scenario's class."""
+
+    identity: str
+    classes: dict[str, ProbeClass] = field(default_factory=dict)
+    scenarios: tuple[Scenario, ...] = ()
 
 
 class RegisterScenarios:
-    """Check what a person asks to register, then commit it on top of HEAD."""
+    """Check what a person asks to register, judge its tests, then commit it on top of HEAD."""
 
     def __init__(
-        self, vcs: Vcs, history: SpecHistory, audit: AuditSink, project_root: Path
+        self, vcs: Vcs, history: SpecHistory, audit: AuditSink, asserting: AssertScenarios
     ) -> None:
         self.vcs = vcs
         self.history = history
         self.audit = audit
-        self.project_root = project_root
+        self.asserting = asserting
+        self.project_root = asserting.project_root
 
-    def plan(self, requested: Sequence[str]) -> RegistrationPlan:
-        """Say what registering `requested` asserts; all of them or none."""
+    def plan(self, requested: Sequence[str], run_id: str) -> RegistrationPlan:
+        """Say what registering `requested` does; all of them or none."""
+        asked = self._asked(requested)
+        if isinstance(asked, tuple):
+            return RegistrationPlan(problems=asked, run_id=run_id)
+        probe = self.asserting.probe(
+            ProbeRequest(
+                run_id=run_id,
+                classes=asked.classes,
+                scenario_ids=[s.id.value for s in asked.scenarios],
+                scenario_files={s.id.value: s.file for s in asked.scenarios},
+            )
+        )
+        if probe.error is not None:
+            cause = f"No se pudo juzgar el test en HEAD: {probe.error.cause}"
+            problem = (
+                PreconditionProblem("environment", cause)
+                if probe.error.environment
+                else PreconditionProblem("config", cause)
+            )
+            return RegistrationPlan(problems=(problem,), run_id=run_id)
+        stopping = probe.having(*STOPPING)
+        if stopping:
+            problems = tuple(PreconditionProblem("config", problem_text(t)) for t in stopping)
+            return RegistrationPlan(problems=problems, run_id=run_id)
+        return RegistrationPlan(probe, asked.identity, run_id=run_id)
+
+    def _asked(self, requested: Sequence[str]) -> _Asked | tuple[PreconditionProblem, ...]:
+        """The identity and the classes of what is asked, or why nothing can be registered."""
         changed = self.vcs.status()
         if changed:
             message = (
                 f"El árbol de trabajo tiene cambios sin confirmar: {', '.join(changed)}. "
                 "Confírmalos o descártalos: el registro va sobre HEAD."
             )
-            return RegistrationPlan(problems=(PreconditionProblem("repository", message),))
+            return (PreconditionProblem("repository", message),)
         try:
             identity = self.vcs.committer_identity()
         except EnvironmentUnavailableError as err:
-            return RegistrationPlan(problems=(PreconditionProblem("environment", str(err)),))
+            return (PreconditionProblem("environment", str(err)),)
         try:
             scenarios = self.history.spec_source.load(self.project_root / "features")
         except SpecError as err:
-            return RegistrationPlan(
-                problems=(PreconditionProblem("config", f"Spec inválida: {err}"),)
-            )
+            return (PreconditionProblem("config", f"Spec inválida: {err}"),)
         classes = self.history.classify({s.id.value: s.spec_hash for s in scenarios})
         problems = registration_problems(requested, classes)
         if problems:
-            return RegistrationPlan(
-                problems=tuple(PreconditionProblem("config", problem) for problem in problems)
-            )
-        chosen = {sid: classes[sid] for sid in dict.fromkeys(requested)}
-        return RegistrationPlan(chosen, identity)
+            return tuple(PreconditionProblem("config", problem) for problem in problems)
+        chosen: dict[str, ProbeClass] = {
+            sid: "reopened" if classes[sid] == "reopened" else "new"
+            for sid in dict.fromkeys(requested)
+        }
+        return _Asked(identity, chosen, tuple(scenarios))
 
-    def execute(self, plan: RegistrationPlan, run_id: str) -> str:
-        """Commit the registration and move the branch to it; return the commit."""
-        head = self.vcs.get_head_sha()
-        names = list(plan.scenarios)
-        candidate = self.vcs.commit_tree(
-            self.vcs.get_tree(head),
-            f"chore(lictor): registro manual de {', '.join(names)}",
-            {"Scenario": names, ASSERTED_TRAILER: plan.identity},
-            empty=True,
+    def register_proved(self, plan: RegistrationPlan) -> str | None:
+        """Register what the interface proved, without asking: the commit, or None."""
+        if plan.probe is None or not plan.proved:
+            return None
+        return self.asserting.commit_proved(plan.probe, plan.proved, plan.run_id, "register")
+
+    def execute(self, plan: RegistrationPlan) -> str | None:
+        """Commit what the person asserted and move the branch to it: the commit, or None."""
+        if plan.probe is None or not plan.unproved:
+            return None
+        return self.asserting.commit_asserted(
+            plan.probe, plan.unproved, plan.identity, plan.run_id, "register"
         )
-        self.vcs.advance_head(candidate.sha, head)
-        for sid, cls in plan.scenarios.items():
-            self.audit.event_log.append(
-                new_event(
-                    self.audit.clock,
-                    "lictor.scenario.asserted.v1",
-                    run_id,
-                    scenario_id=sid,
-                    data={"commit": candidate.sha, "class": cls, "by": plan.identity},
-                )
-            )
-        return candidate.sha

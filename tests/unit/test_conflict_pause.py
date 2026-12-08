@@ -198,6 +198,13 @@ def test_any_pending_scenario_may_be_held() -> None:
     assert hold_problem(["RIT-003", "SUS-003"], STATUS, IDS) is None
 
 
+def test_a_scenario_left_to_assert_may_be_held() -> None:
+    """M3 (0.33.0): its status is still pending; once held, held wins over to_assert."""
+    status = {**STATUS, "MAX-001": "pending"}
+
+    assert hold_problem(["MAX-001"], status, [*IDS, "MAX-001"]) is None
+
+
 @pytest.mark.parametrize(
     ("held", "says"),
     [

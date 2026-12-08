@@ -229,11 +229,16 @@ class GherkinSource(SpecSource):
         run_id: str,
         driver_paths: Sequence[str],
         source_root: Path | None = None,
+        unproved: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Hash `source_root`, or the project, and write the seal to .lictor/seal.json."""
-        data = compute_seal(source_root or project_root, run_id, driver_paths)
+        data = compute_seal(source_root or project_root, run_id, driver_paths, unproved=unproved)
         write_seal(project_root, data)
         return data
+
+    def read_seal_unproved(self, project_root: Path) -> dict[str, str]:
+        """The tests the driver was sealed without, by scenario, with their kind (0.33.0)."""
+        return read_seal_unproved(project_root)
 
 
 def _parse_error(exc: ParserError) -> tuple[str, int | None]:
@@ -368,8 +373,13 @@ def compute_seal(
     run_id: str,
     driver_paths: Sequence[str],
     created: str | None = None,
+    unproved: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Calculate seal payload over features/** and paths.driver."""
+    """Calculate seal payload over features/** and paths.driver.
+
+    `unproved` names the tests the driver was sealed without, with their kind (0.33.0): a person
+    decides them, and the sealed driver never registers one of them.
+    """
     timestamp = created or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     files_hashes = _collect_monitored_files(project_root, driver_paths)
 
@@ -377,6 +387,7 @@ def compute_seal(
         "created": timestamp,
         "run_id": run_id,
         "files": files_hashes,
+        "unproved": dict(unproved or {}),
     }
 
 
@@ -402,6 +413,15 @@ def read_seal(project_root: Path) -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError):
         return None
     return None
+
+
+def read_seal_unproved(project_root: Path) -> dict[str, str]:
+    """The seal's `unproved`, by scenario; empty without a seal or without the field."""
+    seal = read_seal(project_root) or {}
+    raw = seal.get("unproved")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(sid): str(kind) for sid, kind in raw.items()}
 
 
 def verify_seal(project_root: Path, driver_paths: Sequence[str]) -> bool:

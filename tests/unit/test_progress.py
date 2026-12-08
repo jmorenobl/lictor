@@ -121,6 +121,8 @@ def test_statuses_are_in_spanish(status: str, text: str) -> None:
 def test_nodes_are_named_by_what_they_do() -> None:
     assert node_text("implement") == "implementar"
     assert node_text("build_driver") == "escribir el driver"
+    assert node_text("assert_scenarios") == "probar lo que queda por afirmar"
+    assert node_text("commit_assertions") == "registrar la afirmación"
     assert node_text("desconocido") == "desconocido"
 
 
@@ -1212,7 +1214,7 @@ def test_status_of_a_run_waiting_for_a_decision() -> None:
             by_hand=frozenset(),
             max_attempts=3,
             max_driver_attempts=2,
-            resumption=Resumption("goes_on", awaiting=True),
+            resumption=Resumption("goes_on", awaiting="conflict"),
             name="f10",
         )
     )
@@ -1232,7 +1234,95 @@ def test_status_of_a_run_waiting_for_a_decision() -> None:
 
 
 def test_status_counts_and_names_the_held_scenarios() -> None:
-    lines = _status([], {"status": {"A": "green", "B": "pending", "C": "pending"}, "held": ["B"]})
+    lines = _status(
+        [], {"status": {"A": "green", "B": "pending", "C": "pending"}, "excluded": {"B": "held"}}
+    )
 
     assert "Verdes: 1 de 3. En cuarentena: 0. Retenidos: 1. Pendientes: 1." in lines
     assert "  - B: pendiente (retenido por la persona)" in lines
+
+
+def test_status_counts_and_names_what_is_left_to_assert() -> None:
+    """0.33.0: a test that passes unproved is neither pending work nor green."""
+    status = {"A": "green", "B": "pending", "C": "pending", "D": "pending"}
+    lines = _status([], {"status": status, "excluded": {"B": "held", "C": "to_assert"}})
+
+    assert "Verdes: 1 de 4. En cuarentena: 0. Retenidos: 1. Sin probar: 1. Pendientes: 1." in lines
+    assert "  - C: pendiente (sin probar: lo decide una persona)" in lines
+
+
+_PROBED = {
+    "head": "h1",
+    "ids": {"B": {"test": "test_b", "outcome": "unproved", "kind": "respecified"}},
+}
+
+
+def test_the_assertion_at_the_end_is_told_as_it_goes() -> None:
+    """0.33.0: the pause, the person's decision and the green it asserted."""
+    progress = RunProgress()
+
+    paused = _lines(
+        progress, _event("run.stopped", exit_code=11, pause="awaiting_assertion", waiting=["B"])
+    )
+    decided = _lines(
+        progress, _event("assertion.decided", asserted=["B"], declined=["C"], by="Ana")
+    )
+    asserted = _lines(progress, _event("scenario.asserted", "B", by="Ana", commit="c"))
+
+    assert paused == ["⏸ al final: espera que una persona afirme B."]
+    assert decided == ["Afirmación: la persona afirmó B; quedan sin afirmar C."]
+    assert asserted == ["B: verde, afirmado por Ana; Lictor no lo ha probado."]
+    assert progress.asserted == ["B"]
+
+
+def test_a_sealed_driver_that_still_holds_names_what_is_left_to_assert() -> None:
+    lines = _lines(RunProgress(), _event("driver.checked", to_assert=["B"]))
+
+    assert lines[0] == "driver: el driver sellado sigue siendo válido."
+    assert len(lines) == 2
+    assert "B" in lines[1]
+
+
+def test_status_of_a_run_waiting_for_an_assertion() -> None:
+    lines = describe_status(
+        StatusView(
+            run_id="R1",
+            next_nodes=["pause"],
+            values={
+                "status": {"A": "green", "B": "pending"},
+                "agent_signal": "awaiting_assertion",
+                "assertion_probe": _PROBED,
+            },
+            progress=RunProgress(),
+            by_hand=frozenset(),
+            max_attempts=3,
+            max_driver_attempts=2,
+            resumption=Resumption("goes_on", awaiting="assertion"),
+            name="f10",
+        )
+    )
+
+    assert any(
+        line.startswith("Pausada al final: Lictor no pudo probar B, y lo afirma una persona")
+        for line in lines
+    )
+    assert any("`lictor run --branch f10 --assert <ID>`" in line for line in lines)
+    assert any("`lictor run --branch f10 --no-assert`" in line for line in lines)
+
+
+def test_status_tells_an_asserted_green_apart() -> None:
+    lines = describe_status(
+        StatusView(
+            run_id="R1",
+            next_nodes=[],
+            values={"status": {"A": "green", "B": "green"}, "exit_code": 0},
+            progress=RunProgress(previous=["A", "B"]),
+            by_hand=frozenset({"A"}),
+            asserted=frozenset({"B"}),
+            max_attempts=3,
+            max_driver_attempts=2,
+        )
+    )
+
+    assert "  - A: verde (registrado a mano)" in lines
+    assert "  - B: verde (afirmado por una persona)" in lines

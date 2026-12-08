@@ -24,8 +24,6 @@ from lictor.application.spec_history import SpecHistory
 from lictor.application.usecases.check_red import (
     CheckRed,
     CheckRedRequest,
-    _joined,
-    _Rejection,
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.controls import CommandControl
@@ -227,7 +225,11 @@ def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
     assert isinstance(sealed.data["duration_ms"], int)
 
 
-def test_check_red_fresh_driver_retry_when_under_max_attempts(tmp_path: Path) -> None:
+def test_a_new_test_passing_without_an_interface_impostor_is_sealed_for_a_person(
+    tmp_path: Path,
+) -> None:
+    """0.33.0: no retry changes what a profile without the impostor can say of it, so it doesn't
+    cost an attempt. The driver is sealed without it, and a person decides it."""
     runner = MagicMock(spec=CommandRunner)
     runner.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
 
@@ -264,21 +266,33 @@ def test_check_red_fresh_driver_retry_when_under_max_attempts(tmp_path: Path) ->
     )
 
     result = use_case.execute(req)
-    assert result.ok is False
-    assert "test_iva_002 del escenario IVA-002 pasa con un driver nuevo" in (
-        result.last_error or ""
-    )
-    assert event_log.append.call_args.args[0].data["reason"] == "sin_prueba"
-    spec_source.write_seal.assert_not_called()
+    assert result.ok is True
+    assert result.to_assert == ("IVA-002",)
+    # Not green: its test passes, but nothing proved it checks the result.
+    assert result.scenario_status == {"IVA-001": "green", "IVA-002": "pending"}
+    spec_source.write_seal.assert_called_once()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["to_assert"] == ["IVA-002"]
+    assert sealed.data["scenarios"] == {
+        "IVA-002": {"verdict": "to_assert", "kind": "no_interface_impostor"}
+    }
+    # Nothing registers it: it isn't a collateral green.
+    vcs.advance_head.assert_called_once()
+    assert "Scenario" not in vcs.commit_tree.call_args.kwargs["trailers"]
+    [told] = tmp_path.rglob("to_assert.txt")
+    text = told.read_text(encoding="utf-8")
+    assert "test_iva_002 del escenario IVA-002 pasa con un driver nuevo" in text
+    assert "si el código no lo cumple, el test no comprueba nada: corrígelo a mano" in text
 
 
 def test_check_red_fresh_driver_raises_when_attempts_exhausted(tmp_path: Path) -> None:
     runner = MagicMock(spec=CommandRunner)
-    runner.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
+    runner.run.return_value = CommandOutput(returncode=1, stdout="", stderr="")
 
     reader = MagicMock(spec=JUnitReader)
-    tc1 = TestCaseResult(name="test_iva_001", status="passed")
-    tc2 = TestCaseResult(name="test_iva_002", status="passed")
+    # A green that stops passing: the whole driver's problem.
+    tc1 = TestCaseResult(name="test_iva_001", status="failure", message="assert 1 == 2")
+    tc2 = TestCaseResult(name="test_iva_002", status="failure", message="assert 1 == 2")
     reader.read.return_value = JUnitReport((tc1, tc2))
 
     vcs = MagicMock(spec=Vcs)
@@ -423,6 +437,19 @@ _REPORT_OFFENDER = (
     '<testsuite><testcase name="test_iva_001"><failure message="NotImplementedError"/></testcase>'
     '<testcase name="test_iva_002"/></testsuite>'
 )
+# IVA-002 is pending and fails, but not with a valid red: its own test to fix (0.33.0).
+_REPORT_WRONG_RED = (
+    '<testsuite><testcase name="test_iva_001"><properties>'
+    '<property name="lictor.failure" value="not_implemented"/>'
+    '<property name="lictor.origin" value="src/iva.py"/></properties>'
+    '<failure message="NotImplementedError"/></testcase>'
+    '<testcase name="test_iva_002"><properties><property name="lictor.failure" value="error"/>'
+    '</properties><failure message="TypeError"/></testcase></testsuite>'
+)
+_WRONG_RED = {
+    "report": _REPORT_WRONG_RED,
+    "oracle": RedOracle(red_kinds=("not_implemented",), writable=("src/",)),
+}
 # IVA-002 is green and its test fails now: a violation the driver's agent can fix.
 _BROKEN_GREEN = {"report": _REPORT_RED, "greens": ("IVA-002",)}
 
@@ -557,7 +584,7 @@ def test_check_red_mapping_failure_is_recorded(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("setup", "reason"),
-    [({"report": _REPORT_OFFENDER}, "sin_prueba"), (_BROKEN_GREEN, "regla_del_rojo")],
+    [(_WRONG_RED, "escenarios"), (_BROKEN_GREEN, "regla_del_rojo")],
 )
 def test_check_red_violation_names_only_the_offender(
     tmp_path: Path, setup: dict[str, Any], reason: str
@@ -573,7 +600,7 @@ def test_check_red_violation_names_only_the_offender(
     assert _rejection(event_log).data["reason"] == reason
 
 
-@pytest.mark.parametrize("setup", [{"report": _REPORT_OFFENDER}, _BROKEN_GREEN])
+@pytest.mark.parametrize("setup", [_WRONG_RED, _BROKEN_GREEN])
 def test_check_red_full_error_keeps_the_legitimate_reds(
     tmp_path: Path, setup: dict[str, Any]
 ) -> None:
@@ -587,7 +614,7 @@ def test_check_red_full_error_keeps_the_legitimate_reds(
     assert "stderr crudo" in full
 
 
-@pytest.mark.parametrize("setup", [{"report": _REPORT_OFFENDER}, _BROKEN_GREEN])
+@pytest.mark.parametrize("setup", [_WRONG_RED, _BROKEN_GREEN])
 def test_check_red_exhausted_attempts_carry_the_reason(
     tmp_path: Path, setup: dict[str, Any]
 ) -> None:
@@ -807,49 +834,72 @@ def _events(event_log: MagicMock, kind: str) -> list[Event]:
     return [c.args[0] for c in event_log.append.call_args_list if c.args[0].type == kind]
 
 
-def test_check_red_new_scenario_passing_with_a_fresh_driver_is_another_try(
-    tmp_path: Path,
-) -> None:
-    """A profile without the interface's impostor can't tell: the agent gets another try."""
-    use_case, request, event_log, spec_source, _ = _real_check(tmp_path, _REPORT_OFFENDER, 1)
+# IVA-001's red isn't valid (to fix); IVA-002 passes with no impostor of the interface (to assert).
+_TO_FIX_AND_TO_ASSERT: dict[str, Any] = {"oracle": RedOracle(red_kinds=("not_implemented",))}
+
+
+def test_a_rejection_tells_each_test_by_its_verdict(tmp_path: Path) -> None:
+    """0.33.0: the red no longer stops at its first problem; the next attempt hears every test."""
+    use_case, request, event_log, spec_source, _ = _real_check(
+        tmp_path, _REPORT_OFFENDER, 1, **_TO_FIX_AND_TO_ASSERT
+    )
 
     result = use_case.execute(request)
 
     assert result.ok is False
+    assert result.failed_at == "escenarios"
     error = result.last_error or ""
+    to_fix, to_assert = error.index("Tests por corregir:"), error.index("Tests que Lictor no")
+    assert to_fix < error.index("- IVA-001: su test no falla por un rojo válido") < to_assert
+    assert to_assert < error.index("- IVA-002: pasa con un driver nuevo y el perfil no tiene")
     assert "test_iva_002 del escenario IVA-002 pasa con un driver nuevo, y este perfil no" in error
-    assert "sin llegar a la interfaz" not in error
-    assert "mientras la interfaz no esté implementada" not in error
-    assert "--allow-empty" not in error
     rejection = _rejection(event_log)
-    assert (rejection.data["reason"], rejection.data["final"]) == ("sin_prueba", False)
+    assert (rejection.data["reason"], rejection.data["final"]) == ("escenarios", False)
+    assert rejection.data["scenarios"] == {
+        "IVA-001": {"verdict": "to_fix", "kind": "red_rule"},
+        "IVA-002": {"verdict": "to_assert", "kind": "no_interface_impostor"},
+    }
+    assert result.rejection is not None
+    assert result.rejection.tests == (
+        ("IVA-001", "red_rule"),
+        ("IVA-002", "no_interface_impostor"),
+    )
     spec_source.write_seal.assert_not_called()
     assert isinstance(use_case.vcs, MagicMock)
     use_case.vcs.advance_head.assert_not_called()
 
 
-def test_check_red_new_scenario_passing_on_the_last_attempt_stops_with_the_hint(
-    tmp_path: Path,
-) -> None:
-    use_case, request, event_log, _, _ = _real_check(
-        tmp_path, _REPORT_OFFENDER, 1, driver_attempts=3, max_driver_attempts=3
+def test_the_last_attempt_with_a_test_to_fix_stops_naming_each_cause(tmp_path: Path) -> None:
+    """P7: never sealed without what was to fix; the person reads each attempt's tests."""
+    earlier = DriverRejection(1, "escenarios", tests=(("IVA-001", "stub_impostor"),))
+    use_case, request, event_log, spec_source, _ = _real_check(
+        tmp_path,
+        _REPORT_OFFENDER,
+        1,
+        driver_attempts=2,
+        max_driver_attempts=2,
+        earlier_rejections=(earlier,),
+        **_TO_FIX_AND_TO_ASSERT,
     )
 
-    with pytest.raises(DriverError, match="tras 3 intentos") as raised:
+    with pytest.raises(DriverError, match="tras 2 intentos") as raised:
         use_case.execute(request)
 
     message = str(raised.value)
     assert raised.value.exit_code == 10
-    fix, register = message.index("Corrige el test"), message.index("Solo si el código ya")
-    assert fix < register
-    assert "`lictor register IVA-002`" in message
+    assert "- Intento 1: hay tests que el rojo no acepta.\n  IVA-001: su test no comprueba" in (
+        message
+    )
+    assert "- Intento 2: hay tests que el rojo no acepta.\n  IVA-001: su test no falla" in message
     assert _rejection(event_log).data["final"] is True
+    spec_source.write_seal.assert_not_called()
 
 
-def test_check_red_reopened_scenario_passing_with_a_fresh_driver_stops_for_a_person(
+def test_check_red_reopened_scenario_passing_with_a_fresh_driver_is_sealed_for_a_person(
     tmp_path: Path,
 ) -> None:
-    """The step may still hold the old value: only a person knows the change was only wording."""
+    """The step may still hold the old value: only a person knows the change was only wording.
+    No retry changes that, so it is sealed without it (0.33.0), never registered again."""
     use_case, request, event_log, spec_source, _ = _real_check(
         tmp_path, _REPORT_OFFENDER, 1, tree="driver-tree", driver_attempts=1
     )
@@ -857,21 +907,18 @@ def test_check_red_reopened_scenario_passing_with_a_fresh_driver_stops_for_a_per
         "IVA-001": "new",
         "IVA-002": "reopened",
     }
-    vcs = use_case.vcs
-    assert isinstance(vcs, MagicMock)
 
-    with pytest.raises(DriverError) as raised:
-        use_case.execute(request)
+    result = use_case.execute(request)
 
-    message = str(raised.value)
-    assert message.startswith("La especificación de IVA-002 cambió y su test pasa")
-    assert "`lictor register IVA-002`" in message
-    assert "Si no, su test no detecta el cambio" in message
-    rejection = _rejection(event_log)
-    assert (rejection.data["reason"], rejection.data["final"]) == ("especificacion_cambiada", True)
-    vcs.advance_head.assert_not_called()
+    assert result.ok is True
+    assert result.to_assert == ("IVA-002",)
+    assert result.scenario_status["IVA-002"] == "pending"
+    spec_source.write_seal.assert_called_once()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["scenarios"]["IVA-002"] == {"verdict": "to_assert", "kind": "respecified"}
     assert _events(event_log, "lictor.scenario.reregistered.v1") == []
-    spec_source.write_seal.assert_not_called()
+    [told] = tmp_path.rglob("to_assert.txt")
+    assert "si solo cambió la redacción" in told.read_text(encoding="utf-8")
 
 
 def test_check_red_reopened_scenario_registers_on_head_with_a_sealed_driver(
@@ -1255,7 +1302,8 @@ def test_check_red_without_an_interface_impostor_a_test_that_passes_is_rejected(
 
     assert result.ok is False
     rejection = _rejection(event_log)
-    assert rejection.data["reason"] == "impostor"
+    assert rejection.data["reason"] == "escenarios"
+    assert rejection.data["scenarios"]["IVA-002"] == {"verdict": "to_fix", "kind": "stub_impostor"}
     error = str(rejection.data["error"])
     assert "El test test_iva_002 del escenario IVA-002 pasa aunque los stubs devuelvan" in error
     assert "este perfil no puede comprobar" in error
@@ -1515,15 +1563,22 @@ def test_check_red_runs_no_impostor_for_a_sealed_driver(tmp_path: Path) -> None:
 
 
 def test_check_red_rejects_a_red_that_fails_with_an_error(tmp_path: Path) -> None:
+    """The phases go on for the tests still in play after a test to fix (0.33.0)."""
     error = _suite(_case_xml("test_iva_001", "error"), _case_xml("test_iva_002", "not_implemented"))
+    caught = _suite(_case_xml("test_iva_001", "error"), _case_xml("test_iva_002", "assertion"))
     use_case, request, event_log, _, runner = _impostor_check(
-        tmp_path, {"raise NotImplementedError": (error, 1)}
+        tmp_path, {"raise NotImplementedError": (error, 1), "return": (caught, 1)}
     )
 
     use_case.execute(request)
 
-    assert "no falla por un rojo válido" in str(_rejection(event_log).data["error"])
-    assert len(runner.sources) == 1
+    rejection = _rejection(event_log)
+    assert "no falla por un rojo válido" in str(rejection.data["error"])
+    assert rejection.data["scenarios"] == {
+        "IVA-001": {"verdict": "to_fix", "kind": "red_rule"},
+        "IVA-002": {"verdict": "accepted", "kind": "red"},
+    }
+    assert len(runner.sources) == 3  # the red, and each constant for IVA-002
 
 
 def test_check_red_rejects_a_fresh_driver_with_tests_of_no_scenario(tmp_path: Path) -> None:
@@ -1860,7 +1915,11 @@ def test_check_red_a_new_test_that_survives_an_alteration_is_another_try(tmp_pat
 
     assert result.ok is False
     rejection = _rejection(event_log)
-    assert (rejection.data["reason"], rejection.data["final"]) == ("sin_prueba", False)
+    assert (rejection.data["reason"], rejection.data["final"]) == ("escenarios", False)
+    assert rejection.data["scenarios"]["IVA-002"] == {
+        "verdict": "to_fix",
+        "kind": "interface_fixable",
+    }
     error = str(rejection.data["error"])
     assert "sigue pasando cuando la interfaz devuelve otro valor (modo menos)" in error
     assert "lictor register" not in error
@@ -1869,7 +1928,7 @@ def test_check_red_a_new_test_that_survives_an_alteration_is_another_try(tmp_pat
     assert _events(event_log, "lictor.scenario.green.v1") == []
 
 
-def test_check_red_a_surviving_test_on_the_last_attempt_carries_the_hint(tmp_path: Path) -> None:
+def test_check_red_a_surviving_test_on_the_last_attempt_stops(tmp_path: Path) -> None:
     reports = {**_proved_reports(), "mas": (_IFACE_RED, 1)}
     use_case, request, event_log, _, _, _ = _interface_check(
         tmp_path, reports, driver_attempts=3, max_driver_attempts=3
@@ -1878,34 +1937,42 @@ def test_check_red_a_surviving_test_on_the_last_attempt_carries_the_hint(tmp_pat
     with pytest.raises(DriverError, match="tras 3 intentos") as raised:
         use_case.execute(request)
 
-    assert "`lictor register IVA-002`" in str(raised.value)
+    message = str(raised.value)
+    assert "IVA-002: su test no comprueba lo que devuelve la interfaz" in message
+    assert "lictor register" not in message
     assert _rejection(event_log).data["final"] is True
 
 
-def test_check_red_what_no_retry_can_change_stops_for_a_person(tmp_path: Path) -> None:
-    """The interface returns an object the impostor can't alter: the agent can't change that."""
+def test_check_red_what_no_retry_can_change_is_sealed_for_a_person(tmp_path: Path) -> None:
+    """The interface returns an object the impostor can't alter: the agent can't change that, so
+    it costs no attempt (0.33.0). The driver is sealed without it, and a person decides it."""
     untouched = _suite(
         _iface_xml("test_iva_001", "assertion"), _iface_xml("test_iva_002", altered=0)
     )
     reports = {**_proved_reports(), "mas": (untouched, 1), "menos": (untouched, 1)}
     use_case, request, event_log, spec_source, _, _ = _interface_check(tmp_path, reports)
 
-    with pytest.raises(DriverError) as raised:
-        use_case.execute(request)
+    result = use_case.execute(request)
 
-    message = str(raised.value)
-    assert raised.value.exit_code == 10
-    assert "Este test no lo cambies" in message
-    assert "Lictor no pudo comprobar IVA-002: lo que la interfaz les devuelve" in message
-    assert "Otro intento del driver no lo cambiaría" in message
-    assert "`lictor register IVA-002`" in message
-    assert "corrígelo" not in message
-    rejection = _rejection(event_log)
-    assert (rejection.data["reason"], rejection.data["final"]) == ("sin_prueba", True)
-    spec_source.write_seal.assert_not_called()
+    assert result.ok is True
+    assert result.to_assert == ("IVA-002",)
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "pending"}
+    spec_source.write_seal.assert_called_once()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["scenarios"]["IVA-002"] == {
+        "verdict": "to_assert",
+        "kind": "interface_final:sin_alterar",
+    }
+    assert sealed.data["already_met"] == []
+    assert _events(event_log, "lictor.scenario.green.v1") == []
+    [told] = tmp_path.rglob("to_assert.txt")
+    text = told.read_text(encoding="utf-8")
+    assert "Este test no lo cambies" in text
+    assert "Lictor no pudo comprobar IVA-002: lo que la interfaz les devuelve" in text
+    assert "lictor register" not in text
 
 
-def test_check_red_a_command_only_a_runner_invokes_stops_for_a_person_at_once(
+def test_check_red_a_command_only_a_runner_invokes_is_sealed_for_a_person(
     tmp_path: Path,
 ) -> None:
     """Through a library the impostor alters nothing: the agent can't change that either."""
@@ -1921,28 +1988,29 @@ def test_check_red_a_command_only_a_runner_invokes_stops_for_a_person_at_once(
     reports = {**_proved_reports(), "control": (control, 1)}
     use_case, request, event_log, spec_source, _, _ = _interface_check(tmp_path, reports)
 
-    with pytest.raises(DriverError) as raised:
-        use_case.execute(request)
+    result = use_case.execute(request)
 
-    message = str(raised.value)
-    assert raised.value.exit_code == 10
-    assert "Este test no lo cambies" in message
-    assert "Lictor no pudo comprobar IVA-002, a través de typer.testing:" in message
-    assert "`lictor register IVA-002`" in message
-    assert "no llama a la interfaz" not in message
-    assert _rejection(event_log).data["final"] is True
-    spec_source.write_seal.assert_not_called()
+    assert result.to_assert == ("IVA-002",)
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["scenarios"]["IVA-002"]["kind"] == "interface_final:a_traves"
+    [told] = tmp_path.rglob("to_assert.txt")
+    text = told.read_text(encoding="utf-8")
+    assert "Lictor no pudo comprobar IVA-002, a través de typer.testing:" in text
+    assert "no llama a la interfaz" not in text
+    spec_source.write_seal.assert_called_once()
 
 
 def test_check_red_an_impostor_run_that_crashed_proves_nothing(tmp_path: Path) -> None:
+    """A run of the impostor that told nothing is the whole driver's problem, not a test's: a
+    retry may fix it, and no test goes to a person for it (0.33.0)."""
     reports = {**_proved_reports(), "mas": ("", 2)}
     use_case, request, event_log, spec_source, _, _ = _interface_check(tmp_path, reports)
 
-    with pytest.raises(DriverError) as raised:
-        use_case.execute(request)
+    result = use_case.execute(request)
 
-    assert "con el modo mas del impostor no dejó un informe válido" in str(raised.value)
-    assert _rejection(event_log).data["reason"] == "sin_prueba"
+    assert result.ok is False
+    assert "con el modo mas del impostor no dejó un informe válido" in (result.last_error or "")
+    assert _rejection(event_log).data["reason"] == "impostor"
     spec_source.write_seal.assert_not_called()
 
 
@@ -1951,8 +2019,10 @@ def test_check_red_an_impostor_run_that_doesn_t_map_proves_nothing(tmp_path: Pat
     reports = {**_proved_reports(), "control": (lost, 1)}
     use_case, request, _, _, _, _ = _interface_check(tmp_path, reports)
 
-    with pytest.raises(DriverError, match="no se pudo emparejar"):
-        use_case.execute(request)
+    result = use_case.execute(request)
+
+    assert result.failed_at == "impostor"
+    assert "no se pudo emparejar" in (result.last_error or "")
 
 
 def test_check_red_proves_nothing_unless_every_scenario_is_proved(tmp_path: Path) -> None:
@@ -1980,9 +2050,9 @@ def test_check_red_a_reopened_scenario_never_runs_the_impostor(tmp_path: Path) -
         "IVA-002": "reopened",
     }
 
-    with pytest.raises(DriverError, match="La especificación de IVA-002 cambió"):
-        use_case.execute(request)
+    result = use_case.execute(request)
 
+    assert result.to_assert == ("IVA-002",)
     assert runner.told == [None]
 
 
@@ -2024,15 +2094,17 @@ def test_check_red_tampering_during_an_impostor_run_is_a_recorded_rejection(
 
 
 def test_check_red_a_profile_without_the_impostor_runs_nothing_more(tmp_path: Path) -> None:
-    use_case, request, event_log, _, runner, _ = _interface_check(
+    use_case, request, _, _, runner, _ = _interface_check(
         tmp_path, _proved_reports(), interface_impostor=None
     )
 
     result = use_case.execute(request)
 
-    assert result.ok is False
+    assert result.ok is True
+    assert result.to_assert == ("IVA-002",)
     assert runner.told == [None]
-    assert "este perfil no puede comprobar" in str(_rejection(event_log).data["error"])
+    [told] = tmp_path.rglob("to_assert.txt")
+    assert "este perfil no puede comprobar" in told.read_text(encoding="utf-8")
 
 
 def _without_stubs(dest: Path) -> None:
@@ -2089,7 +2161,8 @@ def test_check_red_a_stub_failure_with_no_stub_to_replace_is_refused(tmp_path: P
 
     assert result.ok is False
     rejection = _rejection(event_log)
-    assert rejection.data["reason"] == "impostor"
+    assert rejection.data["reason"] == "escenarios"
+    assert rejection.data["scenarios"]["IVA-001"] == {"verdict": "to_fix", "kind": "kept_stub"}
     assert "no hay ningún stub que sustituir" in str(rejection.data["error"])
     assert runner.told == [None]
 
@@ -2162,7 +2235,7 @@ def test_check_red_measures_a_driver_it_rejects_before_rejecting_it(tmp_path: Pa
     found = measured.data["interface"]["IVA-002"]
     assert found["outcome"] == "fuera_del_entonces"
     assert found["failed_step"] == {"mas": "when", "menos": "when"}
-    assert (rejection.data["reason"], rejection.data["final"]) == ("sin_prueba", False)
+    assert (rejection.data["reason"], rejection.data["final"]) == ("escenarios", False)
     error = str(rejection.data["error"])
     assert "falla, pero por una aserción de un Cuando (modo mas: m), no de un Entonces" in error
     assert "compáralo en el Entonces" in error
@@ -2197,24 +2270,31 @@ def test_check_red_tells_only_the_person_why_a_test_couldn_t_be_judged(tmp_path:
     assert use_case.execute(request).ok is False
 
     rejection = _rejection(event_log)
-    assert (rejection.data["reason"], rejection.data["final"]) == ("sin_prueba", False)
+    assert (rejection.data["reason"], rejection.data["final"]) == ("escenarios", False)
+    assert rejection.data["scenarios"] == {
+        "IVA-001": {"verdict": "accepted", "kind": "red"},
+        "IVA-002": {"verdict": "to_assert", "kind": "interface_final:sin_alterar"},
+        "IVA-003": {"verdict": "to_fix", "kind": "interface_fixable"},
+    }
     error = str(rejection.data["error"])
     assert "IVA-002 pasa con un driver nuevo. Este test no lo cambies" in error
     assert "IVA-003 pasa con un driver nuevo, pero no llama a la interfaz" in error
     assert "Lictor no pudo comprobar" not in error
+    full = (tmp_path / str(rejection.data["error_path"])).read_text(encoding="utf-8")
+    assert "Lictor no pudo comprobar IVA-002: lo que la interfaz" in full
     spec_source.write_seal.assert_not_called()
 
 
-def test_check_red_on_the_last_attempt_tells_the_person_why_too(tmp_path: Path) -> None:
+def test_check_red_on_the_last_attempt_stops_for_what_was_to_fix(tmp_path: Path) -> None:
     use_case, request, _, _ = _mixed_check(tmp_path, driver_attempts=3, max_driver_attempts=3)
 
     with pytest.raises(DriverError) as raised:
         use_case.execute(request)
 
-    lines = str(raised.value).splitlines()
-    note = next(i for i, line in enumerate(lines) if line.startswith("Lictor no pudo comprobar"))
-    assert lines[note].startswith("Lictor no pudo comprobar IVA-002: lo que la interfaz")
-    assert "`lictor register IVA-002 IVA-003`" in lines[note + 1]
+    message = str(raised.value)
+    assert "IVA-003: su test no comprueba lo que devuelve la interfaz" in message
+    assert "IVA-002: pasa con un driver nuevo y el impostor de la interfaz no pudo" in message
+    assert "lictor register" not in message
 
 
 def test_check_red_measures_how_each_new_test_fared_with_each_stub_constant(
@@ -2267,7 +2347,7 @@ def test_check_red_measures_the_stub_runs_of_a_driver_they_reject(tmp_path: Path
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["stubs"]["IVA-002"]["outcome"] == "a_la_interfaz"
     assert measured.data["stubs"]["IVA-002"]["verdict"] == "rechazado"
-    assert _rejection(event_log).data["reason"] == "impostor"
+    assert _rejection(event_log).data["reason"] == "escenarios"
 
 
 def test_check_red_measures_nothing_of_a_sealed_driver(tmp_path: Path) -> None:
@@ -2362,9 +2442,9 @@ def test_check_red_a_test_that_reads_only_its_scenario_s_value_goes_to_the_perso
     }
     use_case, request, event_log, runner = _gherkin_check(tmp_path, reports)
 
-    with pytest.raises(DriverError) as raised:
-        use_case.execute(request)
+    result = use_case.execute(request)
 
+    assert result.to_assert == ("IVA-002",)
     told = [(t["mode"], t["trace"]) if t else None for t in runner.told]
     assert (
         told
@@ -2386,11 +2466,12 @@ def test_check_red_a_test_that_reads_only_its_scenario_s_value_goes_to_the_perso
         "gherkin-menos-0",
     }
     assert step.name.endswith("-red")
-    reason = str(raised.value)
+    reason = (step / "to_assert.txt").read_text(encoding="utf-8")
+    assert "interface_final" not in reason
+    assert "solo se probó que lee el valor de su escenario" in reason
     assert "Este test no lo cambies" in reason
     assert "con otro valor del escenario en su lugar, falla" in reason
     assert "en tests/acceptance/t.py" in reason
-    assert "Lee antes esos tests" in reason
     assert "lictor register" not in reason
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     found = measured.data["interface"]["IVA-002"]
@@ -2448,26 +2529,6 @@ def test_the_exhausted_driver_names_the_cause_of_each_attempt(tmp_path: Path) ->
     assert 'escribe "driver": false en ese control de lictor.json' in reason
 
 
-def test_one_rejection_joins_what_the_impostor_and_the_controls_found() -> None:
-    """I6 of the design: two attempts may be all the driver has, so both reasons go at once."""
-    impostor = _Rejection("impostor", "el test pasa también")
-    control = _Rejection("control", "no pasa el lint")
-    tampered = _Rejection("L0-estado", "cambió el estado")
-
-    assert _joined(impostor, control) == _Rejection(
-        "impostor", "el test pasa también\n\nno pasa el lint"
-    )
-    # The controls behind it are kept for the person once the attempts run out (S36).
-    assert _joined(impostor, replace(control, controls=("lint",))) == _Rejection(
-        "impostor", "el test pasa también\n\nno pasa el lint", controls=("lint",)
-    )
-    assert _joined(None, control) == control
-    assert _joined(impostor, None) == impostor
-    assert _joined(None, None) is None
-    # What the agent can't fix in the same retry stands alone.
-    assert _joined(impostor, tampered) == tampered
-
-
 def test_a_driver_unchanged_with_retired_scenarios_is_still_committed_to_record_them(
     tmp_path: Path,
 ) -> None:
@@ -2522,16 +2583,6 @@ def test_a_driver_unchanged_with_retired_scenarios_is_still_committed_to_record_
         "Lictor-Retired": ["A-3"],
     }[key]
     assert use_case._retired_by(req, "c") == ["A-3"]
-
-
-def test_two_rejections_by_controls_keep_the_controls_of_both() -> None:
-    first = _Rejection("control", "lint falla", controls=("lint",))
-    second = _Rejection("control", "tipos fallan", controls=("types", "lint"))
-
-    joined = _joined(first, second)
-
-    assert joined is not None
-    assert joined.controls == ("lint", "types")
 
 
 # S55: what a Given fixes, weighed over the stubs at a no-op with the interface tracing.
@@ -2713,7 +2764,9 @@ def _undefined_xml(name: str) -> str:
     )
 
 
-def test_an_undefined_step_rejects_the_driver_before_the_impostors_run(tmp_path: Path) -> None:
+def test_an_undefined_step_is_its_own_test_s_to_fix(tmp_path: Path) -> None:
+    """0.33.0: the step hides what the impostors would judge of its own test only; the others
+    in play still go through them."""
     reports = {
         **_caught_by_a_constant_each(),
         "raise NotImplementedError": (
@@ -2726,12 +2779,15 @@ def test_an_undefined_step_rejects_the_driver_before_the_impostors_run(tmp_path:
     result = use_case.execute(request)
 
     assert result.ok is False
-    assert result.failed_at == "paso_sin_definir"
-    assert result.rejection == DriverRejection(1, "paso_sin_definir")
+    assert result.failed_at == "escenarios"
+    assert result.rejection == DriverRejection(
+        1, "escenarios", tests=(("IVA-001", "undefined_step"),), accepted=("IVA-002",)
+    )
     assert "no tiene definido el paso «Cuando calculo el riesgo» (línea 47)" in (
         result.last_error or ""
     )
-    assert runner.sources == [_STUB]  # no impostor ran
+    assert runner.sources[0] == _STUB
+    assert len(runner.sources) > 1  # the stubs' impostors ran for IVA-002
     spec_source.write_seal.assert_not_called()
 
 
@@ -2756,9 +2812,7 @@ def test_the_seal_records_the_conflict_its_driver_declared(tmp_path: Path) -> No
 
 def test_a_rejection_keeps_a_conflict_that_didnt_stop_the_driver(tmp_path: Path) -> None:
     conflict = _declared('{"scenarios": ["IVA-009"]}')
-    use_case, request, _, _, _ = _real_check(
-        tmp_path, _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")), 0, conflict=conflict
-    )
+    use_case, request, _, _, _ = _real_check(tmp_path, code=1, conflict=conflict, **_WRONG_RED)
 
     result = use_case.execute(request)
 
@@ -2781,10 +2835,7 @@ def test_the_next_driver_attempt_hears_why_its_declaration_didnt_count(
     """M4 of the code review: a real conflict written without the shape is otherwise repeated
     the same way until the attempts run out, and the run ends with 10."""
     use_case, request, _, _, _ = _real_check(
-        tmp_path,
-        _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")),
-        0,
-        conflict=_declared(text),
+        tmp_path, code=1, conflict=_declared(text), **_WRONG_RED
     )
 
     result = use_case.execute(request)
@@ -2806,3 +2857,192 @@ def test_a_declaration_that_counted_or_said_nothing_adds_nothing_to_the_rejectio
             conflict=_declared(text),
         )
         assert "no cuenta como conflicto" not in (use_case.execute(request).last_error or "")
+
+
+# 0.33.0: the fresh driver judged test by test.
+
+
+def test_a_problem_of_the_whole_driver_cuts_the_phases_that_follow(tmp_path: Path) -> None:
+    """A green that stops passing is the whole driver's: no impostor runs after it."""
+    broken = _suite(
+        _case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002", "not_implemented")
+    )
+    use_case, request, event_log, spec_source, runner = _impostor_check(
+        tmp_path, {"raise NotImplementedError": (broken, 1)}, greens=("IVA-001",)
+    )
+
+    result = use_case.execute(request)
+
+    assert result.failed_at == "regla_del_rojo"
+    assert runner.sources == [_STUB]
+    rejection = _rejection(event_log)
+    assert rejection.data["scenarios"] == {"IVA-002": {"verdict": "accepted", "kind": "red"}}
+    assert "estaba en verde y ahora no pasa: test_iva_001" in (result.last_error or "")
+    spec_source.write_seal.assert_not_called()
+
+
+def test_a_control_and_the_tests_to_fix_go_in_one_rejection(tmp_path: Path) -> None:
+    """I6: two attempts may be all the driver has, so the agent hears both at once."""
+    reports = {"raise NotImplementedError": (_suite(_RED), 1), "return": _PASSES}
+    lint = CommandControl(id="lint", level="L1", run="lint {out}", report="exit-code", mode="block")
+    use_case, request, event_log, spec_source, _ = _impostor_check(
+        tmp_path, reports, controls=[lint]
+    )
+
+    result = use_case.execute(request)
+
+    assert result.failed_at == "control"
+    assert result.rejection is not None
+    assert result.rejection.controls == ("lint",)
+    assert result.rejection.tests == (("IVA-002", "stub_impostor"),)
+    error = result.last_error or ""
+    assert error.index("no pasa el control 'lint'") < error.index("Tests por corregir:")
+    assert "- IVA-002: su test no comprueba lo que devuelven los stubs" in error
+    assert _rejection(event_log).data["reason"] == "control"
+    spec_source.write_seal.assert_not_called()
+
+
+def test_what_the_attempt_before_accepted_and_this_one_rejects_goes_first(tmp_path: Path) -> None:
+    use_case, request, _, _, _ = _real_check(
+        tmp_path,
+        code=1,
+        earlier_rejections=(DriverRejection(1, "escenarios", accepted=("IVA-002",)),),
+        driver_attempts=2,
+        **_WRONG_RED,
+    )
+
+    result = use_case.execute(request)
+
+    assert "- IVA-002 (el intento anterior lo aceptó): su test no falla" in (
+        result.last_error or ""
+    )
+    assert result.rejection is not None
+    assert result.rejection.accepted == ("IVA-001",)
+
+
+def test_the_rejection_is_bounded_and_names_the_tests_it_leaves_out(tmp_path: Path) -> None:
+    ids = [f"IVA-{n:03}" for n in range(1, 31)]
+    wrong = "".join(
+        f'<testcase name="test_{sid.lower().replace("-", "_")}"><properties>'
+        '<property name="lictor.failure" value="error"/></properties>'
+        f'<failure message="TypeError {"x" * 150}"/></testcase>'
+        for sid in ids
+    )
+    use_case, request, event_log, _, _ = _real_check(
+        tmp_path,
+        f"<testsuite>{wrong}</testsuite>",
+        1,
+        all_scenario_ids=ids,
+        error_max_chars=2000,
+        oracle=RedOracle(red_kinds=("not_implemented",), writable=("src/",)),
+    )
+
+    result = use_case.execute(request)
+
+    error = result.last_error or ""
+    assert len(error) <= 2000
+    assert "- IVA-001: su test no falla por un rojo válido" in error
+    assert "más: " in error
+    assert error.split("más: ")[1].split("\n")[0].endswith("IVA-030")
+    full = (tmp_path / str(_rejection(event_log).data["error_path"])).read_text(encoding="utf-8")
+    assert "- IVA-030: su test no falla por un rojo válido" in full
+
+
+def test_a_seal_registers_what_the_interface_proved_and_leaves_out_what_it_couldn_t(
+    tmp_path: Path,
+) -> None:
+    """Once sealed, the red no longer registers what it couldn't prove: proving some is enough
+    to register those, and the rest wait for a person (0.33.0)."""
+    caught = _stepped_xml("test_iva_003", "assertion", "then", calls_then=1, altered_then=1)
+    reached = _stepped_xml("test_iva_003", calls_then=1)
+    untouched = _stepped_xml("test_iva_002", calls_then=1)
+    red = _stepped_xml("test_iva_001", "assertion", "then")
+    reports = {
+        "red": (_suite(red, _stepped_xml("test_iva_002"), _stepped_xml("test_iva_003")), 1),
+        "control": (_suite(red, untouched, reached), 1),
+        "mas": (_suite(red, untouched, caught), 1),
+        "menos": (_suite(red, untouched, caught), 1),
+    }
+    use_case, request, event_log, spec_source, _, _ = _interface_check(
+        tmp_path, reports, all_scenario_ids=("IVA-001", "IVA-002", "IVA-003")
+    )
+    assert isinstance(use_case.history, MagicMock)
+    use_case.history.classify.side_effect = lambda current: dict.fromkeys(current, "new")
+
+    result = use_case.execute(request)
+
+    assert result.ok is True
+    assert result.to_assert == ("IVA-002",)
+    assert result.scenario_status == {
+        "IVA-001": "pending",
+        "IVA-002": "pending",
+        "IVA-003": "green",
+    }
+    spec_source.write_seal.assert_called_once()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["already_met"] == ["IVA-003"]
+    assert sealed.data["to_assert"] == ["IVA-002"]
+    # §2: what it was sealed without travels with the seal, with its kind.
+    unproved = spec_source.write_seal.call_args.kwargs["unproved"]
+    assert unproved == {"IVA-002": sealed.data["scenarios"]["IVA-002"]["kind"]}
+    assert unproved["IVA-002"].startswith("interface_final:")
+    told = tmp_path / str(sealed.data["to_assert_path"])
+    assert told.read_text(encoding="utf-8").startswith("- IVA-002: ")
+    [green] = _events(event_log, "lictor.scenario.green.v1")
+    assert green.scenarioid == "IVA-003"
+
+
+# 0.33.0, §2: what the driver was sealed without travels with the seal.
+
+
+def test_a_seal_without_anything_unproved_says_so(tmp_path: Path) -> None:
+    use_case, request, _, spec_source, _ = _real_check(tmp_path, _REPORT_RED, 1)
+
+    use_case.execute(request)
+
+    assert spec_source.write_seal.call_args.kwargs["unproved"] == {}
+
+
+def _sealed_with_unproved(
+    tmp_path: Path, unproved: dict[str, Any]
+) -> tuple[CheckRed, CheckRedRequest, MagicMock, MagicMock]:
+    use_case, request, event_log, vcs = _sealed_with_registration(
+        tmp_path, {"IVA-001": "new", "IVA-002": "new"}
+    )
+    spec_source = use_case.history.spec_source  # type: ignore[attr-defined]
+    spec_source.read_seal_unproved.return_value = unproved
+    return use_case, request, event_log, vcs
+
+
+@pytest.mark.parametrize("kind", ["respecified", "interface_final:sin_alterar", "rare", None])
+def test_a_sealed_driver_never_registers_a_test_it_was_sealed_without(
+    tmp_path: Path, kind: str | None
+) -> None:
+    """It passes, as it did at the seal: only a person may turn it green (0.33.0)."""
+    use_case, request, event_log, vcs = _sealed_with_unproved(tmp_path, {"IVA-002": kind})
+
+    result = use_case.execute(request)
+
+    assert result.ok is True
+    assert result.to_assert == ("IVA-002",)
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "pending"}
+    vcs.commit_tree.assert_not_called()
+    assert _events(event_log, "lictor.scenario.green.v1") == []
+    [checked] = _events(event_log, "lictor.driver.checked.v1")
+    assert checked.data["to_assert"] == ["IVA-002"]
+    assert checked.data["scenario_status"]["IVA-002"] == "pending"
+
+
+def test_a_sealed_driver_implements_a_test_it_was_sealed_without_once_it_fails(
+    tmp_path: Path,
+) -> None:
+    """IVA-001 is named but fails with a valid red: it is pending like any other."""
+    use_case, request, event_log, vcs = _sealed_with_unproved(tmp_path, {"IVA-001": "respecified"})
+
+    result = use_case.execute(request)
+
+    assert result.to_assert == ()
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "green"}
+    vcs.commit_tree.assert_called_once()
+    [checked] = _events(event_log, "lictor.driver.checked.v1")
+    assert checked.data["to_assert"] == []

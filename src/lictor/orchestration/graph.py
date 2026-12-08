@@ -30,6 +30,13 @@ from lictor.application.ports import (
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.agent_events import tokens_data
+from lictor.application.usecases.assert_scenarios import (
+    AssertionProbe,
+    AssertScenarios,
+    ProbeClass,
+    ProbeRequest,
+    Registered,
+)
 from lictor.application.usecases.build_report import BuildReport, BuildReportRequest
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
 from lictor.application.usecases.commit_green import CommitGreen, CommitGreenRequest
@@ -65,6 +72,19 @@ from lictor.application.usecases.verify_attempt import (
     control_summaries,
 )
 from lictor.domain.api import UnresolvedBase
+from lictor.domain.assertion import (
+    ASSERTION_DECIDED,
+    AWAITING_ASSERTION,
+    STOPPING,
+    AssertionDecision,
+    decided_record,
+    gap_reason,
+    moved_reason,
+    probe_error_reason,
+    stop_reason,
+    unasked_note,
+    waiting_tests,
+)
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.conflict_pause import (
@@ -88,6 +108,7 @@ from lictor.domain.declared_conflict import (
     conflict_from_record,
     conflict_record,
     conflict_text,
+    driver_declared_text,
     rejection_note,
     state_record,
 )
@@ -106,6 +127,14 @@ from lictor.domain.errors import (
     ExitCode,
     SealTamperedError,
     SpecError,
+)
+from lictor.domain.excluded import (
+    HELD,
+    TO_ASSERT,
+    ExclusionReason,
+    excluded_for,
+    merge_excluded,
+    to_assert_left,
 )
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.interface_proof import InterfaceImpostor
@@ -142,8 +171,10 @@ from lictor.domain.results import (
 )
 from lictor.domain.routing import (
     conflict_stands,
+    route_assert_scenarios,
     route_build_driver,
     route_commit,
+    route_commit_assertions,
     route_commit_refactor,
     route_implement,
     route_load_spec,
@@ -157,7 +188,9 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    broken_guarded,
     collateral_candidates,
+    guarded_quarantine_note,
     integrated_files,
     paths_only_a_person_can_change,
     pause_reason,
@@ -236,11 +269,16 @@ class GraphState(TypedDict, total=False):
     conflict: dict[str, Any] | None
     # What the driver declared in the attempt that was sealed: every exit after it tells it (N1).
     sealed_conflict: dict[str, Any] | None
-    # What the person decided on it at the pause (0.32.0, `Decision.record`), and the pending
-    # scenarios held by it: never picked nor green as collaterals. A field of its own, not a
-    # status: what rewrites `status` (the red check, `load_spec`) can't drop it (M15).
+    # What the person decided on it at the pause (0.32.0, `Decision.record`).
     conflict_decision: dict[str, Any] | None
-    held: list[str]
+    # The pending scenarios the run leaves out (0.33.0): held by a person at that pause, or left
+    # to assert by the red check. Never picked nor green as collaterals. A field of its own, not a
+    # status: what rewrites `status` (the red check, `load_spec`) can't drop it (M15).
+    excluded: Annotated[dict[str, ExclusionReason], merge_excluded]
+    # What the probe at the end found of each test left to assert, over which HEAD (0.33.0,
+    # `AssertionProbe.record`), and what the person asserted of it (`AssertionDecision.record`).
+    assertion_probe: dict[str, Any] | None
+    assertion_decision: dict[str, Any] | None
     seal_ok: bool
     resume_to: str | None
     reopened: list[str]
@@ -355,6 +393,8 @@ class GraphContext:
     executor: Executor
     event_log: EventLog
     clock: Clock
+    # What passes at the end, judged again and asserted by a person (0.33.0).
+    assert_scenarios: AssertScenarios
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
@@ -500,7 +540,7 @@ class _GraphNodes:
         reason: str,
         *,
         report: bool = True,
-        reached_end: bool = False,
+        at: Literal["early", "assertion", "end"] = "early",
     ) -> dict[str, Any]:
         """End the run leaving its reason in the journal, the report and the state.
 
@@ -509,8 +549,12 @@ class _GraphNodes:
 
         Every exit comes through here, so here the reason tells what the run left to
         `lictor check` (ADR-0007), and, at the end of a run in a linked worktree, how its branch
-        gets in.
+        gets in. An exit before the end names what is left to assert, never asked (M10); one of
+        the assertion's own nodes (`at="assertion"`) already names it.
         """
+        if at == "early" and not state.get("assertion_decision"):
+            left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
+            reason = f"{reason} {unasked_note(left, ending=True)}" if left else reason
         reason = final_reason(
             with_decided_conflict(
                 reason, state.get("sealed_conflict"), state.get("conflict_decision")
@@ -518,7 +562,7 @@ class _GraphNodes:
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
-                ResultBranch(self.ctx.result_branch, str(self.ctx.project_root), reached_end)
+                ResultBranch(self.ctx.result_branch, str(self.ctx.project_root), at != "early")
                 if self.ctx.result_branch
                 else None
             ),
@@ -844,6 +888,8 @@ class _GraphNodes:
             sealed = self._sealed_conflict(state)
             return {
                 **sealed,
+                # Sealed without them: only a person may turn them green (0.33.0).
+                "excluded": dict.fromkeys(res.to_assert, TO_ASSERT),
                 "last_verify": {"ok": True},
                 "status": res.scenario_status,
                 "last_error": None,
@@ -937,10 +983,10 @@ class _GraphNodes:
     def pick_next(self, state: GraphState) -> dict[str, Any]:
         status = state.get("status", {})
         scenarios = state.get("scenarios", [])
-        held = state.get("held", [])
+        excluded = state.get("excluded", {})
         for s in scenarios:
             sid = s["id"]
-            if (status.get(sid) == "pending" or sid not in status) and sid not in held:
+            if (status.get(sid) == "pending" or sid not in status) and sid not in excluded:
                 if (over := self._over_budget(state)) is not None:
                     return {
                         "current": None,
@@ -998,6 +1044,7 @@ class _GraphNodes:
                     attempt=state.get("attempt", 0),
                     **self._agent_call(state, "implement"),
                     green_ids=green_ids,
+                    guarded_ids=_guarded(state),
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
                     scenario_check=scenario_check(
@@ -1098,8 +1145,9 @@ class _GraphNodes:
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=green_ids,
                 collateral_candidates=collateral_candidates(
-                    all_sids, status, state.get("held", [])
+                    all_sids, status, state.get("excluded", {})
                 ),
+                guarded_ids=_guarded(state),
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
@@ -1134,6 +1182,7 @@ class _GraphNodes:
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
                 "fixed": list(res.fixed.controls) if res.fixed and res.fixed.applied else None,
+                **_guarded_broken(state, res),
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
@@ -1206,6 +1255,7 @@ class _GraphNodes:
                     refactor_of=refactor_of,
                     **self._agent_call(state, "refactor"),
                     green_ids=[sid for sid, st in state.get("status", {}).items() if st == "green"],
+                    guarded_ids=_guarded(state),
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
                     hints=self.ctx.hints,
@@ -1294,8 +1344,9 @@ class _GraphNodes:
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=[sid for sid, st in status.items() if st == "green"],
                 collateral_candidates=collateral_candidates(
-                    all_sids, status, state.get("held", [])
+                    all_sids, status, state.get("excluded", {})
                 ),
+                guarded_ids=_guarded(state),
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
@@ -1412,22 +1463,19 @@ class _GraphNodes:
         if not current_id:
             return {}
 
-        conflict = conflict_stands(state)
         failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
         reason: QuarantineReason = "intentos agotados"
         details = state.get("last_error") or ""
-        if conflict:
-            declared = conflict_from_record(state.get("conflict"))
-            reason, details = "spec_conflict", conflict_text(declared) if declared else ""
-            # With a tree, verify judged this very attempt: the conflict stands because it failed.
-            if state.get("attempt_tree") and state.get("last_failed_at"):
-                details = f"{details}\n\nY el intento no pasa la verificación: falló en " + str(
-                    state["last_failed_at"]
-                )
+        if conflict_stands(state):
+            reason, details = _conflict_quarantine(state, current_id)
         elif suspicious_driver(failures, self.ctx.paths_driver):
             reason = "driver_sospechoso"
             origin = next(f[1] for f in reversed(failures) if f is not None)
             details = f"{_SUSPICIOUS_DRIVER.format(sid=current_id, origin=origin)}\n{details}"
+        broken = (state.get("last_verify") or {}).get("guarded_broken") or []
+        if broken:
+            # What to look at first: an assertion a person still owes (M6 of the third review).
+            details = f"{guarded_quarantine_note(broken)}\n{details}"
 
         self.ctx.quarantine.execute(
             QuarantineRequest(
@@ -1452,9 +1500,12 @@ class _GraphNodes:
             }
         )
         cleared = {"agent_failures": 0, "agent_signal": None, "agent_status": None}
-        if reason != SEALED_CONFLICT:
+        if reason not in (SEALED_CONFLICT, AWAITING_ASSERTION):
             return cleared
-        decided = self.decided(state, answer)
+        if reason == AWAITING_ASSERTION:
+            decided = self.decided_assertion(state, answer)
+        else:
+            decided = self.decided(state, answer)
         # Anything but a valid decision leaves the signal: `route_pause` pauses again (M5).
         return {**cleared, **decided} if decided is not None else {}
 
@@ -1482,16 +1533,185 @@ class _GraphNodes:
                 data={**decision.record(), "conflict": state.get("sealed_conflict")},
             )
         )
-        return {"conflict_decision": decision.record(), "held": list(decision.held)}
+        return {
+            "conflict_decision": decision.record(),
+            "excluded": dict.fromkeys(decision.held, HELD),
+        }
+
+    def assert_scenarios(self, state: GraphState) -> dict[str, Any]:
+        """Judge again, over HEAD, every test left to assert, and ask a person what isn't proved.
+
+        What the interface proves is registered at once, the anchor with it. A test that fails,
+        has none, can't be told apart or doesn't check the result can't be asked about: 10. So
+        can't a probe that judged nothing. A repeated pass, after a kill that left the proved
+        commit (F1), judges those too, and they must still be proved: it never commits them again.
+        """
+        ids = to_assert_left(state.get("excluded", {}), state.get("status", {}))
+        probe = self.ctx.assert_scenarios.probe(
+            ProbeRequest(
+                run_id=state["run_id"],
+                classes={sid: _probe_class(state, sid) for sid in ids},
+                scenario_ids=[s["id"] for s in state.get("scenarios", [])],
+                scenario_files=_scenario_files(state),
+            )
+        )
+        if probe.error is not None:
+            code = (
+                ExitCode.ENVIRONMENT_UNAVAILABLE
+                if probe.error.environment
+                else ExitCode.PRECONDITION
+            )
+            return self._finish(
+                state, int(code), probe_error_reason(ids, probe.error.cause), at="assertion"
+            )
+        gap = self._registered_in_gap(state, ids)
+        unproved_gap = [sid for sid in gap if probe.tests[sid].outcome != "proved"]
+        if unproved_gap:
+            return self._finish(
+                state, int(ExitCode.PRECONDITION), gap_reason(unproved_gap), at="assertion"
+            )
+        try:
+            proved = self._commit_proved(state, probe, gap)
+        except CandidateError as exc:
+            return {
+                "agent_signal": "blocked",
+                "agent_detail": str(exc),
+                "resume_to": "assert_scenarios",
+            }
+        return {**proved, **self._after_probe(state, probe, proved)}
+
+    def _registered_in_gap(self, state: GraphState, ids: Sequence[str]) -> list[str]:
+        """What a killed pass registered as proved: HEAD's own commit, after the anchor (F1)."""
+        return list(self._registered_at_head(state, ids))
+
+    def _registered_at_head(self, state: GraphState, ids: Sequence[str]) -> dict[str, GreenRecord]:
+        """What this run registered with HEAD's own commit, after the anchor: a pass a kill cut
+        after its commit (F1, M2).
+
+        Only a commit with this run's `Lictor-Run` counts: the last green of a reopened scenario,
+        registered before this run, even by a person, is what the run has to decide again (I1).
+        """
+        head = self.ctx.vcs.get_head_sha()
+        if head == state.get("anchor", {}).get("head"):
+            return {}
+        records = self.ctx.spec_history.records()
+        return {
+            sid: records[sid]
+            for sid in ids
+            if sid in records
+            and records[sid].commit == head
+            and records[sid].run == state["run_id"]
+        }
+
+    def _commit_proved(
+        self, state: GraphState, probe: AssertionProbe, gap: Sequence[str]
+    ) -> dict[str, Any]:
+        """Register what the interface proved now; what a killed pass registered stays as is,
+        and the journal hears of it if the kill fell before it did (N1)."""
+        proved = [test.sid for test in probe.having("proved")]
+        new = [sid for sid in proved if sid not in gap]
+        if gap:
+            head = self.ctx.vcs.get_head_sha()
+            registered = Registered(head, state["run_id"], "pause")
+            self.ctx.assert_scenarios.announce_proved(registered, gap)
+        if new:
+            self.ctx.assert_scenarios.commit_proved(probe, new, state["run_id"], "pause")
+        if not proved:
+            return {}
+        return {"status": dict.fromkeys(proved, "green"), "anchor": self._anchor()}
+
+    def _after_probe(
+        self, state: GraphState, probe: AssertionProbe, proved: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Stop with 10 on what can't be asked, pause on what a person asserts, or go on."""
+        stopping = probe.having(*STOPPING)
+        if stopping:
+            greens = {**state.get("status", {}), **proved.get("status", {})}
+            ended = GraphState(**{**state, "status": greens})
+            unasked = [test.sid for test in probe.having("unproved")]
+            return self._finish(
+                ended, int(ExitCode.PRECONDITION), stop_reason(stopping, unasked), at="assertion"
+            )
+        record = {"assertion_probe": probe.record(), "agent_signal": None}
+        if not probe.having("unproved"):
+            return record
+        return {
+            **record,
+            "agent_signal": AWAITING_ASSERTION,
+            "agent_detail": "",
+            "resume_to": "commit_assertions",
+        }
+
+    def decided_assertion(self, state: GraphState, answer: object) -> dict[str, Any] | None:
+        """Apply what the person asserted at the pause, which `Command(resume=…)` brings.
+
+        As the conflict's (M5): anything but a valid decision over what waits decides nothing,
+        and the run pauses again. `assertion.decided` goes to the journal before anything else:
+        a kill before the checkpoint leaves the interrupt pending, and the command line applies
+        the same decision again, read from there.
+        """
+        probe = state.get("assertion_probe") or {}
+        waiting = [test.sid for test in waiting_tests(probe)]
+        given = AssertionDecision.of(answer)
+        decision = given.against(waiting) if given is not None else None
+        if decision is None:
+            return None
+        self.ctx.event_log.append(
+            new_event(
+                self.ctx.clock,
+                ASSERTION_DECIDED,
+                state["run_id"],
+                data=decided_record(decision, str(probe.get("head", "")), waiting),
+            )
+        )
+        return {"assertion_decision": decision.record()}
+
+    def commit_assertions(self, state: GraphState) -> dict[str, Any]:
+        """Register what the person asserted, over the tree the probe judged.
+
+        Already registered by this run, in a pass a kill cut after its commit, it only tells the
+        journal, if the kill fell before (M2, N1); an older registration of a reopened scenario
+        is not this assertion (I1). A HEAD whose tree isn't the probe's would register what
+        nobody judged: 10.
+        """
+        decision = AssertionDecision.of(state.get("assertion_decision"))
+        if decision is None or not decision.asserted:
+            return {}
+        asserted = list(decision.asserted)
+        greens = {"status": dict.fromkeys(asserted, "green"), "agent_signal": None}
+        raw = state.get("assertion_probe") or {}
+        probe = AssertionProbe(
+            str(raw.get("head", "")), {test.sid: test for test in waiting_tests(raw)}
+        )
+        run_id = state["run_id"]
+        already = self._registered_at_head(state, asserted)
+        if all(sid in already and already[sid].asserted_by for sid in asserted):
+            registered = Registered(self.ctx.vcs.get_head_sha(), run_id, "pause")
+            self.ctx.assert_scenarios.announce_asserted(registered, probe, asserted, decision.by)
+            return {**greens, "anchor": self._anchor()}
+        vcs = self.ctx.vcs
+        if vcs.get_tree("HEAD") != vcs.get_tree(probe.rev):
+            return self._finish(
+                state, int(ExitCode.PRECONDITION), moved_reason(asserted, probe.rev), at="assertion"
+            )
+        try:
+            self.ctx.assert_scenarios.commit_asserted(probe, asserted, decision.by, run_id, "pause")
+        except CandidateError as exc:
+            return {
+                "agent_signal": "blocked",
+                "agent_detail": str(exc),
+                "resume_to": "commit_assertions",
+            }
+        return {**greens, "anchor": self._anchor()}
 
     def report(self, state: GraphState) -> dict[str, Any]:
         exit_val = state.get("exit_code")
         if exit_val is not None:
             return self._finish(state, exit_val, state.get("exit_reason", ""))
         code, reason = run_outcome(
-            state.get("status", {}), state.get("reasons", {}), state.get("held", [])
+            state.get("status", {}), state.get("reasons", {}), state.get("excluded", {})
         )
-        return self._finish(state, code, reason, reached_end=True)
+        return self._finish(state, code, reason, at="end")
 
 
 def _green_of(
@@ -1501,13 +1721,47 @@ def _green_of(
     if classes.get(sid) != "green":
         return {}
     record = records[sid]
-    green = {"commit": record.commit, "by_lictor": record.by_lictor}
+    green = {"commit": record.commit, "by_lictor": record.by_lictor, "run": record.run}
     return {"green": {**green, "asserted_by": record.asserted_by}}
+
+
+def _conflict_quarantine(state: GraphState, sid: str) -> tuple[QuarantineReason, str]:
+    """The quarantine of an agent whose declared conflict stands: about its scenario or rules,
+    or about the sealed driver, which only a person may change (S68, 0.33.0)."""
+    declared = conflict_from_record(state.get("conflict"))
+    reason: QuarantineReason = "spec_conflict"
+    details = conflict_text(declared) if declared else ""
+    if declared is not None and declared.kind == "driver":
+        reason, details = "driver_declarado", driver_declared_text(sid, declared)
+    # With a tree, verify judged this very attempt: the conflict stands because it failed.
+    if state.get("attempt_tree") and state.get("last_failed_at"):
+        details = f"{details}\n\nY el intento no pasa la verificación: falló en " + str(
+            state["last_failed_at"]
+        )
+    return reason, details
+
+
+def _probe_class(state: GraphState, sid: str) -> ProbeClass:
+    """A reopened scenario's test is the same one: the interface never judges it (ADR-0011)."""
+    return "reopened" if sid in state.get("reopened", []) else "new"
+
+
+def _guarded(state: GraphState) -> list[str]:
+    """The tests a person still has to assert: each verification guards them as greens (A1)."""
+    return to_assert_left(state.get("excluded", {}), state.get("status", {}))
+
+
+def _guarded_broken(state: GraphState, res: VerifyResult) -> dict[str, Any]:
+    """The guarded tests a failed verification broke, which its quarantine names (M6)."""
+    if res.ok or not res.scenario_results:
+        return {}
+    broken = broken_guarded(_guarded(state), res.scenario_results)
+    return {"guarded_broken": broken} if broken else {}
 
 
 def _held_passed(state: GraphState, res: VerifyResult) -> dict[str, Any]:
     """The held scenarios whose test a passing tree also met, which `report.md` tells (M16)."""
-    held = state.get("held", [])
+    held = excluded_for(state.get("excluded", {}), HELD)
     passed = [sid for sid in held if res.ok and res.scenario_results.get(sid) == "passed"]
     return {"held_passed": passed} if passed else {}
 
@@ -1697,7 +1951,7 @@ def create_graph(
     context: GraphContext,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Build and compile the 14-node LangGraph execution graph."""
+    """Build and compile the 16-node LangGraph execution graph."""
     nodes = _GraphNodes(context)
 
     def route_preflight(state: GraphState) -> str:
@@ -1711,9 +1965,11 @@ def create_graph(
     def route_pick_next_edge(state: GraphState) -> str:
         if state.get("agent_signal") == "budget":
             return "pause"
-        if state.get("current") is None:
-            return "report"
-        return "implement"
+        if state.get("current") is not None:
+            return "implement"
+        # Nothing left to implement: a person asserts what passes unproved, before the end.
+        left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
+        return "assert_scenarios" if left and not state.get("assertion_decision") else "report"
 
     def route_verify_edge(state: GraphState) -> str:
         return route_verify(state, max_attempts=context.max_attempts)
@@ -1739,6 +1995,9 @@ def create_graph(
     builder.add_node("commit_refactor", nodes.commit_refactor)
     builder.add_node("quarantine", nodes.quarantine)
     builder.add_node("pause", nodes.pause)
+    # It runs the whole acceptance, as the red check does: project code, held off the checkpoint.
+    builder.add_node("assert_scenarios", untrusted(nodes.assert_scenarios))
+    builder.add_node("commit_assertions", nodes.commit_assertions)
     builder.add_node("report", untrusted(nodes.report))
 
     builder.set_entry_point("preflight")
@@ -1766,7 +2025,22 @@ def create_graph(
     builder.add_conditional_edges(
         "pick_next",
         route_pick_next_edge,
-        {"implement": "implement", "report": "report", "pause": "pause"},
+        {
+            "implement": "implement",
+            "report": "report",
+            "pause": "pause",
+            "assert_scenarios": "assert_scenarios",
+        },
+    )
+    builder.add_conditional_edges(
+        "assert_scenarios",
+        route_assert_scenarios,
+        {"pause": "pause", "report": "report", END: END},
+    )
+    builder.add_conditional_edges(
+        "commit_assertions",
+        route_commit_assertions,
+        {"pause": "pause", "report": "report", END: END},
     )
     builder.add_conditional_edges(
         "implement",
@@ -1823,6 +2097,8 @@ def create_graph(
             "commit_refactor": "commit_refactor",
             "pick_next": "pick_next",
             "pause": "pause",
+            "assert_scenarios": "assert_scenarios",
+            "commit_assertions": "commit_assertions",
         },
     )
     builder.add_edge("report", END)

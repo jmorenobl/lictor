@@ -6,10 +6,12 @@ error from the When on, proves the test. What can't be altered from the When on 
 a person at once, telling the agent nothing of the impostor; a check in a When is another try.
 """
 
+from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     DRIVER,
     GOOD_2,
+    MODULE_PATH,
     TOTAL_CHECK,
     Agent,
     Outcome,
@@ -17,6 +19,7 @@ from tests.integration.repro.harness import (
     false_greens,
     green_ids,
     run_lictor,
+    write,
 )
 from tests.integration.repro.test_v0_8_0_interface_impostor import (
     _code_already_meets,
@@ -50,28 +53,43 @@ _CHECKED_IN_THE_WHEN = DRIVER.replace(
 )
 
 
-def test_what_can_t_be_altered_from_the_when_on_stops_for_a_person_at_once(
+def _implement_keeping_the_object(task: AgentTask, _sid: str, _attempt: int) -> None:
+    """IVA-003 without breaking the tests left to assert, which each verification guards (A1 of
+    0.33.0): rewriting the module with floats would break them, and be rejected."""
+    write(
+        task.cwd,
+        MODULE_PATH,
+        _AN_OBJECT.replace("raise NotImplementedError", "return importe < 0", 1),
+    )
+
+
+def test_what_can_t_be_altered_from_the_when_on_is_sealed_without_for_a_person(
     make_project: ProjectFactory,
 ) -> None:
+    """0.33.0: no attempt of the driver changes it, so the driver is sealed without those tests
+    and nothing turns them green: the run pauses at its end for a person."""
     root = make_project()
     _code_already_meets(root, _AN_OBJECT)
     driver = DRIVER.replace(TOTAL_CHECK, "assert calculo().valor == esperado")
-    agent = Agent(driver=_driver_over_the_code(driver))
+    agent = Agent(driver=_driver_over_the_code(driver), impl=_implement_keeping_the_object)
 
     outcome = run_lictor(root, agent)
 
-    assert outcome == Outcome(10), agent.calls
-    assert agent.calls == ["driver"]
-    [rejected] = events_of(root, "driver.rejected")
-    assert (rejected["data"]["reason"], rejected["data"]["final"]) == ("sin_prueba", True)
-    error = str(rejected["data"]["error"])
-    assert error.count("Este test no lo cambies") == 2
+    assert outcome == Outcome(11), agent.calls
+    # 0.33.0: the run ends paused for a person, who asserts them or not; never the agent.
+    [paused] = [e for e in events_of(root, "run.stopped") if e["data"].get("pause")]
+    assert paused["data"]["pause"] == "awaiting_assertion"
+    assert paused["data"]["waiting"] == ["IVA-001", "IVA-002"]
+    assert agent.calls == ["driver", "IVA-003"], "the rest of the spec goes on"
+    assert events_of(root, "driver.rejected") == []
+    [sealed] = events_of(root, "driver.sealed")
+    assert sealed["data"]["to_assert"] == ["IVA-001", "IVA-002"]
+    told = (root / str(sealed["data"]["to_assert_path"])).read_text(encoding="utf-8")
+    assert told.count("Este test no lo cambies") == 2
     # Its Then reads the scenario's value: the person reads where (ADR-0016).
     line = driver.splitlines().index("    assert calculo().valor == esperado") + 1
-    place = f"tests/acceptance/test_iva.py:{line}"
-    assert f"Lictor no pudo comprobar IVA-001, en {place}; IVA-002, en {place}" in error
-    assert "Lee antes esos tests" in error
-    assert "lictor register" not in error
+    assert told.count(f"tests/acceptance/test_iva.py:{line}") == 2
+    assert "lictor register" not in told
     [measured] = events_of(root, "driver.measured")
     outcomes = {
         sid: (m["outcome"], m["interface"]) for sid, m in measured["data"]["interface"].items()
@@ -80,7 +98,7 @@ def test_what_can_t_be_altered_from_the_when_on_stops_for_a_person_at_once(
         "IVA-001": ("solo_el_valor", "sin_alterar"),
         "IVA-002": ("solo_el_valor", "sin_alterar"),
     }
-    assert green_ids(root) == []
+    assert green_ids(root) == ["IVA-003"]
     assert false_greens(root) == []
 
 
@@ -97,6 +115,7 @@ def test_a_check_in_a_when_is_another_try_that_says_where_the_check_goes(
     assert agent.calls == ["driver", "driver"]
     rejected = events_of(root, "driver.rejected")
     assert [event["data"]["final"] for event in rejected] == [False, True]
+    assert {event["data"]["reason"] for event in rejected} == {"escenarios"}
     error = str(rejected[0]["data"]["error"])
     assert "falla, pero por una aserción de un Cuando (modo mas: " in error
     assert "la comprobación del resultado va en un paso Entonces" in error

@@ -20,6 +20,8 @@ from lictor.domain.rules import (
     STATE_CHANGED_OUTSIDE_COPY,
     SUSPICIOUS_DRIVER,
     SYNTHETIC_MODEL,
+    CheckpointNames,
+    HeadCommit,
     RedOracle,
     ScenarioClass,
     acceptance_failure,
@@ -30,6 +32,7 @@ from lictor.domain.rules import (
     anchor_problems,
     banned_matches,
     baseline_head_accepted,
+    broken_guarded,
     carved_out,
     classify_agent,
     classify_scenarios,
@@ -42,6 +45,8 @@ from lictor.domain.rules import (
     describe_suppressions,
     error_for_agent,
     forbidden_paths,
+    guarded_quarantine_note,
+    guarded_regression,
     guidance_conflicts,
     impostor_problem,
     impostor_source,
@@ -472,6 +477,37 @@ def test_acceptance_failure_reports_every_regression() -> None:
     assert "Regresión detectada en escenario verde previo: IVA-001" in reason
     assert "Regresión detectada en escenario verde previo: IVA-002" in reason
     assert cases == (mapped["IVA-001"], mapped["IVA-002"])
+
+
+def test_acceptance_failure_guards_the_tests_a_person_still_has_to_assert() -> None:
+    """A1 (0.33.0): a candidate that breaks one is rejected as a regression, naming it."""
+    guarded = TestCaseResult("test_iva_003", status="failure")
+    mapped = {"IVA-002": TestCaseResult("test_iva_002"), "IVA-003": guarded}
+
+    failure = acceptance_failure("IVA-002", [], mapped, ["IVA-003"])
+
+    assert failure is not None
+    assert failure[0] == guarded_regression("IVA-003")
+    assert "el test de IVA-003, que el código ya cumplía, deja de pasar" in failure[0]
+    assert failure[1] == (guarded,)
+    assert acceptance_failure("IVA-002", [], mapped) is None, "unguarded it is only pending"
+    passing = {**mapped, "IVA-003": TestCaseResult("test_iva_003")}
+    assert acceptance_failure("IVA-002", [], passing, ["IVA-003"]) is None
+
+
+def test_a_guarded_test_without_a_result_is_broken_too() -> None:
+    failure = acceptance_failure(None, [], {}, ["IVA-003"])
+    assert failure == (guarded_regression("IVA-003"), ())
+    assert broken_guarded(["A", "B", "C"], {"A": "passed", "B": "failure"}) == ["B", "C"]
+    assert broken_guarded(["A"], {"A": TestCaseResult("t")}) == []
+
+
+def test_a_quarantine_names_the_guarded_tests_its_attempt_broke() -> None:
+    assert guarded_quarantine_note(["C"]) == (
+        "El intento rompió el test de C, que el código ya cumplía y que espera la afirmación de "
+        "una persona: mira esa afirmación primero."
+    )
+    assert guarded_quarantine_note(["C", "D"]).startswith("El intento rompió los tests de C, D,")
 
 
 def test_acceptance_failure_lists_one_reason_per_line() -> None:
@@ -1077,6 +1113,38 @@ def test_judge_red_cannot_prove_a_new_scenario_that_passes_with_a_fresh_driver()
     assert verdict.respecified == ()
 
 
+@pytest.mark.parametrize("cls", ["new", "reopened"])
+def test_judge_red_leaves_to_a_person_what_the_seal_was_sealed_without(cls: ScenarioClass) -> None:
+    """0.33.0: it passes as it did at the seal; the sealed driver never proved it."""
+    verdict = judge_red(
+        {"N": _case("passed"), "M": _case("passed")},
+        {"N": cls, "M": cls},
+        ORACLE,
+        driver_fresh=False,
+        unproved={"N"},
+    )
+    assert (verdict.ok, verdict.to_assert, verdict.register) == (True, ("N",), ("M",))
+
+
+def test_judge_red_judges_one_the_seal_was_sealed_without_as_any_pending_once_it_fails() -> None:
+    red = _case("failure")
+    bad = _case("failure", "error")
+    verdict = judge_red(
+        {"N": red, "B": bad}, {"N": "new", "B": "new"}, ORACLE, driver_fresh=False, unproved="NB"
+    )
+    assert (verdict.pending, verdict.to_assert) == (("N",), ())
+    assert verdict.problems == (
+        "El test t_failure del escenario B no falla por un rojo válido: falla con error",
+    )
+
+
+def test_judge_red_ignores_what_a_seal_names_for_a_fresh_driver() -> None:
+    verdict = judge_red(
+        {"N": _case("passed")}, {"N": "new"}, ORACLE, driver_fresh=True, unproved={"N"}
+    )
+    assert (verdict.unproven, verdict.to_assert) == (("N",), ())
+
+
 @pytest.mark.parametrize("status", ["passed", "failure", "error", "skipped"])
 @pytest.mark.parametrize("cls", ["green", "new", "reopened"])
 def test_judge_red_never_registers_with_a_fresh_driver(status: Status, cls: ScenarioClass) -> None:
@@ -1263,14 +1331,26 @@ def test_run_outcome_without_suspicion_says_nothing_of_the_driver() -> None:
 
 
 def _baseline(
-    *, pending_node: str | None = "red_check", head_parent: str = "ancla", head_tree: str = "arbol"
+    *,
+    pending_node: str | None = "red_check",
+    head_parent: str = "ancla",
+    head_tree: str = "arbol",
+    trailers: dict[str, tuple[str, ...]] | None = None,
+    names: CheckpointNames | None = None,
 ) -> bool:
+    found = trailers or {}
     return baseline_head_accepted(
         pending_node=pending_node,
-        head_parent=head_parent,
-        head_tree=head_tree,
+        head=HeadCommit(
+            head_parent,
+            head_tree,
+            scenarios=found.get("Scenario", ()),
+            proof=found.get("Lictor-Proof", ()),
+            asserted_by=found.get("Lictor-Asserted-By", ()),
+        ),
         anchored_head="ancla",
         anchored_tree="arbol",
+        names=names,
     )
 
 
@@ -1283,6 +1363,34 @@ def test_baseline_head_is_refused_otherwise() -> None:
     assert _baseline(pending_node=None) is False
     assert _baseline(head_parent="otro") is False
     assert _baseline(head_tree="x") is False
+
+
+_PROVED = {"Scenario": ("B",), "Lictor-Proof": ("interfaz",)}
+_ASSERTED = {"Scenario": ("B",), "Lictor-Asserted-By": ("Ana <ana@x>",)}
+
+
+def test_the_proved_commit_at_the_end_is_accepted_only_of_what_was_left_to_assert() -> None:
+    """F1 of the third review: a kill after the probe's commit, before its checkpoint."""
+    left = CheckpointNames(to_assert=("B", "C"))
+    assert _baseline(pending_node="assert_scenarios", trailers=_PROVED, names=left) is True
+    assert _baseline(pending_node="assert_scenarios", trailers=_PROVED) is False
+    unproved = {"Scenario": ("B",)}
+    assert _baseline(pending_node="assert_scenarios", trailers=unproved, names=left) is False
+    other = {**_PROVED, "Scenario": ("B", "D")}
+    assert _baseline(pending_node="assert_scenarios", trailers=other, names=left) is False
+    assert _baseline(pending_node="assert_scenarios", names=left) is False
+    assert (
+        _baseline(pending_node="assert_scenarios", trailers=_PROVED, names=left, head_tree="x")
+        is False
+    )
+
+
+def test_the_asserted_commit_is_accepted_only_of_what_the_person_asserted() -> None:
+    asserted = CheckpointNames(asserted=("B",))
+    assert _baseline(pending_node="commit_assertions", trailers=_ASSERTED, names=asserted) is True
+    assert _baseline(pending_node="commit_assertions", trailers=_PROVED, names=asserted) is False
+    assert _baseline(pending_node="commit_assertions", trailers=_ASSERTED) is False
+    assert _baseline(pending_node="assert_scenarios", trailers=_ASSERTED, names=asserted) is False
 
 
 def test_judge_red_lists_each_offender_once_in_the_order_of_the_scenarios() -> None:
@@ -2244,18 +2352,20 @@ def test_a_held_scenario_is_never_a_collateral_candidate() -> None:
     """0.32.0: S70 would turn it green as it is written, as SUS-003 entered in phase 10."""
     status = {"A": "pending", "B": "quarantined", "C": "pending"}
 
-    assert collateral_candidates(["A", "B", "C"], status, held=["C", "B"]) == ["A"]
+    assert collateral_candidates(["A", "B", "C"], status, excluded=["C", "B"]) == ["A"]
+    left_out = {"C": "to_assert", "B": "held"}
+    assert collateral_candidates(["A", "B", "C"], status, left_out) == ["A"]
 
 
 def test_a_run_that_ends_with_held_scenarios_exits_11_naming_them() -> None:
-    code, reason = run_outcome({"A": "green", "B": "pending"}, {}, ["B"])
+    code, reason = run_outcome({"A": "green", "B": "pending"}, {}, {"B": "held"})
 
     assert code == 11
     assert reason == (
         "Retenido por la persona: B. Un run nuevo lo implementará tal como está: corrige su "
         ".feature antes. Detalle en .lictor/report.md"
     )
-    _, several = run_outcome({"A": "pending", "B": "pending"}, {}, ["A", "B"])
+    _, several = run_outcome({"A": "pending", "B": "pending"}, {}, {"A": "held", "B": "held"})
     assert several.startswith(
         "Retenidos por la persona: A, B. Un run nuevo los implementará tal como están: corrige "
         "sus .feature antes."
@@ -2267,12 +2377,70 @@ def test_held_scenarios_win_over_quarantines_and_the_reason_names_both() -> None
     code, reason = run_outcome(
         {"A": "quarantined", "B": "pending", "C": "quarantined"},
         {"A": "intentos agotados", "C": "spec_conflict"},
-        ["B"],
+        {"B": "held"},
     )
 
     assert code == 11
     assert reason.startswith("Conflicto de especificación en C. Retenido por la persona: B.")
     assert "Escenarios en cuarentena: A." in reason
+
+
+def test_an_implementer_that_blames_the_sealed_driver_is_a_quarantine_with_its_remedy() -> None:
+    """S68 (0.33.0): 30, not 11; only a person may change the sealed driver."""
+    code, reason = run_outcome({"A": "quarantined", "B": "green"}, {"A": "driver_declarado"}, {})
+
+    assert code == 30
+    assert reason.startswith(
+        "Escenarios en cuarentena: A. El agente dice que el driver sellado le impide cumplir A: "
+        "integra la rama del run, corrige el driver en el checkout sin tocar el escenario y lanza "
+        "`lictor run --new`."
+    )
+
+
+def test_a_scenario_whose_implementer_blamed_the_driver_released_as_collateral_exits_0() -> None:
+    code, reason = run_outcome({"A": "green"}, {"A": "driver_declarado"}, {})
+
+    assert code == 0
+    assert "A salió de cuarentena" in reason
+    assert "El driver sellado no le impedía cumplir A, como decía el agente" in reason
+
+
+def test_a_run_that_ends_with_tests_to_assert_exits_10_naming_them() -> None:
+    """0.33.0: what a person didn't assert at the pause stays pending, named, with 10 (M4)."""
+    code, reason = run_outcome(
+        {"A": "green", "B": "pending", "C": "green"}, {}, {"B": "to_assert", "C": "to_assert"}
+    )
+
+    assert code == 10
+    assert reason.startswith("Sin afirmar: B. Su test pasa, Lictor no pudo probar que compruebe")
+    assert "El run siguiente en este worktree te volverá a preguntar." in reason
+    assert "`lictor run --new --branch <nombre> --replace` desde el checkout principal" in reason
+    assert "C" not in reason.split(".")[0], "one a person already asserted isn't named"
+    assert reason.endswith("Detalle en .lictor/report.md")
+    _, several = run_outcome({"A": "pending", "B": "pending"}, {}, dict.fromkeys("AB", "to_assert"))
+    assert several.startswith("Sin afirmar: A, B. Sus tests pasan")
+
+
+def test_held_and_quarantines_win_over_what_is_left_to_assert_and_name_it() -> None:
+    """After the assertion's pause: 11, 30, then 10, each naming what wasn't asserted."""
+    excluded = {"B": "held", "C": "to_assert"}
+    held, held_reason = run_outcome({"B": "pending", "C": "pending"}, {}, excluded)
+    quarantined, reason = run_outcome(
+        {"A": "quarantined", "C": "pending"}, {"A": "intentos agotados"}, {"C": "to_assert"}
+    )
+
+    assert (held, quarantined) == (11, 30)
+    assert "Sin afirmar: C." in held_reason
+    assert reason.startswith("Escenarios en cuarentena: A. Sin afirmar: C.")
+
+
+def test_without_anything_left_out_a_run_ends_as_before() -> None:
+    assert run_outcome({"A": "green"}, {}, None)[0] == 0
+    assert run_outcome({"A": "green"}, {}, {})[0] == 0
+
+
+def test_the_pause_for_an_assertion_has_its_reason() -> None:
+    assert pause_reason("awaiting_assertion", None) == "awaiting_assertion"
 
 
 def test_the_pause_for_a_sealed_conflict_has_its_reason() -> None:

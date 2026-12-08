@@ -108,7 +108,7 @@ def test_an_async_interface_the_code_already_meets_goes_green_without_a_person(
     assert false_greens(root, ASYNC_ORACLE) == []
 
 
-def test_a_command_a_library_runs_stops_for_a_person_at_the_first_attempt(
+def test_a_command_a_library_runs_is_sealed_without_for_a_person_at_the_first_attempt(
     make_project: ProjectFactory,
 ) -> None:
     """IVA-001 only runs the command; IVA-002 calls the interface and is proved.
@@ -122,17 +122,24 @@ def test_a_command_a_library_runs_stops_for_a_person_at_the_first_attempt(
 
     outcome = run_lictor(root, agent)
 
-    assert outcome == Outcome(10), agent.calls
-    assert agent.calls == ["driver"]  # no attempt of the driver would change it
-    [rejected] = events_of(root, "driver.rejected")
-    assert rejected["data"]["reason"] == "sin_prueba"
-    assert rejected["data"]["final"] is True
-    error = str(rejected["data"]["error"])
-    assert ", a través de runpy: con lo que devuelve la interfaz alterado" in error
-    assert "Lictor no pudo comprobar IVA-001, en tests/acceptance/" in error
-    assert "no llama a la interfaz" not in error
-    assert "Lee antes esos tests" in error
-    assert "lictor register" not in error
+    assert outcome == Outcome(11), agent.calls
+    # 0.33.0: the run ends paused for a person, who asserts them or not; never the agent.
+    [paused] = [e for e in events_of(root, "run.stopped") if e["data"].get("pause")]
+    assert paused["data"]["pause"] == "awaiting_assertion"
+    assert paused["data"]["waiting"] == ["IVA-001"]
+    # No attempt of the driver would change it; IVA-003, as written, goes on to be implemented.
+    assert agent.calls == ["driver", "IVA-003"]
+    assert events_of(root, "driver.rejected") == []
+    # 0.33.0: sealed without IVA-001 for a person; IVA-002, proved, is registered.
+    [sealed] = events_of(root, "driver.sealed")
+    assert sealed["data"]["to_assert"] == ["IVA-001"]
+    assert sealed["data"]["already_met"] == ["IVA-002"]
+    told = (root / str(sealed["data"]["to_assert_path"])).read_text(encoding="utf-8")
+    assert ", a través de runpy: con lo que devuelve la interfaz alterado" in told
+    assert "- IVA-001: " in told
+    assert "en tests/acceptance/" in told
+    assert "no llama a la interfaz" not in told
+    assert "lictor register" not in told
     [measured] = events_of(root, "driver.measured")
     found = measured["data"]["interface"]["IVA-001"]
     assert (found["outcome"], found["interface"]) == ("solo_el_valor", "a_traves")

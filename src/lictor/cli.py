@@ -43,6 +43,7 @@ from lictor.application.run_index import (
     run_worktree,
 )
 from lictor.application.skill import SKILL_FILE, install_skill_stub
+from lictor.application.spec_history import REGISTER_RUN_PREFIX
 from lictor.application.usecases.build_report import BuildReportRequest
 from lictor.application.usecases.check_project import (
     CheckAcceptanceSpec,
@@ -60,6 +61,7 @@ from lictor.application.usecases.preconditions import (
     PreconditionsReport,
     PreconditionsRequest,
 )
+from lictor.application.usecases.register_scenarios import RegisterScenarios, RegistrationPlan
 from lictor.bootstrap import (
     BootstrapResult,
     bootstrap_init,
@@ -75,6 +77,26 @@ from lictor.bootstrap import (
     unconfigured_preconditions,
 )
 from lictor.domain.api import API_ACCEPT_HINT, describe_api
+from lictor.domain.assertion import (
+    ASSERTION_DECIDED,
+    AWAITING_ASSERTION,
+    NO_RUN_TO_ASSERT,
+    AssertionDecision,
+    ProbedTest,
+    assertion_text,
+    assertion_verdict,
+    awaited,
+    awaiting_assertion,
+    given_decision,
+    last_asserted,
+    unasked_note,
+    unfinished_scenarios,
+    waiting_tests,
+    why_text,
+)
+from lictor.domain.assertion import options_problem as assertion_options_problem
+from lictor.domain.assertion import pause_text as assertion_pause_text
+from lictor.domain.assertion import refusal_text as assertion_refusal_text
 from lictor.domain.budget import Budget
 from lictor.domain.complexity import describe_over, over_limit
 from lictor.domain.conflict_pause import (
@@ -104,6 +126,7 @@ from lictor.domain.errors import (
     LictorError,
     RunInProgressError,
 )
+from lictor.domain.excluded import to_assert_left
 from lictor.domain.model import Event
 from lictor.domain.progress import RunProgress, StatusView, describe_status
 from lictor.domain.proof_level import proof_record
@@ -140,6 +163,7 @@ from lictor.domain.run_branches import (
     unseen_commits_note,
 )
 from lictor.domain.run_standing import (
+    Awaiting,
     LeftoversKnown,
     Resumption,
     WorktreeFacts,
@@ -838,6 +862,27 @@ def run(
             ),
         ),
     ] = None,
+    asserted: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--assert",
+            help=(
+                "Afirmación de una persona al reanudar la ejecución que pausó para ello (salida "
+                "11): el escenario cuyo test pasa y Lictor no pudo probar; repetible o con comas"
+            ),
+        ),
+    ] = None,
+    no_assert: Annotated[
+        bool,
+        typer.Option(
+            "--no-assert",
+            help="Al reanudar esa pausa: no afirmar ninguno; quedan pendientes (salida 10)",
+        ),
+    ] = False,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", help="Con --assert: confirmar sin preguntar lo que se afirma"),
+    ] = False,
     cwd: Annotated[
         Path,
         typer.Option(
@@ -862,7 +907,9 @@ def run(
                 err=True,
             )
             return int(ExitCode.PRECONDITION)
-        problem = options_problem(conflict, hold or [], new=new)
+        problem = options_problem(conflict, hold or [], new=new) or assertion_options_problem(
+            asserted, no_assert, conflict=conflict is not None, new=new
+        )
         if problem is not None:
             typer.echo(f"Error: {problem}", err=True)
             return int(ExitCode.PRECONDITION)
@@ -874,6 +921,7 @@ def run(
             replace=replace,
             budget=_RunBudget(max_cost, max_minutes),
             decision=decision_of(conflict, hold or []),
+            assertion=_Assertion.of(asserted, no_assert=no_assert, yes=yes),
         )
 
     _safe_run(_execute)
@@ -958,9 +1006,37 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
     pause_reason = interrupts[0].value.get("reason")
     if pause_reason == SEALED_CONFLICT:
         return _conflict_paused(runtime, run_id, values)
+    if pause_reason == AWAITING_ASSERTION:
+        return _assertion_paused(runtime, run_id, values)
     detail = str(interrupts[0].value.get("detail", ""))
     code, reason, detail = _pause_explained(pause_reason, detail)
+    # What is left to assert, never asked: the run asks at its end (M10).
+    left = (
+        []
+        if values.get("assertion_decision")
+        else to_assert_left(values.get("excluded", {}), values.get("status", {}))
+    )
+    reason = f"{reason} {unasked_note(left, ending=False)}" if left else reason
     return _paused_stop(runtime, run_id, code, reason, detail, values)
+
+
+def _assertion_paused(runtime: BootstrapResult, run_id: str, values: Any) -> int:
+    """Tests pass that Lictor couldn't prove: a person asserts them, never the agent (0.33.0)."""
+    waiting = [test.sid for test in waiting_tests(values.get("assertion_probe"))]
+    extra = {"pause": AWAITING_ASSERTION, "waiting": waiting}
+    code = int(ExitCode.SPEC_CONFLICT)
+    return _paused_stop(
+        runtime, run_id, code, _assertion_pause_text(runtime, values), "", values, extra
+    )
+
+
+def _assertion_pause_text(runtime: BootstrapResult, values: Any) -> str:
+    """What the assertion's pause says, naming the run and where its report is."""
+    root = runtime.graph_context.project_root
+    waiting = waiting_tests(values.get("assertion_probe"))
+    report = str(root / ".lictor" / "report.md")
+    unfinished = unfinished_scenarios(values.get("status", {}), values.get("excluded", {}))
+    return assertion_pause_text(waiting, name=_run_name(root), report=report, unfinished=unfinished)
 
 
 def _conflict_paused(runtime: BootstrapResult, run_id: str, values: Any) -> int:
@@ -1052,36 +1128,60 @@ def _finished_exit_code(values: Any) -> int:
     return code
 
 
+class _Assertion(NamedTuple):
+    """What `--assert`, `--no-assert` and `--yes` give a resume (0.33.0)."""
+
+    asserted: tuple[str, ...] | None = None
+    no_assert: bool = False
+    yes: bool = False
+
+    @staticmethod
+    def of(asserted: Sequence[str] | None, *, no_assert: bool, yes: bool) -> "_Assertion | None":
+        if asserted is None and not no_assert:
+            return None
+        return _Assertion(tuple(asserted) if asserted is not None else None, no_assert, yes)
+
+
+class _Answer(NamedTuple):
+    """What a person answers a paused run with: a decision on a conflict, or an assertion."""
+
+    decision: Decision | None = None
+    assertion: _Assertion | None = None
+
+    def refusal(self) -> str | None:
+        """Why an answer refuses to start a run: there is none paused for it."""
+        if self.decision is not None:
+            return NO_RUN_TO_DECIDE
+        return NO_RUN_TO_ASSERT if self.assertion is not None else None
+
+
 def _resume_run(
     runtime: BootstrapResult,
     graph: Any,
     existing_run_id: str,
     resolved_cwd: Path,
     state_snapshot: Any,
-    decision: Decision | None = None,
+    answer: _Answer | None = None,
 ) -> int:
-    """Resume a run: the guard first (10), then the decision a sealed conflict waits for (11).
+    """Resume a run: the guard first (10), then the decision a sealed conflict waits for, or the
+    assertion the end of the run waits for (11).
 
     The decision recorded is read from the checkpoint (N3), or from the journal when a kill lost
     its checkpoint (M2): the same one again changes nothing, wherever the run stands, and another
-    one is refused with 10 leaving everything as it was.
+    one is refused with 10 leaving everything as it was. The assertion goes the same way (0.33.0).
     """
     guard_code = _check_resume_guard(runtime, resolved_cwd, existing_run_id, state_snapshot)
     if guard_code is not None:
         return guard_code
     values = state_snapshot.values
-    awaiting = awaiting_decision(state_snapshot.next, values)
-    recorded = _recorded_decision(runtime, existing_run_id, values, awaiting=awaiting)
-    verdict = decision_verdict(awaiting, recorded, decision)
-    refused = _decision_refused(runtime, state_snapshot, verdict, decision, recorded)
-    if refused is not None:
-        return refused
-    applied = (decision or recorded) if verdict == "apply" else None
+    answered = _answered(runtime, existing_run_id, state_snapshot, answer or _Answer())
+    if isinstance(answered, int):
+        return answered
+    decided, resumed_with = answered
 
     next_node = (
         state_snapshot.next[0] if state_snapshot.next else str(values.get("resume_to", "implement"))
     )
-    decided = {"decision": applied.record()} if applied is not None else {}
     resumed_event = new_event(
         runtime.clock,
         "lictor.run.resumed.v1",
@@ -1093,7 +1193,7 @@ def _resume_run(
     chk_config: RunnableConfig = {"configurable": {"thread_id": existing_run_id}}
     spent = float(values.get("totals", {}).get("cost_usd", 0.0))
     runtime.graph_context.invocation.begin(spent, runtime.clock.now())
-    _invoke_resumed(graph, chk_config, state_snapshot, applied)
+    _invoke_resumed(graph, chk_config, state_snapshot, resumed_with)
 
     updated_state = graph.get_state(config=chk_config)
     paused_code = _paused_exit_code(runtime, existing_run_id, updated_state)
@@ -1101,6 +1201,132 @@ def _resume_run(
         return paused_code
 
     return _finished_exit_code(updated_state.values)
+
+
+def _answered(
+    runtime: BootstrapResult, run_id: str, state_snapshot: Any, answer: _Answer
+) -> tuple[dict[str, Any], dict[str, Any] | None] | int:
+    """What `run.resumed` records of the answer, and what answers the pause; or the exit of a
+    resume that can't go on with it.
+
+    An assertion is judged first when one is given (a conflict's pause refuses it with 10), and
+    after the conflict's decision otherwise: the same decision again at the assertion's pause
+    changes nothing, and the pause asks again (M7).
+    """
+    asserting: AssertionDecision | None = None
+    if answer.assertion is not None:
+        given = _asserting(runtime, run_id, state_snapshot, answer.assertion)
+        if isinstance(given, int):
+            return given
+        asserting = given
+    values = state_snapshot.values
+    awaiting = awaiting_decision(state_snapshot.next, values)
+    recorded = _recorded_decision(runtime, run_id, values, awaiting=awaiting)
+    verdict = decision_verdict(awaiting, recorded, answer.decision)
+    refused = _decision_refused(runtime, state_snapshot, verdict, answer.decision, recorded)
+    if refused is not None:
+        return refused
+    if answer.assertion is None:
+        recorded_assertion = _asserting(runtime, run_id, state_snapshot, None)
+        if isinstance(recorded_assertion, int):
+            return recorded_assertion
+        asserting = recorded_assertion
+    applied = (answer.decision or recorded) if verdict == "apply" else None
+    if asserting is not None:
+        return {"assertion": asserting.record()}, asserting.record()
+    if applied is not None:
+        return {"decision": applied.record()}, applied.record()
+    return {}, None
+
+
+def _asserting(
+    runtime: BootstrapResult, run_id: str, state_snapshot: Any, given: _Assertion | None
+) -> AssertionDecision | int | None:
+    """The assertion a resume answers the pause with, None to go on without one, or the exit of
+    a resume that can't go on with the one it got (the table of idempotence, 0.33.0)."""
+    values = state_snapshot.values
+    pause = awaited(state_snapshot.next, values)
+    waiting = waiting_tests(values.get("assertion_probe")) if pause == "assertion" else []
+    ids = [test.sid for test in waiting]
+    recorded = _recorded_assertion(runtime, run_id, values, pause, ids)
+    decision = _given_assertion(runtime, given)
+    verdict = assertion_verdict(pause, ids, recorded, decision)
+    if verdict in ("conflict_pause", "not_waiting", "not_yet", "differs"):
+        text = assertion_refusal_text(verdict, waiting=ids, given=decision, recorded=recorded)
+        return _decision_error(text)
+    if verdict == "ask":
+        return _assertion_paused_again(runtime, state_snapshot)
+    if verdict != "apply":
+        return None
+    if recorded is not None:
+        return recorded
+    return _applied_assertion(decision, waiting, given)
+
+
+def _given_assertion(
+    runtime: BootstrapResult, given: _Assertion | None
+) -> AssertionDecision | None:
+    """What the options give, by whoever commits here when they assert something."""
+    if given is None:
+        return None
+    by = runtime.vcs.committer_identity() if given.asserted else ""
+    return given_decision(given.asserted, given.no_assert, by)
+
+
+def _assertion_paused_again(runtime: BootstrapResult, state_snapshot: Any) -> int | None:
+    """A run waiting at its pause repeats it, writing nothing: 11. One a kill left short of its
+    interrupt goes on up to it (None)."""
+    if not any(task.interrupts for task in state_snapshot.tasks):
+        return None
+    values = state_snapshot.values
+    text = _assertion_pause_text(runtime, values)
+    sealed, decision = values.get("sealed_conflict"), values.get("conflict_decision")
+    typer.echo(with_decided_conflict(text, sealed, decision), err=True)
+    return int(ExitCode.SPEC_CONFLICT)
+
+
+def _applied_assertion(
+    decision: AssertionDecision | None, waiting: Sequence[ProbedTest], given: _Assertion | None
+) -> AssertionDecision | int | None:
+    """The person's new assertion, confirmed; none given is none to apply."""
+    if decision is None or given is None:
+        return decision
+    return _confirmed_assertion(decision, waiting, yes=given.yes)
+
+
+def _confirmed_assertion(
+    decision: AssertionDecision, waiting: Sequence[ProbedTest], *, yes: bool
+) -> AssertionDecision | int:
+    """Show what the person asserts, each test with its why, and ask; without a terminal, only
+    `--yes` asserts (10 otherwise, nothing written)."""
+    for test in waiting:
+        if test.sid in decision.asserted:
+            typer.echo(f"- Afirmas que {assertion_text(test.sid, test.test, test.kind)}.")
+    declined = [test.sid for test in waiting if test.sid not in decision.asserted]
+    if declined:
+        typer.echo(f"Quedan sin afirmar: {', '.join(declined)}.")
+    if not decision.asserted or yes or _confirmed():
+        return decision
+    typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
+    return int(ExitCode.PRECONDITION)
+
+
+def _recorded_assertion(
+    runtime: BootstrapResult,
+    run_id: str,
+    values: Any,
+    pause: Awaiting | None,
+    waiting: Sequence[str],
+) -> AssertionDecision | None:
+    """What the person asserted: the checkpoint's, or, on a run still at the pause, the
+    journal's, which a kill before the checkpoint leaves there alone."""
+    if pause != "assertion":
+        return AssertionDecision.of(values.get("assertion_decision"))
+    head = str((values.get("assertion_probe") or {}).get("head", ""))
+    decided = (
+        e.data for e in runtime.event_log.events(run_id=run_id) if e.type == ASSERTION_DECIDED
+    )
+    return last_asserted(decided, head, waiting)
 
 
 def _recorded_decision(
@@ -1156,18 +1382,19 @@ def _decision_error(reason: str) -> int:
 
 
 def _invoke_resumed(
-    graph: Any, config: RunnableConfig, state_snapshot: Any, decision: Decision | None
+    graph: Any, config: RunnableConfig, state_snapshot: Any, answer: dict[str, Any] | None
 ) -> None:
-    """Go on from the checkpoint, with the decision as the pause's answer when one is applied.
+    """Go on from the checkpoint, with the person's answer to the pause when one is applied: a
+    decision on the conflict, or an assertion.
 
-    A kill between the red check's checkpoint and the interrupt leaves `pause` next with no
-    interrupt: it runs up to it first, and the decision answers it then.
+    A kill between a node's checkpoint and the interrupt leaves `pause` next with no interrupt:
+    it runs up to it first, and the answer answers it then.
     """
     has_interrupts = any(task.interrupts for task in state_snapshot.tasks)
-    if decision is not None:
+    if answer is not None:
         if not has_interrupts:
             graph.invoke(None, config=config, durability=DURABILITY)
-        graph.invoke(Command(resume=decision.record()), config=config, durability=DURABILITY)
+        graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
     elif has_interrupts:
         graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
     else:
@@ -1249,6 +1476,7 @@ def _execute_run(
     replace: bool = False,
     budget: _RunBudget | None = None,
     decision: Decision | None = None,
+    assertion: _Assertion | None = None,
 ) -> int:
     """Run or resume in a worktree of its own, never in the person's checkout (ADR-0005).
 
@@ -1256,6 +1484,7 @@ def _execute_run(
     inside a linked worktree, made by hand or by another tool, it works right there.
     """
     resolved_cwd = cwd.resolve()
+    answer = _Answer(decision, assertion)
     repository = checkout_repository(resolved_cwd)
     if repository.is_linked_worktree():
         if branch is not None:
@@ -1270,7 +1499,7 @@ def _execute_run(
         return _run_keeping(
             _indexed(main_root, resolved_cwd),
             main_root,
-            lambda: _run_here(resolved_cwd, force_new, progress, budget=budget, decision=decision),
+            lambda: _run_here(resolved_cwd, force_new, progress, budget=budget, answer=answer),
         )
 
     target = _run_target(
@@ -1278,7 +1507,7 @@ def _execute_run(
         force_new=force_new,
         branch=branch,
         replace=replace,
-        deciding=decision is not None,
+        deciding=answer.refusal(),
     )
     if isinstance(target, int):
         return target
@@ -1293,7 +1522,7 @@ def _execute_run(
                 progress,
                 run_id=target.run_id,
                 budget=budget,
-                decision=decision,
+                answer=answer,
             ),
         )
     except RunInProgressError as err:
@@ -1370,13 +1599,14 @@ def _run_target(
     force_new: bool,
     branch: str | None,
     replace: bool = False,
-    deciding: bool = False,
+    deciding: str | None = None,
 ) -> RunEntry | int:
     """Pick the run to resume, or create the worktree of a new one, holding the main checkout.
 
     `--new` with the name of a run of the index replaces it (0.26.0): that is how a run that
     can't go on is started over. The lock is held only for this: the run itself holds its
-    worktree's own. A decision on a sealed conflict (`deciding`) never starts a new run.
+    worktree's own. An answer to a pause (`deciding`, why there is no run for it) never starts a
+    new run.
     """
     wanted = None
     if branch is not None:
@@ -1393,8 +1623,8 @@ def _run_target(
             return refused
         if not force_new and (resumed := _resumed_run(main_root, runs, facts, wanted)):
             return resumed
-        if deciding:
-            typer.echo(f"Error: {NO_RUN_TO_DECIDE}", err=True)
+        if deciding is not None:
+            typer.echo(f"Error: {deciding}", err=True)
             return int(ExitCode.PRECONDITION)
         indexed = next(((run, facts[run.branch]) for run in runs if run.branch == wanted), None)
         return _new_or_replacing(main_root, indexed, wanted, force_new=force_new, replace=replace)
@@ -1566,7 +1796,7 @@ def _run_here(
     progress: Callable[[Event], None] | None = None,
     run_id: str | None = None,
     budget: _RunBudget | None = None,
-    decision: Decision | None = None,
+    answer: _Answer | None = None,
 ) -> int:
     """Run or resume in this checkout, holding it: another run would sweep its copy and clone.
 
@@ -1574,7 +1804,7 @@ def _run_here(
     would read any change to them as tampering.
     """
     with exclusive_run(resolved_cwd, "lictor run"):
-        return _run_holding_project(resolved_cwd, force_new, progress, run_id, budget, decision)
+        return _run_holding_project(resolved_cwd, force_new, progress, run_id, budget, answer)
 
 
 def _run_holding_project(
@@ -1583,7 +1813,7 @@ def _run_holding_project(
     progress: Callable[[Event], None] | None,
     run_id: str | None = None,
     budget: _RunBudget | None = None,
-    decision: Decision | None = None,
+    answer: _Answer | None = None,
 ) -> int:
     lictor_dir = resolved_cwd / ".lictor"
     current_run_file = lictor_dir / "current_run"
@@ -1605,9 +1835,10 @@ def _run_holding_project(
         run_id, state_snapshot = resumable
         if isinstance(progress, _ProgressPrinter):
             progress.catch_up(runtime.event_log.events(run_id=run_id))
-        return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, decision)
-    if decision is not None:
-        typer.echo(f"Error: {NO_RUN_TO_DECIDE}", err=True)
+        return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, answer)
+    refusal = answer.refusal() if answer is not None else None
+    if refusal is not None:
+        typer.echo(f"Error: {refusal}", err=True)
         return int(ExitCode.PRECONDITION)
 
     return _start_new_run(runtime, graph, current_run_file, resolved_cwd, run_id)
@@ -1647,10 +1878,13 @@ def register(
         ),
     ] = DEFAULT_CWD,
 ) -> None:
-    """Registra en verde escenarios que el código ya cumple, como afirmación tuya.
+    """Registra en verde escenarios que el código ya cumple y cuyo test ya está en HEAD.
 
-    Lictor no puede distinguir un test que pasa porque el código ya cumple el escenario de uno que
-    no comprueba nada. Úsalo al adoptar Lictor en un proyecto con código, antes de `lictor run`.
+    Ejecuta la aceptación en el entorno de verificación: registra sin preguntar lo que prueba el
+    impostor de la interfaz, y el resto como afirmación tuya, tras explicarlo y pedir
+    confirmación. Sin test, o con uno que falla o no comprueba el resultado, no registra nada.
+    Para adoptar Lictor en un proyecto con código, lanza `lictor run`: su driver escribe los
+    tests y, si Lictor no puede probar alguno, te pregunta al final.
     """
 
     def _execute() -> int:
@@ -1670,26 +1904,43 @@ def register(
                     err=True,
                 )
                 return int(ExitCode.PRECONDITION)
-            plan = runtime.register_scenarios.plan(scenarios)
+            # Before the plan: the probe leaves its evidence under this run's own directory.
+            run_id = f"{REGISTER_RUN_PREFIX}{runtime.clock.generate_run_id()}"
+            plan = runtime.register_scenarios.plan(scenarios, run_id)
             if plan.problems:
                 for problem in plan.problems:
                     typer.echo(f"✗ {problem.message}", err=True)
-                return precondition_exit_code(plan.problems)
-            for statement in plan.statements():
-                typer.echo(f"- {statement}")
-            if not yes and not _confirmed():
                 typer.echo("No se ha registrado nada.", err=True)
-                return int(ExitCode.PRECONDITION)
-            sha = runtime.register_scenarios.execute(
-                plan, f"register-{runtime.clock.generate_run_id()}"
-            )
-        typer.echo(
-            f"Registrados en {sha[:12]}: {', '.join(plan.scenarios)}. "
-            "El informe los mostrará como registrados a mano."
-        )
-        return 0
+                return precondition_exit_code(plan.problems)
+            return _register_planned(runtime.register_scenarios, plan, yes=yes)
 
     _safe_run(_execute)
+
+
+def _register_planned(registering: RegisterScenarios, plan: RegistrationPlan, *, yes: bool) -> int:
+    """Register what the interface proved, said before asking; then what the person asserts.
+
+    What is proved stays registered whatever the person answers: Lictor proved it (0.33.0).
+    """
+    proved = registering.register_proved(plan)
+    if proved is not None:
+        typer.echo(
+            f"Registrados en {proved[:12]}, probados por la interfaz: {', '.join(plan.proved)}. "
+            "No hace falta que los afirmes."
+        )
+    if not plan.unproved:
+        return 0
+    for statement in plan.statements():
+        typer.echo(f"- {statement}")
+    if not yes and not _confirmed():
+        typer.echo(f"No se ha afirmado nada: {', '.join(plan.unproved)}.", err=True)
+        return int(ExitCode.PRECONDITION)
+    sha = registering.execute(plan)
+    typer.echo(
+        f"Afirmados en {(sha or '')[:12]}: {', '.join(plan.unproved)}. "
+        "El informe los mostrará como afirmados por ti."
+    )
+    return 0
 
 
 def _confirmed() -> bool:
@@ -2111,29 +2362,38 @@ def _status_view(
             else Resumption(
                 "goes_on",
                 resume_refusal(runtime, project_root, state_vals, next_nodes[0]),
-                awaiting=awaiting_decision(next_nodes, state_vals),
+                awaiting=awaited(next_nodes, state_vals),
             )
         )
 
     progress = RunProgress()
     for event in runtime.event_log.events(run_id=run_id):
         progress.observe(event)
-    # Informative: any green whose commit lacks Lictor-Run; anyone can write a trailer.
-    by_hand = sorted(
-        sid for sid, record in runtime.spec_history.records().items() if not record.by_lictor
-    )
+    asserted, by_hand = _greens_of_people(runtime)
     view = StatusView(
         run_id=run_id,
         next_nodes=next_nodes,
         values=state_vals,
         progress=progress,
         by_hand=frozenset(by_hand),
+        asserted=asserted,
         max_attempts=runtime.config.limits.max_attempts,
         max_driver_attempts=runtime.config.limits.max_driver_attempts,
         resumption=verdict,
         name=name,
     )
     return view, by_hand
+
+
+def _greens_of_people(runtime: BootstrapResult) -> tuple[frozenset[str], list[str]]:
+    """The greens a person asserted, with or without its run (0.33.0), and those registered by
+    hand, whose commit lacks Lictor-Run. Informative: anyone can write a trailer."""
+    records = runtime.spec_history.records()
+    asserted = frozenset(sid for sid, record in records.items() if record.asserted_by)
+    by_hand = sorted(
+        sid for sid, record in records.items() if not record.by_lictor and sid not in asserted
+    )
+    return asserted, by_hand
 
 
 def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
@@ -2167,13 +2427,17 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
             "collateral": progress.collateral,
             "already_met": progress.already_met,
             "reregistered": progress.reregistered,
+            "asserted": progress.asserted,
             "previous": progress.previous,
         },
         "registered_by_hand": by_hand,
+        "asserted_by_person": sorted(view.asserted),
         "proof": proof_record(progress.proof) if progress.proof is not None else None,
-        # What a person held on the driver's sealed conflict (0.32.0): with 11 at the end.
-        "held": list(values.get("held") or []),
+        # What the run leaves out (0.33.0): held by a person on the driver's sealed conflict
+        # (0.32.0), with 11 at the end, or sealed without, for a person to assert.
+        "excluded": dict(values.get("excluded") or {}),
         "awaiting_decision": _awaiting_payload(view),
+        "awaiting_assertion": _awaiting_assertion_payload(view),
         **_resumption_payload(view),
     }
 
@@ -2190,6 +2454,17 @@ def _awaiting_payload(view: StatusView) -> dict[str, Any] | None:
         "pending": list(pending),
         "commands": list(decision_commands(view.name, pending)),
     }
+
+
+def _awaiting_assertion_payload(view: StatusView) -> list[dict[str, str]] | None:
+    """The tests a paused run waits a person's assertion on, with why Lictor couldn't prove
+    each, rebuilt from its kind (0.33.0)."""
+    if not awaiting_assertion(view.next_nodes, view.values):
+        return None
+    return [
+        {"id": test.sid, "test": test.test, "why": why_text(test.kind)}
+        for test in waiting_tests(view.values.get("assertion_probe"))
+    ]
 
 
 def _resumption_payload(view: StatusView) -> dict[str, Any]:
