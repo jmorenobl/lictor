@@ -698,10 +698,10 @@ def _awaiting_line(view: StatusView) -> list[str]:
     if not awaiting_decision(view.next_nodes, view.values):
         return []
     conflict = conflict_from_record(view.values.get("sealed_conflict"))
-    subject = conflict_subject(conflict) if conflict is not None else ""
+    subject = f" {conflict_subject(conflict)}" if conflict is not None else ""
     branch = f" --branch {view.name}" if view.name else " --branch <nombre>"
     return [
-        f"Pausada por un conflicto del driver {subject}: decide una persona, nunca el agente que "
+        f"Pausada por un conflicto del driver{subject}: decide una persona, nunca el agente que "
         "orquesta. Para corregir los .feature, confírmalos en tu checkout y empieza de nuevo con "
         f"`lictor run --new{branch} --replace`."
     ]

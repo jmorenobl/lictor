@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -37,6 +37,7 @@ from lictor.adapters.config.models import (
     BackendConfig,
     CommandControlConfig,
     ControlChange,
+    ControlConfig,
     LictorConfig,
     LimitsConfig,
     PathsConfig,
@@ -521,36 +522,88 @@ def test_load_config_from_repo_root_lictor_json() -> None:
 
 # What else a self-verification step may take on a runner 1.4 times slower, besides its slowest
 # control, in seconds: if one control hangs and the rest take what they usually do, Lictor cuts it,
-# and not the CI. L1, L2 and L4: the whole step, about 4.5 min. L5: only the mutation, plus building
-# the environment and reading the report, under 1 min; 2 min is the least any step leaves.
+# and not the CI. L1, L2 and L4: the whole step, about 4.5 min. L5: only a shard of the mutation,
+# plus building the environment and reading the report, under 1 min; 2 min is the least any step
+# leaves.
 CHECK_STEP_MARGINS_S = {frozenset({"L1", "L2", "L4"}): 270, frozenset({"L5"}): 120}
+MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.(\w+)\s*\}\}")
 
 
-def _ci_check_steps() -> list[tuple[str, frozenset[str], int, int]]:
-    """Each `lictor check` step of ci.yml: its job, its levels, and its and its job's cut in s."""
+@dataclass(frozen=True)
+class _CheckStep:
+    """A `lictor check` step of ci.yml, once per value of its job's matrix that it names."""
+
+    job: str
+    levels: frozenset[str]
+    ids: frozenset[str] | None  # its `--control`s; None: every control of its levels
+    cut_s: int
+    job_cut_s: int
+
+    def runs(self, control: ControlConfig) -> bool:
+        return control.level in self.levels and (self.ids is None or control.id in self.ids)
+
+
+def _ci_check_steps() -> list[_CheckStep]:
+    """Each `lictor check` step of ci.yml, with its job's matrix written in."""
     ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
     found = []
     for job_id, job in ci["jobs"].items():
+        matrix = job.get("strategy", {}).get("matrix", {})
         for step in job["steps"]:
-            if "lictor check" not in step.get("run", ""):
+            run = step.get("run", "")
+            if "lictor check" not in run:
                 continue
-            tokens = shlex.split(step["run"])
-            levels = frozenset(tokens[tokens.index("--level") + 1].split(","))
-            assert "--keep-going" in tokens, job_id
-            cuts = (int(step["timeout-minutes"]) * 60, int(job["timeout-minutes"]) * 60)
-            found.append((job_id, levels, *cuts))
+            names = set(MATRIX_VALUE.findall(run))
+            assert len(names) <= 1, (job_id, run)
+            values = matrix[names.pop()] if names else [None]
+            for value in values:
+                tokens = shlex.split(MATRIX_VALUE.sub(str(value), run))
+                assert "--keep-going" in tokens, job_id
+                levels = frozenset(tokens[tokens.index("--level") + 1].split(","))
+                ids = [tokens[i + 1] for i, word in enumerate(tokens) if word == "--control"]
+                found.append(
+                    _CheckStep(
+                        job_id,
+                        levels,
+                        frozenset(ids) if ids else None,
+                        int(step["timeout-minutes"]) * 60,
+                        int(job["timeout-minutes"]) * 60,
+                    )
+                )
     return found
 
 
 def test_the_ci_self_verification_runs_every_control_of_lictor_json_once() -> None:
     """The CI filters by level to skip the acceptance; a control at another level would be lost."""
     steps = _ci_check_steps()
-    run_by = [levels for _, levels, _, _ in steps]
     controls = load_config(REPO_ROOT / "lictor.json").controls
 
-    assert all("L3" not in levels for levels in run_by), steps
-    assert {c.id: c.level for c in controls if not any(c.level in s for s in run_by)} == {}
-    assert {c.id for c in controls if sum(c.level in s for s in run_by) > 1} == set()
+    assert all("L3" not in step.levels for step in steps), steps
+    assert {c.id: sum(step.runs(c) for step in steps) for c in controls} == {
+        c.id: 1 for c in controls
+    }
+
+
+def test_the_ci_runs_each_mutation_shard_once() -> None:
+    """The mutation is split in shards, each a control of lictor.json with the same `min_score`
+    over its own mutants: a pass whose shards all reach it reaches it as a whole."""
+    controls = [
+        c
+        for c in load_config(REPO_ROOT / "lictor.json").controls
+        if isinstance(c, CommandControlConfig) and c.report == "mutation"
+    ]
+    count = len(controls)
+    mutation = [step for step in _ci_check_steps() if step.levels == {"L5"}]
+
+    assert count > 1
+    assert [(c.id, c.run) for c in controls] == [
+        (f"mutation-{k}", f"uv run python scripts/mutation_score.py {{out}} --shard {k}/{count}")
+        for k in range(1, count + 1)
+    ]
+    assert {c.min_score for c in controls} == {95}
+    assert [step.ids for step in mutation] == [frozenset({c.id}) for c in controls]
+    ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+    assert ci["jobs"]["mutation"]["name"].endswith(f" de {count})")
 
 
 def test_lictor_cuts_a_hung_control_before_the_ci_cuts_its_step() -> None:
@@ -558,16 +611,14 @@ def test_lictor_cuts_a_hung_control_before_the_ci_cuts_its_step() -> None:
     controls = load_config(REPO_ROOT / "lictor.json").controls
     steps = _ci_check_steps()
 
-    assert {levels for _, levels, _, _ in steps} == set(CHECK_STEP_MARGINS_S)
-    for job_id, levels, cut_s, job_cut_s in steps:
+    assert {step.levels for step in steps} == set(CHECK_STEP_MARGINS_S)
+    for step in steps:
         # Below the job's, so a hung step still leaves the next one to upload `.lictor/check/`.
-        assert cut_s < job_cut_s, (job_id, cut_s, job_cut_s)
+        assert step.cut_s < step.job_cut_s, step
         slowest = max(
-            c.timeout_s
-            for c in controls
-            if c.level in levels and isinstance(c, CommandControlConfig)
+            c.timeout_s for c in controls if step.runs(c) and isinstance(c, CommandControlConfig)
         )
-        assert slowest + CHECK_STEP_MARGINS_S[levels] <= cut_s, (job_id, slowest, cut_s)
+        assert slowest + CHECK_STEP_MARGINS_S[step.levels] <= step.cut_s, (step, slowest)
 
 
 def test_load_config_errors_on_missing_or_invalid_json(tmp_path: Path) -> None:

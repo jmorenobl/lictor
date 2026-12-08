@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 
 from lictor.domain.results import VerifyResult, judges_conflict
 from lictor.domain.routing import (
     END,
+    conflict_stands,
     route_assert_scenarios,
     route_build_driver,
     route_commit,
@@ -350,3 +353,29 @@ def test_route_pause_resumes_the_refactor(target: str) -> None:
 
 def test_route_refactor_verifies_an_error_with_no_failures_counted() -> None:
     assert route_refactor({"agent_signal": "error"}) == "verify_refactor"
+
+
+@pytest.mark.parametrize(
+    ("last_verify", "stands"),
+    [
+        ({"ok": False}, True),  # an older record, without `judged`: it was judged
+        ({"ok": False, "judged": False}, False),
+        ({"ok": False, "judged": True}, True),
+        (None, True),
+        (SimpleNamespace(judged=False), False),
+        (SimpleNamespace(judged=True), True),
+    ],
+)
+def test_a_declared_conflict_stands_by_whether_its_attempt_was_judged(
+    last_verify: object, stands: bool
+) -> None:
+    assert conflict_stands({"agent_signal": "spec_conflict", "last_verify": last_verify}) is stands
+
+
+def test_only_a_verification_can_be_ok() -> None:
+    assert route_verify_refactor({"last_verify": ["ok"]}) == "pick_next"
+    assert route_verify_refactor({"last_verify": {"ok": True}}) == "commit_refactor"
+
+
+def test_an_empty_resume_target_resumes_the_implementation() -> None:
+    assert route_pause({"resume_to": ""}) == "implement"

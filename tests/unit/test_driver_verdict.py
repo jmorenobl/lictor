@@ -263,6 +263,7 @@ def test_a_whole_problem_longer_than_the_limit_is_cut() -> None:
     judgement = judged([("A", RED_RULE)], [WholeProblem("mapeo", "m" * 50)])
 
     assert judgement_text(judgement, {}, [], max_chars=20) == "m" * 20
+    assert judgement_text(judgement, {}, [], max_chars=50) == "m" * 50
 
 
 def test_what_a_person_reads_of_the_tests_left_out_of_the_seal() -> None:
@@ -292,3 +293,70 @@ def test_what_a_seal_was_sealed_without_is_always_a_person_s(kind: object, read:
     """Nothing a seal holds turns an unproved test into an accepted one (0.33.0)."""
     assert sealed_unproved_kind(kind) == read
     assert verdict_of(sealed_unproved_kind(kind)) == "to_assert"
+
+
+def test_a_result_of_the_interface_with_a_colon_is_told_whole() -> None:
+    assert kind_text(interface_final("otro:resultado")).endswith("no pudo probarlo: otro:resultado")
+
+
+def test_a_blank_line_of_a_detail_stays_blank() -> None:
+    judgement = judged([("A", RED_RULE)])
+
+    text = judgement_text(judgement, {"A": "uno\n\ndos"}, [], max_chars=4000)
+
+    assert text == (f"Tests por corregir:\n- A: {kind_text(RED_RULE)}.\n  uno\n\n  dos")
+
+
+def test_every_problem_of_the_whole_is_told_before_the_tests() -> None:
+    judgement = judged(
+        [("A", RED_RULE)], [WholeProblem("control", "Uno."), WholeProblem("mapeo", "Dos.")]
+    )
+
+    text = judgement_text(judgement, {}, [], max_chars=4000)
+
+    assert text == f"Uno.\n\nDos.\n\nTests por corregir:\n- A: {kind_text(RED_RULE)}."
+
+
+def test_a_text_exactly_at_the_limit_is_told_whole() -> None:
+    judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
+    full = judgement_text(judgement, {}, [], max_chars=4000)
+
+    assert judgement_text(judgement, {}, [], max_chars=len(full)) == full
+    assert judgement_text(judgement, {}, [], max_chars=len(full) - 1) != full
+
+
+def _three_pieces() -> tuple[DriverJudgement, dict[str, str], list[str]]:
+    judgement = judged([("A", RED_RULE), ("B", RED_RULE), ("C", RED_RULE)])
+    details = {"C": "c" * 300}
+    pieces = judgement_text(judgement, details, [], max_chars=10_000).split("\n\n")
+    assert len(pieces) == 3
+    return judgement, details, pieces
+
+
+def test_a_test_is_told_only_if_it_fits_with_the_names_of_the_rest() -> None:
+    """The first entry needs its own length, its separator and the reserve for «y N más» with the
+    IDs left after it: 80 characters and each ID with its separator."""
+    judgement, details, (a, _b, _c) = _three_pieces()
+    shown_a = len(a) + 2 + 80 + 2 * (1 + 2)
+
+    assert judgement_text(judgement, details, [], shown_a - 1) == "… y 3 más: A, B, C"
+    assert judgement_text(judgement, details, [], shown_a) == f"{a}\n\n… y 2 más: B, C"
+
+
+def test_each_test_told_counts_with_its_separator() -> None:
+    judgement, details, (a, b, _c) = _three_pieces()
+    shown_b = len(a) + 2 + len(b) + 2 + 80 + (1 + 2)
+
+    assert judgement_text(judgement, details, [], shown_b - 1) == f"{a}\n\n… y 2 más: B, C"
+    assert judgement_text(judgement, details, [], shown_b) == f"{a}\n\n{b}\n\n… y 1 más: C"
+
+
+def test_each_test_left_out_of_the_seal_is_told_apart() -> None:
+    judgement = judged([("A", RESPECIFIED), ("B", NO_INTERFACE_IMPOSTOR)])
+
+    text = to_assert_text(judgement, {"B": "Detalle de B."})
+
+    assert text == (
+        f"- A: {kind_text(RESPECIFIED)}.\n\n"
+        f"- B: {kind_text(NO_INTERFACE_IMPOSTOR)}.\n  Detalle de B."
+    )

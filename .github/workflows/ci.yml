@@ -169,12 +169,12 @@ jobs:
           rm gitleaks.tar.gz
       - run: '"$RUNNER_TEMP/gitleaks" detect --no-banner'
 
-  # The self-verification runs every control but the acceptance (L3), in two jobs that run at once:
-  # L1, L2 and L4 here, the mutation (L5) in the next one. Split by level, not by id, so a new L5
-  # control goes to its place by itself. Together they run exactly one `lictor check` of L1-L5. The
-  # acceptance is the `repro` cases, which the `repro` jobs run in parts, and the `coverage` control
-  # runs everything else: no test runs twice. A control declared at L3 in lictor.json would be
-  # skipped too: Lictor declares none, and test_config.py checks the two steps cover the rest.
+  # The self-verification runs every control but the acceptance (L3), in jobs that run at once:
+  # L1, L2 and L4 here, the mutation (L5) in the next one, a job per shard, each chosen by its id.
+  # Together they run exactly one `lictor check` of L1-L5. The acceptance is the `repro` cases,
+  # which the `repro` jobs run in parts, and the `coverage` control runs everything else: no test
+  # runs twice. A control declared at L3 in lictor.json would be skipped too: Lictor declares none,
+  # and test_config.py checks the steps run every other control once, a new L5 control included.
   self-verification:
     name: Lictor se verifica a sí mismo
     needs: changes
@@ -216,13 +216,20 @@ jobs:
           retention-days: 30
 
   # The mutation is linear in mutants (about 38 ms each on this runner, with 4 children), and grows
-  # with the domain. Its budget warns long before its cut; split it in shards at about 13 000.
+  # with the domain: 16 680 on 2026-12-08, cut at 900 s whole. Each shard is its own control of
+  # lictor.json (`mutation-<n>`, `scripts/mutation_score.py --shard <n>/2`), with the same
+  # `min_score` over its own mutants; `test_the_ci_runs_each_mutation_shard_once` holds them with
+  # this matrix. Its budget warns long before its cut; add a shard at about 13 000 per shard.
   mutation:
-    name: Mutación
+    name: Mutación (parte ${{ matrix.shard }} de 2)
     needs: changes
     if: needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       # The whole history, like the self-verification: `check` has never run on a shallow clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,15 +241,15 @@ jobs:
           version: "0.12.18"
       - run: lscpu
       - run: uv sync --all-groups --frozen
-      # The `mutation` control's `timeout_s` (900 s) cuts before this step: its log ends at the last
+      # The shard's control's `timeout_s` (900 s) cuts before this step: its log ends at the last
       # progress line of mutmut, and its verdict says it was cut.
-      - run: uv run lictor check --keep-going --level L5
+      - run: uv run lictor check --keep-going --level L5 --control mutation-${{ matrix.shard }}
         timeout-minutes: 18
-      # The log, the score and the survivors (`mutation-survivors.txt`).
+      # The log, the score and the survivors (`mutation-survivors.txt`) of the shard.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutacion
+          name: mutacion-${{ matrix.shard }}
           path: .lictor/check/
           retention-days: 30
 

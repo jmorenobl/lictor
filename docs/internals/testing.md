@@ -34,9 +34,10 @@ uv run coverage report --include="*/lictor/domain/*" --fail-under=95
 uv run python scripts/audit_dependencies.py
 gitleaks detect --no-banner
 
-# Mutation testing (L5); the script also leaves the score where the `mutation` reader reads it
-uv run mutmut run
+# Mutation testing (L5); the script also leaves the score where the `mutation` reader reads it.
+# Whole, or one of the shards the CI runs (each is a control of lictor.json: `mutation-<n>`)
 uv run python scripts/mutation_score.py mutants/score.json
+uv run python scripts/mutation_score.py mutants/score.json --shard 1/2
 
 # Every control of lictor.json and the acceptance (the repro cases), in a clean clone, in the real
 # verification environment; without --keep-going it stops at the first blocking failure. Each test
@@ -53,7 +54,7 @@ uv run lictor check --level L1,L2                                           # Ga
 uv run lictor check --control types --control unit                          # Some controls by id
 ```
 
-`lictor check` runs the controls in `lictor.json` plus the acceptance suite (`--control acceptance`), as a run would, and also the controls with `"stage": "check"`, which a run leaves to it: see «`lictor check` verifies what `run` would» below. Lictor's own `mutation` and `audit` are `check`, so a run doesn't pay them in each attempt; `--level L1,L2,L4` still runs `audit`. The `coverage-domain` control reads the `.coverage` file left by the `coverage` control in the same clone, so it depends on that one running first in the same `check`.
+`lictor check` runs the controls in `lictor.json` plus the acceptance suite (`--control acceptance`), as a run would, and also the controls with `"stage": "check"`, which a run leaves to it: see «`lictor check` verifies what `run` would» below. Lictor's own mutation shards (`mutation-1`, `mutation-2`) and `audit` are `check`, so a run doesn't pay them in each attempt; `--level L1,L2,L4` still runs `audit`. The `coverage-domain` control reads the `.coverage` file left by the `coverage` control in the same clone, so it depends on that one running first in the same `check`.
 
 ## Several agents, the whole suite and the budget
 
@@ -70,9 +71,9 @@ Budget, measured in the CI. Going over is an issue, like a broken test. `scripts
 | Pull request, critical path, without the queue | < 12 min |
 | Each job of the nightly | < 60 min |
 | Self-verification (L1, L2, L4), one job | < 6 min |
-| Mutation (L5), one job | < 10 min |
+| Mutation (L5), each shard's job | < 10 min |
 
-The mutation is linear in mutants, about 38 ms each on the CI's runner with 4 children, and grows with the domain: past about 13 000 mutants (10 348 on 2026-11-26) it is split in shards. Each `lictor check` step of the CI has its own cut, and each control's `timeout_s` (600 s by default, 900 s for `mutation`) stays under it with what the rest of the step takes on a slow runner, so a hung control fails with its log and its verdict, and `--keep-going` goes on: `test_lictor_cuts_a_hung_control_before_the_ci_cuts_its_step` holds it.
+The mutation is linear in mutants, about 38 ms each on the CI's runner with 4 children, and grows with the domain: 10 348 on 2026-11-26, 16 680 on 2026-12-08, when a pass of all of them reached its 900 s cut. So it runs in shards (`scripts/mutation_score.py --shard K/N`), each a control of `lictor.json` (`mutation-K`) and a job of the CI's matrix («Mutación (parte K de N)», `--control mutation-K`). `shards` splits the modules of `[tool.mutmut]` whole, balanced by the nodes of their functions, where mutmut mutates; the split depends only on the sources, so every shard of one commit agrees on it, and a mutant of a module no shard names fails its shard. Each shard runs only its modules' mutants (`mutmut run <module>.x_* <module>.xǁ*`) and counts only them from `mutmut results --all true`, with the same `min_score` 95 over its own mutants: if every shard reaches it the whole pass does, so the threshold means what it did unsplit (it is stricter, never looser). Add a shard (a control, a matrix value and `K/N` in each `run`) when one passes about 13 000 mutants; `test_the_ci_runs_each_mutation_shard_once` holds the controls and the matrix together. `lictor check --level L5` runs every shard, one after another, in the same clone. Each `lictor check` step of the CI has its own cut, and each control's `timeout_s` (600 s by default, 900 s for each mutation shard) stays under it with what the rest of the step takes on a slow runner, so a hung control fails with its log and its verdict, and `--keep-going` goes on: `test_lictor_cuts_a_hung_control_before_the_ci_cuts_its_step` holds it.
 
 ## Testing Without an LLM
 

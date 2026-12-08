@@ -95,6 +95,12 @@ en su significado se anota en «Cambiado».
 - **El grafo pasa a 16 nodos** con `assert_scenarios` y `commit_assertions`; la guarda de la
   reanudación acepta sus commits vacíos solo con su nodo pendiente y nombrando lo que el checkpoint
   permite.
+- **La mutación de Lictor va en dos partes, cada una con su 95 %.** La pasada entera llegó a
+  16 680 mutantes y al corte de 900 s de su control. `scripts/mutation_score.py --shard K/N` reparte
+  los módulos de `[tool.mutmut]` enteros, equilibrados por los nodos de sus funciones, y cuenta solo
+  los mutantes de su parte; cada parte es un control de `lictor.json` (`mutation-1`,
+  `mutation-2`) y un job de la CI («Mutación (parte N de 2)»), con el mismo `min_score` sobre sus
+  propios mutantes. Si cada parte llega, llega la pasada entera.
 
 ### Corregido
 
@@ -102,6 +108,9 @@ en su significado se anota en «Cambiado».
   `lictor register`: se pregunta a la persona al final, con todo lo demás hecho.
 - **El prompt del driver y el «Nivel de prueba» de `doctor`** ya no dicen que un escenario que el
   código ya cumple, sin impostor de la interfaz, rechaza el driver hasta agotar sus intentos.
+- **Un problema de todo el driver tan largo como el límite del rechazo se dice solo**, sin pasarse
+  del límite con «… y N más»; y `status` de una pausa por conflicto cuyo registro no se puede leer
+  ya no escribe «driver :».
 
 ## [0.32.0] - 2026-12-09
 

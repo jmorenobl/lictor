@@ -31,6 +31,7 @@ from lictor.domain.assertion import (
     waiting_tests,
     why_text,
 )
+from lictor.domain.conflict_pause import SEALED_CONFLICT
 from lictor.domain.interface_proof import InterfaceProof
 from lictor.domain.model import TestCaseResult
 from lictor.domain.run_standing import Awaiting
@@ -369,3 +370,130 @@ def test_a_run_waits_for_an_assertion_only_at_its_pause() -> None:
     assert not awaiting_assertion(["commit_assertions"], at_pause)
     assert awaited(["pause"], at_pause) == "assertion"
     assert awaited(["pause"], {"agent_signal": "budget"}) is None
+
+
+def test_a_probed_test_keeps_the_name_of_its_test() -> None:
+    passing = [
+        probed("A", "reopened", PASSES, None),
+        probed("A", "new", PASSES, None),
+        probed("A", "new", PASSES, InterfaceProof("probado")),
+        probed("A", "new", PASSES, InterfaceProof("sobrevive")),
+        probed("A", "new", PASSES, InterfaceProof("a_traves")),
+    ]
+
+    assert {test.test for test in passing} == {"test_iva_001"}
+    assert probed("A", "new", TestCaseResult("t", status="failure"), None).test == "t"
+    assert ProbedTest.of("A", {"outcome": "proved", "kind": "proved"}) == ProbedTest(
+        "A", "proved", "proved", ""
+    )
+
+
+def test_why_reads_a_detail_with_a_colon_whole() -> None:
+    assert (
+        why_text("interface_final:a_traves") == "llega a la interfaz solo a través de una librería"
+    )
+    assert why_text("interface_final:otro:valor") == "otro:valor"
+    assert why_text("interface_fixable:") == "no comprueba el resultado"
+
+
+def test_the_texts_of_10_are_whole() -> None:
+    lost = ProbedTest("D", "no_test", "no_test")
+    failing = ProbedTest("B", "failing", "failing:failure", "test_b")
+
+    assert problem_text(lost) == (
+        "D no tiene test en HEAD. Si el código ya lo cumple, lanza `lictor run`: su driver "
+        "escribirá el test y, si Lictor no puede probarlo, el run te preguntará al final"
+    )
+    assert stop_reason([lost, failing]).startswith(
+        "No se puede preguntar a una persona por D, B: D no tiene test en HEAD, aunque lo tenía "
+        "cuando se selló el driver; B: su test no pasa en HEAD (failure), `test_b`. "
+    )
+    assert probe_error_reason(["A", "B"], "falló X.") == (
+        "No se pudo juzgar A, B al final de la ejecución, y no se pregunta a nadie: falló X. "
+        "Corrige la causa y relanza: te preguntará entonces."
+    )
+    assert gap_reason(["A", "B"]) == (
+        "La ejecución registró A, B como probados por la interfaz antes de interrumpirse, y la "
+        "prueba repetida ya no lo dice. Revisa ese commit: deshazlo si no es tuyo y relanza."
+    )
+    assert moved_reason(["A", "B"], "0123456789abcdef").startswith(
+        "No se registra la afirmación de A, B: el árbol"
+    )
+
+
+def test_a_decision_may_assert_everything_that_waits() -> None:
+    both = AssertionDecision(("A", "B"), by=BY)
+
+    assert both.flags() == "--assert A,B"
+    assert both.against(["A", "B"]) == AssertionDecision(("A", "B"), (), BY)
+    assert assertion_verdict("assertion", ["A", "B"], None, both) == "apply"
+
+
+def test_each_refusal_is_told_whole() -> None:
+    assert refusal_text("conflict_pause") == (
+        "el run espera la decisión del conflicto del driver, no una afirmación. No se ha tocado "
+        "nada: decide con `--conflict`."
+    )
+    assert refusal_text("differs", recorded=ASSERT_B) == (
+        "la persona ya decidió sobre la afirmación de esta ejecución (`--assert B`), y una "
+        "decisión no se cambia. No se ha tocado nada: relanza con esa misma, o sin opciones."
+    )
+    assert refusal_text("not_yet", recorded=ASSERT_B).startswith("el run aún no espera")
+    assert refusal_text(
+        "not_waiting", waiting=["A", "B"], given=AssertionDecision(("Y", "Z"), by=BY)
+    ) == ("Y, Z no esperan afirmación en esta ejecución; la esperan A, B. No se ha tocado nada.")
+    assert refusal_text("not_waiting", waiting=["A"]).endswith(
+        "la esperan A. No se ha tocado nada."
+    )
+
+
+@pytest.mark.parametrize(
+    ("asserted", "no_assert", "conflict", "problem"),
+    [
+        (["A"], True, False, "`--assert` y `--no-assert` no van juntos."),
+        (
+            ["A"],
+            False,
+            True,
+            "`--assert` y `--conflict` no van juntos: cada uno responde a una pausa distinta, y "
+            "nunca hay dos a la vez.",
+        ),
+        (
+            [" , "],
+            False,
+            False,
+            "`--assert` necesita los escenarios que afirmas: `--assert <ID>`, repetido o con "
+            "comas.",
+        ),
+    ],
+)
+def test_each_problem_of_the_options_is_told_whole(
+    asserted: list[str], no_assert: bool, conflict: bool, problem: str
+) -> None:
+    assert options_problem(asserted, no_assert, conflict=conflict, new=False) == problem
+
+
+def test_the_pause_tells_each_test_and_the_ways_on_whole() -> None:
+    text = pause_text(waiting_tests(WAITING), name=None, report="r")
+    one = pause_text(waiting_tests(WAITING)[:1], name=None, report="r")
+
+    assert (
+        "\n- A: afirmarías que el código de HEAD cumple A y su test `test_a` lo comprueba; "
+        "Lictor no pudo probarlo: el perfil no tiene impostor de la interfaz.\n"
+    ) in text
+    assert "o deja los escenarios pendientes con `lictor run --no-assert`" in text
+    assert "o deja el escenario pendiente con `lictor run --no-assert`" in one
+    unfinished = {"en cuarentena": ["Q", "R"], "retenidos": []}
+    assert "(en cuarentena: Q, R; la respuesta" in pause_text(
+        waiting_tests(WAITING), name=None, report="r", unfinished=unfinished
+    )
+
+
+def test_the_terminal_names_every_id_decided() -> None:
+    assert decided_line(AssertionDecision(("A", "B"), ("C", "D"), BY).record()) == (
+        "Afirmación: la persona afirmó A, B; quedan sin afirmar C, D."
+    )
+
+
+def test_a_run_at_the_conflict_pause_waits_for_its_decision() -> None:
+    assert awaited(["pause"], {"agent_signal": SEALED_CONFLICT}) == "conflict"

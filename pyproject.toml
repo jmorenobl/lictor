@@ -143,6 +143,14 @@ source_paths = [
     "src/lictor/application/usecases/quarantine.py",
 ]
 also_copy = ["src/"]
+# A shard names its mutants, so mutmut runs the clean tests by their node ids in the process that
+# already collected them once. pytest caches the ids a parametrize gives on its mark, escaped, and
+# escapes them again in that second session: `[cambiar su c\xf3digo]` no longer matches, and the
+# pass fails with a usage error (pytest 9.2). Unescaped ids are the same in every session.
+pytest_add_cli_args = [
+    "-o",
+    "disable_test_id_escaping_and_forfeit_all_rights_to_community_support=true",
+]
 pytest_add_cli_args_test_selection = [
     "tests/unit/test_rules.py",
     "tests/unit/test_interface_proof.py",

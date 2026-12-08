@@ -19,10 +19,11 @@ from lictor.domain.progress import (
     id_ranges,
     node_text,
     status_text,
+    to_assert_line,
 )
 from lictor.domain.results import VERIFY_FINISHED
 from lictor.domain.rewritten import Rewritten, unreadable
-from lictor.domain.run_standing import ResumeRefusal, Resumption
+from lictor.domain.run_standing import Awaiting, ResumeRefusal, Resumption
 
 
 def _verified(
@@ -1326,3 +1327,67 @@ def test_status_tells_an_asserted_green_apart() -> None:
 
     assert "  - A: verde (registrado a mano)" in lines
     assert "  - B: verde (afirmado por una persona)" in lines
+
+
+def test_the_tests_a_driver_was_sealed_without_are_warned_of() -> None:
+    progress = RunProgress()
+
+    lines = _lines(progress, _event("driver.sealed", to_assert=["B", "C"]))
+
+    assert lines[1] == (
+        "⚠ B, C: sus tests pasan y Lictor no pudo probar que comprueben el resultado; quedan "
+        "fuera del sello y los decide una persona."
+    )
+    assert progress.to_assert == ["B", "C"]
+    assert to_assert_line(["B"]) == (
+        "B: su test pasa y Lictor no pudo probar que compruebe el resultado; queda fuera del "
+        "sello y lo decide una persona."
+    )
+
+
+def test_an_assertion_without_who_names_the_person() -> None:
+    lines = _lines(RunProgress(), _event("scenario.asserted", "B", commit="c"))
+
+    assert lines == ["B: verde, afirmado por la persona; Lictor no lo ha probado."]
+
+
+def _paused_view(values: dict[str, Any], awaiting: Awaiting, name: str | None) -> StatusView:
+    return StatusView(
+        run_id="R1",
+        next_nodes=["pause"],
+        values={"status": {"A": "green", "B": "pending", "C": "pending"}, **values},
+        progress=RunProgress(),
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+        resumption=Resumption("goes_on", awaiting=awaiting),
+        name=name,
+    )
+
+
+def test_status_names_every_test_waiting_for_an_assertion() -> None:
+    probe = {
+        "head": "h1",
+        "ids": {
+            "B": {"test": "test_b", "outcome": "unproved", "kind": "respecified"},
+            "C": {"test": "test_c", "outcome": "unproved", "kind": "respecified"},
+        },
+    }
+    values = {"agent_signal": "awaiting_assertion", "assertion_probe": probe}
+
+    lines = describe_status(_paused_view(values, "assertion", "f10"))
+
+    assert (
+        "Pausada al final: Lictor no pudo probar B, C, y lo afirma una persona, nunca el agente "
+        "que orquesta."
+    ) in lines
+
+
+def test_status_of_a_conflict_pause_it_cant_read_still_says_how_to_start_over() -> None:
+    lines = describe_status(_paused_view({"agent_signal": "sealed_conflict"}, "conflict", None))
+
+    assert (
+        "Pausada por un conflicto del driver: decide una persona, nunca el agente que orquesta. "
+        "Para corregir los .feature, confírmalos en tu checkout y empieza de nuevo con "
+        "`lictor run --new --branch <nombre> --replace`."
+    ) in lines
