@@ -5,7 +5,8 @@ description: >-
   implementará, revisa lictor.json y explica los resultados de un run. Úsala cuando se hable de
   Lictor o de cualquier orden `lictor` (init, doctor, check, run, status, report, register), de
   lictor.json, de features/*.feature con escenarios @XXX-NNN, de .lictor/report.md, de una
-  cuarentena, de un driver rechazado o de un código de salida de Lictor (10, 11, 30, 40, 50).
+  cuarentena, de un driver rechazado, de un run terminado o de un código de salida de Lictor
+  (1, 10, 11, 30, 40, 50, 60).
 allowed-tools: Bash(lictor skill --show *)
 ---
 

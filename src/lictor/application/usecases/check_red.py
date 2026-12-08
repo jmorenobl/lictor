@@ -48,6 +48,12 @@ from lictor.domain.basic_stub_proof import (
     variant_fact,
 )
 from lictor.domain.controls import Control
+from lictor.domain.declared_conflict import (
+    DeclaredConflict,
+    conflict_record,
+    rejection_note,
+    uncounted_note,
+)
 from lictor.domain.declared_stubs import (
     VARIANTS,
     DeclaredStub,
@@ -161,6 +167,7 @@ RejectionKind = Literal[
     "mapeo",
     "sin_escenario",
     "regla_del_rojo",
+    "paso_sin_definir",
     "impostor",
     "sin_prueba",
     "especificacion_cambiada",
@@ -201,6 +208,8 @@ class CheckRedRequest:
     retired_ids: Sequence[str] = ()
     # What rejected this driver's earlier attempts, told with the last once they run out (S36).
     earlier_rejections: Sequence[DriverRejection] = ()
+    # What the fresh driver's call declared, judged: told with its seal or its rejection (N1).
+    conflict: DeclaredConflict | None = None
 
 
 @dataclass(frozen=True)
@@ -1554,7 +1563,12 @@ class CheckRed:
         if not request.driver_fresh:
             raise DriverError(f"El driver sellado no es válido.\n{result.last_error}")
         if exhausted:
-            current = DriverRejection(request.driver_attempts, rejection.kind, rejection.controls)
+            current = DriverRejection(
+                request.driver_attempts,
+                rejection.kind,
+                rejection.controls,
+                rejection_note(request.conflict),
+            )
             raise DriverExhaustedError(
                 driver_exhausted_reason(
                     request.driver_attempts,
@@ -1586,6 +1600,10 @@ class CheckRed:
             test_cases=rejection.cases,
             max_chars=request.error_max_chars,
         )
+        # Only for an attempt that follows: the person reads the declaration in the reason.
+        uncounted = None if final else uncounted_note(request.conflict)
+        if uncounted is not None:
+            condensed = f"{condensed}\n\n{uncounted}"
         self.event_log.append(
             new_event(
                 self.clock,
@@ -1606,7 +1624,12 @@ class CheckRed:
             ok=False,
             last_error=condensed,
             failed_at=rejection.kind,
-            rejection=DriverRejection(request.driver_attempts, rejection.kind, rejection.controls),
+            rejection=DriverRejection(
+                request.driver_attempts,
+                rejection.kind,
+                rejection.controls,
+                rejection_note(request.conflict),
+            ),
         )
 
     def _advance(
@@ -1705,6 +1728,11 @@ class CheckRed:
                 ],
                 "already_met": list(registration.already_met),
                 "public_names": self._created_names(request, commit_sha, step_dir),
+                **(
+                    {"conflict": conflict_record(request.conflict)}
+                    if request.conflict is not None and request.driver_fresh
+                    else {}
+                ),
                 "evidence": step_evidence(step_dir, request.project_root),
                 **self._timing(),
             },
@@ -1741,7 +1769,9 @@ def _verdict_rejection(
     """Say why the verdict rejects a driver its agent may still fix."""
     if not verdict.ok:
         reason = "\n".join(verdict.problems)
-        return _Rejection("regla_del_rojo", reason, verdict.cases, all_cases, output)
+        # A step with no definition hides what the impostors would judge: it goes first.
+        kind: RejectionKind = "paso_sin_definir" if verdict.undefined else "regla_del_rojo"
+        return _Rejection(kind, reason, verdict.cases, all_cases, output)
     return None
 
 

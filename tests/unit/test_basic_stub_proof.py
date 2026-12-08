@@ -7,6 +7,7 @@ import pytest
 from lictor.domain.basic_stub_proof import (
     BASIC_LIMITS_NOTE,
     QUARANTINED_STUBS_NOTE,
+    RELEASED_STUBS_NOTE,
     BasicOutcome,
     TestRejection,
     VariantFact,
@@ -211,3 +212,5 @@ def test_the_report_names_the_controls_the_person_exempted_from_the_driver() -> 
         '"driver": false.'
     )
     assert QUARANTINED_STUBS_NOTE.startswith("Los stubs de un escenario en cuarentena siguen")
+    # S70 (M12): one that left its quarantine passed without anyone removing its stubs.
+    assert RELEASED_STUBS_NOTE.startswith("Un escenario que salió de cuarentena pasó sin")

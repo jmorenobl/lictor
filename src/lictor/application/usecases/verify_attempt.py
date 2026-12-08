@@ -5,6 +5,7 @@ Includes ADR-0001 integrity snapshot for state protection.
 
 import json
 import os
+import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -38,8 +39,12 @@ from lictor.application.run_files import (
 from lictor.application.seal import collect_monitored_files
 from lictor.domain.api import ApiBase
 from lictor.domain.controls import (
+    AgentFix,
     Control,
     RunStep,
+    command_controls,
+    fix_outside,
+    profile_fixes,
     verification_steps,
 )
 from lictor.domain.errors import (
@@ -74,9 +79,12 @@ from lictor.domain.refactor_scope import (
     out_of_scope_reason,
 )
 from lictor.domain.results import (
+    FIX_OUTSIDE,
+    FIX_UNCHANGED,
     AcceptanceRun,
     Block,
     ControlEntry,
+    FixRecord,
     NotExecuted,
     Proceed,
     Ran,
@@ -86,6 +94,7 @@ from lictor.domain.results import (
     VerifyResult,
     consequence,
     control_record,
+    fix_failed_reason,
 )
 from lictor.domain.rules import (
     ACCEPTANCE_ENV,
@@ -135,7 +144,8 @@ class VerifyAttemptRequest:
     acceptance_run: str = ""
     acceptance_timeout_s: int = 600
     green_scenario_ids: Sequence[str] = field(default_factory=tuple)
-    pending_scenario_ids: Sequence[str] = field(default_factory=tuple)
+    # What a passing tree may also turn green: the pending and the quarantined (S70).
+    collateral_candidates: Sequence[str] = field(default_factory=tuple)
     all_scenario_ids: Sequence[str | ScenarioId] = field(default_factory=tuple)
     scenario_files: Mapping[str, str] = field(default_factory=dict)  # relative to the project
     error_max_chars: int = 4000
@@ -155,6 +165,7 @@ class VerifyAttemptRequest:
     # The commit the run started from, against which the public API is compared (ADR-0017).
     api_base: str | None = None
     api: ApiBase | None = None  # filled in by VerifyAttempt.execute
+    fixed: FixRecord | None = None  # set by VerifyAttempt for the tree its one fix left (S71)
     step_dir: Path | None = None  # filled in by VerifyAttempt.execute
     tree_dir: Path | None = None  # filled in by VerifyAttempt.execute
 
@@ -175,6 +186,28 @@ class _Failure:
     scenario_results: dict[str, str] = field(default_factory=dict)
     reverted_files: tuple[str, ...] = ()
     failure: tuple[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class _Tampered:
+    """A fix that changed the run's state: restored, and the attempt fails at `L0-estado`."""
+
+    changes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _FixFailed:
+    """A fix whose command didn't end well: the first failure stays."""
+
+    reason: str
+
+
+def _with_fix(result: VerifyResult, record: FixRecord) -> VerifyResult:
+    """The result with Lictor's fix in it; a failure also tells the agent what the fix did."""
+    if result.ok:
+        return replace(result, fixed=record)
+    error = f"{result.condensed_error}\n\n{record.note()}" if result.condensed_error else None
+    return replace(result, fixed=record, condensed_error=error or record.note())
 
 
 def control_summaries(result: VerifyResult) -> dict[str, dict[str, object]]:
@@ -315,7 +348,8 @@ class VerifyAttempt:
         step_dir = new_step_dir(prefix.with_name(f"{prefix.name}-{step}"))
         req = replace(req, step_dir=step_dir)
         result = self._verify(req, scenario)
-        return replace(result, evidence=step_evidence(step_dir, self.project_root))
+        evidence = step_evidence(step_dir, self.project_root)
+        return replace(result, evidence=evidence, reports=result.reports or evidence["path"])
 
     def _verify(self, req: VerifyAttemptRequest, scenario: str) -> VerifyResult:
         gates = self._run_gates(req)
@@ -332,7 +366,7 @@ class VerifyAttempt:
         with verification_tree(self.vcs, candidate.sha, self.project_root) as tree:
             result = self._run_commands(replace(req, tree_dir=tree))
         if not result.ok:
-            return result
+            return self._fix(req, scenario, candidate, result)
 
         # The commands above run project code, which can reach the environment as well.
         env_problem = self._environment_problem(req)
@@ -346,10 +380,107 @@ class VerifyAttempt:
                     acceptance=result.acceptance,
                 ),
             )
-        collateral = collateral_greens(result.scenario_results, req.pending_scenario_ids, scenario)
+        collateral = collateral_greens(result.scenario_results, req.collateral_candidates, scenario)
         if collateral:
             candidate = self._chain_collateral(req, candidate, collateral)
         return replace(result, candidate=candidate, collateral=tuple(collateral))
+
+    def _fix(
+        self, req: VerifyAttemptRequest, scenario: str, candidate: Candidate, failed: VerifyResult
+    ) -> VerifyResult:
+        """Apply the profile's fixes once, when the first control to block has one (S71).
+
+        They run in a clean clone of the candidate, in the verification environment and inside
+        `IntegritySnapshot`, as any project command. The fixed tree is taken only if it changes
+        nothing but files the attempt changed, and then it is verified whole, as a new candidate;
+        otherwise the first failure stays, saying why. There is never a second fix.
+        """
+        fixes = profile_fixes(failed.failed_at, req.controls, self.environment.installed_plugins)
+        if not fixes:
+            return failed
+        if req.fixed is not None:
+            return _with_fix(failed, replace(req.fixed, enough=False))
+        step_dir = self._step_dir(req)
+        fix_dir = new_step_dir(step_dir / "fix")
+        record = FixRecord(
+            controls=tuple(f.control_id for f in fixes),
+            commands=tuple(f.command for f in fixes),
+            first_failed_at=failed.failed_at or "",
+            first_error_path=failed.error_path,
+        )
+        applied = self._apply_fixes(req, candidate, fixes, fix_dir)
+        if isinstance(applied, _Tampered):
+            tampering = _Failure(
+                "L0-estado", describe_tampering(applied.changes), controls=failed.controls
+            )
+            discarded = replace(record, discarded=STATE_TAMPERED.lower())
+            return _with_fix(self._fail(replace(req, step_dir=fix_dir), tampering), discarded)
+        if isinstance(applied, _FixFailed):
+            return _with_fix(failed, replace(record, discarded=applied.reason))
+        record = self._judge_fix(req, candidate, applied, record, fix_dir)
+        if record.discarded is not None:
+            return _with_fix(failed, record)
+        return self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+
+    def _verify_fixed(
+        self, req: VerifyAttemptRequest, scenario: str, record: FixRecord, step_dir: Path
+    ) -> VerifyResult:
+        """Verify the fixed tree whole: this verification decides the attempt, and its reports
+        are the ones the refactor's baseline and the run's survey read (S71)."""
+        fixed_dir = new_step_dir(step_dir / "fixed-verify")
+        result = self._verify(replace(req, fixed=record, step_dir=fixed_dir), scenario)
+        reports = relative_to_project(fixed_dir, self.project_root)
+        if result.fixed is not None:
+            # It failed again at a control with a fix, and already says the fix isn't enough.
+            return replace(result, reports=reports)
+        return replace(_with_fix(result, record), reports=reports)
+
+    def _judge_fix(
+        self,
+        req: VerifyAttemptRequest,
+        candidate: Candidate,
+        fixed_tree: str,
+        record: FixRecord,
+        fix_dir: Path,
+    ) -> FixRecord:
+        """Take a fixed tree only if it rewrites nothing but files the attempt changed (S71)."""
+        if fixed_tree == candidate.tree:
+            return replace(record, discarded=FIX_UNCHANGED)
+        files = tuple(self.vcs.changed_paths(candidate.tree, fixed_tree))
+        write_text(fix_dir / "files.txt", "".join(f"{path}\n" for path in files))
+        attempt = [change.path for change in self.vcs.changes(self._tree(req))]
+        outside = tuple(fix_outside(files, attempt))
+        if outside:
+            return replace(record, files=files, outside=outside, discarded=FIX_OUTSIDE)
+        return replace(record, files=files)
+
+    def _apply_fixes(
+        self,
+        req: VerifyAttemptRequest,
+        candidate: Candidate,
+        fixes: Sequence[AgentFix],
+        fix_dir: Path,
+    ) -> str | _FixFailed | _Tampered:
+        """Run each fix in a clean clone of the candidate: the tree it leaves, or why not."""
+        timeouts = {c.id: c.timeout_s for c in command_controls(req.controls)}
+        with verification_tree(self.vcs, candidate.sha, self.project_root) as clone:
+            for fix in fixes:
+                command = shlex.split(fix.command)
+                snapshot = IntegritySnapshot(
+                    self.project_root / ".lictor", self.project_root, self.vcs
+                )
+                output = self.environment.run(command, clone, timeouts[fix.control_id])
+                snapshot.verify_and_restore()
+                save_output(fix_dir / f"{fix.control_id}.log", command, output)
+                if snapshot.changes:
+                    return _Tampered(tuple(snapshot.changes))
+                if output.timed_out or output.returncode != 0:
+                    return _FixFailed(
+                        fix_failed_reason(
+                            fix.command, output.returncode, timed_out=output.timed_out
+                        )
+                    )
+            return self.vcs.capture(clone)
 
     def _chain_collateral(
         self, req: VerifyAttemptRequest, candidate: Candidate, collateral: Sequence[str]
@@ -413,11 +544,17 @@ class VerifyAttempt:
         return self.environment.run(cmd, self._tree_dir(req), timeout_s)
 
     def _create_candidate(self, req: VerifyAttemptRequest, scenario: str) -> Candidate:
+        # Git tells which greens aren't literally the agent's: Lictor applied a fix (S71).
+        fixed = {"Lictor-Fixed": ", ".join(req.fixed.controls)} if req.fixed else {}
         if req.role == "refactor":
             return self.vcs.commit_tree(
                 self._tree(req),
                 message=refactor_subject(scenario),
-                trailers={"Lictor-Run": req.run_id, "Lictor-Refactor-Of": req.refactor_of},
+                trailers={
+                    "Lictor-Run": req.run_id,
+                    "Lictor-Refactor-Of": req.refactor_of,
+                    **fixed,
+                },
             )
         return self.vcs.commit_tree(
             self._tree(req),
@@ -426,6 +563,7 @@ class VerifyAttempt:
                 "Scenario": scenario,
                 "Lictor-Run": req.run_id,
                 "Lictor-Attempts": str(req.attempt),
+                **fixed,
             },
         )
 

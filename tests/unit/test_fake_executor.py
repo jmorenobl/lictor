@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from lictor.adapters.agents.fake import FakeExecutor
+from lictor.adapters.agents.fake import FakeExecutor, FakeMode
 from lictor.application.ports import Executor
 from lictor.domain.model import AgentTask
 
@@ -50,7 +50,7 @@ class TestFakeExecutor:
         res = fake.run(task)
 
         assert res.status == "ok"
-        assert res.spec_conflict is None
+        assert res.conflict is None
         assert target_file.exists()
         assert target_file.read_text() == "def add(a, b): return a + b\n"
         assert res.tokens.input > 0
@@ -65,9 +65,33 @@ class TestFakeExecutor:
         res = fake.run(task)
 
         assert res.status == "ok"
-        assert res.spec_conflict is not None
-        assert "contradice" in res.spec_conflict.lower() or "imposible" in res.spec_conflict.lower()
+        assert res.conflict is not None
+        assert res.conflict.rules == ("la regla A", "la regla B")
+        assert "imposible" in res.conflict.reason
         assert "LICTOR: SPEC_CONFLICT" in res.text
+
+    @pytest.mark.parametrize(
+        ("mode", "readable", "scenarios"),
+        [
+            ("conflict_scenario", True, ("IVA-001",)),
+            ("conflict_empty", True, ()),
+            ("conflict_no_id", True, ("ZZZ-999",)),
+            ("conflict_unformed", False, ()),
+        ],
+    )
+    def test_each_conflict_mode_declares_its_shape(
+        self, tmp_path: Path, mode: FakeMode, readable: bool, scenarios: tuple[str, ...]
+    ) -> None:
+        fake = FakeExecutor(mode=mode)
+        task = _sample_task(
+            tmp_path, tmp_path / "raw.json", prompt="Objetivo: que pase el escenario IVA-001"
+        )
+
+        res = fake.run(task)
+
+        assert res.conflict is not None
+        assert res.conflict.readable is readable
+        assert res.conflict.scenarios == scenarios
 
     def test_mode_rate_limit(self, tmp_path: Path) -> None:
         fake = FakeExecutor(mode="rate_limit")
@@ -126,7 +150,7 @@ class TestFakeExecutor:
         )
 
         assert fake.run(task1).status == "ok"
-        assert fake.run(task2).spec_conflict is not None
+        assert fake.run(task2).conflict is not None
         assert fake.run(task3).status == "rate_limited"
 
     def test_fixtures_dir_copy(self, tmp_path: Path) -> None:

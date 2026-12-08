@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import inspect
+import json
 import os
 import sys
 import tokenize
@@ -32,11 +33,14 @@ SCENARIO = "lictor.scenario"
 FEATURE = "lictor.feature"
 STEP = "lictor.step"
 STATEMENT = "lictor.statement"
+UNDEFINED_STEP = "lictor.undefined_step"
 
 # The exception a Gherkin step raised, the kind of that step and the code of its function, real
 # one first. The report records them only for that same exception: the hook also sees an `xfail`
 # raised in a step, which fails nothing.
 _STEP_ERROR = pytest.StashKey[tuple[BaseException, str, tuple[Any, ...]]]()
+# The steps of the test's scenario no definition matches: `[keyword, line, text]` each.
+_UNDEFINED = pytest.StashKey[list[list[Any]]]()
 # The errors of the pytest-xdist workers already reported as a case.
 _WORKERS_DOWN = pytest.StashKey[set[str]]()
 
@@ -155,6 +159,55 @@ def pytest_bdd_before_scenario(request: pytest.FixtureRequest, feature: Any, sce
     root = request.config.rootpath
     request.node.user_properties.append((SCENARIO, " ".join(sorted(scenario.tags))))
     request.node.user_properties.append((FEATURE, _relative(feature.filename, root)))
+    _look_for_undefined(request, scenario)
+
+
+def _step_lookup() -> Any:
+    """pytest-bdd's own lookup of a step's definition, or None if this version has none.
+
+    It isn't public API (`pytest_bdd.scenario.get_step_function`, 8.x and 9.x): without it only
+    the public hook below tells an undefined step, and only once the steps before it pass.
+    """
+    module = sys.modules.get("pytest_bdd.scenario")
+    found = getattr(module, "get_step_function", None)
+    return found if callable(found) else None
+
+
+def _look_for_undefined(request: pytest.FixtureRequest, scenario: Any) -> None:
+    """Find every step of the scenario no definition matches, before the first one runs.
+
+    pytest-bdd looks each definition up as it reaches its step, so a step before it that fails,
+    as a stub does at the red, hides it. The lookup runs pytest-bdd's own, the one it runs next,
+    and decides nothing: anything it raises leaves the test as it would run without it.
+    """
+    lookup = _step_lookup()
+    if lookup is None:
+        return
+    try:
+        missing = [step for step in scenario.steps if lookup(request=request, step=step) is None]
+    except Exception:  # the lookup is pytest-bdd's: a failure of it belongs to the test's run
+        return
+    for step in missing:
+        _note_undefined(request.node, step)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_bdd_step_func_lookup_error(
+    request: pytest.FixtureRequest, feature: Any, scenario: Any, step: Any, exception: Exception
+) -> None:
+    """The step pytest-bdd found no definition for, when the lookup above couldn't run."""
+    _note_undefined(request.node, step)
+
+
+def _note_undefined(node: pytest.Item, step: Any) -> None:
+    found = node.stash.setdefault(_UNDEFINED, [])
+    entry = [
+        str(getattr(step, "keyword", "")).strip(),
+        int(getattr(step, "line_number", 0) or 0),
+        str(getattr(step, "name", "")),
+    ]
+    if entry not in found:
+        found.append(entry)
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -200,6 +253,9 @@ def pytest_runtest_makereport(
         item.user_properties.append((LINE, line))
         item.user_properties.append((STEP, _failed_step(item, call.excinfo.value)))
         item.user_properties.append((STATEMENT, _failed_statements(item, call.excinfo, root)))
+        undefined = item.stash.get(_UNDEFINED, None)
+        if undefined:
+            item.user_properties.append((UNDEFINED_STEP, json.dumps(undefined)))
 
 
 def _failed_step(item: pytest.Item, failure: BaseException) -> str:

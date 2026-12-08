@@ -14,12 +14,14 @@ compared as text, relative to the project, so a report must name files as git do
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from typing import Literal
 
 from lictor.domain.complexity import OverLimit
+from lictor.domain.controls import CommandControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import TreeChange
-from lictor.domain.refactor import Findings
+from lictor.domain.refactor import Findings, Measure, Outside, SkipReason
 from lictor.domain.reports import Clone, FunctionComplexity
 from lictor.domain.rules import path_within
 
@@ -138,12 +140,59 @@ def _of[T](findings: Sequence[Findings], kind: type[T]) -> list[T]:
     return [f for f in findings if isinstance(f, kind)]
 
 
-def outside_scope(findings: Iterable[Findings], scope: RefactorScope) -> str:
-    """The line on what the measures found outside the scope: counted, never named."""
+def outside_counts(findings: Iterable[Findings], scope: RefactorScope) -> Outside:
+    """What the measures found outside the scope, counted."""
     found = list(findings)
     functions = sum(len(o.functions) for o in _of(found, OverLimit)) - len(scope.functions)
     clones = sum(len(d.clones) for d in _of(found, Duplication)) - len(scope.clones)
-    return outside_scope_text(functions, clones)
+    return Outside(functions, clones)
+
+
+def outside_scope(findings: Iterable[Findings], scope: RefactorScope) -> str:
+    """The line on what the measures found outside the scope: counted, never named."""
+    outside = outside_counts(findings, scope)
+    return outside_scope_text(outside.functions, outside.clones)
+
+
+# Whether a refactor has something to be asked (amendment of 0.31.0 of ADR-0010): the scope names
+# a function or a clone; every measure of the code found none there; nothing measures the code; or
+# a measure of it didn't measure, so nobody knows.
+type RefactorNeed = Literal["asked", "nothing", "no_controls", "unmeasured"]
+
+
+def refactor_need(
+    scope: RefactorScope, baseline: Mapping[str, Measure], code: Sequence[CommandControl]
+) -> RefactorNeed:
+    """Whether the refactor of a green has anything to be asked, from what its scope names.
+
+    `code` are the controls that measure the code, and `baseline` what the green's verification
+    measured. What counts is exactly what the prompt would name and `L0-alcance` allows: what the
+    measures found outside the scope doesn't. A control of the code that left no findings (it
+    failed, or its report wasn't valid) says nothing of what there is to do.
+    """
+    if not code:
+        return "no_controls"
+    measured = [baseline.get(control.id) for control in code]
+    if any(m is None or m.findings is None for m in measured):
+        return "unmeasured"
+    if scope.functions or scope.clones:
+        return "asked"
+    return "nothing"
+
+
+def skip_reason(need: RefactorNeed) -> SkipReason | None:
+    """Why a refactor with this need is not called, or None if it is.
+
+    Nothing found, or nothing measuring the code, is not called; a measure that failed is, as
+    before 0.31.0: Lictor doesn't know there is nothing to do.
+    """
+    match need:
+        case "nothing":
+            return "no_findings"
+        case "no_controls":
+            return "no_measures"
+        case "asked" | "unmeasured":
+            return None
 
 
 def out_of_scope(scope: RefactorScope, changes: Sequence[TreeChange], code: CodePaths) -> list[str]:

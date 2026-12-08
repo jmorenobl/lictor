@@ -19,6 +19,7 @@ from tests.integration.repro.harness import (
     git,
     good_refactor,
     green_ids,
+    planted_impl,
     run_lictor,
     with_refactor,
     write,
@@ -45,7 +46,7 @@ def test_each_implemented_green_gets_a_refactor_that_keeps_every_green(
     make_project: ProjectFactory,
 ) -> None:
     root = make_project()
-    agent = Agent(refactor=good_refactor)
+    agent = Agent(impl=planted_impl, refactor=good_refactor)
 
     assert run_lictor(root, agent) == Outcome(0)
 
@@ -69,7 +70,7 @@ def test_a_refactor_that_passes_fewer_unit_tests_is_discarded_and_the_green_stay
     make_project: ProjectFactory,
 ) -> None:
     root = make_project()
-    agent = Agent(refactor=_empties_the_unit_tests)
+    agent = Agent(impl=planted_impl, refactor=_empties_the_unit_tests)
 
     assert run_lictor(root, agent) == Outcome(0)
 

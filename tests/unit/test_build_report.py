@@ -10,6 +10,7 @@ from lictor.application.usecases.build_report import (
     BuildReport,
     BuildReportRequest,
 )
+from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.driver_measures import (
     DriverMeasures,
     InterfaceMeasure,
@@ -20,6 +21,7 @@ from lictor.domain.driver_measures import (
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
 from lictor.domain.model import Event, JournalDamage, StepCounts, StepValue
+from lictor.domain.results import FIX_SCOPE_HINT
 
 
 class InMemoryEventLog(EventLog):
@@ -948,6 +950,45 @@ def _summary_run() -> list[Event]:
     ]
 
 
+def _with_conflict(event: Event, text: str, pending: set[str]) -> Event:
+    role = "implement" if event.scenarioid else "driver"
+    conflict = judge_declaration(
+        read_declaration(text), role=role, pending=pending, driver_roots=()
+    )
+    return replace(event, data={**event.data, "conflict": conflict_record(conflict)})
+
+
+def test_report_tells_the_conflict_the_driver_was_sealed_with(tmp_path: Path) -> None:
+    """N1: phase 10's report never said «conflict»; the run ended with 0 all the same."""
+    declared = '{"scenarios": ["IVA-001", "IVA-002"], "reason": "IVA-002 ya fija el tipo"}'
+    events = _summary_run()
+    events[2] = _with_conflict(events[2], declared, {"IVA-001"})
+    events[3] = _with_conflict(events[3], declared, {"IVA-001"})
+
+    report = _report(tmp_path, events)
+
+    summary = report.split("## Resumen")[1].split("\n## ")[0]
+    assert (
+        "- **Conflicto del driver**: en IVA-001 (con IVA-002): IVA-002 ya fija el tipo; se selló "
+        "igual"
+    ) in summary
+    section = report.split("## Conflictos declarados")[1].split("\n## ")[0]
+    assert section.strip() == (
+        "- **driver**, intento 1 (escenarios): conflicto en IVA-001 (con IVA-002): IVA-002 ya "
+        "fija el tipo. Destino: sellado igual."
+    )
+    assert report.index("## Conflictos declarados") < report.index("## Escenarios")
+    assert "| IVA-001 | General | verde (conflicto declarado) |" in report
+    assert "| IVA-002 | R | verde (colateral) |" in report
+
+
+def test_report_without_declarations_has_no_section_of_them(tmp_path: Path) -> None:
+    report = _report(tmp_path, _summary_run())
+
+    assert "Conflictos declarados" not in report
+    assert "Conflicto del driver" not in report
+
+
 def test_report_gives_the_calls_and_cost_of_the_whole_run(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 
@@ -1190,12 +1231,16 @@ def test_a_discarded_refactor_names_where_it_failed_and_costs_no_attempt(tmp_pat
 
 
 def test_a_refactor_says_what_it_rewrote_that_its_scenario_didnt_write(tmp_path: Path) -> None:
-    """S63, S43: nothing is discarded for it; the review knows where to look."""
+    """S63, S43, S88: nothing is discarded for it; the review knows where to look."""
     run = _refactor_run("applied")
     refactored = run[-2]
     rewritten = {
-        "earlier": {"src/prestamos.py": [[9, 12], [20, 20]]},
+        "base": "b" * 40,
+        "ref": None,
+        "prior": {"src/prestamos.py": [[9, 12], [20, 20]]},
+        "prior_driver": {},
         "driver": {"src/tarifas.py": [[2, 2]]},
+        "work": {"src/prestamos.py": [[30, 31]]},
     }
     added = {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
     data = {**refactored.data, "rewritten": rewritten, "added": added}
@@ -1208,15 +1253,65 @@ def test_a_refactor_says_what_it_rewrote_that_its_scenario_didnt_write(tmp_path:
     )
 
     assert (
-        "  - Reescribió código que su escenario no escribió: `src/prestamos.py` 9-12, 20"
+        f"  - Reescribió código anterior a este run (base `{'b' * 12}`): "
+        "`src/prestamos.py` 9-12, 20"
     ) in section
     assert "  - Reescribió líneas del driver: `src/tarifas.py` 2" in section
+    assert "  - Reescribió 2 líneas escritas antes en este run" in section
+
+
+def _skipped_run(data: dict[str, object]) -> list[Event]:
+    """A run whose refactor was never called: no agent call, no verification."""
+    refactored = _event(
+        "lictor.scenario.refactored.v1",
+        {
+            "outcome": "skipped",
+            "attempt": 1,
+            "commit": None,
+            "failed_at": None,
+            "collateral": [],
+            **data,
+        },
+        "IVA-001",
+    )
+    run = _summary_run()
+    return [*run[:-1], refactored, run[-1]]
+
+
+def test_a_skipped_refactor_says_why_and_costs_nothing(tmp_path: Path) -> None:
+    """Amendment of 0.31.0 of ADR-0010: no call when there is nothing to ask."""
+    report = _report(
+        tmp_path,
+        _skipped_run({"skipped": "no_findings", "outside": {"functions": 2, "clones": 1}}),
+    )
+
+    assert "| IVA-001 | General | verde | omitido (sin hallazgos) | 1 |" in report
+    section = report.split("## Refactors")[1].split("##")[0]
+    assert "- **IVA-001**: omitido (sin hallazgos); 0 llamadas, 0,0000 $, 0 s" in section
+    assert "  - Fuera de lo que cambió su escenario: 2 funciones, 1 clon" in section
+    assert "- **Llamadas al agente**: 2 (driver: 1, implementación: 1)" in report
+
+
+def test_a_refactor_skipped_for_no_measures_says_so(tmp_path: Path) -> None:
+    report = _report(
+        tmp_path, _skipped_run({"skipped": "no_measures", "outside": {"functions": 0}})
+    )
+
+    assert "| IVA-001 | General | verde | omitido (sin medidas) | 1 |" in report
+    assert "Fuera de lo que cambió" not in report
 
 
 def test_a_refactor_that_rewrote_only_its_scenario_says_nothing_more(tmp_path: Path) -> None:
     run = _refactor_run("applied")
     refactored = run[-2]
-    nothing = {"earlier": {}, "driver": {}}
+    nothing = {
+        "base": "b" * 40,
+        "ref": None,
+        "prior": {},
+        "prior_driver": {},
+        "driver": {},
+        "work": {},
+    }
     run[-2] = replace(refactored, data={**refactored.data, "rewritten": nothing})
 
     section = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
@@ -1282,14 +1377,14 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
     """The cut attempts cost 3.74 $ and 9.18 $ in two runs of a real project, and nothing said."""
     tokens = {"input": 1, "output": 1}
     events = [
-        _turned(_call(None, 1, 2.5, tokens), num_turns=78, max_turns=80),
-        _turned(_call("IVA-001", 1, 1.87, tokens), num_turns=40, max_turns=40, status="max_turns"),
+        _turned(_call(None, 1, 2.5, tokens), turns=57, max_turns=100),
+        _turned(_call("IVA-001", 1, 1.87, tokens), turns=40, max_turns=40, status="max_turns"),
         _event("lictor.verify.finished.v2", {"attempt": 1, "ok": False}, "IVA-001"),
-        _turned(_call("IVA-002", 1, 1.5, tokens), num_turns=40, max_turns=40, status="max_turns"),
+        _turned(_call("IVA-002", 1, 1.5, tokens), turns=40, max_turns=40, status="max_turns"),
         _event("lictor.verify.finished.v2", {"attempt": 1, "ok": True}, "IVA-002"),
         _turned(
             _call("IVA-001", 2, 0.9, tokens),
-            num_turns=25,
+            turns=25,
             max_turns=40,
             status="ok",
             whole_acceptance_runs=2,
@@ -1299,12 +1394,14 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
     section = _report(tmp_path, events).split("## Turnos del agente")[1].split("\n## ")[0]
 
     lines = section.strip().splitlines()
-    # IVA-002's cut attempt passed its verification, and was committed: not lost.
+    # IVA-002's cut attempt passed its verification, and was committed: not lost. The driver's
+    # 57 calls of 100 are far from its own limit, and the warning names only the implementer's.
     assert lines[2:4] == [
-        "| driver | 1 | 78 | 80 | 1 | 0 | — | — | 0 |",
+        "| driver | 1 | 57 | 100 | 0 | 0 | — | — | 0 |",
         "| implementación | 3 | 40 | 40 | 2 | 2 | 1 | 1,87 $ | 2 |",
     ]
-    assert lines[-1].startswith("- ⚠ 3 llamadas llegaron al 80 %")
+    assert lines[-1].startswith("- ⚠ 2 llamadas llegaron al 80 %")
+    assert lines[-1].endswith("valora subir `backend.max_turns.implement`.")
 
 
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
@@ -1740,3 +1837,116 @@ def test_the_retired_scenarios_are_listed(tmp_path: Path) -> None:
     assert "IVA-003" in section
     none = _event("lictor.driver.sealed.v1", {"commit": "abc", "retired": []})
     assert "Ningún escenario retirado" in _report(tmp_path, [none])
+
+
+def _section(report: str, title: str) -> str:
+    return report.split(f"## {title}\n")[1].split("\n## ", maxsplit=1)[0].rstrip("\n")
+
+
+def _quarantined_then_released(reason: str, details: str) -> list[Event]:
+    loaded = _event(
+        "lictor.spec.loaded.v1",
+        {"scenarios": [{"id": "RED-001", "name": "A"}, {"id": "RED-002", "name": "B"}]},
+    )
+    quarantined = _event(
+        "lictor.scenario.quarantined.v1", {"reason": reason, "details": details}, "RED-001"
+    )
+    own = _event("lictor.scenario.green.v1", {"commit": "b" * 40, "attempt": 1}, "RED-002")
+    released = _event(
+        "lictor.scenario.green.v1",
+        {
+            "commit": "c" * 40,
+            "attempt": 0,
+            "collateral": True,
+            "quarantined": reason,
+            "with": "RED-002",
+        },
+        "RED-001",
+    )
+    return [loaded, quarantined, own, released]
+
+
+def test_a_released_quarantine_leaves_the_count_and_is_told_apart(tmp_path: Path) -> None:
+    """S70: what a later green's tree made pass is green, not quarantined, and says why."""
+    report = _report(tmp_path, _quarantined_then_released("intentos agotados", "falló format"))
+
+    assert "**Escenarios en verde**: 2" in report
+    assert "**Escenarios en cuarentena**: 0" in report
+    assert "**Salieron de cuarentena**: 1" in report
+    assert "*Ningún escenario en cuarentena.*" in _section(report, "Cuarentenas")
+    assert _section(report, "Salieron de cuarentena") == (
+        "- **RED-001**: estaba en cuarentena (intentos agotados); pasa con el código de RED-002 "
+        f"en `{'c' * 12}`"
+    )
+    assert "RED-001" not in _section(report, "Verdes colaterales")
+
+
+def test_a_released_conflict_says_the_tree_refuted_it(tmp_path: Path) -> None:
+    report = _report(tmp_path, _quarantined_then_released("spec_conflict", "El driver no guarda"))
+
+    assert _section(report, "Salieron de cuarentena") == (
+        "- **RED-001**: estaba en cuarentena (spec_conflict); pasa con el código de RED-002 en "
+        f"`{'c' * 12}`. El conflicto que declaró quedó refutado por ese árbol:\n"
+        "  ```\n  El driver no guarda\n  ```"
+    )
+
+
+def test_without_a_released_quarantine_or_a_fix_the_report_leaves_their_sections_out(
+    tmp_path: Path,
+) -> None:
+    """E5 of the code review: as «Conflictos declarados», only when there is something."""
+    report = _report(tmp_path, [])
+
+    assert "Salieron de cuarentena" not in report
+    assert "Arreglos de Lictor" not in report
+    assert "Intentos salvados" not in report
+
+
+def _fixed_verification(attempt: int, ok: bool, **fixed: object) -> Event:
+    record: dict[str, object] = {
+        "controls": ["format"],
+        "commands": ["fmt"],
+        "files": ["src/a.py"],
+        "first_failed_at": "format",
+        "discarded": None,
+        "outside": [],
+        "enough": True,
+        **fixed,
+    }
+    return _event(
+        "lictor.verify.finished.v2",
+        {"attempt": attempt, "ok": ok, "failed_at": None if ok else "unit", "fixed": record},
+        "IVA-001",
+    )
+
+
+def test_lictors_fixes_are_counted_marked_and_listed(tmp_path: Path) -> None:
+    """S71: an attempt a fix saved, one it didn't, and one whose fix was discarded (N3)."""
+    discarded = _fixed_verification(
+        3, False, discarded="cambió ficheros que el intento no tocó", outside=["tests/x.py"]
+    )
+    report = _report(
+        tmp_path,
+        [_fixed_verification(1, True), _fixed_verification(2, False), discarded],
+    )
+
+    assert "**Intentos salvados por un arreglo de Lictor**: 1" in report
+    assert "**Arreglos que no salvaron el intento**: 2" in report
+    assert "| IVA-001 | 1 | verde (arreglado por Lictor; antes format) | - |" in report
+    assert "| IVA-001 | 3 | unit (arreglo descartado; antes format) | - |" in report
+    assert _section(report, "Arreglos de Lictor").splitlines() == [
+        "- **IVA-001**, intento 1: format: salvó el intento; cambió `src/a.py`",
+        "- **IVA-001**, intento 2: format: cambió `src/a.py`; el árbol arreglado falla en otro "
+        "sitio",
+        "- **IVA-001**, intento 3: format: no se aplicó, cambió ficheros que el intento no tocó "
+        f"(`tests/x.py`); {FIX_SCOPE_HINT}",
+    ]
+
+
+def test_a_fix_that_wasnt_enough_says_so(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_fixed_verification(1, False, enough=False)])
+
+    assert _section(report, "Arreglos de Lictor") == (
+        "- **IVA-001**, intento 1: format: no bastó, el árbol arreglado vuelve a fallar en un "
+        "control con arreglo"
+    )

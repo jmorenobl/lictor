@@ -16,6 +16,7 @@ from tests.integration.repro.harness import (
     good_impl,
     good_refactor,
     green_ids,
+    planted_impl,
     run_lictor,
     with_refactor,
 )
@@ -51,7 +52,7 @@ def test_with_format_off_nothing_asks_to_format_and_the_refactor_stays_in_scope(
     def refactor(task: AgentTask, scenario_id: str, attempt: int) -> None:
         good_refactor(task, scenario_id, attempt)
 
-    agent = Agent(impl=good_impl, refactor=refactor)
+    agent = Agent(impl=planted_impl, refactor=refactor)
 
     assert run_lictor(root, agent) == Outcome(0)
 

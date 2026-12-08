@@ -32,7 +32,10 @@ from lictor.domain.reports import (
 from lictor.domain.results import ControlEntry, Executed, Judged, Read
 from lictor.domain.rewritten import NOTHING_REWRITTEN, Rewritten
 
-RefactorOutcome = Literal["applied", "discarded", "unchanged"]
+RefactorOutcome = Literal["applied", "discarded", "unchanged", "skipped"]
+# Why a refactor was never called: the measures of the code found nothing on its green's lines,
+# or nothing measures the code (amendment of 0.31.0 of ADR-0010).
+SkipReason = Literal["no_findings", "no_measures"]
 REFACTOR_REGRESSION: Final[str] = "L0-regresión"
 REFACTORED: Final[str] = "lictor.scenario.refactored.v1"
 # A call cut short that left nothing: there is no tree to judge, and nothing says it was done.
@@ -77,6 +80,55 @@ NOTHING_ADDED: Final = Added()
 
 
 @dataclass(frozen=True)
+class Outside:
+    """What the measures found outside a refactor's scope, counted: what it wasn't asked for."""
+
+    functions: int = 0  # above a complexity limit
+    clones: int = 0
+
+    def record(self) -> dict[str, int]:
+        """What `scenario.refactored` keeps."""
+        return {"functions": self.functions, "clones": self.clones}
+
+    @staticmethod
+    def of(value: object) -> "Outside":
+        """Read back what `record` wrote; a field that can't be read counts nothing."""
+        if not isinstance(value, Mapping):
+            return NOTHING_OUTSIDE
+        functions, clones = value.get("functions"), value.get("clones")
+        return Outside(
+            functions if isinstance(functions, int) else 0,
+            clones if isinstance(clones, int) else 0,
+        )
+
+    def text(self) -> str:
+        """`N funciones, M clones`, or nothing when both are none."""
+        if not self.functions and not self.clones:
+            return ""
+        functions = f"{self.functions} {'función' if self.functions == 1 else 'funciones'}"
+        clones = f"{self.clones} {'clon' if self.clones == 1 else 'clones'}"
+        return f"{functions}, {clones}"
+
+
+NOTHING_OUTSIDE: Final = Outside()
+
+# How a skipped refactor is told, by why: in the report's cell and the progress line.
+SKIPPED_TEXT: Final[Mapping[SkipReason, str]] = {
+    "no_findings": "sin hallazgos",
+    "no_measures": "sin medidas",
+}
+
+
+def skip_reason_of(value: object) -> SkipReason | None:
+    """Read back the reason a `scenario.refactored` gives for a skipped refactor."""
+    match value:
+        case "no_findings" | "no_measures":
+            return value
+        case _:
+            return None
+
+
+@dataclass(frozen=True)
 class RefactorRecord:
     """What came of the refactor of a scenario, as `scenario.refactored` tells it."""
 
@@ -87,11 +139,21 @@ class RefactorRecord:
     failed_at: str | None = None  # where a discarded one failed
     collateral: tuple[str, ...] = ()  # pending scenarios its tree also turned green
     added: Added = NOTHING_ADDED  # to the public interface (S42)
-    # What an applied one rewrote that its scenario didn't write (S63, S43).
+    # What an applied one rewrote that its scenario didn't write (S63, S43, S88).
     rewritten: Rewritten = NOTHING_REWRITTEN
+    skipped: SkipReason | None = None  # why a skipped one was never called
+    outside: Outside = NOTHING_OUTSIDE  # what a skipped one wasn't asked for, counted
 
     def data(self) -> dict[str, object]:
-        """The event's data: every field but the scenario, which the event carries apart."""
+        """The event's data: every field but the scenario, which the event carries apart.
+
+        A skipped refactor adds why, and what the measures found outside its scope.
+        """
+        skipped = (
+            {"skipped": self.skipped, "outside": self.outside.record()}
+            if self.skipped is not None
+            else {}
+        )
         return {
             "outcome": self.outcome,
             "attempt": self.attempt,
@@ -100,6 +162,7 @@ class RefactorRecord:
             "collateral": list(self.collateral),
             "rewritten": self.rewritten.record(),
             "added": self.added.record(),
+            **skipped,
         }
 
 

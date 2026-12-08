@@ -55,7 +55,7 @@ from lictor.domain.head_controls import (
     not_measured_yet,
     stub_tolerance_warning,
 )
-from lictor.domain.model import CommandOutput, PreconditionProblem
+from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
     PromptBudget,
@@ -84,6 +84,7 @@ from lictor.domain.rules import (
 from lictor.domain.run_branches import uncommitted_left_out
 from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
+from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
 KEPT = (
@@ -259,6 +260,7 @@ class CheckPreconditions:
     suppressions: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
     generated: Generated = NO_GENERATED  # the paths a generator writes (ADR-0024)
+    turn_limits: TurnLimits = field(default_factory=TurnLimits)  # each role's, told by `doctor`
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
@@ -317,6 +319,9 @@ class CheckPreconditions:
             checks.append(self._check_stage())
         if req.config_advice:
             checks.extend(self._clashes())
+            checks.append(
+                PreconditionCheck(TURN_LIMITS_CHECK, detail=limits_detail(self.turn_limits))
+            )
         return checks
 
     def _clashes(self) -> list[PreconditionCheck]:

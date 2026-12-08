@@ -33,7 +33,13 @@ from lictor.bootstrap import BootstrapResult, bootstrap_runtime
 from lictor.domain.errors import LictorError
 from lictor.domain.model import AgentStatus, AgentTask
 from lictor.orchestration.graph import _GraphNodes
-from tests.integration.repro.harness import Agent, good_driver, good_impl, good_refactor
+from tests.integration.repro.harness import (
+    Agent,
+    good_driver,
+    good_impl,
+    good_refactor,
+    planted_impl,
+)
 
 NODES = (
     "preflight",
@@ -143,7 +149,10 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         if mode == "pausa" and scenario_id == "IVA-002" and not flag.exists():
             flag.touch()
             return "rate_limited"
-        if mode != "cuarentena" or scenario_id != "IVA-003":
+        if mode == "refactor":
+            # A finding on each green's lines, or its refactor isn't called (0.31.0).
+            planted_impl(task, scenario_id, attempt)
+        elif mode != "cuarentena" or scenario_id != "IVA-003":
             good_impl(task, scenario_id, attempt)
         stall.at("implement:durante")
         return None

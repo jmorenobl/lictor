@@ -48,7 +48,8 @@ class CommandControl:
     min_score: float | None = None
     # How the agent measures this control by itself: verification never runs it (F55).
     agent_run: str | None = None
-    # How the agent leaves done what this control checks, while it blocks every attempt (F83).
+    # How the agent leaves done what this control checks, while it blocks every attempt (F83);
+    # Lictor applies it once to an attempt this control is the first to block (S71).
     agent_fix: str | None = None
     # The complexity no function may exceed; only, and always, with a complexity report.
     limit: int | None = None
@@ -327,6 +328,36 @@ def _fixes(counting: Sequence[Control], agent_tools: Sequence[str]) -> tuple[Age
         for c in command_controls(counting)
         if c.agent_fix is not None and allowed_by(c.agent_fix, agent_tools)
     )
+
+
+def profile_fixes(
+    failed_at: str | None, controls: Sequence[Control], installed: Collection[str]
+) -> tuple[AgentFix, ...]:
+    """The fixes Lictor applies to an attempt, once, when the first control to block has one (S71).
+
+    What the prompt asked the agent to run (`fixes_text`): every counting control's `agent_fix`,
+    in order, unfiltered by `agent_tools`, since Lictor runs them, not the agent. None when the
+    failure is no such control's: an L0 gate, the acceptance, a refactor's regression, a control
+    without a fix. A fix naming the profile's files has no copy of them in a verification, so it
+    counts as no fix.
+    """
+    counting = [c for c in controls if counts_for_agent(c, installed)]
+    fixes = tuple(
+        AgentFix(c.id, c.agent_fix)
+        for c in command_controls(counting)
+        if c.agent_fix is not None and AGENT_FILES not in c.agent_fix
+    )
+    return fixes if any(f.control_id == failed_at for f in fixes) else ()
+
+
+def fix_outside(fixed: Collection[str], attempt: Collection[str]) -> list[str]:
+    """What a fix changed that its attempt hadn't: then the fix isn't taken (S71).
+
+    Only a file the attempt changed may be rewritten by it. Anything else, a sealed driver's file,
+    a protected one, a by-product of the command, would be blamed on the agent by the next
+    verification, and usually means the fix looks at more than its control's `run`.
+    """
+    return sorted(set(fixed) - set(attempt))
 
 
 def _checks(

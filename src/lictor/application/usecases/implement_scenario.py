@@ -32,6 +32,7 @@ from lictor.domain.controls import (
     runnable_command,
 )
 from lictor.domain.conventions import conventions_block
+from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
@@ -107,6 +108,7 @@ class ImplementScenarioResult:
     tree: str | None = None
     failed_at: str | None = None
     error: str | None = None
+    conflict: DeclaredConflict | None = None  # what the call declared, judged
 
 
 class ImplementScenario:
@@ -173,7 +175,9 @@ class ImplementScenario:
             started = started_call(
                 request, task, request.scenario.id.value, request.attempt + 1, prompt_file
             )
-            turn = AgentTurns(self.vcs, self.executor, self.event_log, self.clock).take(
+            turn = AgentTurns(
+                self.vcs, self.executor, self.event_log, self.clock, request.paths_driver
+            ).take(
                 task,
                 started,
                 max_attempts=request.max_attempts,
@@ -193,6 +197,7 @@ class ImplementScenario:
             tree=outcome.tree,
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
             error=outcome.error if agent_signal == "rejected" else None,
+            conflict=turn.conflict,
         )
 
     def _prompt(

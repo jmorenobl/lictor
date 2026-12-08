@@ -72,6 +72,7 @@ from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
 from lictor.domain.controls import AgentCommands, AgentFix, agent_commands
 from lictor.domain.errors import ConfigError, ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
+from lictor.domain.model import TurnLimits
 from lictor.domain.rules import StubConstant, banned_matches
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -433,6 +434,34 @@ def test_backend_model_accepts_full_ids(full_model_id: str) -> None:
     assert backend.model == full_model_id
 
 
+def test_each_role_has_its_own_turn_limit_by_default() -> None:
+    """The highest calls seen in a real project stay at 65 to 70 % of each."""
+    assert BackendConfig().max_turns.limits() == TurnLimits(driver=100, implement=80, refactor=40)
+
+
+def test_a_turn_limit_may_be_given_for_some_roles_only() -> None:
+    backend = BackendConfig.model_validate({"max_turns": {"implement": 60}})
+
+    assert backend.max_turns.limits() == TurnLimits(driver=100, implement=60, refactor=40)
+
+
+@pytest.mark.parametrize(
+    "max_turns", [{"driver": 0}, {"refactor": -1}, {"implementer": 50}, {"driver": "x"}]
+)
+def test_a_turn_limit_out_of_shape_is_refused(max_turns: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        BackendConfig.model_validate({"max_turns": max_turns})
+
+
+def test_one_turn_limit_for_every_role_is_refused_with_the_new_shape() -> None:
+    with pytest.raises(ValidationError) as raised:
+        BackendConfig.model_validate({"max_turns": 80})
+
+    message = str(raised.value)
+    assert "backend.max_turns ya no es un número para todos (80)" in message
+    assert '{"driver": 100, "implement": 80, "refactor": 40}' in message
+
+
 def test_the_default_model_is_a_full_id_the_validator_accepts() -> None:
     # Pydantic doesn't validate defaults: this is what checks the one `lictor init` writes.
     assert BackendConfig(model=DEFAULT_MODEL).model == DEFAULT_MODEL
@@ -739,6 +768,7 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
                 "collections",
                 "contextlib",
                 "inspect",
+                "json",
                 "os",
                 "pathlib",
                 "pytest",
@@ -1225,6 +1255,15 @@ def test_fingerprint_ignores_the_budget_which_each_invocation_brings(tmp_path: P
     budget = {"budget": {"cost_usd": 5.0, "minutes": 30}}
     assert _fingerprint(_project(tmp_path, limits=budget)) == before
     assert _fingerprint(_project(tmp_path, limits={"max_attempts": 4})) != before
+
+
+def test_fingerprint_ignores_the_turn_limits(tmp_path: Path) -> None:
+    """A pause after a cut call resumes once its role's limit is raised."""
+    before = _fingerprint(_project(tmp_path))
+
+    raised = {"max_turns": {"driver": 150, "implement": 120}}
+    assert _fingerprint(_project(tmp_path, backend=raised)) == before
+    assert _fingerprint(_project(tmp_path, backend={"timeout_s": 900})) != before
 
 
 def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> None:

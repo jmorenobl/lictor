@@ -56,6 +56,8 @@ from lictor.application.usecases.quarantine import (
 from lictor.application.usecases.refactor_scenario import (
     RefactorScenario,
     RefactorScenarioRequest,
+    RefactorScenarioResult,
+    RefactorSkipped,
 )
 from lictor.application.usecases.verify_attempt import (
     VerifyAttempt,
@@ -72,6 +74,15 @@ from lictor.domain.controls import (
     agent_commands,
     granted_tools,
     scenario_check,
+)
+from lictor.domain.declared_conflict import (
+    DeclaredConflict,
+    conflict_from_record,
+    conflict_record,
+    conflict_text,
+    rejection_note,
+    state_record,
+    with_sealed_conflict,
 )
 from lictor.domain.driver_rejections import (
     DriverRejection,
@@ -91,12 +102,21 @@ from lictor.domain.errors import (
 )
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.interface_proof import InterfaceImpostor
-from lictor.domain.model import AgentResult, AgentStatus, Candidate, Scenario, ScenarioId
+from lictor.domain.model import (
+    AgentResult,
+    AgentRole,
+    AgentStatus,
+    Candidate,
+    Scenario,
+    ScenarioId,
+    TurnLimits,
+)
 from lictor.domain.progress import api_start_record
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
     Added,
     Measure,
+    RefactorOutcome,
     RefactorRecord,
     measures_from_record,
     measures_record,
@@ -130,11 +150,13 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    collateral_candidates,
     integrated_files,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
     precondition_exit_code,
+    released_from_quarantine,
     run_outcome,
     suspicious_driver,
     with_mapping,
@@ -203,7 +225,10 @@ class GraphState(TypedDict, total=False):
     totals: Annotated[dict[str, Any], reduce_totals]
     exit_code: int | None
     exit_reason: str
-    spec_conflict: str | None
+    # What the last call declared, judged (`conflict_record`): the driver's until it is sealed.
+    conflict: dict[str, Any] | None
+    # What the driver declared in the attempt that was sealed: every exit after it tells it (N1).
+    sealed_conflict: dict[str, Any] | None
     seal_ok: bool
     resume_to: str | None
     reopened: list[str]
@@ -222,9 +247,9 @@ class GraphState(TypedDict, total=False):
     # green's own report there (F71).
     refactor_baseline_step: str | None
     refactor_outcome: str | None
-    # The one base of the public API (ADR-0017): where HEAD left `api.base`, or without it the
-    # commit the run started from. Only its SHA; its report is measured again from git, never
-    # read from `runs/`.
+    # The run's base: where HEAD left `api.base`, or without it the commit the run started from.
+    # The public API is compared with it (ADR-0017), and what a refactor rewrote is told apart by
+    # it (S88). Only its SHA; its report is measured again from git, never read from `runs/`.
     api_base: str | None
     # The commit the run started from: what the run changed is told from it (H2 of 0.20.0).
     started_at: str | None
@@ -296,7 +321,7 @@ class GraphContext:
     hints: str
     model: str
     allowed_tools: Sequence[str]
-    max_turns: int
+    max_turns: TurnLimits
     timeout_s: int
     max_attempts: int
     max_driver_attempts: int
@@ -371,8 +396,11 @@ def _conventions_record(text: str) -> dict[str, str] | None:
 
 
 def _verified_step(res: VerifyResult) -> dict[str, Any]:
-    """Where a verification that passed left its reports; one that failed changes nothing."""
-    return {"verified_step": res.evidence.get("path")} if res.ok else {}
+    """Where a verification that passed left its reports; one that failed changes nothing.
+
+    The verification that decided: after Lictor's fix, the one of the fixed tree (S71).
+    """
+    return {"verified_step": res.reports} if res.ok else {}
 
 
 def _baseline_of(res: VerifyResult) -> dict[str, Any]:
@@ -381,7 +409,7 @@ def _baseline_of(res: VerifyResult) -> dict[str, Any]:
         return {"refactor_baseline": {}, "refactor_baseline_step": None}
     return {
         "refactor_baseline": measures_record(oracle_measures(res.controls)),
-        "refactor_baseline_step": res.evidence.get("path"),
+        "refactor_baseline_step": res.reports,
     }
 
 
@@ -472,7 +500,7 @@ class _GraphNodes:
         gets in.
         """
         reason = final_reason(
-            reason,
+            with_sealed_conflict(reason, state.get("sealed_conflict")),
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
@@ -644,17 +672,17 @@ class _GraphNodes:
     def _installed(self) -> tuple[str, ...]:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
-    def _agent_limits(self) -> _AgentLimits:
+    def _agent_limits(self, role: AgentRole) -> _AgentLimits:
         return _AgentLimits(
             model=self.ctx.model,
             allowed_tools=self._agent_tools(),
-            max_turns=self.ctx.max_turns,
+            max_turns=self.ctx.max_turns.for_role(role),
             timeout_s=self.ctx.timeout_s,
         )
 
-    def _agent_call(self, state: GraphState) -> _AgentCall:
+    def _agent_call(self, state: GraphState, role: AgentRole) -> _AgentCall:
         return _AgentCall(
-            **self._agent_limits(),
+            **self._agent_limits(role),
             paths_writable=self.ctx.paths_writable,
             paths_protected=self.ctx.paths_protected,
             generated=self.ctx.generated,
@@ -690,7 +718,7 @@ class _GraphNodes:
         return PrepareDriverRequest(
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
-            **self._agent_limits(),
+            **self._agent_limits("driver"),
             paths_writable=self.ctx.paths_writable,
             paths_driver=self.ctx.paths_driver,
             paths_protected=self.ctx.paths_protected,
@@ -702,6 +730,11 @@ class _GraphNodes:
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
+            pending_ids=[
+                s["id"]
+                for s in state.get("scenarios", [])
+                if state.get("status", {}).get(s["id"]) != "green"
+            ],
             retired_ids=state.get("retired", []),
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
@@ -729,7 +762,11 @@ class _GraphNodes:
         if res.agent_signal == "rejected":
             rejected["last_error"] = res.error
             rejected["last_failed_at"] = res.failed_at
-            current = DriverRejection(res.driver_attempts, res.failed_at or "rechazado")
+            current = DriverRejection(
+                res.driver_attempts,
+                res.failed_at or "rechazado",
+                declared=rejection_note(res.conflict),
+            )
             rejections = (*rejections_from_record(state.get("driver_rejections")), current)
             rejected["driver_rejections"] = rejections_record(rejections)
             if res.driver_attempts >= self.ctx.max_driver_attempts:
@@ -744,7 +781,7 @@ class _GraphNodes:
             "agent_failures": res.agent_failures,
             "agent_detail": res.agent_result.text,
             "agent_status": res.agent_result.status,
-            "spec_conflict": res.agent_result.spec_conflict,
+            "conflict": state_record(res.conflict),
             "totals": _agent_totals(res.agent_result),
             "resume_to": "build_driver",
         }
@@ -781,6 +818,7 @@ class _GraphNodes:
                     suppressions=self.ctx.suppressions,
                     banned_patterns=self.ctx.banned_patterns,
                     earlier_rejections=rejections_from_record(state.get("driver_rejections")),
+                    conflict=self._fresh_conflict(state),
                 )
             )
         except DriverError as exc:
@@ -790,6 +828,7 @@ class _GraphNodes:
 
         if res.ok:
             return {
+                **self._sealed_conflict(state),
                 "last_verify": {"ok": True},
                 "status": res.scenario_status,
                 "last_error": None,
@@ -798,9 +837,10 @@ class _GraphNodes:
                 "agent_signal": None,
                 "anchor": self._anchor(),
             }
-        if self._judged_conflict(state, res.failed_at):
+        judged = self._judged_conflict(state, res.failed_at)
+        if judged is not None:
             return {
-                **self._conflict_stop(state, res.last_error or ""),
+                **self._conflict_stop(state, judged, res.last_error or ""),
                 "last_verify": {"ok": False},
             }
         rejections = rejections_from_record(state.get("driver_rejections"))
@@ -814,32 +854,54 @@ class _GraphNodes:
         }
 
     @staticmethod
-    def _declared_conflict(state: GraphState) -> bool:
-        """A fresh driver whose call declared a conflict: judged by its attempt, as the
-        implementer's (S37). Read from the call's own field, which a pause before the red check
-        (a blocked branch) leaves, unlike the agent's signal."""
-        return bool(state.get("driver_fresh", True) and state.get("spec_conflict"))
+    def _fresh_conflict(state: GraphState) -> DeclaredConflict | None:
+        """What a fresh driver's call declared, whatever its class; a sealed driver declares
+        nothing. Read from the call's own field, which a pause before the red check (a blocked
+        branch) leaves, unlike the agent's signal."""
+        return (
+            conflict_from_record(state.get("conflict")) if state.get("driver_fresh", True) else None
+        )
 
     @classmethod
-    def _judged_conflict(cls, state: GraphState, failed_at: str | None) -> bool:
-        """A conflict the driver declared, and an attempt that failed where it judges it."""
-        return cls._declared_conflict(state) and judges_conflict(failed_at)
+    def _sealed_conflict(cls, state: GraphState) -> dict[str, Any]:
+        """What the state keeps of the attempt just sealed: its driver's declaration, if it is
+        told (N1); nothing otherwise."""
+        conflict = cls._fresh_conflict(state)
+        if conflict is None or not conflict.visible:
+            return {}
+        return {"sealed_conflict": conflict_record(conflict)}
+
+    @classmethod
+    def _declared_conflict(cls, state: GraphState) -> DeclaredConflict | None:
+        """The conflict a fresh driver declared, if it stops it: judged by its attempt, as the
+        implementer's (S37). A conflict with no pending scenario, empty or without the shape
+        never stops it (N1, N2)."""
+        conflict = cls._fresh_conflict(state)
+        return conflict if conflict is not None and conflict.stops else None
+
+    @classmethod
+    def _judged_conflict(cls, state: GraphState, failed_at: str | None) -> DeclaredConflict | None:
+        """A conflict the driver declared, if its attempt failed where it judges it."""
+        return cls._declared_conflict(state) if judges_conflict(failed_at) else None
 
     def _driver_stop(self, state: GraphState, exc: DriverError) -> dict[str, Any]:
         """A driver that can't go on: with 11 if it declared a conflict its attempt judged, or
         with 10 and the cause, the conflict said as not judged (amendment of ADR-0004)."""
         kind = exc.kind if isinstance(exc, DriverExhaustedError) else None
-        if self._judged_conflict(state, kind):
-            return self._conflict_stop(state, str(exc))
+        judged = self._judged_conflict(state, kind)
+        if judged is not None:
+            return self._conflict_stop(state, judged, str(exc))
         reason = str(exc)
-        if self._declared_conflict(state):
-            reason = unjudged_conflict_reason(state.get("spec_conflict") or "", reason)
+        declared = self._declared_conflict(state)
+        if declared is not None:
+            reason = unjudged_conflict_reason(declared, reason)
         return self._finish(state, int(ExitCode.PRECONDITION), reason)
 
-    def _conflict_stop(self, state: GraphState, error: str) -> dict[str, Any]:
+    def _conflict_stop(
+        self, state: GraphState, conflict: DeclaredConflict, error: str
+    ) -> dict[str, Any]:
         """The driver declared a conflict and its attempt can't be sealed: the person decides,
         and no attempt left is spent working around it."""
-        conflict = state.get("spec_conflict") or ""
         reason = driver_conflict_reason(conflict, error)
         return self._finish(state, int(ExitCode.SPEC_CONFLICT), reason)
 
@@ -904,7 +966,7 @@ class _GraphNodes:
                     run_id=state["run_id"],
                     scenario=scenario,
                     attempt=state.get("attempt", 0),
-                    **self._agent_call(state),
+                    **self._agent_call(state, "implement"),
                     green_ids=green_ids,
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
@@ -946,7 +1008,7 @@ class _GraphNodes:
             "agent_detail": res.agent_result.text,
             "agent_status": res.agent_result.status,
             "last_agent_status": res.agent_result.status,
-            "spec_conflict": res.agent_result.spec_conflict,
+            "conflict": state_record(res.conflict),
             "totals": _agent_totals(res.agent_result),
             "resume_to": "implement",
         }
@@ -992,7 +1054,6 @@ class _GraphNodes:
         status = state.get("status", {})
         green_ids = [sid for sid, st in status.items() if st == "green"]
         all_sids = [s["id"] for s in state.get("scenarios", [])]
-        pending_ids = [sid for sid in all_sids if status.get(sid, "pending") == "pending"]
 
         res = self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
@@ -1006,7 +1067,7 @@ class _GraphNodes:
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=green_ids,
-                pending_scenario_ids=pending_ids,
+                collateral_candidates=collateral_candidates(all_sids, status),
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
@@ -1040,6 +1101,7 @@ class _GraphNodes:
                 "condensed_error": res.condensed_error,
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
+                "fixed": list(res.fixed.controls) if res.fixed and res.fixed.applied else None,
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
@@ -1065,6 +1127,10 @@ class _GraphNodes:
                     attempt=state.get("attempt", 1),
                     candidate=Candidate(**verified) if verified else None,
                     collateral=collateral,
+                    released=released_from_quarantine(
+                        collateral, state.get("status", {}), state.get("reasons", {})
+                    ),
+                    fixed=tuple(last_verify.get("fixed") or ()),
                 )
             )
         except CandidateError as exc:
@@ -1101,7 +1167,7 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
-                    **self._agent_call(state),
+                    **self._agent_call(state, "refactor"),
                     green_ids=[sid for sid, st in state.get("status", {}).items() if st == "green"],
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
@@ -1123,6 +1189,8 @@ class _GraphNodes:
         except SealTamperedError as exc:
             return self._finish(state, int(ExitCode.PRECONDITION), str(exc))
 
+        if isinstance(res, RefactorSkipped):
+            return self._skipped_refactor(state, scenario, res)
         update: dict[str, Any] = {
             "attempt_tree": res.tree,
             "agent_signal": res.agent_signal,
@@ -1133,11 +1201,16 @@ class _GraphNodes:
             "totals": _agent_totals(res.agent_result),
             "resume_to": "refactor",
         }
-        settled = (
-            None
-            if res.keeps
-            else settled_without_verifying(res.agent_signal, res.agent_result.status, res.changed)
-        )
+        update["refactor_outcome"] = self._settled_refactor(state, scenario, res)
+        return update
+
+    def _settled_refactor(
+        self, state: GraphState, scenario: Scenario, res: RefactorScenarioResult
+    ) -> RefactorOutcome | None:
+        """How a refactor call ends before any verification, recorded; None if it is verified."""
+        if res.keeps:
+            return None
+        settled = settled_without_verifying(res.agent_signal, res.agent_result.status, res.changed)
         if settled is not None:
             failed_at = res.failed_at or ("L0-sin-cambios" if settled == "discarded" else None)
             self._refactored(
@@ -1146,8 +1219,21 @@ class _GraphNodes:
                     scenario.id.value, settled, self._green_slot(state), failed_at=failed_at
                 ),
             )
-            update["refactor_outcome"] = settled
-        return update
+        return settled
+
+    def _skipped_refactor(
+        self, state: GraphState, scenario: Scenario, skipped: RefactorSkipped
+    ) -> dict[str, Any]:
+        """Nothing to ask: no call was made. A resume repeats the node and decides the same."""
+        record = RefactorRecord(
+            scenario.id.value,
+            "skipped",
+            self._green_slot(state),
+            skipped=skipped.reason,
+            outside=skipped.outside,
+        )
+        self._refactored(state, record)
+        return {"attempt_tree": None, "agent_signal": None, "refactor_outcome": "skipped"}
 
     def verify_refactor(self, state: GraphState) -> dict[str, Any]:
         """Verify the refactor's tree with no scenario of its own: every green must stay green."""
@@ -1170,9 +1256,7 @@ class _GraphNodes:
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=[sid for sid, st in status.items() if st == "green"],
-                pending_scenario_ids=[
-                    sid for sid in all_sids if status.get(sid, "pending") == "pending"
-                ],
+                collateral_candidates=collateral_candidates(all_sids, status),
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
@@ -1225,8 +1309,13 @@ class _GraphNodes:
                     attempt=self._green_slot(state),
                     candidate=Candidate(**verified) if verified else None,
                     collateral=collateral,
+                    released=released_from_quarantine(
+                        collateral, state.get("status", {}), state.get("reasons", {})
+                    ),
                     refactor_of=state.get("refactor_of"),
                     added=Added.of(last_verify.get("added")),
+                    base=state.get("api_base"),
+                    base_ref=self.ctx.api_base_ref,
                 )
             )
         except CandidateError as exc:
@@ -1266,6 +1355,7 @@ class _GraphNodes:
                     "candidate": res.candidate.sha if res.candidate else None,
                     "tree": res.candidate.tree if res.candidate else None,
                     "collateral": list(res.collateral),
+                    "fixed": res.fixed.record() if res.fixed else None,
                 },
             )
         )
@@ -1287,7 +1377,8 @@ class _GraphNodes:
         reason: QuarantineReason = "intentos agotados"
         details = state.get("last_error") or ""
         if conflict:
-            reason, details = "spec_conflict", state.get("spec_conflict") or ""
+            declared = conflict_from_record(state.get("conflict"))
+            reason, details = "spec_conflict", conflict_text(declared) if declared else ""
             # With a tree, verify judged this very attempt: the conflict stands because it failed.
             if state.get("attempt_tree") and state.get("last_failed_at"):
                 details = f"{details}\n\nY el intento no pasa la verificación: falló en " + str(

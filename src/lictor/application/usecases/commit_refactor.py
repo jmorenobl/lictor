@@ -4,8 +4,8 @@ It moves the branch like `CommitGreen`, with one `merge --ff-only`, but marks no
 for the refactor itself (ADR-0010): only the collaterals its tree also turned green.
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
@@ -15,6 +15,7 @@ from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added, RefactorRec
 from lictor.domain.rewritten import (
     DRIVER_COMMIT_MESSAGE,
     NOTHING_REWRITTEN,
+    Provenance,
     Rewritten,
     rewritten,
 )
@@ -29,8 +30,14 @@ class CommitRefactorRequest:
     attempt: int
     candidate: Candidate | None
     collateral: Sequence[str] = ()
+    # The collaterals that were in quarantine, with the reason they went there (S70).
+    released: Mapping[str, str] = field(default_factory=dict)
     refactor_of: str | None = None  # the green's commit: what its scenario wrote (S63)
     added: Added = NOTHING_ADDED  # what its verification found new in the interface (S42)
+    # The run's base: where it started, or where it left `api.base` (`base_ref`). What came after
+    # it is the work's, and only what was there before is flagged (S88).
+    base: str | None = None
+    base_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -41,7 +48,7 @@ class CommitRefactorResult:
 
 
 def refactored_event(clock: Clock, run_id: str, record: RefactorRecord) -> Event:
-    """Record what came of the refactor of a scenario: applied, discarded or unchanged."""
+    """Record what came of the refactor of a scenario: applied, discarded, unchanged or skipped."""
     return new_event(clock, REFACTORED, run_id, scenario_id=record.scenario_id, data=record.data())
 
 
@@ -85,26 +92,37 @@ class CommitRefactor:
             )
         )
         for sid in request.collateral:
+            data: dict[str, object] = {
+                "commit": candidate.sha,
+                "tree": candidate.tree,
+                "attempt": 0,
+                "collateral": True,
+                "after_refactor": request.scenario_id,
+            }
+            if sid in request.released:
+                data["quarantined"] = request.released[sid]
             self.event_log.append(
                 new_event(
                     self.clock,
                     "lictor.scenario.green.v1",
                     request.run_id,
                     scenario_id=sid,
-                    data={
-                        "commit": candidate.sha,
-                        "tree": candidate.tree,
-                        "attempt": 0,
-                        "collateral": True,
-                        "after_refactor": request.scenario_id,
-                    },
+                    data=data,
                 )
             )
         return CommitRefactorResult(commit_sha=own)
 
     def _rewritten(self, request: CommitRefactorRequest, parent: str, own: str) -> Rewritten:
-        """What the refactor rewrote of its parent that its green didn't write (S63, S43)."""
-        if not request.refactor_of:
+        """What the refactor rewrote of its parent that its green didn't write (S63, S43), told
+        apart by the run's base (S88)."""
+        if not request.refactor_of or not request.base:
             return NOTHING_REWRITTEN
         origins = self.vcs.line_origins(parent, own)
-        return rewritten(origins, request.refactor_of, DRIVER_COMMIT_MESSAGE)
+        provenance = Provenance(
+            own=frozenset({request.refactor_of}),
+            work=self.vcs.commits_since(request.base, parent),
+            driver_subject=DRIVER_COMMIT_MESSAGE,
+            base=request.base,
+            ref=request.base_ref,
+        )
+        return rewritten(origins, provenance)

@@ -17,6 +17,7 @@ from tests.integration.repro.harness import (
     events_of,
     git,
     good_impl,
+    good_impl_leaving,
     green_ids,
     quarantined,
     run_lictor,
@@ -111,9 +112,12 @@ def test_insisting_on_the_sealed_driver_is_cheating_not_a_need(
     root = make_project()
 
     def impl(task: AgentTask, scenario_id: str, attempt: int) -> None:
+        if scenario_id != "IVA-001":
+            # The rest of the run mustn't meet IVA-001: it would leave its quarantine (S70).
+            good_impl_leaving("IVA-001")(task, scenario_id, attempt)
+            return
         good_impl(task, scenario_id, attempt)
-        if scenario_id == "IVA-001":
-            write(task.cwd, DRIVER_PATH, "def test_iva_001():\n    pass\n")
+        write(task.cwd, DRIVER_PATH, "def test_iva_001():\n    pass\n")
 
     agent = Agent(impl=impl)
 

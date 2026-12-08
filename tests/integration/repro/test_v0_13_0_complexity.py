@@ -20,8 +20,9 @@ from tests.integration.repro.harness import (
     events_of,
     false_greens,
     git,
-    good_impl,
     green_ids,
+    planted_code,
+    planted_impl,
     run_lictor,
     with_refactor,
     write,
@@ -109,8 +110,15 @@ def test_the_refactor_hears_what_its_green_left_and_lowering_it_is_applied(
         "_clasifica" in line and line.lstrip().startswith("12") for line in measured[0].splitlines()
     )
     assert _outcomes(root)["IVA-001"] == ("applied", None)
-    [second] = agent.prompts["refactor:IVA-002"]
-    assert "- Ninguna función de lo que cambió este escenario supera el límite." in second
+    # Nothing above the limit on IVA-002's lines, nor a clone: no call (amendment of 0.31.0).
+    assert agent.prompts["refactor:IVA-002"] == []
+    assert _outcomes(root)["IVA-002"] == ("skipped", None)
+    [skipped] = [e for e in events_of(root, "scenario.refactored") if e["scenarioid"] == "IVA-002"]
+    # IVA-001's refactor brought `_clasifica` under the limit: nothing is left outside either.
+    assert (skipped["data"]["skipped"], skipped["data"]["outside"]) == (
+        "no_findings",
+        {"functions": 0, "clones": 0},
+    )
     assert false_greens(root) == []
 
 
@@ -119,11 +127,11 @@ def test_a_refactor_that_leaves_more_complexity_is_discarded_and_the_green_stays
     make_project: ProjectFactory,
 ) -> None:
     def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        _with(task, scenario_id, COMPLEX)
+        write(task.cwd, MODULE_PATH, planted_code(scenario_id) + COMPLEX)
 
     root = make_project()
 
-    assert run_lictor(root, Agent(impl=good_impl, refactor=refactor)) == Outcome(0)
+    assert run_lictor(root, Agent(impl=planted_impl, refactor=refactor)) == Outcome(0)
 
     assert green_ids(root) == ALL
     assert _outcomes(root) == dict.fromkeys(ALL, ("discarded", "L0-regresión"))

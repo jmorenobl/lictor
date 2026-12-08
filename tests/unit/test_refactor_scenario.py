@@ -11,15 +11,16 @@ from lictor.application.usecases.refactor_scenario import (
     RefactorScenario,
     RefactorScenarioRequest,
     RefactorScenarioResult,
+    RefactorSkipped,
 )
 from lictor.domain.api import REFACTOR_API
 from lictor.domain.complexity import OverLimit
-from lictor.domain.controls import GREEN_COVERAGE, CommandControl, ReaderControl
+from lictor.domain.controls import CODE_REPORTS, GREEN_COVERAGE, CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import AgentResult, AgentTask, Event, Scenario, ScenarioId, TreeChange
-from lictor.domain.refactor import Measure
+from lictor.domain.refactor import Measure, Outside
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import Clone, CloneOccurrence, FunctionComplexity
 
@@ -71,9 +72,57 @@ def _execute(
         "refactor_hints": "- Funciones cortas.",
         "code_paths": CodePaths(("src/",)),
     }
+    # Without a control of the code there is nothing to ask, and no call: unless a test says what
+    # its green measured, one that didn't measure makes the call, as before 0.31.0.
+    controls = list(overrides.pop("controls", []))
+    if not any(c.report in CODE_REPORTS for c in controls if isinstance(c, CommandControl)):
+        controls.append(_UNMEASURED)
     use_case = RefactorScenario(vcs, executor, spec_source, event_log, clock)
-    res = use_case.execute(RefactorScenarioRequest(**{**fields, **overrides}))
+    res = use_case.execute(RefactorScenarioRequest(**{**fields, **overrides, "controls": controls}))
+    assert isinstance(res, RefactorScenarioResult)
     return res, executor, event_log, vcs
+
+
+# A control of the code whose measure the green never left: the refactor is called.
+_UNMEASURED = CommandControl(
+    id="clones", level="L1", run="repetido {out}", report="duplication", mode="measure"
+)
+
+
+def _skipped(tmp_path: Path, **overrides: Any) -> tuple[RefactorSkipped, MagicMock, MagicMock]:
+    executor = MagicMock(spec=Executor)
+    spec_source = MagicMock(spec=SpecSource)
+    spec_source.verify_seal.return_value = True
+    vcs = MagicMock(spec=Vcs)
+    vcs.parent_of.return_value = "padre"
+    vcs.changed_lines.return_value = {"src/iva.py": (LineSpan(1, 20),)}
+    event_log = MagicMock(spec=EventLog)
+    fields: dict[str, Any] = {
+        "project_root": tmp_path,
+        "run_id": "run",
+        "scenario": Scenario(
+            id=ScenarioId("IVA-001"), name="N", file="features/iva.feature", line=1
+        ),
+        "attempt_slot": 2,
+        "refactor_of": "verde",
+        "model": "m",
+        "allowed_tools": [],
+        "max_turns": 1,
+        "timeout_s": 1,
+        "paths_writable": ["src/"],
+        "paths_protected": [],
+        "paths_driver": ["tests/acceptance/"],
+        "suppressions": [],
+        "green_ids": ["IVA-001"],
+        "check_commands": ["pruebas"],
+        "hints": "",
+        "refactor_hints": "",
+        "code_paths": CodePaths(("src/",)),
+    }
+    use_case = RefactorScenario(vcs, executor, spec_source, event_log, MagicMock(spec=Clock))
+    res = use_case.execute(RefactorScenarioRequest(**{**fields, **overrides}))
+    assert isinstance(res, RefactorSkipped)
+    return res, executor, event_log
 
 
 def _task(executor: MagicMock) -> AgentTask:
@@ -210,7 +259,7 @@ def test_without_the_profiles_files_the_rule_and_the_command_go(tmp_path: Path) 
     _, executor, _, _ = _execute(
         tmp_path,
         AgentResult(status="ok"),
-        controls=[_COMPLEXITY],
+        controls=[_COMPLEXITY, _UNMEASURED],  # the call is made: one measure is missing
         baseline=_over(),
         allowed_tools=["Bash(pruebas:*)", _RULE],
     )
@@ -422,3 +471,32 @@ def test_the_refactor_prompt_names_the_tests_only_the_ci_runs(tmp_path: Path) ->
     prompt = _task(executor).prompt
     assert rule in prompt
     assert prompt.index("solo ejecuta la CI") < prompt.index("Trabajas en una copia sin historial")
+
+
+# Nothing to ask, no call (amendment of 0.31.0 of ADR-0010).
+
+
+def test_with_nothing_found_on_its_lines_the_refactor_is_not_called(tmp_path: Path) -> None:
+    """Everything measured, nothing named: no call, no prompt, no event, no evidence."""
+    elsewhere = FunctionComplexity("src/otro.py", "f", 1, 14, 9)
+    over = OverLimit(10, (elsewhere,))
+    baseline = {
+        "complexity": Measure(misses=(("excess", 4), ("peak", 4)), findings=over),
+        **_repeated(),
+    }
+
+    res, executor, event_log = _skipped(
+        tmp_path, controls=[_COMPLEXITY, _DUPLICATION], baseline=baseline
+    )
+
+    assert res == RefactorSkipped("no_findings", Outside(1, 0))
+    executor.run.assert_not_called()
+    event_log.append.assert_not_called()
+    assert not (tmp_path / ".lictor").exists()
+
+
+def test_without_a_control_of_the_code_the_refactor_is_not_called(tmp_path: Path) -> None:
+    res, executor, _ = _skipped(tmp_path)
+
+    assert res == RefactorSkipped("no_measures", Outside())
+    executor.run.assert_not_called()

@@ -22,8 +22,9 @@ from tests.integration.repro.harness import (
     events_of,
     false_greens,
     git,
-    good_impl,
     green_ids,
+    planted_code,
+    planted_impl,
     require,
     run_lictor,
     shell,
@@ -66,7 +67,7 @@ def _adopted(make_project: ProjectFactory) -> Path:
 
 def _touches_util(task: AgentTask, scenario_id: str, attempt: int) -> None:
     """The green of IVA-001 also touches the adopted module, so its refactor may change it (F84)."""
-    good_impl(task, scenario_id, attempt)
+    planted_impl(task, scenario_id, attempt)
     if scenario_id == "IVA-001":
         write(task.cwd, UTIL, '"""Utilidades del IVA."""\n' + THREE)
 
@@ -175,7 +176,8 @@ def test_the_refactor_hears_what_its_green_left_without_coverage_and_measures_th
     measured: list[str] = []
 
     def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        _with(task, scenario_id, UNCOVERED if scenario_id == "IVA-001" else "")
+        extra = UNCOVERED if scenario_id == "IVA-001" else ""
+        write(task.cwd, MODULE_PATH, planted_code(scenario_id) + extra)
         write(task.cwd, "tests/unit/test_iva.py", UNIT_TEST)
 
     def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:

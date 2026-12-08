@@ -7,6 +7,89 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.31.0] - 2026-12-09
+
+### Añadido
+
+- **Un driver que se sella con un conflicto declarado lo dice en todas partes.** Antes el conflicto
+  se perdía si el intento se sellaba: el run salía con 0 y solo el stream del agente guardaba el
+  texto. Ahora va al diario (`agent.finished` y `driver.sealed` llevan `conflict`), a la terminal
+  (⚠ al sellar), a `report.md` (línea «Conflicto del driver» en el resumen, sección «Conflictos
+  declarados» con el destino de cada declaración y «verde (conflicto declarado)» en la tabla) y a
+  la línea final de toda salida posterior al sello, pausas incluidas. El código de salida no
+  cambia; la pausa para que la persona decida llega en la 0.32.0.
+- **Un paso sin definir es una causa propia de rechazo del driver** (`paso_sin_definir`). El plugin
+  del perfil busca la definición de cada paso del escenario antes de ejecutar el primero, así que
+  un stub anterior ya no la tapa en el rojo; nombra todos los pasos sin definir del escenario y el
+  driver se rechaza antes de probar los impostores.
+- **Una cuarentena ya no es definitiva dentro del run.** Un escenario en cuarentena es candidato a
+  verde colateral en cada verificación que pasa, de implementación o de refactor, con las mismas
+  garantías que uno pendiente. Si el código de un verde posterior lo cumple, sale de cuarentena
+  sin llamar al agente; `scenario.green` lleva `quarantined` con su motivo, la terminal lo dice en
+  una línea propia y `report.md` lo lista en «Salieron de cuarentena». El código de salida cuenta
+  solo las cuarentenas que quedan: si salieron todas, el run sale con 0 y las nombra.
+- **Un fallo que el perfil sabe arreglar se arregla una vez y se verifica entero.** Si el primer
+  control que bloquea un intento tiene `agent_fix`, Lictor ejecuta los arreglos de los controles
+  que cuentan en un clon limpio del candidato, en el entorno de verificación, y verifica de nuevo
+  el árbol arreglado como un candidato nuevo con el trailer `Lictor-Fixed`. El arreglo se descarta
+  si cambia ficheros que el intento no tocó, si una orden falla o si no cambia nada; nunca hay un
+  segundo arreglo. `report.md` cuenta los intentos salvados y lista cada arreglo en «Arreglos de
+  Lictor», con lo que tocaba de más uno descartado. El driver queda fuera.
+- **`doctor` dice el límite de turnos de cada papel** en «Turnos por llamada».
+- **`status --json`** da en `reasons` solo lo que sigue en cuarentena.
+
+### Cambiado
+
+- **La declaración de conflicto lleva un objeto JSON en la misma línea**:
+  `LICTOR: SPEC_CONFLICT {"scenarios": [...], "rules": [...], "driver": [...], "reason": "..."}`.
+  Lictor la clasifica por su forma, nunca por el sentido de sus palabras. Un conflicto del driver
+  solo para el run si nombra un escenario pendiente, reglas o una ruta del driver; uno que solo
+  nombra verdes, uno vacío o una línea sin la forma pedida se juzgan como cualquier intento y nunca
+  salen con 11: al agotar los intentos salen con 10, con lo declarado junto a su intento. Para el
+  implementador su escenario va implícito: `scenarios` nombra los otros, basta con `reason`, y lo
+  para todo salvo una declaración con las tres listas y el motivo vacíos.
+- **`backend.max_turns` es un límite por papel**: `{"driver": 100, "implement": 80, "refactor": 40}`
+  por defecto, y basta con dar los que cambian (`{"implement": 60}`). Un número solo se rechaza con
+  un mensaje que da la forma nueva. Cambiarlo ya no impide reanudar: sale de la huella de la
+  configuración, como el presupuesto.
+- **Un turno es una llamada al modelo**, la unidad que corta el backend. Se cuenta en el stream y
+  no con `num_turns`, que cambiaba de unidad según cómo acabara la llamada (un driver de «98 de
+  80» había hecho 50 llamadas). El diario lo guarda en `turns`; «Turnos del agente» avisa nombrando
+  la clave de cada papel que se acercó al límite.
+- **El refactor tras cada verde solo se llama si las medidas encuentran algo en lo que cambió su
+  escenario**: una función por encima del límite de complejidad o un clon. Sin hallazgos se omite
+  sin gastar nada, y `scenario.refactored` dice `skipped` con el motivo y lo que había fuera,
+  contado. Un perfil sin controles que midan el código no refactoriza nunca; un control que no
+  llegó a medir sigue llamando al refactor. El progreso, `report.md` («omitido (sin hallazgos)»,
+  «omitido (sin medidas)», a 0 $) y `status --json` lo cuentan aparte. Enmienda de ADR-0010.
+- **Lo que reescribe un refactor fuera de su escenario se separa por la base del run.** Las líneas
+  de escenarios anteriores del mismo run solo se cuentan; se marcan las anteriores a la base,
+  también las del driver, como «código integrado en `<ref>`» con `api.base` o «código anterior a
+  este run» sin ella. El aviso ⚠ del progreso solo sale por estas.
+- **Las pistas del refactor de los perfiles** piden solo lo que se mide (complejidad, código
+  repetido) y separan cómo refactorizar; sale «ninguna función de más de 30 líneas», que nada
+  medía.
+- **El prompt del driver** avisa de tres trampas: el «no encontrado» de un Dado con los stubs
+  sustituidos, un stub dentro de una función que ya recorre un verde, y un paso pendiente sin
+  definición; y dice que no se escribe la línea de conflicto si no lo hay. Las indicaciones del
+  perfil `python-uv` piden desenvolver los `ExceptionGroup`.
+- **La skill** ya no deduce del código de salida si un run sigue: remite al motivo que imprime y a
+  `lictor status`. La tabla de códigos añade el 1 y corrige el 10 (puede ser una pausa
+  reanudable) y el 40 (una pausa del agente se reanuda; uno al arrancar termina el run). Añade qué
+  hacer con un run terminado, con `info/exclude` y con el código que ya cumple escenarios antes de
+  redactarlos.
+- **El formato del ancla pasa a 4**: una ejecución a medias de una versión anterior se reemplaza
+  con `--new`.
+
+### Corregido
+
+- **`.git/info/exclude` ya no es de Lictor.** Otra herramienta que crea sus worktrees dentro del
+  repositorio lo escribe, y eso paraba el arranque con 10 y deshacía su línea. Ni se vigila ni se
+  restaura, y el resultado del agente ya no depende de él: solo lo ocultan los `.gitignore` del
+  árbol y el perfil. Enmienda de ADR-0022.
+- **«LICTOR: SPEC_CONFLICT ninguno que declarar»**, o una declaración con todos los campos vacíos,
+  ya no para el driver con 11 sin usar sus intentos, ni manda al implementador a cuarentena.
+
 ## [0.30.0] - 2026-12-04
 
 ### Añadido
@@ -1749,7 +1832,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.30.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/jmorenobl/lictor/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/jmorenobl/lictor/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/jmorenobl/lictor/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/jmorenobl/lictor/compare/v0.27.0...v0.28.0

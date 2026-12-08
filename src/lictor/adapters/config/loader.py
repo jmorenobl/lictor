@@ -1037,10 +1037,13 @@ def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
     # rule files the person reviewed: only `doctor` reads them. The rules themselves count (F79).
     # The budget is each invocation's own: a resume may bring another (S61). The selector of the
     # agent's loop decides nothing, and one that selects nothing is found mid-run: fixing it
-    # mustn't keep the run from resuming.
+    # mustn't keep the run from resuming. Nor do the agent's turn limits change what a green
+    # proves: whoever sees a cut call in a pause raises its role's and resumes; the journal keeps
+    # each call's limit, so the report stays exact.
     project = config.model_dump(
         mode="json",
         exclude={
+            "backend": {"max_turns"},
             "retention": True,
             "blind_spots": True,
             "conventions": {"reviewed"},

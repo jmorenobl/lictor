@@ -11,6 +11,7 @@ from typing import Any, Final
 
 from lictor.domain.basic_stub_proof import seal_warning
 from lictor.domain.blind_spots import blind_spot_lines
+from lictor.domain.declared_conflict import finished_line, sealed_line
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
@@ -21,7 +22,7 @@ from lictor.domain.proof_level import (
     status_line,
     warning_lines,
 )
-from lictor.domain.refactor import REFACTORED
+from lictor.domain.refactor import REFACTORED, Outside, skip_reason_of
 from lictor.domain.reports import ApiBreak
 from lictor.domain.results import (
     VERIFY_FINISHED,
@@ -32,6 +33,7 @@ from lictor.domain.results import (
     recorded_controls,
     recorded_duration,
 )
+from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
 
 DRIVER_OWNER: Final[str] = "driver"
@@ -139,6 +141,15 @@ def _pending_text(count: int) -> str:
     return f"{count} pendiente" if count == 1 else f"{count} pendientes"
 
 
+def _skipped_text(sid: str, event: Event) -> str:
+    """A refactor never called: nothing found on its green's lines, or nothing measuring them."""
+    if skip_reason_of(event.data.get("skipped")) == "no_measures":
+        return f"{sid}: refactor omitido, ningún control mide el código."
+    outside = Outside.of(event.data.get("outside")).text()
+    where = f" (fuera: {outside})" if outside else ""
+    return f"{sid}: refactor omitido, nada que pedir en lo que cambió{where}."
+
+
 @dataclass
 class Spend:
     """What the agent calls of one owner, a scenario or the driver, have cost."""
@@ -189,6 +200,31 @@ def _number(raw: object) -> float:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else 0.0
 
 
+def released_how(data: Mapping[str, object]) -> str:
+    """What made a quarantined scenario pass (S70): a later green's code, or its refactor."""
+    after = data.get("after_refactor")
+    if after:
+        return f"pasa tras el refactor de {after}"
+    by = data.get("with")
+    return f"pasa con el código de {by}" if by else "pasa con el código de un verde posterior"
+
+
+def fix_line(event: Event) -> list[str]:
+    """What Lictor's one fix of an attempt did (S71), as the verification that ran it recorded."""
+    fixed = event.data.get("fixed")
+    if not isinstance(fixed, dict):
+        return []
+    named = ", ".join(_strings(fixed.get("controls")))
+    who = f"{event.scenarioid}: intento {event.data.get('attempt')}"
+    discarded = fixed.get("discarded")
+    if isinstance(discarded, str):
+        return [f"{who}: Lictor no aplicó el arreglo de {named} ({discarded})."]
+    commands = " y ".join(f"`{command}`" for command in _strings(fixed.get("commands")))
+    files = len(_strings(fixed.get("files")))
+    counted = f"{files} fichero" if files == 1 else f"{files} ficheros"
+    return [f"{who}: Lictor aplicó {commands} ({named}, {counted}) y verificó de nuevo."]
+
+
 def _proof_lines(proof: ProofLevel | None) -> list[str]:
     """What the start of a run warns of the level (ADR-0020): nothing when nothing is missing."""
     lines = warning_lines(proof) if proof is not None else ()
@@ -212,7 +248,7 @@ class RunProgress:
     unchecked: int = 0  # new tests the driver's own constants left unchecked (ADR-0021)
     reregistered: list[str] = field(default_factory=list)
     quarantined: list[str] = field(default_factory=list)
-    # How each refactor ended (ADR-0010), by scenario: applied, discarded or unchanged.
+    # How each refactor ended (ADR-0010), by scenario: applied, discarded, unchanged or skipped.
     refactors: dict[str, str] = field(default_factory=dict)
     # What a green of the run can be trusted for, as `run.started` kept it (ADR-0020).
     proof: ProofLevel | None = None
@@ -363,11 +399,9 @@ class RunProgress:
                 else ("se repite sin gastar el intento")
             )
             lines.append(f"{owner}: la llamada al agente falló; {again}.")
-        if event.data.get("signal") == "spec_conflict":
-            lines.append(
-                f"{owner}: el agente declara un conflicto con la especificación; su intento se "
-                "verifica igualmente y, si pasa, queda en verde."
-            )
+        declared = finished_line(owner, str(event.data.get("role", "")), event.data.get("conflict"))
+        if declared is not None:
+            lines.append(declared)
         return lines
 
     def _run_started(self, event: Event) -> list[str]:
@@ -401,11 +435,12 @@ class RunProgress:
                 controls.values(), self._api_known
             )
             self._api_known.update(api_broken_names(controls.values()))
+        fixed = fix_line(event)
         if event.data.get("ok") or event.data.get("role") == REFACTOR_ROLE:
-            return []
+            return fixed
         failed_at = event.data.get("failed_at")
         where = f" en {failed_at}" if failed_at else ""
-        return [f"{event.scenarioid}: el intento {event.data.get('attempt')} falló{where}."]
+        return [*fixed, f"{event.scenarioid}: el intento {event.data.get('attempt')} falló{where}."]
 
     def _driver_rejected(self, event: Event) -> list[str]:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")
@@ -423,7 +458,9 @@ class RunProgress:
         warning = seal_warning(event.data.get("unchecked_why"), ids)
         if warning is not None:
             self.unchecked = len(ids)
-        return [*lines, f"⚠ {warning}"] if warning else lines
+            lines.append(f"⚠ {warning}")
+        conflict = sealed_line(event.data.get("conflict"))
+        return [*lines, conflict] if conflict else lines
 
     def _reregistered(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
@@ -436,6 +473,13 @@ class RunProgress:
             self.already_met.append(sid)
             self._held_met.append(sid)
             return []
+        released = event.data.get("quarantined")
+        if event.data.get("collateral") and isinstance(released, str):
+            # It leaves the quarantine (S70): counted green once, and told on a line of its own.
+            self.collateral.append(sid)
+            if sid in self.quarantined:
+                self.quarantined.remove(sid)
+            return [f"{sid}: sale de cuarentena ({released}): {released_how(event.data)}."]
         if event.data.get("collateral"):
             self.collateral.append(sid)
             self._held.append(sid)
@@ -465,7 +509,11 @@ class RunProgress:
         spend = self._refactor_spend.get(sid, Spend())
         took = f"{duration_text(spend.agent_ms + spend.verify_ms)}, {cost_text(spend.cost_usd)}"
         if outcome == "applied":
-            return [f"{sid}: refactor aplicado, {took}."]
+            warning = Rewritten.of(event.data.get("rewritten")).warning()
+            applied = f"{sid}: refactor aplicado, {took}."
+            return [applied, f"⚠ {sid}: {warning}."] if warning else [applied]
+        if outcome == "skipped":
+            return [_skipped_text(sid, event)]
         if outcome == "unchanged":
             return [f"{sid}: refactor sin cambios, nada que mejorar, {took}."]
         failed_at = event.data.get("failed_at")

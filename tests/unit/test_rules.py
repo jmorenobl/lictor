@@ -33,6 +33,7 @@ from lictor.domain.rules import (
     carved_out,
     classify_agent,
     classify_scenarios,
+    collateral_candidates,
     collateral_greens,
     condense_error,
     control_path_status,
@@ -65,6 +66,8 @@ from lictor.domain.rules import (
     red_failure_problem,
     registration_problems,
     registration_subject,
+    released_from_quarantine,
+    released_note,
     render_full_error,
     retired_name,
     retired_rule,
@@ -77,6 +80,7 @@ from lictor.domain.rules import (
     score_meets,
     sealed_driver_cases,
     sealed_driver_reason,
+    standing_reasons,
     stub_lines,
     suppression_matches,
     suppressions_not_moved,
@@ -1002,6 +1006,48 @@ def test_judge_red_reports_a_broken_green_with_its_case() -> None:
     assert verdict.cases == (broken,)
 
 
+def _undefined(*steps: str) -> TestCaseResult:
+    """A test whose scenario has steps without a definition, under a stub that raised first."""
+    return TestCaseResult(
+        name="test_con_004",
+        status="failure",
+        properties={
+            "lictor.failure": "not_implemented",
+            "lictor.origin": "src/x.py",
+            "lictor.undefined_step": "[" + ", ".join(steps) + "]",
+        },
+    )
+
+
+def test_judge_red_names_an_undefined_step_before_the_rule_of_the_red() -> None:
+    """Phase 7: a stub in the Given hid an undefined When; the red now names it first."""
+    case = _undefined('["Cuando", 47, "calculo el riesgo"]')
+    oracle = RedOracle(red_kinds=("not_implemented",), writable=("src",), driver=("tests/acc",))
+
+    verdict = judge_red({"CON-004": case}, {"CON-004": "new"}, oracle, driver_fresh=True)
+
+    assert verdict.undefined == ("CON-004",)
+    assert verdict.problems == (
+        "El test test_con_004 del escenario CON-004 no tiene definido el paso «Cuando calculo el "
+        "riesgo» (línea 47): defínelo en tests/acc",
+    )
+    assert verdict.cases == (case,)
+    assert verdict.pending == ()
+
+
+def test_judge_red_names_every_undefined_step_of_a_scenario() -> None:
+    """M3: a second undefined step would cost a second attempt if only the first were named."""
+    case = _undefined('["Cuando", 47, "a"]', '["Entonces", 48, "b"]')
+
+    verdict = judge_red({"G": case}, {"G": "green"}, RedOracle(), driver_fresh=False)
+
+    assert verdict.undefined == ("G",)
+    assert verdict.problems[0].endswith(
+        "no tiene definidos los pasos «Cuando a» (línea 47), «Entonces b» (línea 48): defínelos "
+        "en el driver"
+    )
+
+
 def test_judge_red_reports_a_scenario_without_result() -> None:
     verdict = judge_red({}, {"N": "new"}, RedOracle(), driver_fresh=True)
     assert verdict.problems == ("El escenario N no tiene resultado",)
@@ -1108,6 +1154,78 @@ def test_impostor_problem_needs_a_run_that_maps_and_lost_every_stub() -> None:
 def test_collateral_greens_are_other_pendings_that_pass() -> None:
     results = {"A": "passed", "B": "passed", "C": "failure", "D": "passed"}
     assert collateral_greens(results, ["A", "B", "C", "E"], "A") == ["B"]
+
+
+def test_collateral_candidates_are_the_pending_and_the_quarantined_in_the_spec_order() -> None:
+    """S70: a quarantine is looked at again in every verification that passes."""
+    status = {"D": "quarantined", "B": "green", "A": "pending", "E": "reopened"}
+    assert collateral_candidates(["A", "B", "C", "D", "E"], status) == ["A", "C", "D"]
+
+
+def test_released_from_quarantine_are_the_collaterals_that_were_quarantined() -> None:
+    status = {"A": "quarantined", "B": "pending", "C": "quarantined"}
+    reasons = {"A": "intentos agotados"}
+    released = released_from_quarantine(["A", "B", "C"], status, reasons)
+    assert released == {"A": "intentos agotados", "C": "cuarentena"}
+
+
+def test_released_from_quarantine_is_nothing_without_a_quarantined_collateral() -> None:
+    assert released_from_quarantine(["B"], {"A": "quarantined"}, {"A": "spec_conflict"}) == {}
+
+
+def test_run_outcome_exits_0_once_every_quarantine_was_released() -> None:
+    """S70: the state keeps the reason of a scenario a later green's tree made pass."""
+    code, reason = run_outcome(
+        {"A": "green", "B": "green"}, {"A": "intentos agotados", "B": "spec_conflict"}
+    )
+    assert code == ExitCode.OK
+    assert reason == (
+        "Ejecución completada: 2 escenarios en verde. A, B salieron de cuarentena: pasan con el "
+        "código de un verde o un refactor posterior. El conflicto declarado en B quedó refutado "
+        "por ese código. Detalle en .lictor/report.md"
+    )
+
+
+def test_run_outcome_still_quarantines_what_stayed_and_names_what_left() -> None:
+    code, reason = run_outcome(
+        {"A": "green", "B": "quarantined"}, {"A": "spec_conflict", "B": "intentos agotados"}
+    )
+    assert code == ExitCode.QUARANTINED
+    assert reason == (
+        "Escenarios en cuarentena: B. A salió de cuarentena: pasa con el código de un verde o un "
+        "refactor posterior. El conflicto declarado en A quedó refutado por ese código. Detalle "
+        "en .lictor/report.md"
+    )
+
+
+def test_run_outcome_a_conflict_that_stays_still_exits_11() -> None:
+    code, reason = run_outcome(
+        {"A": "quarantined", "B": "green"}, {"A": "spec_conflict", "B": "intentos agotados"}
+    )
+    assert code == ExitCode.SPEC_CONFLICT
+    assert reason.startswith("Conflicto de especificación en A. B salió de cuarentena")
+
+
+def test_released_note_counts_several_refuted_conflicts() -> None:
+    reasons = {"A": "spec_conflict", "B": "spec_conflict", "C": "intentos agotados"}
+    assert released_note(["A", "B", "C"], reasons) == (
+        "A, B, C salieron de cuarentena: pasan con el código de un verde o un refactor posterior. "
+        "Los conflictos declarados en A, B quedaron refutados por ese código."
+    )
+
+
+def test_released_note_of_one_scenario_is_in_the_singular() -> None:
+    """E1 of the code review: «Salieron de cuarentena…: RED-001.»"""
+    assert released_note(["C"], {"C": "intentos agotados"}) == (
+        "C salió de cuarentena: pasa con el código de un verde o un refactor posterior."
+    )
+
+
+def test_standing_reasons_are_those_still_in_quarantine() -> None:
+    status = {"A": "green", "B": "quarantined", "D": "pending"}
+    reasons = {"A": "spec_conflict", "B": "intentos agotados", "C": "spec_conflict"}
+
+    assert standing_reasons(status, reasons) == {"B": "intentos agotados", "C": "spec_conflict"}
 
 
 @pytest.mark.parametrize(
@@ -1737,6 +1855,9 @@ def test_routes_rejected_on_both_says_both() -> None:
 def test_an_anchor_without_format_comes_from_an_older_version() -> None:
     assert anchor_from_older_version({"head": "a", "seal": "", "repo": "sha256:x"})
     assert anchor_from_older_version({"repo": "sha256:x", "format": "1"})
+    # 0.31.0 stops hashing `info/exclude`: an anchor of format 3 would read as tampering.
+    assert anchor_from_older_version({"repo": "sha256:x", "format": "3"})
+    assert ANCHOR_FORMAT == "4"
     assert not anchor_from_older_version({"repo": "sha256:x", "format": ANCHOR_FORMAT})
 
 

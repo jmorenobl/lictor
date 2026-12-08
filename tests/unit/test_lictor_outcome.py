@@ -11,7 +11,7 @@ import pytest
 from lictor.adapters.config.loader import DEFAULT_PROFILES_DIR
 from lictor.adapters.config.profiles.python_uv import lictor_outcome
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.domain.model import TestCaseResult
+from lictor.domain.model import TestCaseResult, UndefinedStep
 from lictor.domain.reports import JUnitReport
 from lictor.domain.rules import ACCEPTANCE_VARIABLE
 from lictor.domain.verdicts import Execution, Failed, junit_verdict
@@ -247,6 +247,122 @@ def test_the_scenario_a_test_executes_is_recorded(tmp_path: Path) -> None:
         ("lictor.scenario", ""),
         ("lictor.feature", ""),
     ]
+
+
+# 0.31.0: the steps of a scenario no definition matches, found before a stub can hide them.
+
+LOOKUP = '''
+def get_step_function(request, step):
+    """pytest-bdd's lookup, as the plugin calls it: None for a step with no definition."""
+    if step.name == "falla la búsqueda":
+        raise RuntimeError("búsqueda rota")
+    return None if step.name in ("calculo el riesgo", "redondeo") else object()
+'''
+
+UNDEFINED = """
+from types import SimpleNamespace
+
+import lictor_outcome
+import pytest_bdd.scenario
+
+
+def paso(keyword, line, name):
+    return SimpleNamespace(keyword=keyword, line_number=line, name=name)
+
+
+STEPS = [
+    paso("Dado ", 3, "una factura"),
+    paso("Cuando ", 4, "calculo el riesgo"),
+    paso("Y ", 5, "redondeo"),
+]
+
+
+def escenario(request, *steps):
+    lictor_outcome.pytest_bdd_before_scenario(
+        request, SimpleNamespace(filename="x"), SimpleNamespace(tags=set(), steps=list(steps))
+    )
+
+
+def test_hidden_by_a_stub(request):
+    escenario(request, *STEPS)
+    raise NotImplementedError
+
+
+def test_without_the_lookup(request, monkeypatch):
+    monkeypatch.delattr(pytest_bdd.scenario, "get_step_function")
+    escenario(request, *STEPS)
+    lictor_outcome.pytest_bdd_step_func_lookup_error(
+        request=request, feature=None, scenario=None, step=STEPS[1], exception=Exception()
+    )
+    lictor_outcome.pytest_bdd_step_func_lookup_error(
+        request=request, feature=None, scenario=None, step=STEPS[1], exception=Exception()
+    )
+    raise LookupError("Step definition is not found")
+
+
+def test_a_lookup_that_fails(request):
+    escenario(request, paso("Dado ", 3, "falla la búsqueda"), STEPS[1])
+    raise NotImplementedError
+
+
+def test_every_step_defined(request):
+    escenario(request, STEPS[0])
+    raise NotImplementedError
+"""
+
+
+@pytest.fixture(scope="module")
+def undefined(tmp_path_factory: pytest.TempPathFactory) -> dict[str, TestCaseResult]:
+    project = tmp_path_factory.mktemp("pasos")
+    (project / "src" / "pytest_bdd").mkdir(parents=True)
+    (project / "src" / "pytest_bdd" / "__init__.py").write_text("", encoding="utf-8")
+    (project / "src" / "pytest_bdd" / "scenario.py").write_text(LOOKUP, encoding="utf-8")
+    (project / "tests").mkdir()
+    (project / "tests" / "test_pasos.py").write_text(UNDEFINED, encoding="utf-8")
+    (project / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    plugin_dir = DEFAULT_PROFILES_DIR / "python_uv"
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("PYTEST")},
+        "PYTHONPATH": os.pathsep.join([str(plugin_dir), str(project / "src")]),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
+    report = project / "out.xml"
+    command = [sys.executable, "-B", "-m", "pytest", "-p", "lictor_outcome"]
+    command += ["-p", "no:cacheprovider", "-q", "tests", "--junitxml", str(report)]
+    subprocess.run(command, cwd=project, env=env, capture_output=True, check=False, timeout=120)
+    result = JUnitReader().read(report)
+    assert isinstance(result, JUnitReport), result
+    return {case.name: case for case in result.cases}
+
+
+def test_every_undefined_step_is_found_before_a_stub_hides_them(
+    undefined: dict[str, TestCaseResult],
+) -> None:
+    case = undefined["test_hidden_by_a_stub"]
+
+    assert case.failure_kind == "not_implemented"
+    assert case.undefined_steps == (
+        UndefinedStep("Cuando", 4, "calculo el riesgo"),
+        UndefinedStep("Y", 5, "redondeo"),
+    )
+
+
+def test_without_the_lookup_the_public_hook_names_the_step_once(
+    undefined: dict[str, TestCaseResult],
+) -> None:
+    assert undefined["test_without_the_lookup"].undefined_steps == (
+        UndefinedStep("Cuando", 4, "calculo el riesgo"),
+    )
+
+
+@pytest.mark.parametrize("name", ["test_a_lookup_that_fails", "test_every_step_defined"])
+def test_nothing_is_said_when_the_lookup_finds_nothing_or_fails(
+    undefined: dict[str, TestCaseResult], name: str
+) -> None:
+    case = undefined[name]
+
+    assert case.failure_kind == "not_implemented"
+    assert "lictor.undefined_step" not in case.properties
 
 
 # F85: the statements a failure was raised in, from the step's own, with what each one feeds.

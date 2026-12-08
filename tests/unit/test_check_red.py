@@ -29,6 +29,12 @@ from lictor.application.usecases.check_red import (
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.controls import CommandControl
+from lictor.domain.declared_conflict import (
+    DeclaredConflict,
+    conflict_record,
+    judge_declaration,
+    read_declaration,
+)
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.errors import DriverError
 from lictor.domain.interface_proof import InterfaceImpostor
@@ -2690,3 +2696,113 @@ def test_check_red_weighs_no_given_without_an_impostor_of_the_gherkin(tmp_path: 
     assert runner.told == []
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["given"] is None
+
+
+def _undefined_xml(name: str) -> str:
+    """A red the stub in the Given hid an undefined When behind (phase 7, CON-004)."""
+    steps = html.escape(json.dumps([["Cuando", 47, "calculo el riesgo"]]), quote=True)
+    props = [
+        ("lictor.failure", "not_implemented"),
+        ("lictor.origin", "src/iva.py"),
+        ("lictor.step", "given"),
+        ("lictor.undefined_step", steps),
+    ]
+    body = "".join(f'<property name="{key}" value="{value}"/>' for key, value in props)
+    return (
+        f'<testcase name="{name}"><properties>{body}</properties><failure message="m"/></testcase>'
+    )
+
+
+def test_an_undefined_step_rejects_the_driver_before_the_impostors_run(tmp_path: Path) -> None:
+    reports = {
+        **_caught_by_a_constant_each(),
+        "raise NotImplementedError": (
+            _suite(_undefined_xml("test_iva_001"), _case_xml("test_iva_002", "not_implemented")),
+            1,
+        ),
+    }
+    use_case, request, _, spec_source, runner = _impostor_check(tmp_path, reports)
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert result.failed_at == "paso_sin_definir"
+    assert result.rejection == DriverRejection(1, "paso_sin_definir")
+    assert "no tiene definido el paso «Cuando calculo el riesgo» (línea 47)" in (
+        result.last_error or ""
+    )
+    assert runner.sources == [_STUB]  # no impostor ran
+    spec_source.write_seal.assert_not_called()
+
+
+def _declared(text: str) -> DeclaredConflict:
+    return judge_declaration(
+        read_declaration(text), role="driver", pending={"IVA-001"}, driver_roots=()
+    )
+
+
+def test_the_seal_records_the_conflict_its_driver_declared(tmp_path: Path) -> None:
+    """N1: a driver sealed with a conflict leaves it in `driver.sealed`, whatever its class."""
+    conflict = _declared('{"scenarios": ["IVA-001", "IVA-002"], "reason": "choca"}')
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), conflict=conflict
+    )
+
+    assert use_case.execute(request).ok is True
+
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["conflict"] == conflict_record(conflict)
+
+
+def test_a_rejection_keeps_a_conflict_that_didnt_stop_the_driver(tmp_path: Path) -> None:
+    conflict = _declared('{"scenarios": ["IVA-009"]}')
+    use_case, request, _, _, _ = _real_check(
+        tmp_path, _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")), 0, conflict=conflict
+    )
+
+    result = use_case.execute(request)
+
+    assert result.rejection is not None
+    assert result.rejection.declared == (
+        "declaró un conflicto sin un escenario pendiente (nombra IVA-009)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ('{"scenarios": ["IVA-009"]}', "no nombra un escenario pendiente"),
+        ("IVA-001 choca con IVA-002.", "no lleva en la misma línea un objeto JSON"),
+    ],
+)
+def test_the_next_driver_attempt_hears_why_its_declaration_didnt_count(
+    tmp_path: Path, text: str, why: str
+) -> None:
+    """M4 of the code review: a real conflict written without the shape is otherwise repeated
+    the same way until the attempts run out, and the run ends with 10."""
+    use_case, request, _, _, _ = _real_check(
+        tmp_path,
+        _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")),
+        0,
+        conflict=_declared(text),
+    )
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert f"Tu línea `LICTOR: SPEC_CONFLICT` no cuenta como conflicto: {why}" in (
+        result.last_error or ""
+    )
+
+
+def test_a_declaration_that_counted_or_said_nothing_adds_nothing_to_the_rejection(
+    tmp_path: Path,
+) -> None:
+    for text in ("{}", '{"rules": ["a"]}'):
+        use_case, request, _, _, _ = _real_check(
+            tmp_path / str(len(text)),
+            _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")),
+            0,
+            conflict=_declared(text),
+        )
+        assert "no cuenta como conflicto" not in (use_case.execute(request).last_error or "")

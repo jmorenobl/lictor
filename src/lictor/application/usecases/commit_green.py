@@ -1,7 +1,7 @@
 """CommitGreen use case for recording green scenarios to version control."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
@@ -18,6 +18,9 @@ class CommitGreenRequest:
     attempt: int
     candidate: Candidate | None = None
     collateral: Sequence[str] = ()
+    # The collaterals that were in quarantine, with the reason they went there (S70).
+    released: Mapping[str, str] = field(default_factory=dict)
+    fixed: Sequence[str] = ()  # the controls whose fix Lictor applied to the attempt (S71)
 
 
 @dataclass(frozen=True)
@@ -57,9 +60,13 @@ class CommitGreen:
         # and each green names the commit whose `Scenario:` trailer names it, as git history does.
         own = self.vcs.parent_of(candidate.sha) if request.collateral else candidate.sha
         attempts: dict[str, object] = {"attempt": request.attempt, "attempts": request.attempt}
+        if request.fixed:
+            attempts["fixed"] = list(request.fixed)
         self._green(request, own, candidate.tree, sid_str, attempts)
         for collateral in request.collateral:
             data: dict[str, object] = {"attempt": 0, "collateral": True}
+            if collateral in request.released:
+                data |= {"quarantined": request.released[collateral], "with": sid_str}
             self._green(request, candidate.sha, candidate.tree, collateral, data)
 
         return CommitGreenResult(commit_sha=candidate.sha, scenario_commit=own)

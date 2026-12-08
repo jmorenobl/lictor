@@ -71,6 +71,10 @@ ALL_CONTROLS = {
     "test_v0_22_0_metadata": (
         "test_unit_sees_the_projects_version_and_entry_points_without_installing_it",
     ),
+    # S71: the fix is `format`'s, which a light project drops (0.31.0).
+    "test_v0_31_0_quarantine": (
+        "test_an_attempt_that_only_misses_the_format_is_fixed_once_and_green",
+    ),
 }
 
 
@@ -87,6 +91,10 @@ WITH_REFACTOR = {
     "test_v0_21_0_refactor_scope": (
         "test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_green_stays",
         "test_a_refactor_of_its_scenarios_file_and_a_new_one_is_applied",
+    ),
+    # S70 after a refactor: the code its refactor leaves releases a quarantine (0.31.0).
+    "test_v0_31_0_quarantine": (
+        "test_a_quarantine_a_later_refactors_code_meets_leaves_it_as_a_collateral",
     ),
 }
 
@@ -202,7 +210,7 @@ def test_a_case_turns_the_refactor_off_unless_it_decides_it(tmp_path: Path) -> N
 # job leaves them out by this mark, and losing it would run them where they can't.
 TOOLCHAIN = {
     "test_v0_23_0_toolchains": (
-        "test_go_reaches_green_with_its_refactor_and_every_report_says_its_level",
+        "test_go_reaches_green_skips_a_refactor_nothing_measures_and_every_report_says_its_level",
         "test_go_without_the_recover_in_its_first_test_is_rejected_saying_why",
         "test_go_driver_that_doesnt_compile_hears_the_compiler_on_its_retry",
         "test_go_an_exclusion_of_every_code_file_stops_before_any_agent",

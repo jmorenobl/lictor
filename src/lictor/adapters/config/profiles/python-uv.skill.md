@@ -45,6 +45,10 @@ Para proyectos Python gestionados con `uv` (`lictor init` lo detecta por `pyproj
   `[project.scripts]`; los tests la llaman en el proceso y leen stdout y stderr con `capsys`; el
   proyecto no está instalado, así que no se lanza el ejecutable.»
 
+**Errores agrupados en el driver.** El perfil ya le dice al driver que un helper que busca el
+código de un error de transporte desenvuelve antes los `ExceptionGroup` (`except*`): no hace falta
+repetirlo en `hints`.
+
 **Adoptar un proyecto con código.** Antes del primer run, `lictor doctor`, y cada aviso de «Lo que
 los controles no ven» se decide con la persona. Arreglarlo es del proyecto, en `lictor.json`; Lictor
 solo lo ve:

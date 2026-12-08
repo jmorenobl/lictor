@@ -144,6 +144,27 @@ AgentRole = Literal["driver", "implement", "refactor"]
 
 
 @dataclass(frozen=True)
+class TurnLimits:
+    """How many model calls each role's call may make, the unit of `AgentTask.max_turns`.
+
+    One limit per role: the driver writes the tests of a whole phase and grows with it, the
+    implementer one scenario, and the refactor is optional and needs no margin.
+    """
+
+    driver: int = 100
+    implement: int = 80
+    refactor: int = 40
+
+    def for_role(self, role: AgentRole) -> int:
+        """The limit of a call of `role`."""
+        if role == "driver":
+            return self.driver
+        if role == "implement":
+            return self.implement
+        return self.refactor
+
+
+@dataclass(frozen=True)
 class AgentTask:
     """Task passed to an agent executor."""
 
@@ -179,14 +200,27 @@ class PermissionDenial:
 
 
 @dataclass(frozen=True)
+class ConflictDeclaration:
+    """What an agent wrote after `LICTOR: SPEC_CONFLICT`: its text, and its fields when it has
+    the shape asked for; `domain/declared_conflict.py` reads and judges it."""
+
+    text: str
+    readable: bool
+    scenarios: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()
+    driver: tuple[str, ...] = ()
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class AgentResult:
     """Result returned by an agent executor."""
 
     status: AgentStatus
-    spec_conflict: str | None = None
+    conflict: ConflictDeclaration | None = None  # the last one its answer declared
     text: str = ""
     session_id: str | None = None
-    num_turns: int = 0
+    turns: int = 0  # model calls, the unit of `AgentTask.max_turns`
     duration_ms: int = 0
     tokens: Tokens = field(default_factory=Tokens)
     cost_usd: float | None = None
@@ -305,6 +339,9 @@ GHERKIN_GIVEN_ALTERABLE_PROPERTY = "lictor.gherkin.given.alterable"
 GHERKIN_GIVEN_SHOWN_PROPERTY = "lictor.gherkin.given.shown"  # JSON: [step, parameter, value] each
 GHERKIN_GIVEN_ALTERED_PROPERTY = "lictor.gherkin.given.altered"
 INTERFACE_OPAQUE_PROPERTY = "lictor.interface.opaque"  # traced calls with an object of no value
+# The steps of the test's scenario no definition matches, as JSON: `[keyword, line, text]` each,
+# found before the first step runs, so a failure in an earlier step doesn't hide them.
+UNDEFINED_STEP_PROPERTY = "lictor.undefined_step"
 
 # The kinds of a Gherkin step, as the runner names them: «And» and «But» take the one before.
 Step = Literal["given", "when", "then"]
@@ -436,6 +473,39 @@ def _step_values(text: str | None) -> tuple[StepValue, ...]:
     )
 
 
+@dataclass(frozen=True)
+class UndefinedStep:
+    """A step of a scenario that no step definition matches, as the feature file has it."""
+
+    keyword: str
+    line: int
+    text: str
+
+    def __str__(self) -> str:
+        return f"«{self.keyword} {self.text}» (línea {self.line})"
+
+
+def _undefined_step(entry: object) -> UndefinedStep | None:
+    """One entry, `[keyword, line, text]`; None if it isn't that."""
+    if not isinstance(entry, list) or len(entry) != len(fields(UndefinedStep)):
+        return None
+    keyword, line, step = entry
+    if isinstance(keyword, str) and isinstance(line, int) and isinstance(step, str):
+        return UndefinedStep(keyword, line, step)
+    return None
+
+
+def undefined_steps_from_text(text: str) -> tuple[UndefinedStep, ...]:
+    """The undefined steps a plugin listed as JSON; none if it listed none or can't be read."""
+    try:
+        raw = json.loads(text or "[]")
+    except ValueError:
+        return ()
+    if not isinstance(raw, list):
+        return ()
+    return tuple(step for step in map(_undefined_step, raw) if step is not None)
+
+
 class _Reported[T]:
     """What a plugin reported of a test case under one name, read as one kind of value."""
 
@@ -490,6 +560,9 @@ class TestCaseResult:
 
     #: How many times the test called the interface, as the impostor counted them.
     interface_calls = _Reported(INTERFACE_CALLS_PROPERTY, _count)
+
+    #: The steps of its scenario no definition matches (0.31.0): none if the plugin didn't say.
+    undefined_steps = _Reported(UNDEFINED_STEP_PROPERTY, undefined_steps_from_text)
 
     #: How many results of those calls the impostor managed to alter.
     interface_altered = _Reported(INTERFACE_ALTERED_PROPERTY, _count)

@@ -3,7 +3,9 @@
 import hashlib
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -191,6 +193,25 @@ def test_capture_that_git_cant_read_is_a_candidate_error(git_repo: Path, tmp_pat
         cli.capture(workdir)
 
 
+def test_capture_whose_new_files_cant_be_listed_is_a_candidate_error(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M6 of the code review: as the two `add` beside it, never an internal error."""
+    cli = GitCli(repo_dir=git_repo)
+    workdir = _copy(cli, tmp_path)
+    run_git = cli._run_git
+
+    def failing_listing(args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+        if args and args[0] == "ls-files":
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: roto")
+        return run_git(args, *rest, **kwargs)
+
+    monkeypatch.setattr(cli, "_run_git", failing_listing)
+
+    with pytest.raises(CandidateError, match=r"^No se pudo leer el resultado: fatal: roto"):
+        cli.capture(workdir)
+
+
 def test_capture_ignores_the_user_configuration(
     git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -205,6 +226,56 @@ def test_capture_ignores_the_user_configuration(
     (workdir / "nuevo.txt").write_text("n", encoding="utf-8")
 
     assert [c.path for c in cli.changes(cli.capture(workdir))] == ["nuevo.txt"]
+
+
+def test_capture_ignores_the_repository_info_exclude(git_repo: Path, tmp_path: Path) -> None:
+    """N10 of 0.31.0: another tool writes `info/exclude`; it can't decide what a result holds."""
+    (git_repo / ".git" / "info" / "exclude").write_text("*.txt\n", encoding="utf-8")
+    cli = GitCli(repo_dir=git_repo)
+    workdir = _copy(cli, tmp_path)
+    (workdir / "nuevo.txt").write_text("n", encoding="utf-8")
+
+    assert [c.path for c in cli.changes(cli.capture(workdir))] == ["nuevo.txt"]
+
+
+def test_capture_still_leaves_out_what_a_gitignore_or_the_profile_ignores(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    cli = GitCli(repo_dir=git_repo, ignored=[".coverage"])
+    workdir = _copy(cli, tmp_path)
+    (workdir / "src").mkdir()
+    (workdir / "src" / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    (workdir / "src" / "a.log").write_text("l", encoding="utf-8")
+    (workdir / "b.ignored").write_text("i", encoding="utf-8")
+    (workdir / ".coverage").write_text("c", encoding="utf-8")
+    (workdir / "src" / "a.py").write_text("a", encoding="utf-8")
+
+    assert sorted(c.path for c in cli.changes(cli.capture(workdir))) == [
+        "src/.gitignore",
+        "src/a.py",
+    ]
+
+
+def test_capture_takes_each_new_name_as_it_is(git_repo: Path, tmp_path: Path) -> None:
+    """A leading `-`, a `*` or a newline is only part of the name: nothing else is added."""
+    cli = GitCli(repo_dir=git_repo)
+    workdir = _copy(cli, tmp_path)
+    names = ["-n", "*", "dos\nlineas", "con espacio"]
+    for name in names:
+        (workdir / name).write_text("x", encoding="utf-8")
+    (workdir / "otro.txt").write_text("x", encoding="utf-8")
+    (workdir / "README.md").write_text("cambiado\n", encoding="utf-8")
+    (workdir / ".gitignore").unlink()
+
+    changes = sorted(c.path for c in cli.changes(cli.capture(workdir)))
+
+    assert changes == sorted([*names, "otro.txt", "README.md", ".gitignore"])
+
+
+def test_capture_of_nothing_new_is_head(git_repo: Path, tmp_path: Path) -> None:
+    cli = GitCli(repo_dir=git_repo)
+
+    assert cli.changes(cli.capture(_copy(cli, tmp_path))) == []
 
 
 def test_changes_report_a_rename_as_deletion_and_addition(git_repo: Path, tmp_path: Path) -> None:
@@ -944,6 +1015,26 @@ def test_a_linked_worktree_sees_the_control_files_of_the_common_directory(
         assert cli.fingerprint() == before, target
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_info_exclude_is_neither_guarded_nor_restored(
+    git_repo: Path, tmp_path: Path, linked: bool
+) -> None:
+    """N10 of 0.31.0: what wrote it keeps it, and the rest of `info/` stays guarded."""
+    cli = GitCli(repo_dir=_linked_worktree(git_repo, tmp_path) if linked else git_repo)
+    exclude = git_repo / ".git" / "info" / "exclude"
+    before, pin = cli.fingerprint(), cli.pin()
+
+    exclude.write_text(exclude.read_text(encoding="utf-8") + ".worktrees/\n", encoding="utf-8")
+
+    assert cli.fingerprint() == before
+    assert cli.restore(pin) == []
+    assert exclude.read_text(encoding="utf-8").endswith(".worktrees/\n")
+    attributes = git_repo / ".git" / "info" / "attributes"
+    attributes.write_text("* filter=x\n", encoding="utf-8")
+    assert cli.fingerprint() != before
+    assert cli.restore(pin) == [".git/info/attributes"]
+
+
 def test_restore_in_a_linked_worktree_brings_back_the_common_directory(
     git_repo: Path, tmp_path: Path
 ) -> None:
@@ -988,12 +1079,14 @@ def test_restore_follows_the_pointers_it_put_back(git_repo: Path, tmp_path: Path
 
 def test_a_normal_checkout_keeps_the_fingerprint_it_had(git_repo: Path) -> None:
     """Same files, same names: a checkout that isn't a linked worktree hashes them as they are,
-    but its config by the entries Lictor guards (S22 of 0.25.0, anchor format 3)."""
+    but its config by the entries Lictor guards (S22 of 0.25.0), and without `info/exclude`,
+    which its writer keeps (N10 of 0.31.0, anchor format 4)."""
     git_dir = git_repo / ".git"
     files = {"HEAD": git_dir / "HEAD", "config": git_dir / "config"}
     for directory in ("hooks", "info"):
         for path in (git_dir / directory).rglob("*"):
             files[path.relative_to(git_dir).as_posix()] = path
+    assert files.pop("info/exclude").is_file()  # `git init` writes it
     listed = subprocess.run(
         [GIT_BIN, "config", "--file", str(git_dir / "config"), "--no-includes", "--list", "-z"],
         capture_output=True,
@@ -1177,6 +1270,26 @@ def test_the_base_of_a_branch_is_where_it_left_the_other(git_repo: Path) -> None
     assert cli.resolve_commit("main") is not None
     assert cli.merge_base(work, "main") == fork
     assert cli.merge_base(fork, "main") == fork  # behind it: itself
+
+
+def test_the_commits_since_a_base_are_the_works_and_a_merge_from_it_isnt(git_repo: Path) -> None:
+    """S88: what a commit merged in from the base brings was there before the work."""
+    cli = GitCli(repo_dir=git_repo)
+    base = cli.get_head_sha()
+    subprocess.run([GIT_BIN, "checkout", "-q", "-b", "trabajo"], cwd=git_repo, check=True)
+    first = _commit(git_repo, "uno.txt")
+    subprocess.run([GIT_BIN, "checkout", "-q", "main"], cwd=git_repo, check=True)
+    integrated = _commit(git_repo, "main.txt")
+    subprocess.run([GIT_BIN, "checkout", "-q", "trabajo"], cwd=git_repo, check=True)
+    subprocess.run([GIT_BIN, "merge", "-q", "--no-edit", "main"], cwd=git_repo, check=True)
+    merge = cli.get_head_sha()
+    second = _commit(git_repo, "dos.txt")
+    new_base = cli.merge_base(second, "main")
+
+    assert cli.commits_since(base, second) == frozenset({first, integrated, merge, second})
+    assert new_base == integrated
+    assert cli.commits_since(integrated, second) == frozenset({first, merge, second})
+    assert cli.commits_since(second, second) == frozenset()
 
 
 def test_a_reference_that_names_nothing_resolves_to_none(git_repo: Path) -> None:

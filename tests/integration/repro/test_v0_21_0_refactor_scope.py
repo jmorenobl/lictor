@@ -17,9 +17,9 @@ from tests.integration.repro.harness import (
     events_of,
     false_greens,
     git,
-    good_impl,
     good_refactor,
     green_ids,
+    planted_impl,
     run_lictor,
     with_refactor,
     write,
@@ -55,7 +55,7 @@ def test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_gr
         write(task.cwd, OLD_PATH, OLD.replace("return x", "return int(x)"))
 
     root = _project(make_project)
-    agent = Agent(impl=good_impl, refactor=refactor)
+    agent = Agent(impl=planted_impl, refactor=refactor)
 
     assert run_lictor(root, agent) == Outcome(0)
 
@@ -85,7 +85,7 @@ def test_a_refactor_of_its_scenarios_file_and_a_new_one_is_applied(
 
     root = _project(make_project)
 
-    assert run_lictor(root, Agent(impl=good_impl, refactor=refactor)) == Outcome(0)
+    assert run_lictor(root, Agent(impl=planted_impl, refactor=refactor)) == Outcome(0)
 
     assert green_ids(root) == ALL
     assert _outcomes(root) == dict.fromkeys(ALL, ("applied", None))

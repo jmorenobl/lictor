@@ -17,6 +17,7 @@ from lictor.domain.git_config import (
     changed_keys,
     config_change_text,
     config_entries,
+    guarded_control_file,
     watched,
 )
 from lictor.domain.line_span import LineSpan, hunk_span
@@ -150,7 +151,8 @@ class GitCli(Vcs, Worktrees, TextSearch):
         for directory in _COMMON_DIRS:
             for path in (common / directory).rglob("*"):
                 found[path.relative_to(common).as_posix()] = path
-        return found
+        # What isn't guarded is neither pinned, restored nor hashed: its writer keeps it.
+        return {name: path for name, path in found.items() if guarded_control_file(name)}
 
     def _control_files(self) -> dict[str, bytes]:
         return {
@@ -355,10 +357,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
         """Read a directory into a throwaway index over HEAD, without touching anything else.
 
-        Only what git would track counts: an ignored file stays out, whoever ignored it, so a
-        `.gitignore` in `workdir` can only hide files from the result. The patterns given as
-        `ignored` count as one more such file. A tracked file is always compared, so it can't be
-        hidden, and a deletion counts like any other change.
+        A new file stays out only when a `.gitignore` of the tree ignores it, or one of the
+        patterns given as `ignored`; nothing of the repository or the user (`info/exclude`,
+        `core.excludesFile`) decides it, so the result doesn't depend on the machine. So a
+        `.gitignore` in `workdir` can only hide files from the result. A tracked file is always
+        compared, so it can't be hidden, and a deletion counts like any other change.
         """
         with tempfile.TemporaryDirectory(prefix="lictor-index-") as tmp:
             excludes = Path(tmp) / "exclude"
@@ -370,17 +373,55 @@ class GitCli(Vcs, Worktrees, TextSearch):
                 **_NO_USER_CONFIG,
             }
             self._run_git(["read-tree", "HEAD"], env=env)
-            added = self._run_git(
-                ["-c", f"core.excludesFile={excludes}", "add", "-A"],
-                check=False,
-                env=env,
-                cwd=workdir,
-            )
-            if added.returncode != 0:
-                raise CandidateError(f"No se pudo leer el resultado: {added.stderr.strip()}")
+            self._add_to_index(workdir, env, excludes, Path(tmp) / "new")
             if skip:
                 self._run_git(["reset", "-q", "HEAD", "--", *skip], env=env, cwd=workdir)
             return self._run_git(["write-tree"], env=env).stdout.strip()
+
+    def _add_to_index(
+        self, workdir: Path, env: dict[str, str], excludes: Path, listed: Path
+    ) -> None:
+        """Add what changed in `workdir` to the index of `env`: the tracked files, then the new.
+
+        The new files are listed without `--exclude-standard`, which is what reads `info/exclude`
+        and `core.excludesFile`, and added as listed: `-f`, since `add` would read them again,
+        and as literal paths, so that a name with `*` or a leading `-` is only itself.
+        """
+        self._read_result(["add", "-u"], env, workdir)
+        others = self._read_result(
+            [
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-per-directory=.gitignore",
+                f"--exclude-from={excludes}",
+            ],
+            env,
+            workdir,
+        ).stdout
+        if not others:
+            return
+        listed.write_text(others, encoding="utf-8", errors="surrogateescape")
+        self._read_result(
+            [
+                "--literal-pathspecs",
+                "add",
+                "-f",
+                f"--pathspec-from-file={listed}",
+                "--pathspec-file-nul",
+            ],
+            env,
+            workdir,
+        )
+
+    def _read_result(
+        self, args: Sequence[str], env: dict[str, str], workdir: Path
+    ) -> subprocess.CompletedProcess[str]:
+        """A step of reading what an agent left: if git can't, the result can't be read."""
+        done = self._run_git(args, check=False, env=env, cwd=workdir)
+        if done.returncode != 0:
+            raise CandidateError(f"No se pudo leer el resultado: {done.stderr.strip()}")
+        return done
 
     def changes(self, tree: str) -> list[TreeChange]:
         """List what `tree` changes over HEAD; renames count as a deletion and an addition."""
@@ -735,6 +776,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
         """git exits 1 with nothing to say when two commits share no ancestor it has."""
         found = self._run_git(["merge-base", "--end-of-options", a, b], check=False)
         return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else None
+
+    def commits_since(self, base: str, head: str) -> frozenset[str]:
+        """One `rev-list`, bounded by the work: a commit merged in from `base` is its ancestor."""
+        out = self._run_git(["rev-list", "--end-of-options", f"{base}..{head}"]).stdout
+        return frozenset(out.split())
 
     def is_shallow(self) -> bool:
         """A shallow clone keeps the list of its cut commits in `shallow`, beside `config`."""

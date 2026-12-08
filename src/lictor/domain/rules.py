@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from lictor.domain.errors import AmbiguousMappingError, DriverError, ExitCode
 from lictor.domain.model import (
@@ -278,10 +278,24 @@ class RedVerdict:
     register: tuple[str, ...] = ()  # pass with a validated test: green without the agent
     unproven: tuple[str, ...] = ()  # new, pass with a test nobody has validated yet
     respecified: tuple[str, ...] = ()  # reopened, pass with a test nobody has validated yet
+    undefined: tuple[str, ...] = ()  # some step of their scenario has no definition
 
     @property
     def ok(self) -> bool:
         return not self.problems
+
+
+def undefined_steps_problem(case: TestCaseResult, sid: str, driver: Sequence[str]) -> str:
+    """What the driver reads of a test whose scenario has steps without a definition."""
+    steps = case.undefined_steps
+    named = ", ".join(str(step) for step in steps)
+    one = len(steps) == 1
+    words = "definido el paso" if one else "definidos los pasos"
+    where = ", ".join(driver) if driver else "el driver"
+    return (
+        f"El test {case.name} del escenario {sid} no tiene {words} {named}: "
+        f"{'defínelo' if one else 'defínelos'} en {where}"
+    )
 
 
 def red_failure_problem(case: TestCaseResult, oracle: RedOracle) -> str | None:
@@ -303,6 +317,59 @@ def red_failure_problem(case: TestCaseResult, oracle: RedOracle) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _ScenarioRed:
+    """What the red run says of one scenario: its problem, whether its test's failure is shown
+    with it, and the list of `RedVerdict` it goes to."""
+
+    problem: str | None = None
+    shown: bool = False
+    goes_to: str | None = None
+
+
+def _judge_scenario(
+    sid: str,
+    cls: ScenarioClass,
+    case: TestCaseResult | None,
+    oracle: RedOracle,
+    driver_fresh: bool,
+) -> _ScenarioRed:
+    if case is None:
+        return _ScenarioRed(f"El escenario {sid} no tiene resultado")
+    if case.undefined_steps:
+        # Before anything else: a step with no definition is no red, and hides the rest.
+        return _ScenarioRed(undefined_steps_problem(case, sid, oracle.driver), True, "undefined")
+    if cls == "green":
+        if case.status == "passed":
+            return _ScenarioRed()
+        return _ScenarioRed(
+            f"El escenario {sid} estaba en verde y ahora no pasa: {case.name}", True
+        )
+    return _judge_pending(sid, cls, case, oracle, driver_fresh)
+
+
+def _judge_pending(
+    sid: str, cls: ScenarioClass, case: TestCaseResult, oracle: RedOracle, driver_fresh: bool
+) -> _ScenarioRed:
+    """A scenario not green: it fails with a valid red, or passes with a test someone proved."""
+    if case.status == "passed":
+        unchecked = "respecified" if cls == "reopened" else "unproven"
+        return _ScenarioRed(goes_to=unchecked if driver_fresh else "register")
+    if case.status not in _FAILED_STATUSES:
+        return _ScenarioRed(
+            f"El test {case.name} del escenario {sid} debía fallar, pero su estado es {case.status}"
+        )
+    reason = red_failure_problem(case, oracle)
+    if reason is None:
+        return _ScenarioRed(goes_to="pending")
+    return _ScenarioRed(
+        f"El test {case.name} del escenario {sid} no falla por un rojo válido: {reason}", True
+    )
+
+
+_RED_LISTS: Final = ("pending", "register", "unproven", "respecified", "undefined")
+
+
 def judge_red(
     mapped: Mapping[str, TestCaseResult],
     classes: Mapping[str, ScenarioClass],
@@ -320,45 +387,17 @@ def judge_red(
     """
     problems: list[str] = []
     cases: list[TestCaseResult] = []
-    pending: list[str] = []
-    register: list[str] = []
-    unproven: list[str] = []
-    respecified: list[str] = []
+    lists: dict[str, list[str]] = {name: [] for name in _RED_LISTS}
     for sid, cls in classes.items():
         case = mapped.get(sid)
-        if case is None:
-            problems.append(f"El escenario {sid} no tiene resultado")
-        elif cls == "green":
-            if case.status != "passed":
-                problems.append(f"El escenario {sid} estaba en verde y ahora no pasa: {case.name}")
-                cases.append(case)
-        elif case.status == "passed":
-            if not driver_fresh:
-                register.append(sid)
-            else:
-                (respecified if cls == "reopened" else unproven).append(sid)
-        elif case.status not in _FAILED_STATUSES:
-            problems.append(
-                f"El test {case.name} del escenario {sid} debía fallar, "
-                f"pero su estado es {case.status}"
-            )
-        else:
-            reason = red_failure_problem(case, oracle)
-            if reason is None:
-                pending.append(sid)
-            else:
-                problems.append(
-                    f"El test {case.name} del escenario {sid} no falla por un rojo válido: {reason}"
-                )
-                cases.append(case)
-    return RedVerdict(
-        tuple(problems),
-        tuple(cases),
-        tuple(pending),
-        tuple(register),
-        tuple(unproven),
-        tuple(respecified),
-    )
+        judged = _judge_scenario(sid, cls, case, oracle, driver_fresh)
+        if judged.problem is not None:
+            problems.append(judged.problem)
+        if judged.shown and case is not None:
+            cases.append(case)
+        if judged.goes_to is not None:
+            lists[judged.goes_to].append(sid)
+    return RedVerdict(tuple(problems), tuple(cases), *(tuple(lists[name]) for name in _RED_LISTS))
 
 
 @dataclass(frozen=True)
@@ -418,11 +457,36 @@ def impostor_problem(
     return None
 
 
+# What a passing verification may turn green without the agent: what is still to do, and what a
+# quarantine left (S70). Its test is the sealed driver's, as a pending one's is.
+_COLLATERAL_STATUSES: Final = frozenset({"pending", "quarantined"})
+
+
+def collateral_candidates(scenario_ids: Sequence[str], status: Mapping[str, str]) -> list[str]:
+    """The scenarios a passing tree may also turn green, in the order of the spec.
+
+    A pending one, or one without status yet, and a quarantined one: passing in a verified tree
+    is the same proof for both, and the regression rule keeps it green from then on (S70).
+    """
+    return [sid for sid in scenario_ids if status.get(sid, "pending") in _COLLATERAL_STATUSES]
+
+
 def collateral_greens(
-    scenario_results: Mapping[str, str], pending_ids: Sequence[str], current: str
+    scenario_results: Mapping[str, str], candidates: Sequence[str], current: str
 ) -> list[str]:
-    """Return the pending scenarios, other than `current`, that the same tree also makes pass."""
-    return [sid for sid in pending_ids if sid != current and scenario_results.get(sid) == "passed"]
+    """Return the candidates, other than `current`, that the same tree also makes pass."""
+    return [sid for sid in candidates if sid != current and scenario_results.get(sid) == "passed"]
+
+
+def released_from_quarantine(
+    collateral: Sequence[str], status: Mapping[str, str], reasons: Mapping[str, str]
+) -> dict[str, str]:
+    """The collaterals that were in quarantine, each with the reason it went there (S70)."""
+    return {
+        sid: reasons.get(sid, "cuarentena")
+        for sid in collateral
+        if status.get(sid) == "quarantined"
+    }
 
 
 def registration_subject(scenario_ids: Sequence[str], what: str) -> str:
@@ -660,28 +724,75 @@ def render_full_error(
     return "\n\n".join(parts) + "\n"
 
 
+def standing_reasons(status: Mapping[str, str], reasons: Mapping[str, str]) -> dict[str, str]:
+    """The reasons of what is still in quarantine (S70).
+
+    A scenario a later green's tree made pass left it, and its reason stays in the state, since
+    merging the state never drops a key.
+    """
+    return {
+        sid: why for sid, why in reasons.items() if status.get(sid, "quarantined") == "quarantined"
+    }
+
+
 def run_outcome(status: dict[str, str], reasons: dict[str, str]) -> tuple[int, str]:
-    """Return the exit code of a run that reached the end, and the reason for it."""
-    conflicts = sorted(sid for sid, reason in reasons.items() if reason == "spec_conflict")
+    """Return the exit code of a run that reached the end, and the reason for it.
+
+    Only what is still in quarantine counts (`standing_reasons`). A declared conflict among those
+    that left was refuted by that tree, as F54 judges a conflict: the run exits 0 and says so.
+    """
+    kept = standing_reasons(status, reasons)
+    released = sorted(set(reasons) - set(kept))
+    note = f" {released_note(released, reasons)}" if released else ""
+    conflicts = _with_reason(kept, "spec_conflict")
     if conflicts:
         return int(ExitCode.SPEC_CONFLICT), (
-            f"Conflicto de especificación en {', '.join(conflicts)}. Detalle en .lictor/report.md"
+            f"Conflicto de especificación en {', '.join(conflicts)}.{note} {_REPORT_DETAIL}"
         )
-    quarantined = sorted({sid for sid, st in status.items() if st == "quarantined"} | set(reasons))
+    quarantined = sorted({sid for sid, st in status.items() if st == "quarantined"} | set(kept))
     if quarantined:
-        suspicious = sorted(sid for sid, reason in reasons.items() if reason == SUSPICIOUS_DRIVER)
-        note = (
-            f" Posible driver defectuoso en {', '.join(suspicious)}: sus tests fallaron por un "
-            "error del propio driver en cada intento."
-            if suspicious
-            else ""
-        )
         return int(ExitCode.QUARANTINED), (
-            f"Escenarios en cuarentena: {', '.join(quarantined)}.{note} "
-            "Detalle en .lictor/report.md"
+            f"Escenarios en cuarentena: {', '.join(quarantined)}.{_suspicion_note(kept)}{note} "
+            f"{_REPORT_DETAIL}"
         )
     greens = sum(1 for st in status.values() if st == "green")
-    return int(ExitCode.OK), f"Ejecución completada: {greens} escenarios en verde"
+    ended = f"Ejecución completada: {greens} escenarios en verde"
+    return int(ExitCode.OK), f"{ended}.{note} {_REPORT_DETAIL}" if note else ended
+
+
+_REPORT_DETAIL: Final = "Detalle en .lictor/report.md"
+
+
+def _with_reason(reasons: Mapping[str, str], reason: str) -> list[str]:
+    return sorted(sid for sid, why in reasons.items() if why == reason)
+
+
+def _suspicion_note(reasons: Mapping[str, str]) -> str:
+    suspicious = _with_reason(reasons, SUSPICIOUS_DRIVER)
+    if not suspicious:
+        return ""
+    return (
+        f" Posible driver defectuoso en {', '.join(suspicious)}: sus tests fallaron por un error "
+        "del propio driver en cada intento."
+    )
+
+
+def released_note(released: Sequence[str], reasons: Mapping[str, str]) -> str:
+    """Say which scenarios left their quarantine, and that a conflict among them was refuted."""
+    conflicts = [sid for sid in released if reasons.get(sid) == "spec_conflict"]
+    refuted = ""
+    if len(conflicts) == 1:
+        refuted = f" El conflicto declarado en {conflicts[0]} quedó refutado por ese código."
+    elif conflicts:
+        refuted = (
+            f" Los conflictos declarados en {', '.join(conflicts)} quedaron refutados por ese "
+            "código."
+        )
+    left, pass_ = ("salió", "pasa") if len(released) == 1 else ("salieron", "pasan")
+    return (
+        f"{', '.join(released)} {left} de cuarentena: {pass_} con el código de un verde o un "
+        f"refactor posterior.{refuted}"
+    )
 
 
 ControlPathStatus = Literal["present", "absent", "removed"]
@@ -1216,7 +1327,8 @@ def baseline_head_accepted(
 
 
 # 0.3.0 also hashes the common directory of a linked worktree; 0.2.0 anchors carry no format.
-ANCHOR_FORMAT = "3"
+# 0.31.0 leaves `info/exclude` out (`guarded_control_file`), which almost every repository has.
+ANCHOR_FORMAT = "4"
 
 
 def anchor_from_older_version(anchor: Mapping[str, str]) -> bool:

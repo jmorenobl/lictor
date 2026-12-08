@@ -106,6 +106,50 @@ def test_commit_green_names_for_each_green_the_commit_whose_trailer_names_it() -
     assert events[1].data["collateral"] is True
     assert events[1].data["attempt"] == 0
     assert "collateral" not in events[0].data
+    assert "quarantined" not in events[1].data
+    assert "fixed" not in events[0].data
+
+
+def test_commit_green_says_which_collateral_left_its_quarantine_and_with_whom() -> None:
+    """S70: one event, one fact: the collateral's green carries why it was in quarantine."""
+    use_case, _, event_log = _use_case()
+
+    use_case.execute(
+        CommitGreenRequest(
+            scenario_id="IVA-001",
+            run_id="r",
+            attempt=1,
+            candidate=CANDIDATE,
+            collateral=["IVA-002", "IVA-003"],
+            released={"IVA-003": "intentos agotados"},
+        )
+    )
+
+    _, plain, released = [call.args[0] for call in event_log.append.call_args_list]
+    assert "quarantined" not in plain.data
+    assert "with" not in plain.data
+    assert released.data == {
+        "commit": "c0ffee",
+        "tree": "t1",
+        "attempt": 0,
+        "collateral": True,
+        "quarantined": "intentos agotados",
+        "with": "IVA-001",
+    }
+
+
+def test_commit_green_says_the_green_lictor_fixed() -> None:
+    """S71 (M11): the report marks greens from `scenario.green`, which carries the fix."""
+    use_case, _, event_log = _use_case()
+
+    use_case.execute(
+        CommitGreenRequest(
+            scenario_id="IVA-001", run_id="r", attempt=1, candidate=CANDIDATE, fixed=("format",)
+        )
+    )
+
+    (event,) = [call.args[0] for call in event_log.append.call_args_list]
+    assert event.data["fixed"] == ["format"]
 
 
 def test_commit_green_reads_the_tree_of_the_candidate_and_names_it() -> None:

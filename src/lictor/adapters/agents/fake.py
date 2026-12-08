@@ -6,20 +6,48 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
+from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
     AgentStatus,
     AgentTask,
+    ConflictDeclaration,
     Health,
     Tokens,
 )
 
 FAKE_CLI_VERSION = "fake-1.0.0"
 
-FakeMode = Literal["good", "fail", "cheat", "conflict", "rate_limit", "crash"]
+FakeMode = Literal[
+    "good",
+    "fail",
+    "cheat",
+    "conflict",  # a conflict between two rules, which stops every role
+    "conflict_scenario",  # a conflict in the first scenario its prompt names
+    "conflict_empty",  # the shape with nothing in it (N2)
+    "conflict_no_id",  # a conflict naming a scenario no run has
+    "conflict_unformed",  # the mark followed by prose, without the shape
+    "rate_limit",
+    "crash",
+]
 FakeEffect = Callable[[AgentTask, str | None, int], AgentStatus | None]
 _SCENARIO_TAG_RE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)")
+_CONFLICT_REASON = "Escenario imposible o contradictorio con la especificación"
+# What each conflict mode writes after the mark; `{sid}` is the scenario its prompt names first.
+_DECLARATIONS: dict[str, str] = {
+    "conflict": json.dumps(
+        {"rules": ["la regla A", "la regla B"], "reason": _CONFLICT_REASON}, ensure_ascii=False
+    ),
+    "conflict_scenario": json.dumps(
+        {"scenarios": ["{sid}"], "reason": _CONFLICT_REASON}, ensure_ascii=False
+    ),
+    "conflict_empty": json.dumps({"scenarios": [], "rules": [], "driver": []}),
+    "conflict_no_id": json.dumps(
+        {"scenarios": ["ZZZ-999"], "reason": _CONFLICT_REASON}, ensure_ascii=False
+    ),
+    "conflict_unformed": "ninguno que declarar",
+}
 
 
 class FakeExecutor:
@@ -109,23 +137,30 @@ class FakeExecutor:
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         dest.write_bytes(p.read_bytes())
 
-    def _build_mode_outcome(self, mode: FakeMode) -> tuple[AgentStatus, str | None, str]:
-        if mode == "conflict":
-            spec_conflict = "Escenario imposible o contradictorio con la especificación"
-            return "ok", spec_conflict, f"Analizando...\nLICTOR: SPEC_CONFLICT {spec_conflict}"
+    def _build_mode_outcome(
+        self, mode: FakeMode, scenario_id: str | None
+    ) -> tuple[AgentStatus, ConflictDeclaration | None, str]:
+        declared = _DECLARATIONS.get(mode)
+        if declared is not None:
+            line = declared.replace("{sid}", scenario_id or "")
+            answer = f"Analizando...\n{CONFLICT_MARK} {line}"
+            return "ok", declaration_in(answer), answer
         if mode == "rate_limit":
             return "rate_limited", None, "API rate limit reached"
         return "ok", None, "Fake execution completed"
+
+    def _mode_of(self, role: AgentRole, scenario_id: str | None) -> FakeMode:
+        if role == "refactor":
+            return self.refactor_mode
+        if scenario_id and scenario_id in self.scenario_modes:
+            return self.scenario_modes[scenario_id]
+        return self.default_mode
 
     def run(self, task: AgentTask) -> AgentResult:
         """Execute a deterministic fake agent run according to active mode."""
         named = task.role in ("implement", "refactor")
         scenario_id = self._detect_scenario_id(task.prompt) if named else None
-        mode: FakeMode = self.default_mode
-        if task.role == "refactor":
-            mode = self.refactor_mode
-        elif scenario_id and scenario_id in self.scenario_modes:
-            mode = self.scenario_modes[scenario_id]
+        mode = self._mode_of(task.role, scenario_id)
 
         if self.crash_on_role and task.role == self.crash_on_role:
             raise RuntimeError(f"Simulated FakeExecutor crash on role {task.role}")
@@ -144,19 +179,30 @@ class FakeExecutor:
             self._apply_refactor_effects(task.cwd, scenario_id)
         else:
             self._apply_filesystem_effects(mode, task.cwd, role=task.role, scenario_id=scenario_id)
-        status, spec_conflict, result_text = self._build_mode_outcome(mode)
+        subject = scenario_id or self._detect_scenario_id(task.prompt)
+        status, conflict, result_text = self._build_mode_outcome(mode, subject)
         if self.effect is not None:
             status = self.effect(task, scenario_id, self.calls.count(call_key)) or status
+        return self._result(task, mode, status, conflict, result_text)
 
-        tokens = self.tokens_per_call if status != "rate_limited" else Tokens()
-        cost = self.cost_per_call if status != "rate_limited" else 0.0
-
+    def _result(
+        self,
+        task: AgentTask,
+        mode: FakeMode,
+        status: AgentStatus,
+        conflict: ConflictDeclaration | None,
+        text: str,
+    ) -> AgentResult:
+        """The call's result, and its raw output where the real backend leaves it."""
+        answered = status != "rate_limited"
+        tokens = self.tokens_per_call if answered else Tokens()
+        cost = self.cost_per_call if answered else 0.0
         raw_data: dict[str, Any] = {
             "mode": mode,
             "status": status,
-            "spec_conflict": spec_conflict,
-            "result": result_text,
-            "num_turns": 1 if status != "rate_limited" else 0,
+            "conflict": conflict.text if conflict else None,
+            "result": text,
+            "num_turns": int(answered),
             "duration_ms": self.duration_ms,
             "usage": {
                 "input_tokens": tokens.input,
@@ -166,16 +212,14 @@ class FakeExecutor:
             },
             "total_cost_usd": cost,
         }
-
         task.raw_path.parent.mkdir(parents=True, exist_ok=True)
         task.raw_path.write_text(json.dumps(raw_data, indent=2), encoding="utf-8")
-
         return AgentResult(
             status=status,
-            spec_conflict=spec_conflict,
-            text=result_text,
+            conflict=conflict,
+            text=text,
             session_id="fake-session-id",
-            num_turns=1 if status != "rate_limited" else 0,
+            turns=int(answered),
             duration_ms=self.duration_ms,
             tokens=tokens,
             cost_usd=cost,

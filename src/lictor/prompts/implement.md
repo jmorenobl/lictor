@@ -33,7 +33,12 @@ mensaje.
 {bloque_de_error}
 
 Si el escenario es imposible o contradice a otro, no lo fuerces: declara el conflicto terminando
-tu respuesta con una línea que empiece así, seguida del motivo y la evidencia:
-LICTOR: SPEC_CONFLICT <motivo y evidencia>
-Escribe esa línea solo para declarar un conflicto; si no lo hay, no la escribas. Lictor verifica tu
-intento igualmente: si pasa, el escenario queda en verde.
+tu respuesta con una línea que empiece por `LICTOR: SPEC_CONFLICT` seguida de un objeto JSON, en
+la misma línea:
+LICTOR: SPEC_CONFLICT {"scenarios": ["<ID con el que choca>"], "rules": [], "driver": ["<ruta del driver>"], "reason": "<motivo y evidencia>"}
+El conflicto es siempre de {id}: no hace falta nombrarlo. `scenarios` son los otros escenarios con
+los que choca, `rules` las reglas que lo impiden y `driver` las rutas del driver sellado que lo
+impiden; deja vacío lo que no aplique. Si es imposible por sí mismo, basta con `reason`.
+Escribe esa línea solo para declarar un conflicto; si no lo hay, no la escribas: una línea con la
+marca y algo en sus campos o en `reason` es un conflicto. Lictor verifica tu intento igualmente:
+si pasa, el escenario queda en verde.

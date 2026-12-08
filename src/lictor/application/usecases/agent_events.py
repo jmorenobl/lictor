@@ -168,7 +168,7 @@ def agent_finished_event(
             "tokens": tokens_data(result),
             "cost_usd": result.cost_usd or 0.0,
             "cost_kind": result.cost_kind,
-            "num_turns": result.num_turns,
+            "turns": result.turns,
             "max_turns": call.max_turns,
             "whole_acceptance_runs": whole_acceptance_runs(
                 result.bash_commands, call.acceptance_run, call.acceptance_select

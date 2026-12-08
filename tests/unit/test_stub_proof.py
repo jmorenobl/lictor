@@ -303,3 +303,26 @@ def test_a_test_that_ends_otherwise_alone_than_in_the_whole_acceptance_is_apart(
 
 def test_a_test_neither_run_reported_is_apart() -> None:
     assert apart_from_the_suite({}, {}, ["A-1"], DRIVER) == ("A-1",)
+
+
+UNDEFINED = TestCaseResult(
+    "test_x",
+    status="failure",
+    properties={"lictor.failure": "error", "lictor.undefined_step": '[["Cuando", 9, "pago"]]'},
+)
+
+
+def test_a_run_that_reaches_an_undefined_step_rejects_the_test_first() -> None:
+    """A profile that hears of it only from pytest-bdd's hook: the stubs at the red hid it."""
+    cases = _by(UNDEFINED, GIVEN, ERROR, ERROR)
+
+    proof = stub_proof(cases, CONSTANTS, DRIVER)
+
+    assert caught(UNDEFINED, DRIVER) == "sin_definir"
+    assert proof == StubProof("sin_definir", "«Cuando pago» (línea 9)")
+    assert stub_reason("A-1", "test_x", proof, None, ["src"]) == (
+        "El test test_x del escenario A-1, cuando los stubs devuelven un valor en lugar de lanzar "
+        "NotImplementedError, llega a un paso sin definición: «Cuando pago» (línea 9). Define en "
+        "el driver cada paso de cada escenario pendiente: un paso sin definir solo se ve cuando "
+        "los anteriores dejan de fallar."
+    )

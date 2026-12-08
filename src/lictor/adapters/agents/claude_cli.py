@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from lictor.application.ports import InputCommandRunner
+from lictor.domain.declared_conflict import declaration_in
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
@@ -19,7 +20,7 @@ from lictor.domain.model import (
     PermissionDenial,
     Tokens,
 )
-from lictor.domain.rules import model_responded
+from lictor.domain.rules import SYNTHETIC_MODEL, model_responded
 
 AuthKind = Literal["subscription", "api_key"]
 _HTTP_UNAUTHORIZED = 401
@@ -51,6 +52,30 @@ def _bash_commands(events: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     """
     items = [item for event in events for item in _assistant_items(event)]
     return tuple(command for item in items if (command := _bash_command(item)) is not None)
+
+
+def _model_calls(events: Sequence[Mapping[str, Any]]) -> int:
+    """How many times the model was called, the unit `--max-turns` counts.
+
+    The stream gives one `assistant` event per content block, all with their call's `message.id`:
+    the distinct ids are the calls. A message the backend made up (`<synthetic>`) isn't one; an
+    event with no id counts on its own. `result.num_turns` isn't this: it counts the calls plus
+    one when a call is cut, and the tool results plus one when it ends well.
+    """
+    ids: set[str] = set()
+    anonymous = 0
+    for event in events:
+        if event.get("type") != "assistant":
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict) or message.get("model") == SYNTHETIC_MODEL:
+            continue
+        message_id = message.get("id")
+        if isinstance(message_id, str) and message_id:
+            ids.add(message_id)
+        else:
+            anonymous += 1
+    return len(ids) + anonymous
 
 
 def _assistant_items(event: Mapping[str, Any]) -> list[Any]:
@@ -271,15 +296,6 @@ class ClaudeCLI:
         env["DISABLE_AUTOUPDATER"] = "1"
         return env
 
-    def _extract_spec_conflict(self, text: str) -> str | None:
-        last_conflict: str | None = None
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("LICTOR: SPEC_CONFLICT"):
-                reason = stripped[len("LICTOR: SPEC_CONFLICT") :].strip()
-                last_conflict = reason if reason else "SPEC_CONFLICT"
-        return last_conflict
-
     def _is_auth_failure(self, data: dict[str, Any]) -> bool:
         if data.get("api_error_status") == _HTTP_UNAUTHORIZED:
             return True
@@ -370,7 +386,7 @@ class ClaudeCLI:
         result_text = str(data.get("result") or fallback)
 
         status = self._determine_status(data, rate_limit_status, exit_code)
-        spec_conflict = self._extract_spec_conflict(result_text)
+        conflict = declaration_in(result_text)
 
         usage = data.get("usage") or {}
         tokens = Tokens(
@@ -389,10 +405,9 @@ class ClaudeCLI:
         session_id = data.get("session_id")
         return AgentResult(
             status=status,
-            spec_conflict=spec_conflict,
+            conflict=conflict,
             text=result_text,
             session_id=str(session_id) if session_id is not None else None,
-            num_turns=int(data.get("num_turns", 0)),
             duration_ms=effective_duration,
             tokens=tokens,
             cost_usd=cost_usd,
@@ -433,6 +448,7 @@ class ClaudeCLI:
             "stderr_path": stderr_path,
             "cli_version": stream.cli_version,
             "project_skills": _project_skills(stream.skills, task.cwd),
+            "turns": _model_calls(stream.events),
         }
         if not out.started:
             return AgentResult(
@@ -467,6 +483,7 @@ class ClaudeCLI:
             stderr_path=stderr_path,
             cli_version=stream.cli_version,
             project_skills=common["project_skills"],
+            turns=common["turns"],
             bash_commands=_bash_commands(stream.events),
         )
 

@@ -7,8 +7,10 @@ import pytest
 from lictor.domain.errors import ExitCode, PreconditionError, SpecError
 from lictor.domain.model import (
     AgentResult,
+    AgentRole,
     AgentTask,
     CommandOutput,
+    ConflictDeclaration,
     Event,
     Health,
     MutationScore,
@@ -20,9 +22,12 @@ from lictor.domain.model import (
     Tokens,
     Totals,
     TreeChange,
+    TurnLimits,
+    UndefinedStep,
     statements_from_text,
     statements_text,
     step_property,
+    undefined_steps_from_text,
 )
 
 
@@ -193,10 +198,10 @@ class TestAgentTaskAndResult:
         raw_path = tmp_path / "raw.json"
         res = AgentResult(
             status="ok",
-            spec_conflict=None,
+            conflict=None,
             text="Completed successfully",
             session_id="sess-123",
-            num_turns=2,
+            turns=2,
             duration_ms=1500,
             tokens=Tokens(input=100, output=50),
             cost_usd=0.015,
@@ -204,17 +209,18 @@ class TestAgentTaskAndResult:
             raw_path=raw_path,
         )
         assert res.status == "ok"
-        assert res.spec_conflict is None
+        assert res.conflict is None
         assert res.cost_kind == "notional_subscription"
         assert res.tokens.input == 100
 
     def test_agent_result_conflict(self) -> None:
+        declared = ConflictDeclaration("Contradiction in tax brackets", readable=False)
         res = AgentResult(
             status="ok",
-            spec_conflict="Contradiction in tax brackets",
+            conflict=declared,
             text="LICTOR: SPEC_CONFLICT Contradiction in tax brackets",
         )
-        assert res.spec_conflict == "Contradiction in tax brackets"
+        assert res.conflict == declared
 
 
 class TestHealth:
@@ -391,3 +397,35 @@ def test_statements_read_back_as_they_were_written() -> None:
 )
 def test_statements_stop_at_the_first_not_said_whole(text: str, kept: int) -> None:
     assert len(statements_from_text(text)) == kept
+
+
+@pytest.mark.parametrize(("role", "limit"), [("driver", 100), ("implement", 80), ("refactor", 40)])
+def test_each_role_has_its_own_turn_limit(role: AgentRole, limit: int) -> None:
+    assert TurnLimits().for_role(role) == limit
+
+
+def test_a_role_takes_its_own_turn_limit_and_no_other() -> None:
+    limits = TurnLimits(driver=7, implement=8, refactor=9)
+    roles: tuple[AgentRole, ...] = ("driver", "implement", "refactor")
+
+    assert [limits.for_role(role) for role in roles] == [7, 8, 9]
+
+
+def test_a_case_reads_the_undefined_steps_of_its_scenario() -> None:
+    case = TestCaseResult(
+        "t", properties={"lictor.undefined_step": '[["Cuando", 47, "calculo"], ["Y", 48, "x"]]'}
+    )
+
+    assert case.undefined_steps == (
+        UndefinedStep("Cuando", 47, "calculo"),
+        UndefinedStep("Y", 48, "x"),
+    )
+    assert str(case.undefined_steps[0]) == "«Cuando calculo» (línea 47)"
+    assert TestCaseResult("t").undefined_steps == ()
+
+
+@pytest.mark.parametrize(
+    "text", ["", "no json", "{}", '[["Cuando", "47", "x"]]', '[["Cuando", 47]]', "[3]"]
+)
+def test_undefined_steps_out_of_their_shape_are_none(text: str) -> None:
+    assert undefined_steps_from_text(text) == ()

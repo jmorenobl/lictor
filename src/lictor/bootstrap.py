@@ -510,6 +510,7 @@ def bootstrap_runtime(
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
         generated=_generated(active_config),
+        turn_limits=active_config.backend.max_turns.limits(),
     )
 
     graph_context = GraphContext(
@@ -527,7 +528,7 @@ def bootstrap_runtime(
         model=active_config.backend.model,
         allowed_tools=active_config.agent_tools,
         generated=_generated(active_config),
-        max_turns=active_config.backend.max_turns,
+        max_turns=active_config.backend.max_turns.limits(),
         timeout_s=active_config.backend.timeout_s,
         max_attempts=active_config.limits.max_attempts,
         max_driver_attempts=active_config.limits.max_driver_attempts,

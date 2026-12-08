@@ -76,6 +76,12 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
     data = json.loads(copied.read_text(encoding="utf-8"))
     del data["acceptance"]["report"]
     copied.write_text(json.dumps(data), encoding="utf-8")
+    # 0.31.0 gives each role its own turn limit: one number for all is refused with the shape.
+    with pytest.raises(ConfigError, match=r"backend\.max_turns ya no es un número para todos"):
+        load_config(copied)
+
+    data["backend"]["max_turns"] = {"implement": 40}
+    copied.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.3"):
         load_config(copied)
 

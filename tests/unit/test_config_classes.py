@@ -377,7 +377,8 @@ def test_the_packaged_generic_profile_loads_what_a_go_project_writes(tmp_path: P
     assert defences.impostors is None
     assert len(proof.gaps) == 7
     assert defences.forbidden_paths[0] == ".gitignore"
-    assert defences.refactor_hints.startswith("- Funciones cortas")
+    assert defences.refactor_hints.startswith("- Sin código repetido")
+    assert "30 líneas" not in defences.refactor_hints
     assert "src/<paquete>" not in defences.refactor_hints
 
 

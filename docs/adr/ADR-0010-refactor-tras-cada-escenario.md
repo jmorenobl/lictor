@@ -4,6 +4,7 @@
 Aceptada (2026-11-18). Sale del roadmap tras la 0.4.0 (fase 2) y de la pasada de referencia de la
 fase 1. Un revisor independiente comprobó el borrador contra el código, y esta versión recoge sus
 hallazgos (punto 12). Enmendada el 2026-11-22 por F71 y F72, y el 2026-11-26 por F84 (al final).
+The amendment for 0.31.0 (at the end) is Proposed — accepted by Fable review, pending Jorge.
 
 ## Contexto
 Lictor lleva cada escenario a verde con la llamada más corta que lo consigue. El agente implementa
@@ -344,4 +345,66 @@ report reads it as nothing rewritten. A refactor that only renames, reorders or 
 keeps or lowers the total. One that splits a long function below the limit into two adds one and
 is discarded unless it removes repetition: the prompt says so, and the profile's hints already ask
 for no single-use helper.
+
+## Amendment for 0.31.0 (2026-12-08): no refactor without something to ask, and rewritten lines told by the run's base
+
+**Status.** Proposed — accepted by Fable review, pending Jorge.
+
+**Context.** The source is the review of a real project's passes (its phases 7 to 10), not a finding of
+`lictor-fricciones.md` (its S40 is another thing: the refactor chasing a measure in measurement).
+Of 72 refactors (14.64 $, 21 % of the cost), 54 had nothing on their green's lines that a measure
+named: no function above a complexity limit, no clone with a place there
+(`RefactorScope.functions`, `RefactorScope.clones`). 46 of them ended unchanged (6.41 $). Of the 6
+that changed something, 3 followed the profile's «ninguna de más de 30 líneas», which no control
+measures and which point 1 of the amendment of 0.28.0 discards when the split removes nothing; the
+rest rewrote code their scenario didn't write. Point 1 of this ADR calls a refactor after every
+implemented green, so it paid for looking for work.
+
+Separately, `rewritten` (point 4 of 0.28.0) flagged every line the green's commit didn't write as
+earlier code. Blamed again against each run's start, 7 of the 19 refactors flagged had only
+rewritten lines of earlier scenarios of the same run (S88): the alarm rang for code nobody had
+integrated yet, and its value fell.
+
+**Decision.**
+
+1. **A refactor is called when its scope names something measured.** `refactor_need` (domain
+   `refactor_scope.py`) decides from the scope and the green's measures: `asked` when the scope
+   names a function or a clone; `nothing` when every control of the code measured and named none
+   there; `no_controls` when no control measures the code; `unmeasured` when one didn't leave its
+   findings (it fell, or its report wasn't valid). `nothing` and `no_controls` make no call:
+   `scenario.refactored` says `skipped`, with `skipped: no_findings | no_measures` and what the
+   measures found outside the scope, counted (`outside`). `unmeasured` calls as before: Lictor
+   doesn't know there is nothing to do. What counts is exactly what the prompt names and
+   `L0-alcance` allows; a finding outside the scope doesn't.
+2. **The graph doesn't change.** `RefactorScenario` returns a variant of its own
+   (`RefactorSkipped`) before preparing the call, and the node settles `refactor_outcome:
+   "skipped"`, which `route_refactor` already sends to `pick_next`. A resume repeats the node and
+   decides the same: git objects don't change.
+3. **The profiles ask only for what is measured.** «Funciones cortas: ninguna de más de 30
+   líneas» leaves `refactor_hints` in `python-uv` and `generic`, and the hints set what is measured
+   (complexity, repetition) apart from how to refactor (no single-use helper, names, the public
+   interface), which is no goal by itself. Measuring length is left for a later version, with its
+   guard designed next to `_removes`.
+4. **A profile that measures nothing doesn't refactor.** `generic` declares no control of the
+   code, so a project on it never calls the refactor unless it declares one; `refactor.enabled`
+   still turns it off everywhere. A project's own refactor rules (`hints`, `conventions`) reach an
+   agent only when a measure found something on the green's lines.
+5. **Rewritten lines are told by the run's base** (amends point 4 of 0.28.0). The base is the
+   state's `api_base`: where HEAD left `api.base`, or the commit the run started from. `rewritten`
+   takes a `Provenance` and goes in this order: a line of the green's commit is dropped; one of a
+   driver's commit is the driver's, on its side of the base (`driver` or `prior_driver`); one of a
+   commit since the base (`Vcs.commits_since`, `git rev-list base..parent`) is the work's
+   (`work`); the rest is `prior`. Only `prior` and `prior_driver` warn in the progress; the report
+   names their spans, and the driver's of this work too (interface, S43). `work` is counted in the
+   report and kept whole in the journal. With `api.base` the text says «integrado en `<ref>`»;
+   without it, «anterior a este run», since nothing says the person integrated what came before.
+   A commit merged in from `api.base` is an ancestor of the base and counts as before it.
+
+**Consequences.** On that project's data, skipping saves 9.18 $ (63 % of the refactor, 13 % of the
+run) and 54 calls, and loses 6 applied refactors, 3 of them the 30-line rule. A rule only a person
+can judge reaches the refactor only next to a measured finding. The light repro project measures
+complexity and duplication, so a case about the refactor plants a function above the limit on each
+green's lines (`planted_impl` in the harness). `rewritten` changes its record (`base`, `ref`,
+`prior`, `prior_driver`, `driver`, `work`); no run resumes across versions. `doctor` doesn't yet
+say that a profile without controls of the code never refactors.
 

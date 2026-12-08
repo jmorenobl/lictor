@@ -5,7 +5,8 @@ from typing import Any
 
 import pytest
 
-from lictor.domain.model import Event
+from lictor.domain.declared_conflict import conflict_record, judge_declaration
+from lictor.domain.model import ConflictDeclaration, Event
 from lictor.domain.progress import (
     RunProgress,
     StatusView,
@@ -258,13 +259,54 @@ def test_a_failed_call_that_keeps_the_attempt_says_so() -> None:
     assert progress.observe(_finished(None, 0.0, 10, signal="rate_limited")) == []
 
 
+def _declared(owner: str | None, declaration: ConflictDeclaration, pending: set[str]) -> Event:
+    role = "implement" if owner else "driver"
+    conflict = judge_declaration(declaration, role=role, pending=pending, driver_roots=())
+    event = _finished(owner, 0.0, 10, signal="spec_conflict" if conflict.stops else "ok")
+    return replace(event, data={**event.data, "conflict": conflict_record(conflict)})
+
+
 def test_a_declared_conflict_says_the_attempt_is_still_verified() -> None:
     progress = RunProgress()
+    declared = ConflictDeclaration("{}", True, scenarios=("A-002",), reason="choca")
 
-    assert progress.observe(_finished("A-001", 0.0, 10, signal="spec_conflict")) == [
-        "A-001: el agente declara un conflicto con la especificación; su intento se verifica "
+    assert progress.observe(_declared("A-001", declared, {"A-001"})) == [
+        "A-001: el agente declara un conflicto en A-001 (con A-002); su intento se verifica "
         "igualmente y, si pasa, queda en verde."
     ]
+
+
+def test_the_driver_tells_which_conflicts_stop_it() -> None:
+    progress = RunProgress()
+    stops = ConflictDeclaration("{}", True, scenarios=("RIT-003", "CON-006"))
+    no_id = ConflictDeclaration("{}", True, scenarios=("CON-006",))
+    empty = ConflictDeclaration("{}", True)
+
+    assert _lines(
+        progress,
+        _declared(None, stops, {"RIT-003"}),
+        _declared(None, no_id, {"RIT-003"}),
+        _declared(None, empty, {"RIT-003"}),
+    ) == [
+        "driver: declara un conflicto en RIT-003 (con CON-006); su intento se comprueba "
+        "igualmente.",
+        "driver: declara un conflicto sin un escenario pendiente (nombra CON-006), que no para la "
+        "ejecución; su intento se comprueba como cualquier otro.",
+    ]
+
+
+def test_a_driver_sealed_with_a_conflict_warns_of_it() -> None:
+    progress = RunProgress()
+    conflict = judge_declaration(
+        ConflictDeclaration("{}", True, scenarios=("RIT-003", "CON-006")),
+        role="driver",
+        pending={"RIT-003"},
+        driver_roots=(),
+    )
+
+    lines = progress.observe(_event("driver.sealed", conflict=conflict_record(conflict)))
+
+    assert lines[-1] == "⚠ driver: sellado con un conflicto declarado en RIT-003 (con CON-006)."
 
 
 def test_the_driver_steps_that_need_no_agent_are_told() -> None:
@@ -298,6 +340,82 @@ def test_a_quarantine_says_why_and_what_it_cost() -> None:
 
     assert lines == ["A-001: en cuarentena (intentos agotados), 1 llamada, 0,10 $."]
     assert progress.quarantined == ["A-001"]
+
+
+def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_own() -> None:
+    """S70: counted green, no longer quarantined, and not held with the plain collaterals."""
+    progress = RunProgress()
+
+    lines = _lines(
+        progress,
+        _spec("A-001", "A-002", "A-003"),
+        _event("scenario.quarantined", "A-001", reason="intentos agotados"),
+        _event("scenario.green", "A-002", attempt=1),
+        _event(
+            "scenario.green",
+            "A-001",
+            collateral=True,
+            quarantined="intentos agotados",
+            **{"with": "A-002"},
+        ),
+        _event("run.finished", exit_code=0),
+    )
+
+    assert lines[-2:] == [
+        "A-001: sale de cuarentena (intentos agotados): pasa con el código de A-002.",
+        "Total: 0 llamadas, 0,00 $; 2 en verde, 0 en cuarentena, 1 pendiente.",
+    ]
+    assert progress.quarantined == []
+    assert progress.collateral == ["A-001"]
+
+
+def test_a_quarantine_a_refactor_makes_pass_says_so() -> None:
+    progress = RunProgress()
+    progress.observe(_event("scenario.quarantined", "A-001", reason="spec_conflict"))
+
+    lines = progress.observe(
+        _event(
+            "scenario.green",
+            "A-001",
+            collateral=True,
+            quarantined="spec_conflict",
+            after_refactor="A-002",
+        )
+    )
+
+    assert lines == ["A-001: sale de cuarentena (spec_conflict): pasa tras el refactor de A-002."]
+
+
+def test_lictors_fix_of_an_attempt_is_told_with_its_verification() -> None:
+    """S71: what ran and what it changed; a fixed attempt that still fails says both."""
+    fixed = {
+        "controls": ["format"],
+        "commands": ["fmt"],
+        "files": ["src/a.py"],
+        "discarded": None,
+    }
+    ok = replace(_verified("A-001", 1, ok=True), data={"attempt": 1, "ok": True, "fixed": fixed})
+    failed = _verified("A-001", 2, ok=False, failed_at="unit")
+    failed = replace(failed, data={**failed.data, "fixed": {**fixed, "files": ["a", "b"]}})
+
+    assert RunProgress().observe(ok) == [
+        "A-001: intento 1: Lictor aplicó `fmt` (format, 1 fichero) y verificó de nuevo."
+    ]
+    assert RunProgress().observe(failed) == [
+        "A-001: intento 2: Lictor aplicó `fmt` (format, 2 ficheros) y verificó de nuevo.",
+        "A-001: el intento 2 falló en unit.",
+    ]
+
+
+def test_a_discarded_fix_says_why() -> None:
+    fixed = {"controls": ["format"], "commands": ["fmt"], "discarded": "no cambió nada"}
+    event = _verified("A-001", 1, ok=False, failed_at="format")
+    event = replace(event, data={**event.data, "fixed": fixed})
+
+    assert RunProgress().observe(event) == [
+        "A-001: intento 1: Lictor no aplicó el arreglo de format (no cambió nada).",
+        "A-001: el intento 1 falló en format.",
+    ]
 
 
 def test_the_end_gives_the_totals() -> None:
@@ -644,6 +762,52 @@ def test_each_way_a_refactor_ends_has_its_line(
     outcome: str, failed_at: str | None, line: str
 ) -> None:
     assert RunProgress().observe(_refactored("A-001", outcome, failed_at)) == [line]
+
+
+def test_a_skipped_refactor_says_why_and_what_was_outside() -> None:
+    """Amendment of 0.31.0 of ADR-0010: nothing asked, no call."""
+    nothing = replace(
+        _refactored("A-001", "skipped"),
+        data={"outcome": "skipped", "skipped": "no_findings", "outside": {"functions": 2}},
+    )
+    bare = replace(nothing, data={"outcome": "skipped", "skipped": "no_findings"})
+    unmeasured = replace(nothing, data={"outcome": "skipped", "skipped": "no_measures"})
+    progress = RunProgress()
+
+    assert progress.observe(nothing) == [
+        "A-001: refactor omitido, nada que pedir en lo que cambió (fuera: 2 funciones, 0 clones)."
+    ]
+    assert progress.refactors == {"A-001": "skipped"}
+    assert RunProgress().observe(bare) == [
+        "A-001: refactor omitido, nada que pedir en lo que cambió."
+    ]
+    assert RunProgress().observe(unmeasured) == [
+        "A-001: refactor omitido, ningún control mide el código."
+    ]
+
+
+def test_an_applied_refactor_warns_when_it_rewrote_code_from_before_the_base() -> None:
+    """S88: only what was there before the run's base, the driver's included, warns."""
+    base = "b" * 40
+    rewritten = {
+        "base": base,
+        "ref": "main",
+        "prior": {},
+        "prior_driver": {"tests/d.py": [[1, 2]]},
+        "driver": {},
+        "work": {"src/a.py": [[3, 3]]},
+    }
+    applied = _refactored("A-001", "applied")
+    warned = replace(applied, data={**applied.data, "rewritten": rewritten})
+    work_only = replace(
+        applied, data={**applied.data, "rewritten": {**rewritten, "prior_driver": {}}}
+    )
+
+    assert RunProgress().observe(warned) == [
+        "A-001: refactor aplicado, 0 s, 0,00 $.",
+        f"⚠ A-001: el refactor reescribió código integrado en `main` (base `{base[:12]}`).",
+    ]
+    assert RunProgress().observe(work_only) == ["A-001: refactor aplicado, 0 s, 0,00 $."]
 
 
 def test_a_failed_refactor_verification_is_told_once_by_its_outcome() -> None:
