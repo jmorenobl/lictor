@@ -1,5 +1,6 @@
 """The repository's scripts, loaded by path because they aren't part of the package."""
 
+import ast
 import importlib.util
 import json
 import stat
@@ -72,26 +73,35 @@ def test_the_audit_stops_if_the_export_fails(
         _load("audit_dependencies").main()
 
 
+# What `mutmut results --all true` lists: three killed, one survived, one never checked.
+RESULTS = (
+    "    lictor.domain.rules.x_f__mutmut_1: killed\\n"
+    "    lictor.domain.rules.x_f__mutmut_2: killed\\n"
+    "    lictor.domain.rules.xǁAǁg__mutmut_1: survived\\n"
+    "    lictor.domain.model.x_h__mutmut_1: killed\\n"
+    "    lictor.domain.model.x_h__mutmut_2: not checked\\n"
+)
 FAKE_MUTMUT = """#!/bin/sh
 echo "$*" >> llamadas
 case "$1" in
   run) exit {run_exit} ;;
-  export-cicd-stats)
-    mkdir -p mutants
-    echo '{{"killed": 3, "total": 4}}' > mutants/mutmut-cicd-stats.json
-    ;;
-  results) echo "    lictor.domain.rules.x_f__mutmut_1: survived" ;;
+  results) printf '{results}' ;;
 esac
 """
 
 
+def _fake_mutmut(tmp_path: Path, run_exit: int = 0, results: str = RESULTS) -> Path:
+    tool = tmp_path / "mutmut"
+    tool.write_text(FAKE_MUTMUT.format(run_exit=run_exit, results=results), encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    return tool
+
+
 @pytest.mark.parametrize("run_exit", [0, 3])
-def test_mutation_score_exports_the_counts_and_keeps_the_pass_exit_code(
+def test_mutation_score_counts_every_mutant_and_keeps_the_pass_exit_code(
     tmp_path: Path, run_exit: int
 ) -> None:
-    tool = tmp_path / "mutmut"
-    tool.write_text(FAKE_MUTMUT.format(run_exit=run_exit), encoding="utf-8")
-    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    tool = _fake_mutmut(tmp_path, run_exit)
     report = tmp_path / "informe" / "score.json"
     report.parent.mkdir()
     report.write_text("viejo", encoding="utf-8")
@@ -100,17 +110,43 @@ def test_mutation_score_exports_the_counts_and_keeps_the_pass_exit_code(
 
     assert code == run_exit
     calls = (tmp_path / "llamadas").read_text(encoding="utf-8")
-    assert calls == "run --max-children 4\nexport-cicd-stats\nresults\n"
-    assert report.read_text(encoding="utf-8").strip() == '{"killed": 3, "total": 4}'
+    assert calls == "run --max-children 4\nresults --all true\n"
+    counts = json.loads(report.read_text(encoding="utf-8"))
+    assert (counts["killed"], counts["survived"], counts["total"]) == (3, 1, 5)
+    assert counts["no_tests"] == counts["timeout"] == counts["skipped"] == 0
     survivors = report.with_name("mutation-survivors.txt").read_text(encoding="utf-8")
-    assert survivors == "    lictor.domain.rules.x_f__mutmut_1: survived\n"
+    assert survivors == (
+        "    lictor.domain.rules.xǁAǁg__mutmut_1: survived\n"
+        "    lictor.domain.model.x_h__mutmut_2: not checked\n"
+    )
+
+
+def test_mutation_score_counts_as_mutmut_exports_them() -> None:
+    """The keys and outcomes of `mutmut export-cicd-stats`: what isn't one counts in total alone."""
+    script = _load("mutation_score")
+    statuses = [
+        "killed", "survived", "no tests", "skipped", "suspicious", "timeout",
+        "check was interrupted by user", "segfault", "not checked", "caught by type check",
+    ]  # fmt: skip
+
+    assert script.counts_of(statuses) == {
+        "killed": 1,
+        "survived": 1,
+        "no_tests": 1,
+        "skipped": 1,
+        "suspicious": 1,
+        "timeout": 1,
+        "check_was_interrupted_by_user": 1,
+        "segfault": 1,
+        "total": 10,
+    }
 
 
 def test_the_mutation_pass_is_bounded_in_memory_and_in_workers(tmp_path: Path) -> None:
     """A runaway mutant gets a MemoryError instead of filling the machine (2026-11-16, 13,8 GB)."""
     tool = tmp_path / "mutmut"
     tool.write_text(
-        FAKE_MUTMUT.format(run_exit=0).replace(
+        FAKE_MUTMUT.format(run_exit=0, results=RESULTS).replace(
             'echo "$*" >> llamadas', 'echo "$*" >> llamadas\n[ "$1" = run ] && ulimit -d > limite'
         ),
         encoding="utf-8",
@@ -128,7 +164,7 @@ def test_the_mutation_pass_is_bounded_in_memory_and_in_workers(tmp_path: Path) -
     assert script.MAX_CHILDREN * script.WORKER_MEMORY <= 6 * 1024**3
 
 
-def test_mutation_score_leaves_no_report_when_nothing_was_exported(tmp_path: Path) -> None:
+def test_mutation_score_leaves_no_report_when_nothing_was_listed(tmp_path: Path) -> None:
     report = tmp_path / "score.json"
     report.write_text("viejo", encoding="utf-8")
 
@@ -138,32 +174,31 @@ def test_mutation_score_leaves_no_report_when_nothing_was_exported(tmp_path: Pat
     assert not report.exists()
 
 
-FAILED_EXPORT = """#!/bin/sh
+FAILED_LISTING = """#!/bin/sh
 case "$1" in
-  export-cicd-stats) exit 4 ;;
+  results) echo "    lictor.domain.rules.x_f__mutmut_1: killed"; exit 4 ;;
 esac
 """
 
 
-def test_mutation_score_does_not_pass_off_an_old_score_when_the_export_fails(
+def test_mutation_score_does_not_pass_off_an_old_score_when_the_listing_fails(
     tmp_path: Path,
 ) -> None:
     tool = tmp_path / "mutmut"
-    tool.write_text(FAILED_EXPORT, encoding="utf-8")
+    tool.write_text(FAILED_LISTING, encoding="utf-8")
     tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
-    stats = tmp_path / "mutants" / "mutmut-cicd-stats.json"
-    stats.parent.mkdir()
-    stats.write_text('{"killed": 3, "total": 3}', encoding="utf-8")
     report = tmp_path / "score.json"
+    report.write_text('{"killed": 3, "total": 3}', encoding="utf-8")
+    report.with_name("mutation-survivors.txt").write_text("de otra pasada", encoding="utf-8")
 
     code = _load("mutation_score").main([str(report)], mutmut=[str(tool)], root=tmp_path)
 
     assert code == 4
     assert not report.exists()
-    assert not stats.exists()
+    assert not report.with_name("mutation-survivors.txt").exists()
 
 
-def test_mutation_score_fails_if_the_export_leaves_no_file(tmp_path: Path) -> None:
+def test_mutation_score_fails_if_the_listing_is_empty(tmp_path: Path) -> None:
     report = tmp_path / "score.json"
 
     code = _load("mutation_score").main([str(report)], mutmut=["true"], root=tmp_path)
@@ -172,26 +207,119 @@ def test_mutation_score_fails_if_the_export_leaves_no_file(tmp_path: Path) -> No
     assert not report.exists()
 
 
-def test_mutation_score_needs_the_report_path() -> None:
-    assert _load("mutation_score").main([]) == 2
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["score.json", "otro"],
+        ["score.json", "--parte", "1/2"],
+        ["score.json", "--shard", "0/2"],
+        ["score.json", "--shard", "3/2"],
+        ["score.json", "--shard", "1-2"],
+        ["score.json", "--shard"],
+    ],
+)
+def test_mutation_score_needs_the_report_path_and_a_valid_shard(argv: list[str]) -> None:
+    assert _load("mutation_score").main(argv) == 2
 
 
-def test_mutation_score_keeps_the_score_when_the_survivors_cant_be_listed(tmp_path: Path) -> None:
-    tool = tmp_path / "mutmut"
-    script = FAKE_MUTMUT.format(run_exit=0).replace(
-        '  results) echo "    lictor.domain.rules.x_f__mutmut_1: survived" ;;',
-        "  results) exit 7 ;;",
+# Two mutated modules of very different weight, and a third that is light.
+HEAVY = "def f(x):\n" + "".join(f"    x = x + {i}\n" for i in range(40)) + "    return x\n"
+LIGHT = "def h(x):\n    return x + 1\n"
+SHARDED = """[tool.mutmut]
+source_paths = ["src/lictor/domain/", "src/lictor/application/events.py"]
+"""
+
+
+def _mutated_project(tmp_path: Path) -> Path:
+    for path, source in (
+        ("src/lictor/domain/__init__.py", ""),
+        ("src/lictor/domain/rules.py", HEAVY),
+        ("src/lictor/domain/model.py", LIGHT),
+        ("src/lictor/application/events.py", LIGHT.replace("h", "e")),
+    ):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(source, encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(SHARDED, encoding="utf-8")
+    return tmp_path
+
+
+SHARD_RESULTS = RESULTS + "    lictor.application.events.x_e__mutmut_1: survived\\n"
+
+
+@pytest.mark.parametrize(
+    ("shard", "modules", "counts"),
+    [
+        ("1/2", ["lictor.domain.rules"], (2, 1, 3)),
+        ("2/2", ["lictor.application.events", "lictor.domain.model"], (1, 1, 3)),
+    ],
+)
+def test_a_shard_runs_and_counts_only_the_mutants_of_its_modules(
+    tmp_path: Path, shard: str, modules: list[str], counts: tuple[int, int, int]
+) -> None:
+    root = _mutated_project(tmp_path)
+    tool = _fake_mutmut(root, results=SHARD_RESULTS)
+    report = root / "score.json"
+
+    code = _load("mutation_score").main(
+        [str(report), "--shard", shard], mutmut=[str(tool)], root=root
     )
-    tool.write_text(script, encoding="utf-8")
-    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
-    report = tmp_path / "score.json"
-    report.with_name("mutation-survivors.txt").write_text("de otra pasada", encoding="utf-8")
-
-    code = _load("mutation_score").main([str(report)], mutmut=[str(tool)], root=tmp_path)
 
     assert code == 0
-    assert report.is_file()
-    assert not report.with_name("mutation-survivors.txt").exists()
+    run = (root / "llamadas").read_text(encoding="utf-8").splitlines()[0]
+    patterns = [f"{m}.{prefix}*" for m in modules for prefix in ("x_", "xǁ")]
+    assert run == " ".join(["run", "--max-children", "4", *patterns])
+    found = json.loads(report.read_text(encoding="utf-8"))
+    assert (found["killed"], found["survived"], found["total"]) == counts
+    survivors = report.with_name("mutation-survivors.txt").read_text(encoding="utf-8")
+    assert {line.strip().rsplit(".", 1)[0] for line in survivors.splitlines()} <= set(modules)
+
+
+def test_a_mutant_of_a_module_no_shard_names_fails_the_shard(tmp_path: Path) -> None:
+    root = _mutated_project(tmp_path)
+    tool = _fake_mutmut(root, results=RESULTS + "    lictor.otro.x_z__mutmut_1: killed\\n")
+    report = root / "score.json"
+
+    code = _load("mutation_score").main(
+        [str(report), "--shard", "1/2"], mutmut=[str(tool)], root=root
+    )
+
+    assert code == 1
+    assert not report.exists()
+
+
+def test_the_shards_split_every_module_once_by_weight() -> None:
+    script = _load("mutation_score")
+    weights = {"a": 10, "b": 7, "c": 5, "d": 3, "e": 3, "f": 1}
+
+    split = script.shards(weights, 2)
+
+    assert split == [["a", "d", "f"], ["b", "c", "e"]]
+    assert sorted(m for shard in split for m in shard) == sorted(weights)
+    assert script.shards(weights, 1) == [sorted(weights)]
+
+
+def test_the_weight_of_a_module_is_the_nodes_of_its_functions(tmp_path: Path) -> None:
+    root = _mutated_project(tmp_path)
+    (root / "src/lictor/domain/model.py").write_text(
+        '"""Un docstring largo que no se muta."""\nX = 1\n\n\nclass A:\n'
+        "    def m(self):\n        def inner():\n            return 1\n        return inner\n",
+        encoding="utf-8",
+    )
+
+    weights = _load("mutation_score").mutated_modules(root)
+
+    # The empty `__init__.py` of `lictor.domain` has no mutants.
+    assert set(weights) == {
+        "lictor.domain.rules",
+        "lictor.domain.model",
+        "lictor.application.events",
+    }
+    assert weights["lictor.domain.rules"] > weights["lictor.application.events"] > 0
+    method = ast.parse("def m(self):\n    def inner():\n        return 1\n    return inner\n").body[
+        0
+    ]
+    assert weights["lictor.domain.model"] == sum(1 for _ in ast.walk(method))
 
 
 JUNIT = """<?xml version="1.0"?>
