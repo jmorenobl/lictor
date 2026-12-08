@@ -59,6 +59,8 @@ EXPECTED = {
     "conflicto": (0, ALL_GREEN, []),
     # Registered by hand before its specification changed, then asserted at the end (0.33.0).
     "afirmar": (0, [*ALL_GREEN, "IVA-001"], []),
+    # The driver's first attempt rejected by L0, and its retry repairing it (0.33.0).
+    "reparar": (0, ALL_GREEN, []),
 }
 # A run that pauses for its driver's conflict (0.32.0), by point: the decision of the launch that
 # gets killed and of the relaunch, as `LICTOR_KILL_CONFLICT` gives them. Killed short of the
@@ -83,6 +85,8 @@ ASSERT_POINTS: dict[str, tuple[str, str]] = {
     "commit_assertions:despues": ("IVA-001", "IVA-001"),
 }
 ASSERTED = "IVA-001"
+# Inside the driver's retry, which works on a copy of the attempt L0 rejected (0.33.0).
+REPAIR_POINTS = ("build_driver:reparando",)
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
 NOT_A_MOMENT = {"pick_next:durante", "pause:despues"}
 NODES = (
@@ -109,6 +113,7 @@ POINTS = [
     ),
     *DECISION_POINTS,
     *ASSERT_POINTS,
+    *REPAIR_POINTS,
 ]
 # Each class is one recovery mechanism: what the kill leaves and what the resume has to do with it.
 # The first point of each one runs in every PR; the rest only in the exhaustive matrix (nightly and
@@ -136,6 +141,9 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     ),
     # The driver is in the state and not sealed: the call repeats from HEAD.
     "driver sin sellar": ("build_driver:despues", "build_driver:durante"),
+    # The retry works on a copy of the attempt it repairs: the call repeats from the same
+    # `driver_base_tree`, which the red check's checkpoint keeps (0.33.0).
+    "reparación a medias": ("build_driver:reparando",),
     # The agent worked in a copy outside the project: the copy goes and the call repeats.
     "llamada al agente": (
         "implement:durante",
@@ -357,6 +365,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     node = point.split(":", maxsplit=1)[0]
     mode = "conflicto" if point in DECISION_POINTS else MODE_BY_NODE.get(node, "verde")
     mode = "afirmar" if point in ASSERT_POINTS else mode
+    mode = "reparar" if point in REPAIR_POINTS else mode
     marker = tmp_path / "alcanzado"
     in_a_command = point == "verify:durante"
     root = make_project(
@@ -385,6 +394,8 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert _refactored(worktree) == expected_refactors, "un refactor por verde, ni doble ni perdido"
     assert not git(worktree, "status", "--short"), "no debe quedar nada a medias en el árbol"
     assert (worktree / ".lictor" / "report.md").is_file()
+    if mode == "reparar":
+        _repaired_twice_from_one_tree(worktree)
     if mode == "afirmar":
         message = git(worktree, "log", "-1", "--format=%B")
         assert "Lictor-Asserted-By: " in message, "lo afirmó una persona, una vez"
@@ -401,6 +412,20 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
             sorted(set(quarantined(worktree))),
         )
     )
+
+
+def _repaired_twice_from_one_tree(worktree: Path) -> None:
+    """The killed retry and its resume started from the same attempt, never from HEAD, and the
+    red check after the resume measured the repair against that tree (`driver_from` survives
+    the kill)."""
+    started = [e["data"] for e in events_of(worktree, "agent.started")]
+    retries = [d for d in started if d["role"] == "driver" and d["attempt"] == 2]
+    assert len(retries) == 2, "the killed call and the one the resume repeated"
+    assert {d["from"] for d in retries} != {"HEAD"}
+    assert len({d["from"] for d in retries}) == 1
+    assert [d["repairs"] for d in retries] == [1, 1]
+    measured = [e["data"] for e in events_of(worktree, "driver.measured")]
+    assert [m["repair"]["from_tree"] for m in measured] == [retries[0]["from"]]
 
 
 def _kill_and_relaunch(

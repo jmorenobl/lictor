@@ -39,7 +39,7 @@ from lictor.application.usecases.check_red import CheckRed
 from lictor.application.usecases.commit_green import CommitGreen
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.preconditions import CheckPreconditions
-from lictor.application.usecases.prepare_driver import PrepareDriver
+from lictor.application.usecases.prepare_driver import PrepareDriver, PrepareDriverResult
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
@@ -47,9 +47,18 @@ from lictor.bootstrap import BootstrapResult
 from lictor.domain.budget import Budget
 from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
+from lictor.domain.driver_repair import (
+    GONE,
+    TAMPERED,
+    UNCHANGED,
+    UNREADABLE,
+    HeadReason,
+    RepairBase,
+)
 from lictor.domain.errors import ExitCode
 from lictor.domain.model import (
     AgentResult,
+    AgentSignal,
     AgentStatus,
     AgentTask,
     CommandOutput,
@@ -1225,6 +1234,176 @@ def test_a_driver_call_that_fails_is_retried_without_judging_its_tree(tmp_path: 
     assert not (tmp_path / ".lictor" / "runs" / run_id / "driver" / "000-red").exists()
 
 
+_SUPPRESSED = "import os  # noqa\n"
+
+
+def test_a_driver_rejected_by_l0_is_repaired_from_the_tree_it_left(tmp_path: Path) -> None:
+    """F2 of the first review: the second attempt reads a file only the first one left, and
+    fixes what L0 found instead of writing the driver again. L0 still cuts: the first tree gets
+    no red check."""
+    read: list[str] = []
+    prompts: list[str] = []
+
+    def driver(task: AgentTask, _sid: str | None, calls: int) -> AgentStatus | None:
+        if task.role != "driver":
+            return None
+        path = task.cwd / "tests" / "acceptance" / "test_iva.py"
+        if calls == 1:
+            path.parent.mkdir(parents=True)
+            path.write_text(DRIVER_TEST_CODE + _SUPPRESSED, encoding="utf-8")
+            # Outside what the driver may write: Lictor takes it out of the attempt (N2).
+            (task.cwd / "docs").mkdir()
+            (task.cwd / "docs" / "nota.md").write_text("fuera\n", encoding="utf-8")
+        else:
+            prompts.append(task.prompt)
+            read.append(path.read_text(encoding="utf-8"))
+            path.write_text(read[-1].replace(_SUPPRESSED, ""), encoding="utf-8")
+        return None
+
+    executor = FakeExecutor(
+        mode="good",
+        effect=driver,
+        files_to_write={
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    run_id = "20261208-150000-0001"
+    initial = context.vcs.get_tree("HEAD")
+
+    final = create_graph(context).invoke(
+        {"run_id": run_id, "config_hash": "h", "driver_fresh": True, "driver_attempts": 0}
+    )
+
+    assert final.get("exit_code") == 0, final.get("exit_reason")
+    assert read == [DRIVER_TEST_CODE + _SUPPRESSED]
+    assert "sin lo que Lictor descartó porque no puedes escribirlo (docs/nota.md)" in prompts[0]
+    events = JsonlEventLog(tmp_path / ".lictor" / "journal.jsonl").events(run_id=run_id)
+    [rejected] = [e.data for e in events if e.type == "lictor.driver.rejected.v1"]
+    assert rejected["reason"] == "L0-supresiones"
+    started = [e.data for e in events if e.type == "lictor.agent.started.v1"][:2]
+    first_tree = started[1]["from"]
+    assert [(d["repairs"], d["from"]) for d in started] == [(None, "HEAD"), (1, first_tree)]
+    assert first_tree != initial
+    [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
+    assert measured["repair"]["from_tree"] == first_tree
+    assert measured["repair"]["files_changed"] == 1
+    assert final.get("driver_base_tree") is None, "sealed: nothing is left to repair"
+    assert final.get("driver_attempts") == 2
+
+
+_TAMPERS = "# altera el estado durante la aceptación\n"
+
+
+def test_a_driver_that_tampered_during_its_red_is_written_again_from_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N11 of the second review: `L0-estado` in the red check leaves no tree, and the next call
+    starts from HEAD and is told why, neutrally, without being told to keep any test."""
+    seen: list[tuple[bool, str]] = []
+
+    def driver(task: AgentTask, _sid: str | None, calls: int) -> AgentStatus | None:
+        if task.role != "driver":
+            return None
+        path = task.cwd / "tests" / "acceptance" / "test_iva.py"
+        if calls > 1:
+            seen.append((path.exists(), task.prompt))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(DRIVER_TEST_CODE + (_TAMPERS if calls == 1 else ""), encoding="utf-8")
+        return None
+
+    executor = FakeExecutor(
+        mode="good",
+        effect=driver,
+        files_to_write={
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    acceptance = DynamicTestRunner.run
+
+    def tampering(runner: DynamicTestRunner, cmd: Any, cwd: Path, **kwargs: Any) -> CommandOutput:
+        written = cwd / "tests" / "acceptance" / "test_iva.py"
+        text = written.read_text(encoding="utf-8") if written.is_file() else ""
+        if "acceptance-runner" in " ".join(map(str, cmd)) and _TAMPERS in text:
+            with (tmp_path / ".lictor" / "journal.jsonl").open("a", encoding="utf-8") as log:
+                log.write('{"forjado": true}\n')
+        return acceptance(runner, cmd, cwd, **kwargs)
+
+    monkeypatch.setattr(DynamicTestRunner, "run", tampering)
+    run_id = "20261208-150000-0002"
+
+    final = create_graph(context).invoke(
+        {"run_id": run_id, "config_hash": "h", "driver_fresh": True, "driver_attempts": 0}
+    )
+
+    assert final.get("exit_code") == 0, final.get("exit_reason")
+    events = JsonlEventLog(tmp_path / ".lictor" / "journal.jsonl").events(run_id=run_id)
+    [rejected] = [e.data for e in events if e.type == "lictor.driver.rejected.v1"]
+    assert rejected["reason"] == "L0-estado"
+    started = [e.data for e in events if e.type == "lictor.agent.started.v1"][:2]
+    assert [(d["repairs"], d["from"]) for d in started] == [(None, "HEAD"), (None, "HEAD")]
+    [(had_the_attempt, prompt)] = seen
+    assert not had_the_attempt, "its copy starts from HEAD"
+    assert "porque el estado de la ejecución cambió fuera de tu copia" in prompt
+    assert "No cambies" not in prompt
+
+
+def _outcome(
+    tmp_path: Path, state: GraphState, signal: AgentSignal, base: RepairBase, failed_at: str = ""
+) -> dict[str, Any]:
+    nodes = _GraphNodes(_setup_test_environment(tmp_path, FakeExecutor(mode="good")))
+    result = PrepareDriverResult(
+        agent_result=AgentResult(status="ok"),
+        driver_attempts=1,
+        prompt_sha="sha256:x",
+        agent_signal=signal,
+        failed_at=failed_at or None,
+        base=base,
+    )
+    return nodes._driver_outcome(state, result)
+
+
+_REPAIRING: GraphState = {
+    "run_id": "r",
+    "driver_attempts": 1,
+    "driver_base_tree": "t1",
+    "driver_head_reason": None,
+}
+
+
+def test_a_driver_call_that_spends_no_attempt_keeps_what_it_repairs(tmp_path: Path) -> None:
+    outcome = _outcome(tmp_path, _REPAIRING, "error", RepairBase(tree="t1"))
+
+    assert "driver_base_tree" not in outcome
+    assert outcome["driver_from"] == "t1"
+
+
+@pytest.mark.parametrize(
+    ("failed_at", "reason"), [("L0-estado", TAMPERED), ("L0-rutas", UNREADABLE)]
+)
+def test_a_driver_call_rejected_before_its_red_leaves_nothing_to_repair(
+    tmp_path: Path, failed_at: str, reason: str
+) -> None:
+    outcome = _outcome(tmp_path, _REPAIRING, "rejected", RepairBase(tree="t1"), failed_at)
+
+    assert (outcome["driver_base_tree"], outcome["driver_head_reason"]) == (None, reason)
+
+
+@pytest.mark.parametrize("reason", [GONE, UNCHANGED])
+def test_a_driver_call_that_had_to_start_from_head_drops_its_base(
+    tmp_path: Path, reason: HeadReason
+) -> None:
+    """Git lost the attempt's tree, or HEAD moved to it (`_start`): the base goes, and a call
+    that spends no attempt doesn't bring it back."""
+    outcome = _outcome(tmp_path, _REPAIRING, "error", RepairBase(reason=reason))
+
+    assert (outcome["driver_base_tree"], outcome["driver_head_reason"]) == (None, reason)
+    assert outcome["driver_from"] is None
+
+
 def test_the_worst_drivers_prompt_is_the_next_drivers_with_a_full_error(
     tmp_path: Path,
 ) -> None:
@@ -1234,6 +1413,12 @@ def test_the_worst_drivers_prompt_is_the_next_drivers_with_a_full_error(
 
     assert "@IVA-001" in prompt
     assert "x" * context.error_max_chars in prompt
+    # The repair at its worst (0.33.0): every pending one accepted and left to a person, and a
+    # problem of the whole driver.
+    assert "el rojo aceptó los tests de IVA-001, IVA-002." in prompt
+    assert "No cambies los tests de IVA-001, IVA-002: los decide una persona." in prompt
+    assert "rehaz un fichero entero" in prompt
+    assert "sin lo que Lictor descartó porque no puedes escribirlo (ddd" in prompt
     request = _GraphNodes(context).driver_request({"run_id": "r", "status": {}})
     assert len(context.prepare_driver.prompt(request)) < len(prompt)
 

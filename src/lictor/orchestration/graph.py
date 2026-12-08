@@ -120,6 +120,14 @@ from lictor.domain.driver_rejections import (
     rejections_record,
     unjudged_conflict_reason,
 )
+from lictor.domain.driver_repair import (
+    FROM_HEAD,
+    IDS_MAX_CHARS,
+    base_after_call,
+    base_after_red,
+    base_from_record,
+)
+from lictor.domain.driver_verdict import RESPECIFIED
 from lictor.domain.errors import (
     CandidateError,
     DriverError,
@@ -249,6 +257,16 @@ class GraphState(TypedDict, total=False):
     driver_attempts: int
     # What rejected each attempt of the fresh driver, told together once they run out (S36).
     driver_rejections: list[dict[str, Any]]
+    # What the driver's next call repairs (0.33.0): the tree of the attempt the red check
+    # rejected, or None and why it starts from HEAD. Kept by a call that spends no attempt.
+    driver_base_tree: str | None
+    driver_head_reason: str | None
+    # What Lictor took out of that tree: paths the driver may not write, told to the repair.
+    driver_base_discarded: list[str]
+    # What Lictor took out of the driver's last call, for the red check to keep with its base.
+    driver_discarded: list[str]
+    # What the driver's last call started from (None: HEAD), for the red check to measure.
+    driver_from: str | None
     current: str | None
     attempt: int
     attempt_slot: int
@@ -803,6 +821,8 @@ class _GraphNodes:
             driver_attempts=state.get("driver_attempts", 0),
             last_error=state.get("last_error"),
             failed_at=state.get("last_failed_at"),
+            base=base_from_record(state),
+            rejections=rejections_from_record(state.get("driver_rejections")),
             agent_failures=state.get("agent_failures", 0),
             forbidden_paths=self.ctx.forbidden_paths,
             driver_exempt_paths=self.ctx.driver_exempt_paths,
@@ -816,8 +836,13 @@ class _GraphNodes:
         )
 
     def _driver_outcome(self, state: GraphState, res: PrepareDriverResult) -> dict[str, Any]:
-        rejected: dict[str, Any] = {}
+        rejected: dict[str, Any] = {
+            "driver_from": res.base.tree,
+            "driver_discarded": list(res.reverted_files),
+            **_lost_base(state, res),
+        }
         if res.agent_signal == "rejected":
+            rejected.update(base_after_call(res.failed_at).record())
             rejected["last_error"] = res.error
             rejected["last_failed_at"] = res.failed_at
             current = DriverRejection(
@@ -877,6 +902,7 @@ class _GraphNodes:
                     banned_patterns=self.ctx.banned_patterns,
                     earlier_rejections=rejections_from_record(state.get("driver_rejections")),
                     conflict=self._fresh_conflict(state),
+                    repair_from=state.get("driver_from"),
                 )
             )
         except DriverError as exc:
@@ -894,6 +920,8 @@ class _GraphNodes:
                 "status": res.scenario_status,
                 "last_error": None,
                 "last_failed_at": None,
+                # Sealed: nothing is left to repair (M16).
+                **FROM_HEAD.record(),
                 "seal_ok": True,
                 "agent_signal": None,
                 "anchor": self._anchor(),
@@ -906,10 +934,15 @@ class _GraphNodes:
                 "last_verify": {"ok": False},
             }
         rejections = rejections_from_record(state.get("driver_rejections"))
+        head = self.ctx.vcs.get_tree("HEAD")
+        base = base_after_red(
+            res.failed_at, state.get("attempt_tree"), head, state.get("driver_discarded", [])
+        )
         return {
             "last_verify": {"ok": False},
             "last_error": res.last_error,
             "last_failed_at": res.failed_at,
+            **base.record(),
             "driver_rejections": rejections_record(
                 (*rejections, *([res.rejection] if res.rejection else []))
             ),
@@ -1776,6 +1809,14 @@ def _scenario_of(state: GraphState, sid: str) -> Scenario | None:
     )
 
 
+def _lost_base(state: GraphState, res: PrepareDriverResult) -> dict[str, Any]:
+    """The base the state drops when the call had to start from HEAD: git no longer has the
+    attempt's tree, or HEAD is that tree. A call that spends no attempt keeps it otherwise."""
+    if state.get("driver_base_tree") is None or res.base.tree is not None:
+        return {}
+    return res.base.record()
+
+
 def _agent_totals(result: AgentResult) -> dict[str, Any]:
     """What one agent call adds to the run's totals."""
     return {
@@ -1927,8 +1968,10 @@ def _holding_checkpoint_writes(
 
 
 def worst_driver_prompt(ctx: GraphContext) -> str:
-    """The next driver's prompt at its biggest: the scenarios as git leaves them, and a
-    rejection's error at its cap (`error_max_chars`), as a retry would get it.
+    """The next driver's prompt at its biggest: the scenarios as git leaves them, and the repair
+    of a rejection at its worst, as a retry would get it: the error at its cap
+    (`error_max_chars`), every pending scenario named as accepted and as left to a person, paths
+    Lictor discarded, each list at its own cap, and a problem of the whole driver (0.33.0).
 
     `doctor` and a new run measure it before any call (0.25.0 learned its size from E2BIG).
     Every scenario green was the worst case while each feature went whole; an integrated one is
@@ -1936,6 +1979,10 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     """
     scenarios = ctx.spec_source.load(ctx.project_root / "features")
     classes = ctx.spec_history.classify({s.id.value: s.spec_hash for s in scenarios})
+    ids = [sid for sid, cls in classes.items() if cls != "green"]  # the tests a driver judges
+    worst = DriverRejection(
+        1, "mapeo", tests=tuple((sid, RESPECIFIED) for sid in ids), accepted=tuple(ids)
+    )
     state = GraphState(
         run_id="doctor",
         scenarios=[{"id": s.id.value, "file": s.file} for s in scenarios],
@@ -1943,6 +1990,9 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
         reopened=[sid for sid, cls in classes.items() if cls == "reopened"],
         driver_attempts=1,
         last_error="x" * ctx.error_max_chars,
+        driver_rejections=rejections_record([worst]),
+        driver_base_tree="0" * 40,
+        driver_base_discarded=["d" * (IDS_MAX_CHARS // 4)] * 8,
     )
     return ctx.prepare_driver.prompt(_GraphNodes(ctx).driver_request(state))
 

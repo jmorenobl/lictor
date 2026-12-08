@@ -1851,8 +1851,12 @@ def test_a_score_at_the_minimum_passes() -> None:
 def test_error_for_agent_hides_the_state_files_the_agent_never_sees() -> None:
     error = "Falló L0-estado\n\nEl estado fue modificado: .lictor/checkpoints.sqlite"
 
-    assert error_for_agent("L0-estado", error) == STATE_CHANGED_OUTSIDE_COPY
+    assert error_for_agent("L0-estado", error) == (
+        f"{STATE_CHANGED_OUTSIDE_COPY} Implementa el escenario de nuevo."
+    )
     assert ".lictor" not in STATE_CHANGED_OUTSIDE_COPY
+    # The driver's block says what to do its own way (N9 of 0.33.0's second review).
+    assert error_for_agent("L0-estado", error, then="") == STATE_CHANGED_OUTSIDE_COPY
 
 
 @pytest.mark.parametrize("failed_at", [None, "L0-rutas", "red_check", "L2 (unit)"])

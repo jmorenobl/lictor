@@ -434,7 +434,8 @@ class GitCli(Vcs, Worktrees, TextSearch):
         return found
 
     def changed_paths(self, base: str, head: str) -> list[str]:
-        """List the paths that differ between two commits; renames count as two paths."""
+        """List the paths that differ between two commits or two trees; renames count as two
+        paths."""
         raw = self._run_git(
             ["diff-tree", "-r", "-z", "--name-only", "--no-renames", base, head]
         ).stdout
@@ -671,6 +672,24 @@ class GitCli(Vcs, Worktrees, TextSearch):
     def get_tree(self, rev: str) -> str:
         """Return the tree hash of a commit."""
         return self._run_git(["rev-parse", f"{rev}^{{tree}}"]).stdout.strip()
+
+    def has_tree(self, tree: str) -> bool:
+        """Ask quietly for the tree object, then for every object under it: a `gc` that pruned
+        one blob leaves the tree readable and its export failing (N3 of 0.33.0's review).
+
+        `--end-of-options` keeps the name a name; `--missing=print` marks what is gone with `?`.
+        """
+        name = f"{tree}^{{tree}}"
+        found = self._run_git(
+            ["rev-parse", "--verify", "--quiet", "--end-of-options", name], check=False
+        )
+        if found.returncode != 0:
+            return False
+        listed = self._run_git(
+            ["rev-list", "--objects", "--missing=print", "--end-of-options", name], check=False
+        )
+        missing = any(line.startswith("?") for line in listed.stdout.splitlines())
+        return listed.returncode == 0 and not missing
 
     def get_trailers(self, key: str, commit_ref: str | None = None) -> list[str]:
         """Extract trailer values from git log for the given key, optionally for a commit."""

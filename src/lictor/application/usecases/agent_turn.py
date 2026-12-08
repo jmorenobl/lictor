@@ -5,7 +5,7 @@ for the run (`classify_agent`) and its events. What differs between roles is the
 attempt the call belongs to once it ends.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -93,8 +93,33 @@ class AgentTurns:
         return AgentTurn(outcome, signal, failures, keeps, conflict)
 
     def _run_in_copy(self, task: AgentTask, project_root: Path) -> AgentCopyOutcome:
-        snapshot = IntegritySnapshot(project_root / ".lictor", project_root, self.vcs)
-        with agent_workspace(self.vcs, project_root) as workspace:
+        return AgentCopy(self.vcs, self.executor).run(task, project_root)
+
+
+@dataclass(frozen=True)
+class AgentCopy:
+    """Where every agent call runs: a fresh copy outside the project, without its repository."""
+
+    vcs: Vcs
+    executor: Executor
+
+    def run(
+        self,
+        task: AgentTask,
+        project_root: Path,
+        *,
+        rev: str = "HEAD",
+        discard: Callable[[str], Sequence[str]] | None = None,
+    ) -> AgentCopyOutcome:
+        """Run one call in a fresh copy of `rev` inside `IntegritySnapshot`, and read what it left.
+
+        What it leaves is read over HEAD, whatever `rev` is (the driver's retry starts from its
+        attempt's tree, 0.33.0), so what `discard` names of that tree, the paths a role may not
+        write, is measured against HEAD too; the tree is read again without them.
+        """
+        vcs = self.vcs
+        snapshot = IntegritySnapshot(project_root / ".lictor", project_root, vcs)
+        with agent_workspace(vcs, project_root, rev) as workspace:
             agent_result = self.executor.run(replace(task, cwd=workspace))
             snapshot.verify_and_restore()
             if snapshot.changes:
@@ -103,6 +128,10 @@ class AgentTurns:
             if agent_result.status == "rate_limited":
                 return AgentCopyOutcome(agent_result)
             try:
-                return AgentCopyOutcome(agent_result, tree=self.vcs.capture(workspace))
+                tree = vcs.capture(workspace)
+                reverted = list(discard(tree)) if discard is not None else []
+                if reverted:
+                    tree = vcs.capture(workspace, skip=reverted)
             except CandidateError as exc:
                 return AgentCopyOutcome(agent_result, unreadable=str(exc))
+        return AgentCopyOutcome(agent_result, tree=tree, reverted=tuple(reverted))

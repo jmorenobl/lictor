@@ -5,8 +5,10 @@ import pytest
 from lictor.domain.declared_conflict import DeclaredConflict, judge_declaration
 from lictor.domain.driver_rejections import (
     DriverRejection,
+    accepted_before,
     driver_conflict_reason,
     driver_exhausted_reason,
+    last_judged,
     rejections_from_record,
     rejections_record,
     unjudged_conflict_reason,
@@ -166,3 +168,18 @@ def test_the_tests_and_the_accepted_ones_survive_the_state() -> None:
 )
 def test_tests_of_another_shape_lose_only_the_list(item: dict[str, object]) -> None:
     assert rejections_from_record([item]) == ()
+
+
+def test_what_was_accepted_before_is_the_last_judged_attempts() -> None:
+    """N5 of 0.33.0's second review: an `L0-*` rejection, or a rejected call, judged no test; a
+    repair after it is measured against the last attempt the red check judged."""
+    judged = DriverRejection(1, "escenarios", tests=(("B", "regla_del_rojo"),), accepted=("A",))
+    l0 = DriverRejection(2, "L0-supresiones")
+
+    assert last_judged([judged, l0]) == judged
+    assert accepted_before([judged, l0]) == ("A",)
+    assert last_judged([l0]) is None
+    assert accepted_before([]) == ()
+    tests_only = DriverRejection(3, "escenarios", tests=(("B", "regla_del_rojo"),))
+    assert last_judged([judged, tests_only, l0]) == tests_only
+    assert accepted_before([judged, tests_only]) == ()

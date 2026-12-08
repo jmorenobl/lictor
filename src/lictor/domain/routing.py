@@ -42,7 +42,8 @@ def route_build_driver(state: Mapping[str, Any]) -> str:
     """Route after build_driver node.
 
     A call that failed without spending the attempt is tried again before anything judges it: its
-    copy is gone and the next call starts from HEAD.
+    copy is gone, and the next call starts from what this one did (the tree of the attempt it
+    repairs, or HEAD). A call rejected before any red check spent its attempt and starts from HEAD.
     """
     if state.get("exit_code") is not None:
         return END

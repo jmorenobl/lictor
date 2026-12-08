@@ -86,7 +86,12 @@ from lictor.domain.driver_measures import (
     stub_measures,
     variant_word,
 )
-from lictor.domain.driver_rejections import DriverRejection, driver_exhausted_reason
+from lictor.domain.driver_rejections import (
+    DriverRejection,
+    accepted_before,
+    driver_exhausted_reason,
+)
+from lictor.domain.driver_repair import repair_measure
 from lictor.domain.driver_verdict import (
     BASIC_IMPOSTOR,
     INTERFACE_FIXABLE,
@@ -214,6 +219,8 @@ class CheckRedRequest:
     earlier_rejections: Sequence[DriverRejection] = ()
     # What the fresh driver's call declared, judged: told with its seal or its rejection (N1).
     conflict: DeclaredConflict | None = None
+    # The tree the call repaired (0.33.0); None if it started from HEAD. Only measured.
+    repair_from: str | None = None
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -485,10 +492,10 @@ class CheckRed:
             )
         if rejection is None:
             rejection, registration = self._interface_step(request, step_dir, rev, registration)
-        if registration.measures is not None:
-            self._measured(request, step_dir, registration.measures)
         for sid in registration.stub_unchecked:
             registration.judging.add(sid, STUB_UNCHECKED)
+        if registration.measures is not None:
+            self._measured(request, step_dir, registration.measures, registration.judging)
         if rejection is None:
             # Every reason the agent can fix, in one rejection: two attempts may be all it has.
             rejection = self._driver_controls(request, step_dir, rev)
@@ -908,11 +915,14 @@ class CheckRed:
         proved = _judge_proofs(judging, unproven, ran.proofs, request.oracle.writable)
         return None, replace(registration, measures=measures, already_met=proved)
 
-    def _measured(self, request: CheckRedRequest, step_dir: Path, measures: DriverMeasures) -> None:
+    def _measured(
+        self, request: CheckRedRequest, step_dir: Path, measures: DriverMeasures, judging: _Judging
+    ) -> None:
         """Record what the stricter rules would say of a fresh driver; they decide nothing yet.
 
         It names its step without hashing it: the rejection or the seal that follows still writes
-        there, and hashes it then.
+        there, and hashes it then. It measures the attempt as a repair too (0.33.0): a blocking
+        control that may still reject it judges the whole driver, never one test.
         """
         self.event_log.append(
             new_event(
@@ -923,10 +933,28 @@ class CheckRed:
                     "attempt": request.driver_attempts,
                     "step": relative_to_project(step_dir, request.project_root),
                     **measures_record(measures),
+                    "repair": self._repair(request, judging.judgement()),
                     **self._timing(),
                 },
             )
         )
+
+    def _repair(self, request: CheckRedRequest, judgement: DriverJudgement) -> dict[str, object]:
+        """What the attempt changed over what it started from, and what the last judged attempt
+        accepted (an L0 rejection in between judged nothing, N5)."""
+        before = accepted_before(request.earlier_rejections)
+        changed = None
+        if request.tree is not None:
+            base = request.repair_from or self._whole_attempts_base(request)
+            changed = len(self.vcs.changed_paths(base, request.tree))
+        return repair_measure(request.repair_from, changed, before, judgement)
+
+    def _whole_attempts_base(self, request: CheckRedRequest) -> str:
+        """The tree a whole attempt started from: HEAD's, or its parent's when HEAD is already
+        this attempt's driver commit, which a kill after it leaves (N6)."""
+        if self.vcs.get_tree("HEAD") == request.tree and self._committed_by_this_run(request):
+            return self.vcs.get_tree("HEAD^")
+        return self.vcs.get_tree("HEAD")
 
     def _checked(
         self,
@@ -1640,7 +1668,7 @@ def _judged_rejection(
     judging = registration.judging
     kind = _rejection_kind(judgement.reason)
     cases = (*whole.cases, *judging.cases)
-    before = request.earlier_rejections[-1].accepted if request.earlier_rejections else ()
+    before = accepted_before(request.earlier_rejections)
     notes = "\n".join(judging.notes)
     room = reason_room(_gate(kind), cases, request.error_max_chars) - len(notes) - 2
     told = judgement_text(judgement, judging.details, before, max(room, 0))

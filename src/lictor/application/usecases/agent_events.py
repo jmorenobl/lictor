@@ -123,11 +123,13 @@ def started_call(
     )
 
 
-def agent_started_event(clock: Clock, call: AgentCall, max_attempts: int) -> Event:
+def agent_started_event(
+    clock: Clock, call: AgentCall, max_attempts: int, extra: Mapping[str, object] | None = None
+) -> Event:
     """Record that a call is about to start, so that whoever watches knows what it waits for.
 
     It is written before the integrity snapshot is taken, so it is part of what the call must leave
-    as it was.
+    as it was. `extra` is what a role adds: the driver's retry, what it repairs (0.33.0).
     """
     return new_event(
         clock,
@@ -139,6 +141,7 @@ def agent_started_event(clock: Clock, call: AgentCall, max_attempts: int) -> Eve
             "attempt": call.attempt,
             "max_attempts": max_attempts,
             "prompt": dict(call.prompt) if call.prompt else None,
+            **(extra or {}),
         },
     )
 

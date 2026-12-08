@@ -303,6 +303,49 @@ def test_changed_paths_name_what_a_commit_changes_renames_as_two(
     assert cli.changed_paths(base, base) == []
 
 
+def test_a_repairs_copy_starts_from_its_attempts_tree_and_is_measured_against_it(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """0.33.0: the driver's retry works on a copy of the attempt it repairs, exported from a
+    loose commit that moves nothing; what it changes is measured over that tree."""
+    cli = GitCli(repo_dir=git_repo)
+    head = cli.get_head_sha()
+    first = _copy(cli, tmp_path)
+    (first / "solo_del_intento.txt").write_text("1\n", encoding="utf-8")
+    attempt = cli.capture(first)
+    loose = cli.commit_tree(attempt, message="intento")
+    repair = tmp_path / "reparacion"
+    cli.export_copy(loose.sha, repair)
+    (repair / "README.md").write_text("reparado\n", encoding="utf-8")
+
+    repaired = cli.capture(repair)
+
+    assert cli.get_head_sha() == head, "the loose commit moves nothing"
+    assert (repair / "solo_del_intento.txt").read_text(encoding="utf-8") == "1\n"
+    assert cli.changed_paths(attempt, repaired) == ["README.md"]
+    assert sorted(c.path for c in cli.changes(repaired)) == ["README.md", "solo_del_intento.txt"]
+    assert cli.has_tree(attempt)
+    assert not cli.has_tree("0" * 40)
+    assert not cli.has_tree("--help")
+
+
+def test_a_tree_with_a_pruned_object_is_not_had(git_repo: Path, tmp_path: Path) -> None:
+    """N3 of 0.33.0's second review: a `gc` that took one blob of an attempt's tree left the tree
+    readable, and its export failed with a traceback; the repair starts from HEAD instead."""
+    cli = GitCli(repo_dir=git_repo)
+    copy = _copy(cli, tmp_path)
+    (copy / "podado.txt").write_text("solo de este intento\n", encoding="utf-8")
+    attempt = cli.capture(copy)
+    blob = cli._run_git(["rev-parse", f"{attempt}:podado.txt"]).stdout.strip()
+    objects = Path(cli._run_git(["rev-parse", "--git-path", "objects"]).stdout.strip())
+    loose = (objects if objects.is_absolute() else git_repo / objects) / blob[:2] / blob[2:]
+
+    assert cli.has_tree(attempt)
+    loose.unlink()
+
+    assert not cli.has_tree(attempt)
+
+
 def test_changes_tell_a_new_path_from_one_head_had(git_repo: Path, tmp_path: Path) -> None:
     """F84: a refactor may create files; changing or deleting one that existed is its scope's."""
     cli = GitCli(repo_dir=git_repo)

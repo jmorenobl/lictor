@@ -165,7 +165,8 @@ class Vcs(Protocol):
         ...
 
     def changed_paths(self, base: str, head: str) -> list[str]:
-        """Return the paths that differ between two commits, deleted ones included."""
+        """Return the paths that differ between two commits or two trees, deleted ones
+        included."""
         ...
 
     def changed_lines(self, base: str, head: str) -> dict[str, tuple[LineSpan, ...]]:
@@ -229,6 +230,11 @@ class Vcs(Protocol):
 
     def get_tree(self, rev: str) -> str:
         """Return the tree hash of a commit."""
+        ...
+
+    def has_tree(self, tree: str) -> bool:
+        """Tell whether the repository still has the tree `tree` names and every object under
+        it: a `gc` may take what nothing points to."""
         ...
 
     def get_trailers(self, key: str, commit_ref: str | None = None) -> list[str]:

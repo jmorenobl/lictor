@@ -23,7 +23,10 @@ the assertion it is launched with, as `--assert <ID> --yes` gives it (`none` for
 Its points: `red_check:sin_afirmar`, the seal that left it to assert not yet in the checkpoint;
 `assert_scenarios:despues`, the probe at the end done; `pause:afirmacion`, the assertion applied
 and its event written, not yet in the checkpoint; and `commit_assertions:despues`, the branch
-moved to the assertion's commit.
+moved to the assertion's commit. In the mode `reparar` (0.33.0) the driver's first attempt adds a
+suppression, which L0 rejects, and its retry, finding that attempt in its copy, takes it out: the
+point `build_driver:reparando` is inside that retry. Its resume repeats the call from the same
+attempt; one from HEAD would add the suppression again and run out of attempts.
 """
 
 import os
@@ -47,6 +50,8 @@ from lictor.domain.errors import LictorError
 from lictor.domain.model import AgentStatus, AgentTask
 from lictor.orchestration.graph import _GraphNodes
 from tests.integration.repro.harness import (
+    DRIVER,
+    DRIVER_PATH,
     Agent,
     good_driver,
     good_impl,
@@ -74,6 +79,8 @@ NODES = (
     "commit_assertions",
 )
 _STALL_S = 600
+# What the first attempt of the mode `reparar` leaves, and L0 rejects.
+_SUPPRESSED = DRIVER + "import os  # noqa\n"
 
 
 class _Stall:
@@ -165,14 +172,21 @@ def _install(stall: _Stall) -> None:
     _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_refactor"))
 
 
-def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
+def _driver(mode: str, stall: _Stall) -> Callable[[AgentTask, int], None]:
     def driver(task: AgentTask, attempt: int) -> None:
         if mode == "afirmar":
             # The code already meets IVA-001: tests and nothing else.
             write_driver_over_code(task)
+        elif mode == "reparar":
+            _suppressed_or_repaired(task, stall)
         else:
             good_driver(task, attempt)
         stall.at("build_driver:durante")
+
+    return driver
+
+
+def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
 
     def impl(task: AgentTask, scenario_id: str, attempt: int) -> AgentStatus | None:
         flag = flags / "cuota-gastada"
@@ -193,13 +207,24 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         stall.at("refactor:durante")
         return None
 
-    agent = Agent(driver=driver, impl=impl, refactor=refactor)
+    agent = Agent(driver=_driver(mode, stall), impl=impl, refactor=refactor)
     if mode == "conflicto":
         # The driver declares a conflict on the first scenario its prompt names; the
         # implementers declare nothing.
         agent.executor.default_mode = "conflict_scenario"
         agent.executor.scenario_modes = dict.fromkeys(("IVA-001", "IVA-002", "IVA-003"), "good")
     return agent
+
+
+def _suppressed_or_repaired(task: AgentTask, stall: _Stall) -> None:
+    """The first attempt adds a suppression; a copy that holds it is repaired, nothing else."""
+    driver = task.cwd / DRIVER_PATH
+    if driver.is_file() and driver.read_text(encoding="utf-8") == _SUPPRESSED:
+        driver.write_text(DRIVER, encoding="utf-8")
+        stall.at("build_driver:reparando")
+        return
+    good_driver(task)
+    driver.write_text(_SUPPRESSED, encoding="utf-8")
 
 
 def _decision() -> Decision | None:

@@ -190,7 +190,7 @@ def test_the_text_tells_the_whole_first_then_each_test_with_the_regressions_firs
     assert text == (
         "No pasa el control 'lint'.\n\n"
         "Tests por corregir:\n"
-        "- B (el intento anterior lo aceptó): su test no comprueba lo que devuelven los stubs.\n"
+        "- B (un intento anterior lo aceptó): su test no comprueba lo que devuelven los stubs.\n"
         "  El test de B pasa\n"
         "  con None\n\n"
         "- A: su test no falla por un rojo válido.\n"
@@ -215,6 +215,39 @@ def test_the_text_is_bounded_and_names_the_tests_it_leaves_out() -> None:
     left = [sid for sid in ids if sid not in shown]
     assert left
     assert text.endswith(f"… y {len(left)} más: {', '.join(left)}")
+
+
+def test_one_tests_long_facts_leave_room_for_the_rest() -> None:
+    """M6: when the whole doesn't fit, each test's facts take at most a quarter of the text, so
+    one long trace doesn't push the other tests into «y N más»; it keeps its head and its tail,
+    where the assertion is (N7 of the second review)."""
+    judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
+    details = {"A": f"Traceback{'a' * 5000}AssertionError: 3 != 4", "B": "El test de B falla"}
+
+    text = judgement_text(judgement, details, [], max_chars=2000)
+
+    assert "  Traceback" in text
+    assert "AssertionError: 3 != 4" in text
+    assert "\n  …\n" in text
+    assert "a" * 500 not in text
+    assert "  El test de B falla" in text
+    assert "más:" not in text
+
+
+def test_one_long_trace_that_fits_is_told_whole() -> None:
+    """N7: the share per test applies only when the whole doesn't fit."""
+    judgement = judged([("A", RED_RULE)])
+    trace = f"Traceback{'a' * 2990}AssertionError"
+
+    text = judgement_text(judgement, {"A": trace}, [], max_chars=4000)
+
+    assert trace in text
+
+
+def test_the_text_for_runs_keeps_every_fact() -> None:
+    judgement = judged([("A", RED_RULE)])
+
+    assert "a" * 5000 in judgement_text(judgement, {"A": "a" * 5000}, [], max_chars=10**9)
 
 
 def test_everything_that_fits_is_told_whole() -> None:

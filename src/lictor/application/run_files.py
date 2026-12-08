@@ -388,15 +388,17 @@ def verification_tree(vcs: Vcs, rev: str, project_root: Path) -> Iterator[Path]:
 
 
 @contextlib.contextmanager
-def agent_workspace(vcs: Vcs, project_root: Path) -> Iterator[Path]:
-    """Yield a copy of HEAD for the agent, with no repository, no state and no project around it.
+def agent_workspace(vcs: Vcs, project_root: Path, rev: str = "HEAD") -> Iterator[Path]:
+    """Yield a copy of `rev` for the agent, with no repository, no state and no project around it.
 
     Named after the project, as the prompt calls it. It is gone afterwards: its result is what
-    `Vcs.capture` reads from it, and nothing of an attempt reaches the next one.
+    `Vcs.capture` reads from it, over HEAD. Every call starts from HEAD but the driver's retry,
+    which starts from a commit of its rejected attempt's tree (0.33.0): nothing of an
+    implementer's attempt reaches the next one.
     """
     with scratch_dir(project_root, "work-") as tmp:
         workspace = tmp / project_root.name
-        vcs.export_copy("HEAD", workspace)
+        vcs.export_copy(rev, workspace)
         yield workspace
 
 

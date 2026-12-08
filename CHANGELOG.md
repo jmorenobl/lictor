@@ -44,6 +44,26 @@ en su significado se anota en «Cambiado».
   verdes `asserted`.
 - **La skill explica la pausa de afirmación**: qué leer con la persona, las dos salidas, y que el
   agente que orquesta nunca elige `--assert` ni `--no-assert` por ella.
+- **El reintento del driver repara su intento.** Antes cada intento partía de HEAD con solo el
+  error condensado, y en un proyecto real un intento rechazado por una marca `skip` hizo que el
+  siguiente reescribiera 78 tests. Ahora la copia del siguiente intento tiene el árbol del
+  rechazado, también tras un `L0-*`, y su prompt (`{bloque_de_reparacion}`, que sustituye a
+  `{bloque_de_error}`) dice que lo repare y qué rutas le quitó Lictor porque no puede escribirlas:
+  qué escenarios aceptó el rojo en el último intento que juzgó, como información y no como un
+  veredicto que se conserve (cada intento se juzga entero); el error con cada test, primero las
+  regresiones; que no cambie los tests que decide una persona; y, tras un `mapeo` o una aceptación
+  caída, que puede rehacer un fichero entero sin cambiar esos tests. Parte del proyecto tal como
+  está, y el prompt dice por qué sin culpar al agente, si el estado de la ejecución o el entorno de
+  verificación cambiaron fuera de su copia (`L0-estado`, `L0-entorno`), si el intento no cambió
+  nada, si dejó una copia ilegible o si git ya no tiene su árbol entero; entonces no le pide
+  conservar tests que su copia puede no tener, sino escribirlos de nuevo, y Lictor los vuelve a
+  juzgar. Lo que no puede escribir se sigue midiendo contra HEAD, y L0 sigue cortando: un árbol
+  que L0 rechaza no pasa por el rojo. Una llamada que no gasta intento, y un kill dentro de la
+  reparación, la repiten desde el mismo árbol. Enmienda de la ADR-0011.
+- **El diario mide cada intento del driver como reparación**, para decidir `max_driver_attempts`
+  con pasadas reales: `lictor.driver.measured.v1` gana `repair` (el árbol del que partió, los
+  ficheros que cambió sobre él, lo que aceptaba el último intento juzgado, lo que acepta este y
+  las regresiones), y `agent.started` del driver gana `repairs` y `from`.
 
 ### Cambiado
 
@@ -54,6 +74,9 @@ en su significado se anota en «Cambiado».
   corta las fases. Con tests por corregir hay otro intento, y su error dice cada test con su
   causa, primero lo que el intento anterior aceptaba y este ya no; al agotar los intentos sale con
   10, nombrando las causas de cada intento. Los tests por afirmar nunca gastan un intento.
+- **El error de un rechazo del driver acota los hechos de cada test** cuando no cabe entero: a la
+  cuarta parte de `error_max_chars`, con su principio y su final, donde suele estar la aserción.
+  Una traza larga ya no deja a los demás tests en «y N más».
 - **Lo que no se probó viaja con el sello.** `seal.json` nombra los tests con los que el driver se
   selló sin probarlos: el rojo del driver sellado nunca los registra como colaterales, ni en este
   run ni en otro que conserve el sello. Enmienda de la ADR-0004.

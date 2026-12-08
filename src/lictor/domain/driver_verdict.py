@@ -241,15 +241,33 @@ _HEADINGS: Final[Mapping[TestVerdict, str]] = {
         "driver se sella sin ellos y los decide una persona):"
     ),
 }
-_REGRESSION: Final = " (el intento anterior lo aceptó)"
+# Against the last judged attempt, which an L0 rejection in between may leave further back (N5).
+_REGRESSION: Final = " (un intento anterior lo aceptó)"
 _MORE_RESERVE: Final = 80
+# When the whole doesn't fit, the most of the text one test's facts may take: one long trace
+# leaves room for the rest (M6).
+_TEST_SHARE: Final = 4
+_CUT: Final = "\n…\n"
 
 
-def _entry(sid: str, kind: str, detail: str, regression: bool) -> str:
+def _clipped(facts: str, limit: int) -> str:
+    """The facts within `limit`, their head and their tail: a trace ends with its assertion."""
+    if len(facts) <= limit:
+        return facts
+    room = max(limit - len(_CUT), 0)
+    head = room // 2
+    tail = room - head
+    return f"{facts[:head].rstrip()}{_CUT}{facts[len(facts) - tail :].lstrip()}"
+
+
+def _entry(sid: str, kind: str, detail: str, regression: bool, limit: int | None = None) -> str:
     head = f"- {sid}{_REGRESSION if regression else ''}: {kind_text(kind)}."
-    if not detail.strip():
+    facts = detail.strip()
+    if not facts:
         return head
-    body = "\n".join(f"  {line}" if line else line for line in detail.strip().splitlines())
+    if limit is not None:
+        facts = _clipped(facts, limit)
+    body = "\n".join(f"  {line}" if line else line for line in facts.splitlines())
     return f"{head}\n{body}"
 
 
@@ -271,14 +289,18 @@ def judgement_text(
     max_chars: int,
 ) -> str:
     """What the rejection says: the problems of the whole, then each test with its cause, the
-    regressions first. Bounded by `max_chars`: the tests that don't fit are named in «y N más».
+    regressions first. Bounded by `max_chars`: whole if it fits; if not, each test's facts by a
+    share of it, head and tail, and the tests that still don't fit are named in «y N más».
     """
     regressed = regressions(judgement, accepted_before)
     whole = "\n\n".join(problem.text.strip() for problem in judgement.whole)
     if len(whole) > max_chars:
         return whole[:max_chars]
-    pieces = _pieces(judgement, details, regressed)
     parts = [whole] if whole else []
+    entire = "\n\n".join([*parts, *(p for _, p in _pieces(judgement, details, regressed, None))])
+    if len(entire) <= max_chars:
+        return entire
+    pieces = _pieces(judgement, details, regressed, max_chars // _TEST_SHARE)
     if len("\n\n".join([*parts, *(piece for _, piece in pieces)])) <= max_chars:
         return "\n\n".join([*parts, *(piece for _, piece in pieces)])
     return "\n\n".join([*parts, *_fitting(pieces, len(whole), max_chars)])
@@ -300,13 +322,18 @@ def _fitting(pieces: Sequence[tuple[str, str]], used: int, max_chars: int) -> li
 
 
 def _pieces(
-    judgement: DriverJudgement, details: Mapping[str, str], regressed: Sequence[str]
+    judgement: DriverJudgement,
+    details: Mapping[str, str],
+    regressed: Sequence[str],
+    per_test: int | None,
 ) -> list[tuple[str, str]]:
-    """Each test's entry, the first of each verdict under its heading."""
+    """Each test's entry, its facts bounded by `per_test`, the first of each verdict under its
+    heading."""
     pieces: list[tuple[str, str]] = []
     heading: TestVerdict | None = None
     for verdict, sid in _ordered(judgement, regressed):
-        line = _entry(sid, judgement.scenarios[sid].kind, details.get(sid, ""), sid in regressed)
+        kind = judgement.scenarios[sid].kind
+        line = _entry(sid, kind, details.get(sid, ""), sid in regressed, per_test)
         pieces.append((sid, f"{_HEADINGS[verdict]}\n{line}" if verdict != heading else line))
         heading = verdict
     return pieces
