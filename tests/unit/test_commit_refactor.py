@@ -1,5 +1,6 @@
 """CommitRefactor: the branch takes a verified refactor; no green is marked for it (ADR-0010)."""
 
+import subprocess
 from dataclasses import replace
 from unittest.mock import MagicMock
 
@@ -126,6 +127,18 @@ def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
         "work": {"src/prestamos.py": [[15, 15]]},
     }
     assert event.data["added"] == {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
+
+
+def test_a_refactor_whose_rewritten_code_cant_be_read_stays_applied_and_says_so() -> None:
+    """The risk M3 of the code review of 0.32.0 found in `CommitGreen`, here since 0.28.0."""
+    use_case, vcs, event_log = _use_case()
+    vcs.commits_since.side_effect = subprocess.CalledProcessError(128, ["git", "rev-list"])
+
+    use_case.execute(replace(_request(), refactor_of="g" * 40, base="base"))
+
+    (event,) = _events(event_log)
+    assert event.data["outcome"] == "applied"
+    assert event.data["rewritten"]["unread"].startswith("CalledProcessError: ")
 
 
 def test_without_a_base_nothing_is_compared() -> None:

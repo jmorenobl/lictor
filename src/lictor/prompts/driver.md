@@ -57,13 +57,17 @@ respuesta con una línea que empiece por `LICTOR: SPEC_CONFLICT` seguida de un o
 misma línea:
 LICTOR: SPEC_CONFLICT {"scenarios": ["<ID pendiente>", "<ID con el que choca>"], "rules": [], "driver": [], "reason": "<por qué chocan, con los ficheros>"}
 - `scenarios`: los IDs que chocan, y entre ellos el del escenario pendiente que no se puede cumplir.
+  Un escenario pendiente que el conflicto impide cumplir va siempre aquí, aunque el choque sea con
+  una regla o con el driver, y nombra todos los afectados: si alguno sigue sin pasar cuando se
+  sella el driver, la ejecución se detiene antes de implementar nada hasta que una persona decida.
 - `rules`: las reglas que chocan, cuando el choque es con una regla y no con un escenario (las dos
   reglas, o la regla y lo que la impide).
 - `driver`: las rutas del driver ya sellado que te impiden cumplir un escenario pendiente.
 - `reason`: por qué chocan, con los ficheros.
 Escribe esa línea solo para declarar un conflicto; si no lo hay, no la escribas. Lictor comprueba
-tu driver igualmente: si se puede sellar, se sella y el conflicto sale en el informe; si no, la
-ejecución se detiene con tu conflicto para que lo vea una persona. Una línea que no nombra ningún
+tu driver igualmente: si se puede sellar, se sella y el conflicto sale en el informe, y si nombra
+un escenario pendiente que sigue sin pasar, la ejecución espera la decisión de una persona; si no se
+puede sellar, la ejecución se detiene con tu conflicto para que lo vea una persona. Una línea que no nombra ningún
 escenario pendiente, regla ni ruta del driver no detiene nada.
 
 {bloque_de_error}

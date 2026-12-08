@@ -7,6 +7,50 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.32.0] - 2026-12-09
+
+### Añadido
+
+- **Un driver que se sella con un conflicto en escenarios pendientes detiene el run hasta que
+  decida una persona.** Si el conflicto que declaró el driver sellado nombra un escenario pendiente
+  que sigue sin pasar tras la comprobación del rojo, el run se detiene con 11 justo después del
+  sello, antes de implementar nada, y se puede reanudar. La decisión llega solo con
+  `lictor run --conflict dismiss` (seguir como en la 0.31.0) o `--conflict hold --hold <ID>...`
+  (retener escenarios pendientes: no se implementan ni entran en verde como colaterales, y el run
+  acaba con 11 nombrándolos). Relanzar sin `--conflict` repite la pausa sin gastar nada; la misma
+  decisión otra vez no hace nada, y otra distinta sale con 10 sin escribir nada. Una decisión que un
+  kill dejó solo en el diario está tomada: el relanzamiento la aplica, con la misma opción o sin
+  ninguna. Corregir el `.feature` sigue siendo
+  `lictor run --new --branch <nombre> --replace`. Un conflicto entre reglas no detiene el run, por
+  decisión. Enmienda de la ADR-0004.
+- **El diario, la terminal, `report.md` y `status` cuentan la pausa y la decisión.** Nuevo evento
+  `lictor.conflict.decided.v1`; `run.stopped` lleva la pausa, el conflicto y los pendientes, y
+  `run.resumed` la decisión. `report.md` se reconstruye en cada pausa: el destino del conflicto en
+  «Conflictos declarados» pasa de «pausa con 11» a la decisión, «Resumen» gana «Decisión de la
+  persona» y «Escenarios retenidos», la tabla dice «pendiente (retenido)» y la sección «Retenidos»
+  dice desde qué árbol verificado pasa ya su test. `status` dice que la ejecución espera tu
+  decisión, con las dos órdenes, y `status --json` lleva `awaiting_decision` y `held`.
+- **Un verde de implementación dice qué reescribió de lo que había antes del run.** Como el
+  refactor desde la 0.28.0: las líneas anteriores a la base del run que cambia, sin los ficheros
+  generados, y de qué escenario eran por el trailer `Scenario:` de su commit. La terminal avisa con
+  ⚠ y marca el código de un escenario que nombró el conflicto del driver; `report.md` gana
+  «Código anterior reescrito por la implementación» y, en «Resumen», «Código del conflicto
+  reescrito».
+- **El prompt del driver pide nombrar en `scenarios` todo escenario pendiente que el conflicto
+  impide cumplir**, aunque el choque sea con una regla o con el driver, y dice que el run se detiene
+  para que decida una persona.
+- **La skill explica la pausa del 11**: qué leer, las tres salidas, y que el agente que orquesta
+  nunca elige `--conflict` por la persona.
+
+### Cambiado
+
+- **El código de salida 11 puede ser una pausa.** Además de un final (conflicto del agente, del
+  driver sin sellar o escenarios retenidos), ahora es una pausa reanudable cuando el driver se selló
+  con un conflicto en escenarios pendientes. Si sigue lo dicen su motivo y `lictor status`
+  (`awaiting_decision` en `--json`).
+- **Un run con escenarios retenidos acaba con 11**, aunque todo lo demás esté en verde, y su motivo
+  los nombra después de los conflictos de especificación y antes de las demás cuarentenas.
+
 ## [0.31.0] - 2026-12-09
 
 ### Añadido
@@ -1832,7 +1876,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.31.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/jmorenobl/lictor/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/jmorenobl/lictor/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/jmorenobl/lictor/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/jmorenobl/lictor/compare/v0.28.0...v0.29.0

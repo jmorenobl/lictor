@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import ConflictDeclaration, Event
 from lictor.domain.progress import (
     RunProgress,
@@ -20,6 +21,7 @@ from lictor.domain.progress import (
     status_text,
 )
 from lictor.domain.results import VERIFY_FINISHED
+from lictor.domain.rewritten import Rewritten, unreadable
 from lictor.domain.run_standing import ResumeRefusal, Resumption
 
 
@@ -1099,3 +1101,138 @@ def test_a_finished_run_without_a_reason_tells_none() -> None:
 
     assert "Estado: terminada con código 0." in lines
     assert not any(line.startswith("Motivo:") for line in lines)
+
+
+_PAUSED_ON = conflict_record(
+    judge_declaration(
+        ConflictDeclaration("x", True, scenarios=("RIT-003", "CON-006")),
+        role="driver",
+        pending={"RIT-003"},
+        driver_roots=(),
+    )
+)
+
+
+def test_the_terminal_tells_the_conflicts_pause_and_the_decision() -> None:
+    """0.32.0: the pause on its own line, and the decision when the resume applies it."""
+    progress = RunProgress()
+
+    lines = _lines(
+        progress,
+        _event("run.stopped", exit_code=50, reason="cuota"),
+        _event("run.stopped", exit_code=11, pause="sealed_conflict", conflict=_PAUSED_ON),
+        _event("conflict.decided", decision="hold", held=["RIT-003"]),
+    )
+
+    assert lines == [
+        "⏸ driver: sellado con un conflicto en RIT-003 (con CON-006); se detiene antes de "
+        "implementar: decide al reanudar.",
+        "Conflicto del driver: la persona retuvo RIT-003; no se implementan ni pasan a verde "
+        "como colaterales.",
+    ]
+    assert progress.held == ["RIT-003"]
+    assert _lines(progress, _event("conflict.decided", decision="x")) == []
+
+
+def test_the_total_counts_held_scenarios_apart() -> None:
+    progress = RunProgress()
+
+    lines = _lines(
+        progress,
+        _spec("A-001", "A-002", "A-003"),
+        _event("conflict.decided", decision="hold", held=["A-003"]),
+        _event("run.finished", exit_code=11),
+    )
+
+    assert lines[-1].endswith("0 en verde, 0 en cuarentena, 1 retenido, 2 pendientes.")
+
+
+def test_a_green_warns_of_what_it_rewrote_before_the_base_and_of_the_conflicts_owner() -> None:
+    """The same rule as the refactor (P4): a warning for code before the base, whoever wrote
+    it; the conflict's scenario is said apart."""
+    rewritten = Rewritten(
+        prior={"services.py": (LineSpan(840, 840),)}, base="2" * 40, owners=("CON-006",)
+    ).record()
+
+    lines = _lines(
+        RunProgress(),
+        _event(
+            "scenario.green",
+            "RIT-003",
+            attempt=1,
+            rewritten=rewritten,
+            conflict_owners=["CON-006"],
+        ),
+    )
+
+    assert lines[1:] == [
+        "⚠ RIT-003 reescribió código anterior a este run (base `222222222222`), de CON-006: "
+        "`services.py` 840.",
+        "⚠ RIT-003: CON-006 es el escenario con el que el driver declaró el conflicto.",
+    ]
+
+
+def test_a_green_or_a_refactor_whose_rewritten_code_couldnt_be_read_says_so() -> None:
+    """M3 of the code review of 0.32.0: the step stands, and the terminal says what's missing."""
+    unread = unreadable("b" * 40, None, RuntimeError("sin git")).record()
+    applied = _refactored("A-001", "applied")
+
+    green = _lines(RunProgress(), _event("scenario.green", "A-001", attempt=1, rewritten=unread))
+    refactor = RunProgress().observe(replace(applied, data={**applied.data, "rewritten": unread}))
+
+    assert green[1:] == [
+        "⚠ A-001: no se pudo saber qué código anterior reescribió su implementación "
+        "(RuntimeError: sin git)."
+    ]
+    assert refactor[1:] == [
+        "⚠ A-001: no se pudo saber qué código anterior reescribió el refactor "
+        "(RuntimeError: sin git)."
+    ]
+
+
+def test_a_green_that_rewrote_only_this_runs_code_warns_of_nothing() -> None:
+    rewritten = Rewritten(work={"a.py": (LineSpan(1, 1),)}, base="b").record()
+
+    lines = _lines(RunProgress(), _event("scenario.green", "A-001", attempt=1, rewritten=rewritten))
+
+    assert len(lines) == 1
+
+
+def test_status_of_a_run_waiting_for_a_decision() -> None:
+    lines = describe_status(
+        StatusView(
+            run_id="R1",
+            next_nodes=["pause"],
+            values={
+                "status": {"RIT-003": "pending", "SUS-003": "pending", "A": "green"},
+                "agent_signal": "sealed_conflict",
+                "sealed_conflict": _PAUSED_ON,
+            },
+            progress=RunProgress(),
+            by_hand=frozenset(),
+            max_attempts=3,
+            max_driver_attempts=2,
+            resumption=Resumption("goes_on", awaiting=True),
+            name="f10",
+        )
+    )
+
+    assert lines[1] == (
+        "Estado: pausada, espera tu decisión sobre el conflicto del driver; siguiente paso: pausa."
+    )
+    assert lines[2].startswith(
+        "Pausada por un conflicto del driver en RIT-003 (con CON-006): decide una persona, nunca "
+        "el agente que orquesta."
+    )
+    assert "`lictor run --new --branch f10 --replace`" in lines[2]
+    assert lines[3] == (
+        "Para seguir: decide con `lictor run --branch f10 --conflict dismiss` o con "
+        "`lictor run --branch f10 --conflict hold --hold <ID>`."
+    )
+
+
+def test_status_counts_and_names_the_held_scenarios() -> None:
+    lines = _status([], {"status": {"A": "green", "B": "pending", "C": "pending"}, "held": ["B"]})
+
+    assert "Verdes: 1 de 3. En cuarentena: 0. Retenidos: 1. Pendientes: 1." in lines
+    assert "  - B: pendiente (retenido por la persona)" in lines

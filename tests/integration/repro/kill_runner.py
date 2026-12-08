@@ -11,7 +11,12 @@ branch has advanced inside the red check and the checkpoint doesn't know it yet.
 the process creates the marker and sleeps, so the test can send a real SIGKILL at exactly that
 moment. With a release file it goes on as soon as that file exists. Without a point it runs to
 the end: that is the resume. In the mode `refactor` every green gets a refactor that changes the
-code and keeps what it does (ADR-0010).
+code and keeps what it does (ADR-0010). In the mode `conflicto` the driver declares a conflict on
+a pending scenario, so the run pauses after the seal (0.32.0); `LICTOR_KILL_CONFLICT` is the
+decision it is launched with, as `--conflict` gives it: `dismiss`, or `hold:<ID>,<ID>`. Three
+points belong to that mode: `pause:sellado`, the red check's checkpoint written and the pause's
+interrupt not reached yet; `pause:decision`, the decision applied and not yet in the checkpoint;
+and `pick_next:decidida`, the first step after its checkpoint.
 """
 
 import os
@@ -30,6 +35,7 @@ from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.bootstrap import BootstrapResult, bootstrap_runtime
+from lictor.domain.conflict_pause import Decision, split_ids
 from lictor.domain.errors import LictorError
 from lictor.domain.model import AgentStatus, AgentTask
 from lictor.orchestration.graph import _GraphNodes
@@ -132,6 +138,12 @@ def _install(stall: _Stall) -> None:
         hit = partial(stall.at, f"{node}:durante")
         _around(owner, name, hit if first else _nothing, _nothing if first else hit)
     _around(cli, "_paused_exit_code", partial(stall.at, "pause:durante"), _nothing)
+    # Sealed with the conflict and checkpointed, short of the pause's interrupt (I2 of 0.32.0).
+    _around(_GraphNodes, "pause", partial(stall.at, "pause:sellado"), _nothing)
+    # The decision is applied and its event written; the checkpoint doesn't have it yet.
+    _around(_GraphNodes, "decided", _nothing, partial(stall.at, "pause:decision"))
+    # Past the decision's checkpoint: the first step it leads to.
+    _around(_GraphNodes, "pick_next", partial(stall.at, "pick_next:decidida"), _nothing)
     # The worktree and its branch exist, and nothing of the run has started in it.
     _around(GitCli, "add_worktree", _nothing, partial(stall.at, "worktree:durante"))
     _around(GitCli, "advance_head", _nothing, stall.advanced)
@@ -163,7 +175,23 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         stall.at("refactor:durante")
         return None
 
-    return Agent(driver=driver, impl=impl, refactor=refactor)
+    agent = Agent(driver=driver, impl=impl, refactor=refactor)
+    if mode == "conflicto":
+        # The driver declares a conflict on the first scenario its prompt names; the
+        # implementers declare nothing.
+        agent.executor.default_mode = "conflict_scenario"
+        agent.executor.scenario_modes = dict.fromkeys(("IVA-001", "IVA-002", "IVA-003"), "good")
+    return agent
+
+
+def _decision() -> Decision | None:
+    """The decision `LICTOR_KILL_CONFLICT` gives, as `--conflict` would."""
+    given = os.environ.get("LICTOR_KILL_CONFLICT", "")
+    if given == "dismiss":
+        return Decision("dismiss")
+    if given.startswith("hold:"):
+        return Decision("hold", split_ids([given.removeprefix("hold:")]))
+    return None
 
 
 def main(args: list[str]) -> int:
@@ -184,9 +212,9 @@ def main(args: list[str]) -> int:
     vars(cli)["bootstrap_runtime"] = bootstrap
     try:
         if os.environ.get("LICTOR_KILL_IN_PLACE"):
-            return cli._run_here(root, False)
+            return cli._run_here(root, False, decision=_decision())
         branch = os.environ.get("LICTOR_KILL_BRANCH") or None
-        return cli._execute_run(root, force_new=False, branch=branch)
+        return cli._execute_run(root, force_new=False, branch=branch, decision=_decision())
     except LictorError as err:
         print(f"Error ({err.exit_code}): {err}", file=sys.stderr)
         return err.exit_code

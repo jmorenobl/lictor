@@ -4,10 +4,13 @@ ADR-0010)."""
 from lictor.domain.line_span import LineSpan
 from lictor.domain.rewritten import (
     NOTHING_REWRITTEN,
+    GreenRewrites,
     LineOrigin,
     Provenance,
     Rewritten,
+    prior_commits,
     rewritten,
+    unreadable,
 )
 
 _GREEN = "g" * 40
@@ -160,3 +163,139 @@ def test_only_the_work_warns_of_nothing() -> None:
     assert not found.empty
     assert not found.touches_prior
     assert found.warning() == ""
+
+
+_REFACTOR = "r" * 40  # a refactor before the base, whose green was INT-016's
+
+
+def test_an_implementation_names_who_wrote_what_was_there_before_the_base() -> None:
+    """0.32.0: the owners of the lines before the base, by their commits' scenarios; neither
+    the work's nor the driver's lines name any."""
+    origins = [
+        _origin("services.py", 840, _EARLIER),
+        _origin("selectors.py", 1758, _REFACTOR),
+        _origin("selectors.py", 1759, _EARLIER),
+        _origin("src/x.py", 3, _WORK),
+        _origin("src/tarifas.py", 9, _OLD_DRIVER),
+    ]
+    owners = {
+        _EARLIER: ("CON-006",),
+        _REFACTOR: ("INT-016",),
+        _WORK: ("RIT-001",),
+        _OLD_DRIVER: ("X-1",),
+    }
+    provenance = Provenance(
+        frozenset({_GREEN}), frozenset({_WORK}), _DRIVER_SUBJECT, _BASE, owners=owners
+    )
+
+    found = rewritten(origins, provenance)
+
+    assert found.owners == ("CON-006", "INT-016")
+    assert found.warning("RIT-003") == (
+        f"RIT-003 reescribió código anterior a este run (base `{_BASE[:12]}`), de CON-006, INT-016"
+    )
+    assert found.prior_spans_text() == (
+        "`selectors.py` 1758-1759; `services.py` 840; `src/tarifas.py` 9"
+    )
+    assert found.record()["owners"] == ["CON-006", "INT-016"]
+    assert Rewritten.of(found.record()) == found
+
+
+def test_a_line_without_an_owner_names_none() -> None:
+    found = rewritten([_origin("a.py", 1, _EARLIER)], _provenance())
+
+    assert found.owners == ()
+    assert (
+        found.warning()
+        == f"el refactor reescribió código anterior a este run (base `{_BASE[:12]}`)"
+    )
+    assert "owners" not in found.record()
+
+
+def test_owners_that_cant_be_read_are_none() -> None:
+    record = {**rewritten([_origin("a.py", 1, _EARLIER)], _provenance()).record()}
+
+    assert Rewritten.of({**record, "owners": "CON-006"}).owners == ()
+    assert Rewritten.of({**record, "owners": ["CON-006", 3]}).owners == ("CON-006",)
+
+
+def test_the_report_of_what_each_green_rewrote() -> None:
+    record = Rewritten(
+        prior={"services.py": (LineSpan(840, 840),)}, base=_BASE, owners=("CON-006",)
+    ).record()
+    rewrites = GreenRewrites()
+    rewrites.green(
+        "RIT-003", {"commit": "c" * 40, "rewritten": record, "conflict_owners": ["CON-006"]}
+    )
+    rewrites.green("RIT-001", {"commit": "f" * 40, "rewritten": Rewritten(base=_BASE).record()})
+    rewrites.green("RIT-004", {"commit": 3, "rewritten": record, "conflict_owners": "CON-006"})
+
+    assert rewrites.summary_lines() == [
+        "- **Código del conflicto reescrito**: RIT-003 reescribió código de CON-006, con el que "
+        "el driver declaró el conflicto"
+    ]
+    assert rewrites.section_lines() == [
+        f"- **RIT-003** (`{'c' * 12}`):",
+        f"  - Reescribió código anterior a este run (base `{_BASE[:12]}`): `services.py` 840",
+        "  - Lo escribieron por última vez: CON-006 (de cada línea solo se sabe su último commit)",
+        "  - CON-006: con el que el driver declaró el conflicto",
+        "- **RIT-004** (``):",
+        f"  - Reescribió código anterior a este run (base `{_BASE[:12]}`): `services.py` 840",
+        "  - Lo escribieron por última vez: CON-006 (de cada línea solo se sabe su último commit)",
+    ]
+
+
+def test_the_commits_whose_owners_are_asked_are_those_of_the_lines_before_the_base() -> None:
+    """M4 of the code review of 0.32.0: one rule, `rewritten`'s, says which commits those are."""
+    origins = [
+        _origin("a.py", 1, _EARLIER),
+        _origin("a.py", 2, _GREEN),
+        _origin("a.py", 3, _WORK),
+        _origin("a.py", 4, _OLD_DRIVER),
+        _origin("a.py", 5, _DRIVER),
+        _origin("b.py", 1, _EARLIER),
+    ]
+
+    assert prior_commits(origins, _provenance()) == (_EARLIER,)
+
+
+def test_what_couldnt_be_read_is_told_and_reads_back() -> None:
+    """M3 of the code review of 0.32.0: git failing there never blocks the step it tells of."""
+    found = unreadable(_BASE, None, RuntimeError("git blame falló"))
+
+    assert not found.empty
+    assert not found.touches_prior
+    assert found.warning("IVA-001") == (
+        "no se pudo saber qué código anterior reescribió IVA-001 (RuntimeError: git blame falló)"
+    )
+    assert found.report_lines() == [
+        "  - No se pudo saber qué código anterior reescribió: RuntimeError: git blame falló"
+    ]
+    assert Rewritten.of(found.record()) == found
+    assert "unread" not in NOTHING_REWRITTEN.record()
+
+
+def test_a_repeated_green_is_told_once_and_the_last_one_counts() -> None:
+    """M1 of the code review of 0.32.0: a kill in `commit` after its event repeats the event."""
+    record = Rewritten(prior={"services.py": (LineSpan(840, 840),)}, base=_BASE).record()
+    data = {"commit": "c" * 40, "rewritten": record, "conflict_owners": ["CON-006"]}
+    rewrites = GreenRewrites()
+
+    rewrites.green("RIT-003", data)
+    rewrites.green("RIT-003", data)
+
+    assert len(rewrites.summary_lines()) == 1
+    assert [line for line in rewrites.section_lines() if "RIT-003" in line] == [
+        f"- **RIT-003** (`{'c' * 12}`):"
+    ]
+
+
+def test_several_owners_of_the_conflict_take_the_plural() -> None:
+    record = Rewritten(prior={"a.py": (LineSpan(1, 1),)}, base=_BASE).record()
+    rewrites = GreenRewrites()
+    rewrites.green("X-001", {"commit": "c", "rewritten": record, "conflict_owners": ["A", "B"]})
+
+    assert rewrites.summary_lines()[0].endswith(
+        "de A, B, con los que el driver declaró el conflicto"
+    )
+    assert "  - A, B: con los que el driver declaró el conflicto" in rewrites.section_lines()

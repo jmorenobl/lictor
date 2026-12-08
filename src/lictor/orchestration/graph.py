@@ -67,6 +67,14 @@ from lictor.application.usecases.verify_attempt import (
 from lictor.domain.api import UnresolvedBase
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
+from lictor.domain.conflict_pause import (
+    CONFLICT_DECIDED,
+    SEALED_CONFLICT,
+    Decision,
+    hold_problem,
+    pausing_ids,
+    with_decided_conflict,
+)
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
     AgentCommands,
@@ -82,7 +90,6 @@ from lictor.domain.declared_conflict import (
     conflict_text,
     rejection_note,
     state_record,
-    with_sealed_conflict,
 )
 from lictor.domain.driver_rejections import (
     DriverRejection,
@@ -229,6 +236,11 @@ class GraphState(TypedDict, total=False):
     conflict: dict[str, Any] | None
     # What the driver declared in the attempt that was sealed: every exit after it tells it (N1).
     sealed_conflict: dict[str, Any] | None
+    # What the person decided on it at the pause (0.32.0, `Decision.record`), and the pending
+    # scenarios held by it: never picked nor green as collaterals. A field of its own, not a
+    # status: what rewrites `status` (the red check, `load_spec`) can't drop it (M15).
+    conflict_decision: dict[str, Any] | None
+    held: list[str]
     seal_ok: bool
     resume_to: str | None
     reopened: list[str]
@@ -500,7 +512,9 @@ class _GraphNodes:
         gets in.
         """
         reason = final_reason(
-            with_sealed_conflict(reason, state.get("sealed_conflict")),
+            with_decided_conflict(
+                reason, state.get("sealed_conflict"), state.get("conflict_decision")
+            ),
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
@@ -827,8 +841,9 @@ class _GraphNodes:
             return {"agent_signal": "blocked", "agent_detail": str(exc), "resume_to": "red_check"}
 
         if res.ok:
+            sealed = self._sealed_conflict(state)
             return {
-                **self._sealed_conflict(state),
+                **sealed,
                 "last_verify": {"ok": True},
                 "status": res.scenario_status,
                 "last_error": None,
@@ -836,6 +851,7 @@ class _GraphNodes:
                 "seal_ok": True,
                 "agent_signal": None,
                 "anchor": self._anchor(),
+                **self._conflict_pause(state, sealed, res.scenario_status),
             }
         judged = self._judged_conflict(state, res.failed_at)
         if judged is not None:
@@ -870,6 +886,19 @@ class _GraphNodes:
         if conflict is None or not conflict.visible:
             return {}
         return {"sealed_conflict": conflict_record(conflict)}
+
+    @staticmethod
+    def _conflict_pause(
+        state: GraphState, sealed: Mapping[str, Any], found: Mapping[str, str]
+    ) -> dict[str, Any]:
+        """Pause right after the seal for a conflict on scenarios still not green (0.32.0).
+
+        Before anything is implemented on it: a person decides at the pause, never the run.
+        """
+        status = {**state.get("status", {}), **found}
+        if not pausing_ids(sealed.get("sealed_conflict"), status):
+            return {}
+        return {"agent_signal": SEALED_CONFLICT, "agent_detail": "", "resume_to": "pick_next"}
 
     @classmethod
     def _declared_conflict(cls, state: GraphState) -> DeclaredConflict | None:
@@ -908,9 +937,10 @@ class _GraphNodes:
     def pick_next(self, state: GraphState) -> dict[str, Any]:
         status = state.get("status", {})
         scenarios = state.get("scenarios", [])
+        held = state.get("held", [])
         for s in scenarios:
             sid = s["id"]
-            if status.get(sid) == "pending" or sid not in status:
+            if (status.get(sid) == "pending" or sid not in status) and sid not in held:
                 if (over := self._over_budget(state)) is not None:
                     return {
                         "current": None,
@@ -1067,7 +1097,9 @@ class _GraphNodes:
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=green_ids,
-                collateral_candidates=collateral_candidates(all_sids, status),
+                collateral_candidates=collateral_candidates(
+                    all_sids, status, state.get("held", [])
+                ),
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
@@ -1131,6 +1163,11 @@ class _GraphNodes:
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
                     fixed=tuple(last_verify.get("fixed") or ()),
+                    # What it rewrote that was there before the run's base (0.32.0).
+                    base=state.get("api_base"),
+                    base_ref=self.ctx.api_base_ref,
+                    generated=self.ctx.generated.paths,
+                    sealed_conflict=state.get("sealed_conflict"),
                 )
             )
         except CandidateError as exc:
@@ -1256,7 +1293,9 @@ class _GraphNodes:
                 acceptance_run=self.ctx.acceptance_run,
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=[sid for sid, st in status.items() if st == "green"],
-                collateral_candidates=collateral_candidates(all_sids, status),
+                collateral_candidates=collateral_candidates(
+                    all_sids, status, state.get("held", [])
+                ),
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
@@ -1356,6 +1395,7 @@ class _GraphNodes:
                     "tree": res.candidate.tree if res.candidate else None,
                     "collateral": list(res.collateral),
                     "fixed": res.fixed.record() if res.fixed else None,
+                    **_held_passed(state, res),
                 },
             )
         )
@@ -1404,20 +1444,53 @@ class _GraphNodes:
 
     def pause(self, state: GraphState) -> dict[str, Any]:
         reason = pause_reason(state.get("agent_signal"), state.get("agent_status"))
-        interrupt(
+        answer = interrupt(
             {
                 "reason": reason,
                 "resume_to": state.get("resume_to"),
                 "detail": state.get("agent_detail", ""),
             }
         )
-        return {"agent_failures": 0, "agent_signal": None, "agent_status": None}
+        cleared = {"agent_failures": 0, "agent_signal": None, "agent_status": None}
+        if reason != SEALED_CONFLICT:
+            return cleared
+        decided = self.decided(state, answer)
+        # Anything but a valid decision leaves the signal: `route_pause` pauses again (M5).
+        return {**cleared, **decided} if decided is not None else {}
+
+    def decided(self, state: GraphState, answer: object) -> dict[str, Any] | None:
+        """Apply the person's decision on the sealed conflict, which `Command(resume=…)` brings.
+
+        The command line checks it first, with the same rules (M8); here anything else, as
+        `Command(resume=True)`, decides nothing and the run pauses again (M5), never an error that
+        would leave the answer pending for good. A kill before the checkpoint leaves the
+        interrupt pending: the same decision is applied again, and the report takes the last
+        `conflict.decided`.
+        """
+        decision = Decision.of(answer)
+        if decision is None:
+            return None
+        if decision.kind == "hold":
+            scenario_ids = [s["id"] for s in state.get("scenarios", [])]
+            if hold_problem(decision.held, state.get("status", {}), scenario_ids) is not None:
+                return None
+        self.ctx.event_log.append(
+            new_event(
+                self.ctx.clock,
+                CONFLICT_DECIDED,
+                state["run_id"],
+                data={**decision.record(), "conflict": state.get("sealed_conflict")},
+            )
+        )
+        return {"conflict_decision": decision.record(), "held": list(decision.held)}
 
     def report(self, state: GraphState) -> dict[str, Any]:
         exit_val = state.get("exit_code")
         if exit_val is not None:
             return self._finish(state, exit_val, state.get("exit_reason", ""))
-        code, reason = run_outcome(state.get("status", {}), state.get("reasons", {}))
+        code, reason = run_outcome(
+            state.get("status", {}), state.get("reasons", {}), state.get("held", [])
+        )
         return self._finish(state, code, reason, reached_end=True)
 
 
@@ -1430,6 +1503,13 @@ def _green_of(
     record = records[sid]
     green = {"commit": record.commit, "by_lictor": record.by_lictor}
     return {"green": {**green, "asserted_by": record.asserted_by}}
+
+
+def _held_passed(state: GraphState, res: VerifyResult) -> dict[str, Any]:
+    """The held scenarios whose test a passing tree also met, which `report.md` tells (M16)."""
+    held = state.get("held", [])
+    passed = [sid for sid in held if res.ok and res.scenario_results.get(sid) == "passed"]
+    return {"held_passed": passed} if passed else {}
 
 
 def _scenario_of(state: GraphState, sid: str) -> Scenario | None:
@@ -1742,6 +1822,7 @@ def create_graph(
             "refactor": "refactor",
             "commit_refactor": "commit_refactor",
             "pick_next": "pick_next",
+            "pause": "pause",
         },
     )
     builder.add_edge("report", END)

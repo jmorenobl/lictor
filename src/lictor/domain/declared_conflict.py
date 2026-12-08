@@ -232,20 +232,46 @@ def conflict_text(conflict: DeclaredConflict) -> str:
     return f"{subject}: {reason}" if reason else subject
 
 
-def sealed_conflict_note(conflict: DeclaredConflict) -> str:
+def sealed_conflict_note(
+    conflict: DeclaredConflict, decided: str | None = None, held: Sequence[str] = ()
+) -> str:
     """What the line a run ends with says of a driver sealed with a conflict it declared (N1).
 
-    Any exit after the seal says it, a pause too, where what it names may not be green yet.
+    Any exit after the seal says it, a pause too, where what it names may not be green yet;
+    `decided` is the person's decision on it, when it paused for one (0.32.0), and `held` what
+    it held: those weren't implemented, so only the rest it names is to be checked.
     """
-    check = (
-        "comprueba esos escenarios antes de integrar"
-        if conflict.kind == "scenarios"
-        else "compruébalo antes de integrar"
-    )
+    after = f"; {decided}" if decided else ""
+    check = _what_to_check(conflict, held)
     return (
-        f"El driver declaró un conflicto {conflict_subject(conflict)} y se selló igual: {check}. "
-        "Detalle en .lictor/report.md"
+        f"El driver declaró un conflicto {conflict_subject(conflict)} y se selló igual{after}: "
+        f"{check}. Detalle en .lictor/report.md"
     )
+
+
+def _what_to_check(conflict: DeclaredConflict, held: Sequence[str]) -> str:
+    """What a person checks before integrating: what the conflict names, but what was held."""
+    if conflict.kind != "scenarios":
+        return "compruébalo antes de integrar"
+    if not held:
+        return "comprueba esos escenarios antes de integrar"
+    rest = [sid for sid in (*conflict.pending_ids, *conflict.other_ids) if sid not in held]
+    if not rest:
+        return "nada de lo que nombra se ha implementado en este run"
+    return f"comprueba {_ids(rest)} antes de integrar"
+
+
+def conflict_owners(owners: Sequence[str], sealed: object) -> tuple[str, ...]:
+    """The owners of rewritten code that the sealed conflict named, its pending side or the
+    other, whatever a person decided on it (0.32.0).
+
+    Only the last commit that wrote each line counts: its absence doesn't rule the crossing out.
+    """
+    conflict = conflict_from_record(sealed)
+    if conflict is None:
+        return ()
+    named = {*conflict.pending_ids, *conflict.other_ids}
+    return tuple(sid for sid in owners if sid in named)
 
 
 def with_sealed_conflict(reason: str, record: object) -> str:
@@ -397,6 +423,7 @@ class DeclaredConflicts:
     _entries: list[_Declared] = field(default_factory=list)
     _sealed: DeclaredConflict | None = None
     _driver_attempt: int = 0  # the driver's last call: the attempt a seal belongs to
+    decision: str = ""  # what the person decided on the sealed conflict, if it paused (0.32.0)
 
     def finished(self, owner: str | None, role: str, attempt: object, record: object) -> None:
         """Note a finished call, and its declaration if it made one."""
@@ -422,6 +449,22 @@ class DeclaredConflicts:
     def rejected(self, attempt: object) -> None:
         if isinstance(attempt, int):
             self._settle("intento rechazado", attempt)
+
+    def paused(self) -> None:
+        """The run paused after the seal for the conflict (0.32.0): a person decides."""
+        self._settle_sealed("sellado; pausa con 11 para que decida una persona")
+
+    def decided(self, clause: str) -> None:
+        """A person decided on the sealed conflict, «decidió seguir» or «retuvo X»: its fate
+        says what (0.32.0)."""
+        self.decision = clause
+        self._settle_sealed(f"sellado; la persona {clause}")
+
+    def _settle_sealed(self, fate: str) -> None:
+        for entry in self._entries:
+            sealed = entry.role == "driver" and entry.fate.startswith("sellado")
+            if sealed and entry.attempt == self._driver_attempt:
+                entry.fate = fate
 
     def stopped(self, exit_code: object) -> None:
         """A run that ends with 11 by the driver's conflict: its last attempt, rejected, stopped
@@ -454,7 +497,10 @@ class DeclaredConflicts:
         """The line of «Resumen»: the conflict the driver was sealed with, if it is told."""
         if self._sealed is None or not self._sealed.visible:
             return []
-        return [f"- **Conflicto del driver**: {conflict_text(self._sealed)}; se selló igual"]
+        lines = [f"- **Conflicto del driver**: {conflict_text(self._sealed)}; se selló igual"]
+        if self.decision:
+            lines.append(f"- **Decisión de la persona**: {self.decision}")
+        return lines
 
     def section_lines(self) -> list[str]:
         """«Conflictos declarados»: each declaration, its class, what it names and its fate."""

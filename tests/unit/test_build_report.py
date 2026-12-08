@@ -20,8 +20,10 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Event, JournalDamage, StepCounts, StepValue
 from lictor.domain.results import FIX_SCOPE_HINT
+from lictor.domain.rewritten import Rewritten
 
 
 class InMemoryEventLog(EventLog):
@@ -1950,3 +1952,78 @@ def test_a_fix_that_wasnt_enough_says_so(tmp_path: Path) -> None:
         "- **IVA-001**, intento 1: format: no bastó, el árbol arreglado vuelve a fallar en un "
         "control con arreglo"
     )
+
+
+def test_report_of_a_run_paused_for_its_drivers_conflict(tmp_path: Path) -> None:
+    """0.32.0: rebuilt at the pause, it says the run waits for a person, and the 11."""
+    declared = '{"scenarios": ["IVA-001", "IVA-002"], "reason": "IVA-002 ya fija el tipo"}'
+    events = _summary_run()[:4]
+    events[2] = _with_conflict(events[2], declared, {"IVA-001"})
+    events[3] = _with_conflict(events[3], declared, {"IVA-001"})
+    conflict = events[3].data["conflict"]
+    events.append(
+        _event(
+            "lictor.run.stopped.v1",
+            {
+                "exit_code": 11,
+                "reason": "detenida",
+                "pause": "sealed_conflict",
+                "conflict": conflict,
+            },
+        )
+    )
+
+    report = _report(tmp_path, events)
+
+    assert "**Código de salida**: 11" in report
+    assert "Destino: sellado; pausa con 11 para que decida una persona." in report
+    assert "Decisión de la persona" not in report
+
+
+def test_report_of_held_scenarios_and_what_their_tests_did(tmp_path: Path) -> None:
+    declared = '{"scenarios": ["IVA-001", "IVA-002"]}'
+    events = _summary_run()[:4]
+    events[3] = _with_conflict(events[3], declared, {"IVA-001", "IVA-002"})
+    decided = {"decision": "hold", "held": ["IVA-002"], "conflict": events[3].data["conflict"]}
+    events += [
+        _event("lictor.conflict.decided.v1", {"decision": "dismiss", "held": []}),
+        _event("lictor.conflict.decided.v1", decided),
+        _event(
+            "lictor.verify.finished.v2",
+            {"attempt": 1, "ok": True, "held_passed": ["IVA-002"], "candidate": "a" * 40},
+            "IVA-001",
+        ),
+        _event("lictor.scenario.green.v1", {"commit": "a" * 40, "attempt": 1}, "IVA-001"),
+        _event("lictor.run.finished.v1", {"exit_code": 11, "reason": "Retenidos", "totals": {}}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    summary = _section(report, "Resumen")
+    assert "- **Escenarios retenidos**: 1" in summary
+    assert "- **Escenarios pendientes**: 0" in summary
+    assert "- **Decisión de la persona**: retuvo IVA-002" in summary
+    assert "| IVA-002 | R | pendiente (retenido) |" in report
+    assert _section(report, "Retenidos").strip().splitlines()[0] == (
+        f"- **IVA-002**: retenido por la persona; su test pasa desde `{'a' * 12}`, el árbol "
+        "verificado de IVA-001"
+    )
+
+
+def test_report_of_code_an_implementation_rewrote_before_the_base(tmp_path: Path) -> None:
+    rewritten = Rewritten(
+        prior={"services.py": (LineSpan(840, 840),)}, base="2" * 40, owners=("CON-006",)
+    ).record()
+    events = _summary_run()
+    events[6] = _event(
+        "lictor.scenario.green.v1",
+        {"commit": "a" * 40, "attempt": 1, "rewritten": rewritten, "conflict_owners": ["CON-006"]},
+        "IVA-001",
+    )
+
+    report = _report(tmp_path, events)
+
+    section = _section(report, "Código anterior reescrito por la implementación")
+    assert f"- **IVA-001** (`{'a' * 12}`):" in section
+    assert "`services.py` 840" in section
+    assert "- **Código del conflicto reescrito**: IVA-001 reescribió código de CON-006" in report

@@ -408,3 +408,8 @@ green's lines (`planted_impl` in the harness). `rewritten` changes its record (`
 `prior`, `prior_driver`, `driver`, `work`); no run resumes across versions. `doctor` doesn't yet
 say that a profile without controls of the code never refactors.
 
+**Note for 0.32.0.** `rewritten` is no longer the refactor's alone: `CommitGreen` asks it for each
+implemented green, against the same base and without the generated files, and names the owner of
+each prior line by its `Scenario:` trailer. The refactor's record and its warning don't change; see
+«An implementation says what it rewrote that was there before the run» in
+`docs/internals/controls.md`.

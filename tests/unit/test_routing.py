@@ -32,6 +32,20 @@ def test_route_red_check_exit_code() -> None:
     assert route_red_check({"exit_code": 10, "last_verify": None}) == END
 
 
+def test_route_red_check_pauses_a_seal_with_a_conflict_a_person_decides() -> None:
+    """0.32.0: right after the seal, before anything is implemented on it."""
+    state = {"exit_code": None, "agent_signal": "sealed_conflict", "last_verify": {"ok": True}}
+
+    assert route_red_check(state) == "pause"
+    assert route_red_check({**state, "exit_code": 11}) == END
+
+
+def test_route_pause_pauses_again_a_sealed_conflict_without_a_decision() -> None:
+    """M5: anything but a valid decision leaves the signal, and the run waits again."""
+    assert route_pause({"agent_signal": "sealed_conflict", "resume_to": "pick_next"}) == "pause"
+    assert route_pause({"agent_signal": None, "resume_to": "pick_next"}) == "pick_next"
+
+
 def test_route_red_check_last_verify_failed_verifyresult() -> None:
     last_verify = VerifyResult(ok=False)
     assert route_red_check({"exit_code": None, "last_verify": last_verify}) == "build_driver"
