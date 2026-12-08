@@ -77,8 +77,24 @@ from lictor.bootstrap import (
 from lictor.domain.api import API_ACCEPT_HINT, describe_api
 from lictor.domain.budget import Budget
 from lictor.domain.complexity import describe_over, over_limit
+from lictor.domain.conflict_pause import (
+    CONFLICT_DECIDED,
+    NO_RUN_TO_DECIDE,
+    SEALED_CONFLICT,
+    Decision,
+    Verdict,
+    awaiting_decision,
+    decision_of,
+    decision_verdict,
+    hold_problem,
+    last_decided,
+    options_problem,
+    pause_text,
+    pausing_ids,
+    problem_text,
+    with_decided_conflict,
+)
 from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ReaderControl
-from lictor.domain.declared_conflict import with_sealed_conflict
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.errors import (
     CandidateError,
@@ -128,6 +144,7 @@ from lictor.domain.run_standing import (
     Resumption,
     WorktreeFacts,
     counts_for_resume,
+    decision_commands,
     foreign_leftovers,
     foreign_target,
     leftovers_problem,
@@ -800,6 +817,27 @@ def run(
             ),
         ),
     ] = False,
+    conflict: Annotated[
+        str | None,
+        typer.Option(
+            "--conflict",
+            help=(
+                "Decisión de una persona sobre el conflicto con el que se selló el driver, al "
+                "reanudar la ejecución que pausó por él (salida 11): dismiss (seguir así) o "
+                "hold (retener los escenarios de --hold)"
+            ),
+        ),
+    ] = None,
+    hold: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--hold",
+            help=(
+                "Con --conflict hold: un escenario pendiente que no se implementa en esta "
+                "ejecución; repetible o con comas"
+            ),
+        ),
+    ] = None,
     cwd: Annotated[
         Path,
         typer.Option(
@@ -824,6 +862,10 @@ def run(
                 err=True,
             )
             return int(ExitCode.PRECONDITION)
+        problem = options_problem(conflict, hold or [], new=new)
+        if problem is not None:
+            typer.echo(f"Error: {problem}", err=True)
+            return int(ExitCode.PRECONDITION)
         return _execute_run(
             cwd,
             force_new=new,
@@ -831,6 +873,7 @@ def run(
             branch=branch,
             replace=replace,
             budget=_RunBudget(max_cost, max_minutes),
+            decision=decision_of(conflict, hold or []),
         )
 
     _safe_run(_execute)
@@ -861,13 +904,19 @@ def _progress_printer() -> Callable[[Event], None]:
     return _ProgressPrinter()
 
 
-def _record_stop(runtime: BootstrapResult, run_id: str, code: int, reason: str) -> None:
+def _record_stop(
+    runtime: BootstrapResult,
+    run_id: str,
+    code: int,
+    reason: str,
+    extra: dict[str, Any] | None = None,
+) -> None:
     """Leave in the journal why a run that can still be resumed stopped."""
     event = new_event(
         runtime.clock,
         "lictor.run.stopped.v1",
         run_id,
-        data={"exit_code": code, "reason": reason},
+        data={"exit_code": code, "reason": reason, **(extra or {})},
     )
     runtime.event_log.append(event)
 
@@ -905,24 +954,52 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
     interrupts = [i for task in state_snapshot.tasks for i in task.interrupts]
     if not interrupts:
         return None
+    values = state_snapshot.values
     pause_reason = interrupts[0].value.get("reason")
-    sealed = state_snapshot.values.get("sealed_conflict")
+    if pause_reason == SEALED_CONFLICT:
+        return _conflict_paused(runtime, run_id, values)
+    detail = str(interrupts[0].value.get("detail", ""))
+    code, reason, detail = _pause_explained(pause_reason, detail)
+    return _paused_stop(runtime, run_id, code, reason, detail, values)
+
+
+def _conflict_paused(runtime: BootstrapResult, run_id: str, values: Any) -> int:
+    """The driver was sealed with a conflict on pending scenarios: a person decides (0.32.0)."""
+    sealed = values.get("sealed_conflict")
+    pending = pausing_ids(sealed, values.get("status", {}))
+    reason = _conflict_pause_text(runtime, values)
+    extra = {"pause": SEALED_CONFLICT, "conflict": sealed, "pending": list(pending)}
+    code = int(ExitCode.SPEC_CONFLICT)
+    return _paused_stop(runtime, run_id, code, reason, "", {}, extra)
+
+
+def _conflict_pause_text(runtime: BootstrapResult, values: Any) -> str:
+    """What the conflict's pause says, naming the run and where its report is (M11)."""
+    root = runtime.graph_context.project_root
+    sealed = values.get("sealed_conflict")
+    pending = pausing_ids(sealed, values.get("status", {}))
+    report = str(root / ".lictor" / "report.md")
+    return pause_text(sealed, pending, name=_run_name(root), report=report)
+
+
+def _pause_explained(pause_reason: object, detail: str) -> tuple[int, str, str]:
+    """The exit code of a pause, what it says, and the detail that follows it."""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
         reason = (
             "Ejecución detenida antes de avanzar la rama, sin perder nada: "
-            f"{interrupts[0].value.get('detail', '')} "
+            f"{detail} "
             "Resuélvelo y vuelve a lanzar `lictor run`; lo verificado se conserva."
         )
-        return _paused_stop(runtime, run_id, code, reason, "", sealed)
+        return code, reason, ""
     if pause_reason == "budget":
         code = int(ExitCode.BUDGET)
         reason = (
             "Ejecución pausada por presupuesto, sin penalizar ningún escenario: terminó el "
-            f"escenario en curso y {interrupts[0].value.get('detail', '')}. Vuelve a lanzar "
+            f"escenario en curso y {detail}. Vuelve a lanzar "
             "`lictor run` para seguir, con otro presupuesto si hace falta."
         )
-        return _paused_stop(runtime, run_id, code, reason, "", sealed)
+        return code, reason, ""
     if pause_reason == "agent_not_started":
         code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
         reason = (
@@ -942,16 +1019,27 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
             "Ejecución pausada por límite de cuota, sin penalizar ningún escenario. "
             "Vuelve a lanzar `lictor run` cuando se renueve."
         )
-    detail = str(interrupts[0].value.get("detail", ""))
-    return _paused_stop(runtime, run_id, code, reason, detail, sealed)
+    return code, reason, detail
 
 
 def _paused_stop(
-    runtime: BootstrapResult, run_id: str, code: int, reason: str, detail: str, sealed: object
+    runtime: BootstrapResult,
+    run_id: str,
+    code: int,
+    reason: str,
+    detail: str,
+    values: Any,
+    extra: dict[str, Any] | None = None,
 ) -> int:
-    """Tell and record why a run paused, with the conflict its driver was sealed with (N1)."""
-    typer.echo(with_sealed_conflict(f"{reason}\n{detail}".strip(), sealed), err=True)
-    _record_stop(runtime, run_id, code, with_sealed_conflict(reason, sealed))
+    """Tell and record why a run paused, with the conflict its driver was sealed with (N1) and
+    what the person decided on it, and rebuild `report.md`, which the reason points to (P5)."""
+    sealed, decision = values.get("sealed_conflict"), values.get("conflict_decision")
+    # Recorded first: the terminal's line of the pause (`⏸`) heads what it says (M7).
+    _record_stop(runtime, run_id, code, with_decided_conflict(reason, sealed, decision), extra)
+    typer.echo(with_decided_conflict(f"{reason}\n{detail}".strip(), sealed, decision), err=True)
+    runtime.build_report.execute(
+        BuildReportRequest(project_root=runtime.graph_context.project_root, run_id=run_id)
+    )
     return code
 
 
@@ -970,32 +1058,42 @@ def _resume_run(
     existing_run_id: str,
     resolved_cwd: Path,
     state_snapshot: Any,
+    decision: Decision | None = None,
 ) -> int:
+    """Resume a run: the guard first (10), then the decision a sealed conflict waits for (11).
+
+    The decision recorded is read from the checkpoint (N3), or from the journal when a kill lost
+    its checkpoint (M2): the same one again changes nothing, wherever the run stands, and another
+    one is refused with 10 leaving everything as it was.
+    """
     guard_code = _check_resume_guard(runtime, resolved_cwd, existing_run_id, state_snapshot)
     if guard_code is not None:
         return guard_code
+    values = state_snapshot.values
+    awaiting = awaiting_decision(state_snapshot.next, values)
+    recorded = _recorded_decision(runtime, existing_run_id, values, awaiting=awaiting)
+    verdict = decision_verdict(awaiting, recorded, decision)
+    refused = _decision_refused(runtime, state_snapshot, verdict, decision, recorded)
+    if refused is not None:
+        return refused
+    applied = (decision or recorded) if verdict == "apply" else None
 
     next_node = (
-        state_snapshot.next[0]
-        if state_snapshot.next
-        else str(state_snapshot.values.get("resume_to", "implement"))
+        state_snapshot.next[0] if state_snapshot.next else str(values.get("resume_to", "implement"))
     )
+    decided = {"decision": applied.record()} if applied is not None else {}
     resumed_event = new_event(
         runtime.clock,
         "lictor.run.resumed.v1",
         existing_run_id,
-        data={"resume_node": next_node},
+        data={"resume_node": next_node, **decided},
     )
     runtime.event_log.append(resumed_event)
 
     chk_config: RunnableConfig = {"configurable": {"thread_id": existing_run_id}}
-    spent = float(state_snapshot.values.get("totals", {}).get("cost_usd", 0.0))
+    spent = float(values.get("totals", {}).get("cost_usd", 0.0))
     runtime.graph_context.invocation.begin(spent, runtime.clock.now())
-    has_interrupts = any(task.interrupts for task in state_snapshot.tasks)
-    if has_interrupts:
-        graph.invoke(Command(resume=True), config=chk_config, durability=DURABILITY)
-    else:
-        graph.invoke(None, config=chk_config, durability=DURABILITY)
+    _invoke_resumed(graph, chk_config, state_snapshot, applied)
 
     updated_state = graph.get_state(config=chk_config)
     paused_code = _paused_exit_code(runtime, existing_run_id, updated_state)
@@ -1003,6 +1101,77 @@ def _resume_run(
         return paused_code
 
     return _finished_exit_code(updated_state.values)
+
+
+def _recorded_decision(
+    runtime: BootstrapResult, run_id: str, values: Any, *, awaiting: bool
+) -> Decision | None:
+    """The decision taken on the sealed conflict: the checkpoint's, or, on a run still at the
+    pause, the journal's, which a kill before the checkpoint leaves there alone (M2)."""
+    if not awaiting:
+        return Decision.of(values.get("conflict_decision"))
+    decided = (
+        e.data for e in runtime.event_log.events(run_id=run_id) if e.type == CONFLICT_DECIDED
+    )
+    return last_decided(decided, values.get("sealed_conflict"))
+
+
+def _decision_refused(
+    runtime: BootstrapResult,
+    state_snapshot: Any,
+    verdict: Verdict,
+    decision: Decision | None,
+    recorded: Decision | None,
+) -> int | None:
+    """The exit of a resume that can't go on with the decision it got, if it can't.
+
+    Without one, a run waiting at its pause repeats it and writes nothing (M9): 11, nothing
+    spent. One a kill left short of its interrupt goes on up to it, and records the pause and
+    rebuilds `report.md` as the first launch would have (I2). A decision where there is none to
+    take, or one other than the one taken, is 10, and writes nothing either: the run still waits
+    with 11 (M8).
+    """
+    values = state_snapshot.values
+    if verdict == "ask":
+        if not any(task.interrupts for task in state_snapshot.tasks):
+            return None
+        typer.echo(_conflict_pause_text(runtime, values), err=True)
+        return int(ExitCode.SPEC_CONFLICT)
+    if verdict in ("nothing_to_decide", "differs"):
+        return _decision_error(problem_text(verdict, recorded))
+    if verdict == "apply" and decision is not None and decision.kind == "hold":
+        scenario_ids = [s["id"] for s in values.get("scenarios", [])]
+        problem = hold_problem(decision.held, values.get("status", {}), scenario_ids)
+        if problem is not None:
+            return _decision_error(
+                f"no se puede retener: {problem} No se ha tocado nada: la pausa sigue."
+            )
+    return None
+
+
+def _decision_error(reason: str) -> int:
+    """Refuse a `--conflict` that decides nothing here, leaving the run as it was."""
+    typer.echo(f"Error: {reason}", err=True)
+    return int(ExitCode.PRECONDITION)
+
+
+def _invoke_resumed(
+    graph: Any, config: RunnableConfig, state_snapshot: Any, decision: Decision | None
+) -> None:
+    """Go on from the checkpoint, with the decision as the pause's answer when one is applied.
+
+    A kill between the red check's checkpoint and the interrupt leaves `pause` next with no
+    interrupt: it runs up to it first, and the decision answers it then.
+    """
+    has_interrupts = any(task.interrupts for task in state_snapshot.tasks)
+    if decision is not None:
+        if not has_interrupts:
+            graph.invoke(None, config=config, durability=DURABILITY)
+        graph.invoke(Command(resume=decision.record()), config=config, durability=DURABILITY)
+    elif has_interrupts:
+        graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+    else:
+        graph.invoke(None, config=config, durability=DURABILITY)
 
 
 def _retire_old_runs(
@@ -1079,6 +1248,7 @@ def _execute_run(
     branch: str | None = None,
     replace: bool = False,
     budget: _RunBudget | None = None,
+    decision: Decision | None = None,
 ) -> int:
     """Run or resume in a worktree of its own, never in the person's checkout (ADR-0005).
 
@@ -1100,10 +1270,16 @@ def _execute_run(
         return _run_keeping(
             _indexed(main_root, resolved_cwd),
             main_root,
-            lambda: _run_here(resolved_cwd, force_new, progress, budget=budget),
+            lambda: _run_here(resolved_cwd, force_new, progress, budget=budget, decision=decision),
         )
 
-    target = _run_target(resolved_cwd, force_new=force_new, branch=branch, replace=replace)
+    target = _run_target(
+        resolved_cwd,
+        force_new=force_new,
+        branch=branch,
+        replace=replace,
+        deciding=decision is not None,
+    )
     if isinstance(target, int):
         return target
     typer.echo(f"Ejecución en la rama {target.branch}, en {target.worktree}", err=True)
@@ -1112,7 +1288,12 @@ def _execute_run(
             target,
             resolved_cwd,
             lambda: _run_here(
-                Path(target.worktree), False, progress, run_id=target.run_id, budget=budget
+                Path(target.worktree),
+                False,
+                progress,
+                run_id=target.run_id,
+                budget=budget,
+                decision=decision,
             ),
         )
     except RunInProgressError as err:
@@ -1184,13 +1365,18 @@ def _keep_evidence(target: RunEntry, main_root: Path) -> None:
 
 
 def _run_target(
-    main_root: Path, *, force_new: bool, branch: str | None, replace: bool = False
+    main_root: Path,
+    *,
+    force_new: bool,
+    branch: str | None,
+    replace: bool = False,
+    deciding: bool = False,
 ) -> RunEntry | int:
     """Pick the run to resume, or create the worktree of a new one, holding the main checkout.
 
     `--new` with the name of a run of the index replaces it (0.26.0): that is how a run that
     can't go on is started over. The lock is held only for this: the run itself holds its
-    worktree's own.
+    worktree's own. A decision on a sealed conflict (`deciding`) never starts a new run.
     """
     wanted = None
     if branch is not None:
@@ -1207,6 +1393,9 @@ def _run_target(
             return refused
         if not force_new and (resumed := _resumed_run(main_root, runs, facts, wanted)):
             return resumed
+        if deciding:
+            typer.echo(f"Error: {NO_RUN_TO_DECIDE}", err=True)
+            return int(ExitCode.PRECONDITION)
         indexed = next(((run, facts[run.branch]) for run in runs if run.branch == wanted), None)
         return _new_or_replacing(main_root, indexed, wanted, force_new=force_new, replace=replace)
 
@@ -1377,6 +1566,7 @@ def _run_here(
     progress: Callable[[Event], None] | None = None,
     run_id: str | None = None,
     budget: _RunBudget | None = None,
+    decision: Decision | None = None,
 ) -> int:
     """Run or resume in this checkout, holding it: another run would sweep its copy and clone.
 
@@ -1384,7 +1574,7 @@ def _run_here(
     would read any change to them as tampering.
     """
     with exclusive_run(resolved_cwd, "lictor run"):
-        return _run_holding_project(resolved_cwd, force_new, progress, run_id, budget)
+        return _run_holding_project(resolved_cwd, force_new, progress, run_id, budget, decision)
 
 
 def _run_holding_project(
@@ -1393,6 +1583,7 @@ def _run_holding_project(
     progress: Callable[[Event], None] | None,
     run_id: str | None = None,
     budget: _RunBudget | None = None,
+    decision: Decision | None = None,
 ) -> int:
     lictor_dir = resolved_cwd / ".lictor"
     current_run_file = lictor_dir / "current_run"
@@ -1414,7 +1605,10 @@ def _run_holding_project(
         run_id, state_snapshot = resumable
         if isinstance(progress, _ProgressPrinter):
             progress.catch_up(runtime.event_log.events(run_id=run_id))
-        return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot)
+        return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, decision)
+    if decision is not None:
+        typer.echo(f"Error: {NO_RUN_TO_DECIDE}", err=True)
+        return int(ExitCode.PRECONDITION)
 
     return _start_new_run(runtime, graph, current_run_file, resolved_cwd, run_id)
 
@@ -1915,7 +2109,9 @@ def _status_view(
             Resumption("goes_on", held=True)
             if lock_held(project_root)
             else Resumption(
-                "goes_on", resume_refusal(runtime, project_root, state_vals, next_nodes[0])
+                "goes_on",
+                resume_refusal(runtime, project_root, state_vals, next_nodes[0]),
+                awaiting=awaiting_decision(next_nodes, state_vals),
             )
         )
 
@@ -1975,7 +2171,24 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
         },
         "registered_by_hand": by_hand,
         "proof": proof_record(progress.proof) if progress.proof is not None else None,
+        # What a person held on the driver's sealed conflict (0.32.0): with 11 at the end.
+        "held": list(values.get("held") or []),
+        "awaiting_decision": _awaiting_payload(view),
         **_resumption_payload(view),
+    }
+
+
+def _awaiting_payload(view: StatusView) -> dict[str, Any] | None:
+    """The sealed conflict a paused run waits a decision on, and the commands that give it."""
+    values = view.values
+    if not awaiting_decision(view.next_nodes, values):
+        return None
+    sealed = values.get("sealed_conflict")
+    pending = pausing_ids(sealed, values.get("status", {}))
+    return {
+        "conflict": sealed,
+        "pending": list(pending),
+        "commands": list(decision_commands(view.name, pending)),
     }
 
 

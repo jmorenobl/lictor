@@ -27,6 +27,7 @@ from lictor import cli
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.application.run_index import read_run_index
 from lictor.bootstrap import BootstrapResult, bootstrap_runtime
+from lictor.domain.conflict_pause import Decision
 from lictor.domain.model import AgentStatus, AgentTask
 
 SUBPROCESS_TIMEOUT_S = 60
@@ -322,10 +323,21 @@ def run_lictor(root: Path, agent: Agent, *, new: bool = False) -> Outcome:
 
 
 def run_from_checkout(
-    root: Path, agent: Agent, *, branch: str | None = None, new: bool = False
+    root: Path,
+    agent: Agent,
+    *,
+    branch: str | None = None,
+    new: bool = False,
+    decision: Decision | None = None,
 ) -> Outcome:
-    """Run as `lictor run` does from a person's checkout: in a worktree and a branch of its own."""
-    return _invoke(agent, lambda: cli._execute_run(root, force_new=new, branch=branch))
+    """Run as `lictor run` does from a person's checkout: in a worktree and a branch of its own.
+
+    `decision` is what `--conflict` gives, on a run paused for its driver's conflict (0.32.0).
+    """
+    return _invoke(
+        agent,
+        lambda: cli._execute_run(root, force_new=new, branch=branch, decision=decision),
+    )
 
 
 def _invoke(agent: Agent, run: Callable[[], int]) -> Outcome:

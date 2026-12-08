@@ -122,6 +122,8 @@ class Resumption:
     standing: Standing
     refusal: ResumeRefusal | None = None
     held: bool = False  # another process runs it now
+    # It paused for the conflict its driver was sealed with: only `--conflict` resumes it (0.32.0).
+    awaiting: bool = False
 
     @property
     def resumable(self) -> bool:
@@ -132,6 +134,18 @@ def run_command(name: str | None, *, new: bool = False) -> str:
     """The `lictor run` that resumes this run, or starts one over it, as the person types it."""
     flags = (" --new" if new else "") + (f" --branch {name}" if name else "")
     return f"`lictor run{flags}`"
+
+
+def decision_commands(name: str | None, pending: Sequence[str] = ()) -> tuple[str, str]:
+    """The two `lictor run` that decide on a sealed conflict: go on, and hold (0.32.0)."""
+    run = run_command(name).rstrip("`")
+    ids = ",".join(pending) if pending else "<ID>"
+    return f"{run} --conflict dismiss`", f"{run} --conflict hold --hold {ids}`"
+
+
+def _decide(name: str | None) -> str:
+    dismiss, hold = decision_commands(name)
+    return f"decide con {dismiss} o con {hold}"
 
 
 def refusal_advice(refusal: ResumeRefusal, name: str | None) -> str:
@@ -154,6 +168,12 @@ def refusal_text(refusal: ResumeRefusal, name: str | None) -> str:
 
 def retire_refusal(verdict: Resumption, *, name: str, branch: str) -> str:
     """Why `retire` leaves a run that hasn't finished, never sending to a resume that fails."""
+    if verdict.refusal is None and verdict.awaiting:
+        return (
+            f"la ejecución de la rama {branch} está pausada: su driver se selló con un conflicto "
+            f"y espera tu decisión. No se ha tocado nada: {_decide(name)}, o abandónala con "
+            f"`lictor retire {name} --abandon`, que guarda su evidencia."
+        )
     if verdict.refusal is None:
         return (
             f"la ejecución de la rama {branch} no ha terminado y se puede reanudar. No se ha "
@@ -184,8 +204,15 @@ def _where(verdict: Resumption, name: str) -> str:
         return "no llegó a empezar"
     if verdict.standing == "gone":
         return "ya no tiene worktree"
+    return _unfinished(verdict, name)
+
+
+def _unfinished(verdict: Resumption, name: str) -> str:
+    """Where an unfinished run stands: refused, waiting for a decision, or resumable."""
     if verdict.refusal is not None:
         return f"no ha terminado y no se puede reanudar ({verdict.refusal.cause})"
+    if verdict.awaiting:
+        return f"está pausada por un conflicto de su driver y espera una decisión ({_decide(name)})"
     return f"no ha terminado y se puede reanudar con {run_command(name)}"
 
 
@@ -206,10 +233,18 @@ def replace_refusal(verdict: Resumption, *, name: str, own: int) -> str:
         if own == 1
         else (f"{own} commits que ninguna otra rama tiene")
     )
+    # A run paused for its driver's conflict is replaced to fix the `.feature`: integrating its
+    # branch would bring the driver sealed on the contradiction (M9 of the code review of 0.32.0).
+    first = (
+        "para corregir los .feature, haz un commit con la corrección en tu checkout sin integrar "
+        "esta rama y reemplázala"
+        if verdict.awaiting and verdict.refusal is None
+        else "intégralos y vuelve a lanzar, o reemplázala"
+    )
     return (
         f"la rama {RUN_BRANCH_PREFIX}{name} es de una ejecución que {_where(verdict, name)}, y "
-        f"tiene {commits}. No se ha tocado nada: intégralos y vuelve a lanzar, o reemplázala "
-        f"con `lictor run --new --branch {name} --replace`, que los descarta (su evidencia se "
+        f"tiene {commits}. No se ha tocado nada: {first} con "
+        f"`lictor run --new --branch {name} --replace`, que los descarta (su evidencia se "
         "guarda antes)."
     )
 
@@ -253,6 +288,8 @@ def resumption_lines(verdict: Resumption, name: str | None) -> tuple[str, str]:
             f"sin terminar, no se puede reanudar: {verdict.refusal.cause}",
             refusal_advice(verdict.refusal, name),
         )
+    if verdict.awaiting:
+        return "pausada, espera tu decisión sobre el conflicto del driver", _decide(name)
     return "sin terminar, se puede reanudar", f"sigue con {run_command(name)}"
 
 

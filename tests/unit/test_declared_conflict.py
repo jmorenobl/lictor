@@ -8,6 +8,7 @@ from lictor.domain.declared_conflict import (
     DeclaredConflicts,
     conflict_data,
     conflict_from_record,
+    conflict_owners,
     conflict_record,
     conflict_subject,
     conflict_text,
@@ -423,3 +424,83 @@ def test_a_seal_belongs_to_the_driver_s_last_call() -> None:
 
     assert conflicts.section_lines()[0].endswith("Destino: sin decidir.")
     assert conflicts.summary_lines() == []
+
+
+def test_the_report_tells_the_pause_and_the_persons_decision() -> None:
+    """0.32.0: «sellado; pausa con 11» and then what the person decided, in «Resumen» too."""
+    conflicts = DeclaredConflicts()
+    conflicts.finished(None, "driver", 1, _record('{"scenarios": ["RIT-003"]}'))
+    conflicts.sealed(_record('{"scenarios": ["RIT-003"]}'))
+    conflicts.paused()
+
+    assert conflicts.section_lines()[0].endswith(
+        "Destino: sellado; pausa con 11 para que decida una persona."
+    )
+    conflicts.decided("retuvo RIT-003")
+
+    assert conflicts.section_lines()[0].endswith("Destino: sellado; la persona retuvo RIT-003.")
+    assert conflicts.summary_lines()[1] == "- **Decisión de la persona**: retuvo RIT-003"
+
+
+def test_a_pause_settles_only_the_sealed_attempt() -> None:
+    conflicts = DeclaredConflicts()
+    conflicts.finished(None, "driver", 1, _record('{"scenarios": ["RIT-003"]}'))
+    conflicts.rejected(1)
+    conflicts.paused()
+
+    assert conflicts.section_lines()[0].endswith("Destino: intento rechazado.")
+
+
+def test_the_sealed_note_says_the_decision() -> None:
+    conflict = judge_declaration(
+        read_declaration('{"scenarios": ["RIT-003"]}'),
+        role="driver",
+        pending={"RIT-003"},
+        driver_roots=(),
+    )
+
+    assert sealed_conflict_note(conflict, "la persona decidió seguir") == (
+        "El driver declaró un conflicto en RIT-003 y se selló igual; la persona decidió seguir: "
+        "comprueba esos escenarios antes de integrar. Detalle en .lictor/report.md"
+    )
+
+
+def test_after_a_hold_the_note_asks_to_check_only_what_was_implemented() -> None:
+    """M10 of the code review of 0.32.0: «esos escenarios» had no clear referent after a hold,
+    and what was held isn't integrated implemented."""
+    conflict = judge_declaration(
+        read_declaration('{"scenarios": ["RIT-003", "CON-006"]}'),
+        role="driver",
+        pending={"RIT-003", "SUS-003"},
+        driver_roots=(),
+    )
+    alone = judge_declaration(
+        read_declaration('{"scenarios": ["RIT-003"]}'),
+        role="driver",
+        pending={"RIT-003"},
+        driver_roots=(),
+    )
+
+    assert sealed_conflict_note(conflict, "la persona retuvo RIT-003", ("RIT-003",)) == (
+        "El driver declaró un conflicto en RIT-003 (con CON-006) y se selló igual; la persona "
+        "retuvo RIT-003: comprueba CON-006 antes de integrar. Detalle en .lictor/report.md"
+    )
+    assert sealed_conflict_note(alone, "la persona retuvo RIT-003", ("RIT-003",)).endswith(
+        "retuvo RIT-003: nada de lo que nombra se ha implementado en este run. Detalle en "
+        ".lictor/report.md"
+    )
+
+
+def test_the_owners_the_conflict_named() -> None:
+    """Its pending side and the other, whatever was decided; only those (M5 of the review)."""
+    sealed = conflict_record(
+        judge_declaration(
+            read_declaration('{"scenarios": ["RIT-003", "CON-006"], "reason": "choca"}'),
+            role="driver",
+            pending={"RIT-003", "SUS-003"},
+            driver_roots=(),
+        )
+    )
+
+    assert conflict_owners(["INT-016", "CON-006", "RIT-003"], sealed) == ("CON-006", "RIT-003")
+    assert conflict_owners(["CON-006"], None) == ()

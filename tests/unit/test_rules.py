@@ -2238,3 +2238,43 @@ def test_a_feature_file_is_integrated_when_every_scenario_in_it_is_green() -> No
     status = {"A-1": "green", "A-2": "green", "B-1": "green", "B-2": "pending", "C-1": "green"}
 
     assert integrated_files(files, status, reopened=["C-1"]) == ("features/a.feature",)
+
+
+def test_a_held_scenario_is_never_a_collateral_candidate() -> None:
+    """0.32.0: S70 would turn it green as it is written, as SUS-003 entered in phase 10."""
+    status = {"A": "pending", "B": "quarantined", "C": "pending"}
+
+    assert collateral_candidates(["A", "B", "C"], status, held=["C", "B"]) == ["A"]
+
+
+def test_a_run_that_ends_with_held_scenarios_exits_11_naming_them() -> None:
+    code, reason = run_outcome({"A": "green", "B": "pending"}, {}, ["B"])
+
+    assert code == 11
+    assert reason == (
+        "Retenido por la persona: B. Un run nuevo lo implementará tal como está: corrige su "
+        ".feature antes. Detalle en .lictor/report.md"
+    )
+    _, several = run_outcome({"A": "pending", "B": "pending"}, {}, ["A", "B"])
+    assert several.startswith(
+        "Retenidos por la persona: A, B. Un run nuevo los implementará tal como están: corrige "
+        "sus .feature antes."
+    ), "M10: «el driver sigue sellado» isn't so after `--new --replace`, the way the pause offers"
+
+
+def test_held_scenarios_win_over_quarantines_and_the_reason_names_both() -> None:
+    """M12: 11 over 30, and the quarantines are still told."""
+    code, reason = run_outcome(
+        {"A": "quarantined", "B": "pending", "C": "quarantined"},
+        {"A": "intentos agotados", "C": "spec_conflict"},
+        ["B"],
+    )
+
+    assert code == 11
+    assert reason.startswith("Conflicto de especificación en C. Retenido por la persona: B.")
+    assert "Escenarios en cuarentena: A." in reason
+
+
+def test_the_pause_for_a_sealed_conflict_has_its_reason() -> None:
+    assert pause_reason("sealed_conflict", None) == "sealed_conflict"
+    assert pause_reason("sealed_conflict", "not_started") == "sealed_conflict"

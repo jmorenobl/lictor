@@ -272,14 +272,36 @@ ejecutar, y el run lo salta.
 
 | Código | Significa | Qué hacer |
 |---|---|---|
-| 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre. Si la última línea dice «El driver declaró un conflicto… y se selló igual», revisar antes con ella esos escenarios: «Conflictos declarados» en el informe dice qué choca y por qué |
+| 0 | Todo en verde | Revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre. Si la última línea dice «El driver declaró un conflicto… y se selló igual», revisar antes con ella esos escenarios: «Conflictos declarados» en el informe dice qué choca y por qué. Si el informe tiene «Código anterior reescrito por la implementación», revisar esas líneas con ella: «con el que el driver declaró el conflicto» marca código de un escenario que el driver nombró |
 | 1 | Error interno de Lictor | No es del proyecto: guarda la salida y `.lictor/journal.jsonl`, y avisa |
 | 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime; si dice que se paró antes de avanzar la rama, es una pausa: resolverlo y volver a lanzar `lictor run`. Si no: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un escenario nuevo que pasa con un driver nuevo y que Lictor no pudo probar (un test que no compara el resultado, o código que ya cumple con un resultado que no se puede alterar: `lictor register`), un escenario reabierto que sigue pasando (solo la persona sabe si el cambio fue de redacción) |
-| 11 | El agente declaró un conflicto de especificación, o el driver uno entre dos reglas que no puede cumplir a la vez | Leer el motivo en el informe y revisar con la persona los escenarios, o las dos reglas que nombra el driver |
+| 11 | Pausa: el driver se selló con un conflicto en un escenario pendiente, y la ejecución espera una decisión de la persona (`lictor status` dice «espera tu decisión»). Final: el agente declaró un conflicto de especificación, el driver uno entre dos reglas que no puede cumplir a la vez, o la persona retuvo escenarios | En la pausa, seguir «Un conflicto del driver espera una decisión», más abajo. Si ha terminado, leer el motivo en el informe y revisar con la persona los escenarios, las dos reglas que nombra el driver o los retenidos (corregir su `.feature` antes de otro run) |
 | 30 | Cuarentena tras agotar los intentos | «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver. Solo cuenta lo que sigue en cuarentena: una que el código de un verde o un refactor posterior hizo pasar sale sola («Salieron de cuarentena»). Un intento que solo fallaba en un control con `agent_fix` lo arregla Lictor una vez; «Arreglos de Lictor» dice cuáles salvó y, de uno descartado, qué ficheros tocaba fuera del intento, para ajustar su `agent_fix` |
 | 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si el agente no está disponible o no se pudo lanzar su proceso, el run queda en pausa y `lictor run` lo reanuda una vez corregido (en el segundo caso el motivo trae el error del sistema, y relanzar lo repite hasta corregirlo); si falló al arrancar, antes de ningún agente, el run ha terminado |
 | 50 | Límite de uso del backend | Esperar y volver a lanzar `lictor run`: reanuda |
 | 60 | Presupuesto de la invocación (`--max-cost`, `--max-minutes`, `limits.budget`) | Volver a lanzar `lictor run`: reanuda con otro presupuesto igual |
+
+**Un conflicto del driver espera una decisión.** El driver se selló diciendo que un escenario
+pendiente choca con otro o con una regla, y la ejecución se detuvo antes de implementar nada. La
+decisión es de la persona: **el agente que orquesta nunca elige `--conflict` por ella**, ni siquiera
+con un motivo que parezca obvio. Antes de preguntarle:
+1. Lee «Conflictos declarados» en `.lictor/report.md` y el texto entero del driver en
+   `.lictor/runs/<run_id>/driver/NNN-driver.json`: lo que nombra en prosa también cuenta para
+   `--hold`. `lictor status --json` da el conflicto, los pendientes y las órdenes en
+   `awaiting_decision`.
+2. Si la corrección parece del `.feature`, pruébala antes en un worktree desechable, para
+   presentarle algo comprobado.
+3. Explícale el choque y sus tres salidas, y espera su respuesta:
+   - Seguir sin cambiar nada (el conflicto queda en el informe):
+     `lictor run --branch <nombre> --conflict dismiss`.
+   - Retener escenarios: `lictor run --branch <nombre> --conflict hold --hold <ID> [--hold <ID>]`.
+     No se implementan ni entran en verde como colaterales; el run acaba con 11 y los nombra, y
+     sus `.feature` se corrigen antes de otro run.
+   - Corregir la especificación: haz un commit con la corrección del `.feature` en el checkout,
+     sin integrar la rama del run, y lanza `lictor run --new --branch <nombre> --replace`. El
+     driver empieza de cero: cuesta otra llamada del driver y otra comprobación del rojo.
+Relanzar sin `--conflict` repite la pausa y no gasta nada; la misma decisión dos veces no hace nada
+la segunda, y otra distinta sale con 10.
 
 **Si un run sigue o ha terminado no lo dice el código de salida.** Lo dicen el motivo que imprime
 y `lictor status`. Un motivo que pide volver a lanzar `lictor run` es una pausa: el run se reanuda

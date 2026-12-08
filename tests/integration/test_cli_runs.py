@@ -82,7 +82,7 @@ def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str | None]]:
         force_new: bool,
         progress: Any = None,
         run_id: str | None = None,
-        budget: Any = None,
+        **_options: Any,
     ) -> int:
         assert not force_new, "a new worktree never discards a run of its own"
         calls.append((resolved_cwd, run_id))
@@ -940,4 +940,16 @@ def test_replace_goes_only_with_new_and_a_name(project: Path, args: list[str]) -
 
     assert result.exit_code == 10
     assert "`--replace` reemplaza la ejecución de una rama" in result.stderr
+    assert read_run_index(project) == []
+
+
+def test_a_decision_with_no_run_to_resume_starts_nothing(
+    project: Path, started: list[tuple[Path, str | None]]
+) -> None:
+    """0.32.0: `--conflict` decides on a paused run; it never creates one."""
+    result = _run(project, "--conflict", "dismiss")
+
+    assert result.exit_code == 10
+    assert "no hay ninguna que reanudar" in result.stderr
+    assert started == []
     assert read_run_index(project) == []

@@ -18,6 +18,7 @@ from langchain_core.runnables import RunnableConfig
 from lictor.application.anchor import observe_anchor
 from lictor.application.run_index import RunEntry
 from lictor.bootstrap import BootstrapResult, bootstrap_runtime
+from lictor.domain.conflict_pause import awaiting_decision
 from lictor.domain.errors import LictorError
 from lictor.domain.rules import anchor_from_older_version, anchor_problems, baseline_head_accepted
 from lictor.domain.run_standing import (
@@ -84,7 +85,11 @@ def resumption(run: RunEntry, facts: WorktreeFacts) -> Resumption:
     if snapshot is None or not snapshot.values:
         return Resumption(standing)
     pending = snapshot.next[0] if snapshot.next else None
-    return Resumption(standing, resume_refusal(runtime, worktree, snapshot.values, pending))
+    return Resumption(
+        standing,
+        resume_refusal(runtime, worktree, snapshot.values, pending),
+        awaiting=awaiting_decision(snapshot.next, snapshot.values),
+    )
 
 
 def resume_refusal(

@@ -61,7 +61,8 @@ def route_red_check(state: Mapping[str, Any], max_attempts: int | None = None) -
     if state.get("exit_code") is not None:
         return END
 
-    if state.get("agent_signal") == "blocked":
+    # A blocked branch, or a seal with a conflict a person decides (0.32.0), pauses.
+    if state.get("agent_signal") in ("blocked", "sealed_conflict"):
         return "pause"
 
     last_verify = state.get("last_verify")
@@ -159,7 +160,13 @@ def route_commit_refactor(state: Mapping[str, Any]) -> str:
 
 
 def route_pause(state: Mapping[str, Any]) -> str:
-    """Route after pause node when resumed."""
+    """Route after pause node when resumed.
+
+    A pause for a sealed conflict that got no valid decision keeps its signal, and pauses again
+    (0.32.0): only a person's decision lets the run go on.
+    """
+    if state.get("agent_signal") == "sealed_conflict":
+        return "pause"
     resume_target = state.get("resume_to")
     if isinstance(resume_target, str) and resume_target:
         return resume_target

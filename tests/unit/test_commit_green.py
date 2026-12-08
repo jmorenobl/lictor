@@ -1,11 +1,16 @@
+import subprocess
+from collections.abc import Sequence
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.application.usecases.commit_green import CommitGreen, CommitGreenRequest
+from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event, ScenarioId
+from lictor.domain.rewritten import LineOrigin
 
 CANDIDATE = Candidate(sha="c0ffee", tree="t1", parent="p0")
 
@@ -188,3 +193,119 @@ def test_commit_green_event_belongs_to_the_run() -> None:
 
     event = event_log.append.call_args[0][0]
     assert (event.runid, event.scenarioid) == ("R9", "IVA-001")
+
+
+_EARLIER = "e" * 40
+_REFACTOR = "r" * 40
+_GREEN_016 = "6" * 40
+_WORK = "w" * 40
+
+
+def _trailers(key: str, commit: str | None = None) -> list[str]:
+    found = {
+        ("Scenario", _EARLIER): ["CON-006"],
+        ("Lictor-Refactor-Of", _REFACTOR): [_GREEN_016],
+        ("Scenario", _GREEN_016): ["INT-016"],
+    }
+    return found.get((key, commit or ""), [])
+
+
+def _rewriting(collateral: Sequence[str] = ()) -> tuple[CommitGreen, MagicMock, MagicMock]:
+    use_case, vcs, event_log = _use_case()
+    vcs.parent_of.return_value = "own"
+    vcs.line_origins.return_value = [
+        LineOrigin("services.py", 840, _EARLIER, "feat(CON-006): x"),
+        LineOrigin("selectors.py", 1758, _REFACTOR, "refactor(INT-016): y"),
+        LineOrigin("uv.lock", 3, _EARLIER, "feat(CON-006): x"),
+        LineOrigin("src/a.py", 1, _WORK, "feat(RIT-001): z"),
+    ]
+    vcs.commits_since.return_value = frozenset({_WORK})
+    vcs.get_trailers.side_effect = _trailers
+    return use_case, vcs, event_log
+
+
+def _rewriting_request(**changes: object) -> CommitGreenRequest:
+    sealed = conflict_record(
+        judge_declaration(
+            read_declaration('{"scenarios": ["IVA-001", "CON-006"]}'),
+            role="driver",
+            pending={"IVA-001"},
+            driver_roots=(),
+        )
+    )
+    fields: dict[str, Any] = {
+        "scenario_id": "IVA-001",
+        "run_id": "r",
+        "attempt": 1,
+        "candidate": CANDIDATE,
+        "base": "b" * 40,
+        "generated": ("uv.lock",),
+        "sealed_conflict": sealed,
+        **changes,
+    }
+    return CommitGreenRequest(**fields)
+
+
+def test_a_green_says_what_it_rewrote_before_the_base_and_whose_it_was() -> None:
+    """0.32.0: by the green's own commit against its parent, generated files left out."""
+    use_case, vcs, event_log = _rewriting()
+
+    use_case.execute(_rewriting_request())
+
+    vcs.line_origins.assert_called_once_with("p0", "c0ffee")
+    vcs.commits_since.assert_called_once_with("b" * 40, "p0")
+    data = event_log.append.call_args[0][0].data
+    assert data["rewritten"]["prior"] == {
+        "selectors.py": [[1758, 1758]],
+        "services.py": [[840, 840]],
+    }
+    assert data["rewritten"]["owners"] == ["CON-006", "INT-016"]
+    assert data["rewritten"]["work"] == {"src/a.py": [[1, 1]]}
+    assert data["conflict_owners"] == ["CON-006"]
+
+
+def test_only_the_scenarios_own_green_says_it() -> None:
+    use_case, vcs, event_log = _rewriting()
+
+    use_case.execute(_rewriting_request(collateral=["IVA-002"]))
+
+    vcs.line_origins.assert_called_once_with("p0", "own")
+    own, collateral = (call[0][0].data for call in event_log.append.call_args_list)
+    assert "rewritten" in own
+    assert "rewritten" not in collateral
+
+
+def test_without_a_base_or_anything_rewritten_it_says_nothing() -> None:
+    use_case, vcs, event_log = _rewriting()
+
+    use_case.execute(_rewriting_request(base=None))
+    vcs.line_origins.assert_not_called()
+    assert "rewritten" not in event_log.append.call_args[0][0].data
+
+    vcs.line_origins.return_value = []
+    use_case.execute(_rewriting_request())
+    assert "rewritten" not in event_log.append.call_args[0][0].data
+
+
+def test_owners_outside_the_conflict_arent_marked() -> None:
+    use_case, _, event_log = _rewriting()
+
+    use_case.execute(_rewriting_request(sealed_conflict=None))
+
+    data = event_log.append.call_args[0][0].data
+    assert data["rewritten"]["owners"] == ["CON-006", "INT-016"]
+    assert "conflict_owners" not in data
+
+
+def test_a_green_whose_rewritten_code_cant_be_read_stays_green_and_says_so() -> None:
+    """M3 of the code review of 0.32.0: it ran after the branch moved and only tells; git
+    failing there left the branch advanced with no event, and the resume failed again."""
+    use_case, vcs, event_log = _rewriting()
+    vcs.line_origins.side_effect = subprocess.CalledProcessError(128, ["git", "blame"])
+
+    result = use_case.execute(_rewriting_request())
+
+    assert result.commit_sha == "c0ffee"
+    data = event_log.append.call_args[0][0].data
+    assert data["rewritten"]["unread"].startswith("CalledProcessError: ")
+    assert "conflict_owners" not in data

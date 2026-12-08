@@ -462,13 +462,20 @@ def impostor_problem(
 _COLLATERAL_STATUSES: Final = frozenset({"pending", "quarantined"})
 
 
-def collateral_candidates(scenario_ids: Sequence[str], status: Mapping[str, str]) -> list[str]:
+def collateral_candidates(
+    scenario_ids: Sequence[str], status: Mapping[str, str], held: Collection[str] = ()
+) -> list[str]:
     """The scenarios a passing tree may also turn green, in the order of the spec.
 
     A pending one, or one without status yet, and a quarantined one: passing in a verified tree
-    is the same proof for both, and the regression rule keeps it green from then on (S70).
+    is the same proof for both, and the regression rule keeps it green from then on (S70). One a
+    person held on a sealed conflict never is (0.32.0): it would enter green as it is written.
     """
-    return [sid for sid in scenario_ids if status.get(sid, "pending") in _COLLATERAL_STATUSES]
+    return [
+        sid
+        for sid in scenario_ids
+        if status.get(sid, "pending") in _COLLATERAL_STATUSES and sid not in held
+    ]
 
 
 def collateral_greens(
@@ -735,21 +742,23 @@ def standing_reasons(status: Mapping[str, str], reasons: Mapping[str, str]) -> d
     }
 
 
-def run_outcome(status: dict[str, str], reasons: dict[str, str]) -> tuple[int, str]:
+def run_outcome(
+    status: dict[str, str], reasons: dict[str, str], held: Sequence[str] = ()
+) -> tuple[int, str]:
     """Return the exit code of a run that reached the end, and the reason for it.
 
     Only what is still in quarantine counts (`standing_reasons`). A declared conflict among those
     that left was refuted by that tree, as F54 judges a conflict: the run exits 0 and says so.
+    What a person held on a sealed conflict (0.32.0) ends it with 11, as a quarantine for a
+    conflict does, and the reason names the quarantines too: 11 wins over 30.
     """
     kept = standing_reasons(status, reasons)
     released = sorted(set(reasons) - set(kept))
     note = f" {released_note(released, reasons)}" if released else ""
-    conflicts = _with_reason(kept, "spec_conflict")
-    if conflicts:
-        return int(ExitCode.SPEC_CONFLICT), (
-            f"Conflicto de especificación en {', '.join(conflicts)}.{note} {_REPORT_DETAIL}"
-        )
     quarantined = sorted({sid for sid, st in status.items() if st == "quarantined"} | set(kept))
+    conflicts = _with_reason(kept, "spec_conflict")
+    if conflicts or held:
+        return int(ExitCode.SPEC_CONFLICT), _conflict_outcome(conflicts, held, quarantined, note)
     if quarantined:
         return int(ExitCode.QUARANTINED), (
             f"Escenarios en cuarentena: {', '.join(quarantined)}.{_suspicion_note(kept)}{note} "
@@ -761,6 +770,33 @@ def run_outcome(status: dict[str, str], reasons: dict[str, str]) -> tuple[int, s
 
 
 _REPORT_DETAIL: Final = "Detalle en .lictor/report.md"
+
+
+def held_outcome(held: Sequence[str]) -> str:
+    """What a run that ends with scenarios a person held says of them (0.32.0)."""
+    if len(held) == 1:
+        return (
+            f"Retenido por la persona: {held[0]}. Un run nuevo lo implementará tal como está: "
+            "corrige su .feature antes."
+        )
+    return (
+        f"Retenidos por la persona: {', '.join(held)}. Un run nuevo los implementará tal como "
+        "están: corrige sus .feature antes."
+    )
+
+
+def _conflict_outcome(
+    conflicts: Sequence[str], held: Sequence[str], quarantined: Sequence[str], note: str
+) -> str:
+    """The reason of a run that ends with 11: its conflicts, what was held, and the rest."""
+    parts = [f"Conflicto de especificación en {', '.join(conflicts)}."] if conflicts else []
+    if held:
+        parts.append(held_outcome(held))
+        # 11 wins over 30, and a person who held scenarios is told of the quarantines too (M12).
+        others = [sid for sid in quarantined if sid not in conflicts]
+        if others:
+            parts.append(f"Escenarios en cuarentena: {', '.join(others)}.")
+    return f"{' '.join(parts)}{note} {_REPORT_DETAIL}"
 
 
 def _with_reason(reasons: Mapping[str, str], reason: str) -> list[str]:
@@ -949,12 +985,23 @@ def is_agent_unavailable(status: AgentStatus, failures: int) -> bool:
 
 
 PauseReason = Literal[
-    "rate_limited", "branch_blocked", "agent_unavailable", "agent_not_started", "budget"
+    "rate_limited",
+    "branch_blocked",
+    "agent_unavailable",
+    "agent_not_started",
+    "budget",
+    "sealed_conflict",
 ]
 
 
 def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
-    """Why a run pauses, from the last call's signal and status: what its exit will say."""
+    """Why a run pauses, from the last call's signal and status: what its exit will say.
+
+    `sealed_conflict` is the red check's: the driver was sealed with a conflict a person decides
+    (0.32.0).
+    """
+    if signal == "sealed_conflict":
+        return "sealed_conflict"
     if signal == "rate_limited":
         return "rate_limited"
     if signal == "blocked":

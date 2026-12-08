@@ -10,6 +10,7 @@ from lictor.domain.run_standing import (
     WorktreeFacts,
     broken_reason,
     counts_for_resume,
+    decision_commands,
     foreign_leftovers,
     foreign_target,
     leftovers_problem,
@@ -388,4 +389,44 @@ def test_a_resumable_run_is_named_with_its_resume_wherever_it_is_told() -> None:
     )
     assert "se puede reanudar con `lictor run --branch uno`, y tiene 2 commits" in (
         replace_refusal(resumable, name="uno", own=2)
+    )
+
+
+AWAITING = Resumption("goes_on", awaiting=True)
+
+
+def test_a_run_waiting_for_a_decision_names_both_decisions_everywhere() -> None:
+    """N7: `retire`, `run --new` and `status` send to `--conflict`, never to a plain resume."""
+    dismiss = "`lictor run --branch f10 --conflict dismiss`"
+    hold = "`lictor run --branch f10 --conflict hold --hold <ID>`"
+
+    retire = retire_refusal(AWAITING, name="f10", branch="lictor/f10")
+    replace = replace_refusal(AWAITING, name="f10", own=1)
+    replaced = replaced_line(AWAITING, name="f10", own=0, tip="", kept=None)
+    state, follow = resumption_lines(AWAITING, "f10")
+
+    assert retire.startswith("la ejecución de la rama lictor/f10 está pausada: su driver se selló")
+    assert f"decide con {dismiss} o con {hold}" in retire
+    assert "`lictor retire f10 --abandon`" in retire
+    assert "está pausada por un conflicto de su driver y espera una decisión" in replace
+    assert "sin integrar esta rama y reemplázala con `lictor run --new --branch f10" in replace
+    assert "intégralos" not in replace, "M9: the pause says not to integrate the run's branch"
+    assert dismiss in replaced
+    assert state == "pausada, espera tu decisión sobre el conflicto del driver"
+    assert follow == f"decide con {dismiss} o con {hold}"
+
+
+def test_a_refusal_goes_before_the_decision() -> None:
+    refused = Resumption(
+        "goes_on", ResumeRefusal("HEAD se movió", "undo_or_start_over"), awaiting=True
+    )
+
+    assert "no se puede reanudar" in retire_refusal(refused, name="f10", branch="lictor/f10")
+    assert resumption_lines(refused, "f10")[0].startswith("sin terminar, no se puede reanudar")
+
+
+def test_the_decision_commands_name_the_pending_ids() -> None:
+    assert decision_commands(None, ["A", "B"]) == (
+        "`lictor run --conflict dismiss`",
+        "`lictor run --conflict hold --hold A,B`",
     )

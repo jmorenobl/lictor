@@ -12,7 +12,8 @@ integrated, so they are counted, never flagged; the rest was there before the ba
 commit is told by its subject, whatever its side, since its lines are interface (S43).
 
 The function knows nothing of refactors: what is the step's own and what is the work's is the
-caller's to say.
+caller's to say. An implementation says the same since 0.32.0, with its green as the step's own,
+and names who wrote what was there before: the scenarios of those commits, by their trailers.
 """
 
 from collections.abc import Mapping, Sequence
@@ -47,6 +48,9 @@ class Provenance:
     driver_subject: str
     base: str  # where the run started, or where it left `api.base`
     ref: str | None = None  # `api.base`, when the base is where the work will be integrated
+    # The scenarios of each commit, by its `Scenario:` trailer, or its refactor's (0.32.0): only
+    # to name who wrote the lines before the base, never to judge them.
+    owners: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 type Spans = Mapping[str, tuple[LineSpan, ...]]
@@ -67,10 +71,16 @@ class Rewritten:
     work: Spans = field(default_factory=dict)
     base: str = ""
     ref: str | None = None
+    # The scenarios that last wrote the lines before the base, in the order found (0.32.0). Only
+    # the last commit of each line counts: one a later refactor touched is that refactor's.
+    owners: tuple[str, ...] = ()
+    # Why its lines couldn't be read, as git failing (M3 of the code review of 0.32.0): it only
+    # tells, so the step it tells of stands, and says it couldn't.
+    unread: str = ""
 
     @property
     def empty(self) -> bool:
-        return not (self.prior or self.driver or self.prior_driver or self.work)
+        return not (self.prior or self.driver or self.prior_driver or self.work or self.unread)
 
     @property
     def touches_prior(self) -> bool:
@@ -95,6 +105,8 @@ class Rewritten:
             ("Reescribió líneas del driver", self.driver),
         )
         lines = [f"  - {what}: {_spans_text(spans)}" for what, spans in sides if spans]
+        if self.unread:
+            lines.append(f"  - No se pudo saber qué código anterior reescribió: {self.unread}")
         if self.work:
             count = sum(s.last - s.first + 1 for spans in self.work.values() for s in spans)
             lines.append(
@@ -102,11 +114,22 @@ class Rewritten:
             )
         return lines
 
-    def warning(self) -> str:
+    def warning(self, who: str = "el refactor") -> str:
         """The progress line's warning, or nothing when it rewrote nothing before the base."""
+        if self.unread:
+            return f"no se pudo saber qué código anterior reescribió {who} ({self.unread})"
         if not self.touches_prior:
             return ""
-        return f"el refactor reescribió código {self.prior_text()}"
+        return f"{who} reescribió código {self.prior_text()}{self.owners_text()}"
+
+    def prior_spans_text(self) -> str:
+        """The lines before the base, the driver's included, as the terminal says them."""
+        sides = (_spans_text(self.prior), _spans_text(self.prior_driver))
+        return "; ".join(side for side in sides if side)
+
+    def owners_text(self) -> str:
+        """Whose that code was, by the scenarios of the commits that last wrote it."""
+        return f", de {', '.join(self.owners)}" if self.owners else ""
 
     def _prior_driver_text(self) -> str:
         if self.ref is not None:
@@ -121,8 +144,9 @@ class Rewritten:
         return "escritas antes en este run"
 
     def record(self) -> dict[str, object]:
-        """What `scenario.refactored` keeps: every side with its spans, and the base."""
-        return {
+        """What `scenario.refactored` and `scenario.green` keep: every side with its spans, the
+        base and, when any is known, who wrote what was there before it."""
+        found: dict[str, object] = {
             "base": self.base,
             "ref": self.ref,
             "prior": _spans_record(self.prior),
@@ -130,6 +154,9 @@ class Rewritten:
             "driver": _spans_record(self.driver),
             "work": _spans_record(self.work),
         }
+        if self.owners:
+            found["owners"] = list(self.owners)
+        return {**found, "unread": self.unread} if self.unread else found
 
     @staticmethod
     def of(value: object) -> "Rewritten":
@@ -143,34 +170,71 @@ class Rewritten:
         prior, prior_driver, driver, work = sides
         if prior is None or prior_driver is None or driver is None or work is None:
             return NOTHING_REWRITTEN
-        return Rewritten(prior, driver, prior_driver, work, base, ref)
+        return Rewritten(
+            prior, driver, prior_driver, work, base, ref, _owners(value), _unread(value)
+        )
+
+
+def _owners(value: Mapping[str, object]) -> tuple[str, ...]:
+    """The owners a record names; a record from before 0.32.0 names none."""
+    owners = value.get("owners", [])
+    return tuple(o for o in owners if isinstance(o, str)) if isinstance(owners, list) else ()
+
+
+def _unread(value: Mapping[str, object]) -> str:
+    """Why a record's lines couldn't be read; a record that read them says nothing (M3)."""
+    unread = value.get("unread", "")
+    return unread if isinstance(unread, str) else ""
 
 
 NOTHING_REWRITTEN: Final = Rewritten()
 
 
-def rewritten(origins: Sequence[LineOrigin], provenance: Provenance) -> Rewritten:
-    """The lines of `origins` that aren't the step's own, told apart by who wrote them.
+def unreadable(base: str, ref: str | None, error: Exception) -> Rewritten:
+    """What a step says when what it rewrote couldn't be read: that it couldn't, and why (M3)."""
+    return Rewritten(base=base, ref=ref, unread=f"{type(error).__name__}: {error}")
+
+
+def _side(origin: LineOrigin, provenance: Provenance) -> str | None:
+    """Which side a line is on; None for the step's own.
 
     In this order: a line of an `own` commit is dropped; one of a driver's commit is the driver's,
     on the side of the base its commit is; one of a `work` commit is the work's; the rest was
     there before the base. A commit at the edge of a shallow clone is before it, as it should.
     """
+    if origin.commit in provenance.own:
+        return None
+    ours = origin.commit in provenance.work
+    if origin.subject == provenance.driver_subject:
+        return "driver" if ours else "prior_driver"
+    return "work" if ours else "prior"
+
+
+def prior_commits(origins: Sequence[LineOrigin], provenance: Provenance) -> tuple[str, ...]:
+    """The commits that wrote the lines before the base, each once: those whose owners are named.
+
+    The same rule as `rewritten`, so the caller asks the owners of exactly those (M4).
+    """
+    found = (o.commit for o in origins if _side(o, provenance) == "prior")
+    return tuple(dict.fromkeys(found))
+
+
+def rewritten(origins: Sequence[LineOrigin], provenance: Provenance) -> Rewritten:
+    """The lines of `origins` that aren't the step's own, told apart by who wrote them (`_side`)."""
     sides: dict[str, dict[str, list[int]]] = {
         "prior": {},
         "prior_driver": {},
         "driver": {},
         "work": {},
     }
+    owners: list[str] = []
     for origin in origins:
-        if origin.commit in provenance.own:
+        side = _side(origin, provenance)
+        if side is None:
             continue
-        ours = origin.commit in provenance.work
-        if origin.subject == provenance.driver_subject:
-            side = "driver" if ours else "prior_driver"
-        else:
-            side = "work" if ours else "prior"
         sides[side].setdefault(origin.path, []).append(origin.line)
+        if side == "prior":
+            owners.extend(o for o in provenance.owners.get(origin.commit, ()) if o not in owners)
     return Rewritten(
         prior=_as_spans(sides["prior"]),
         driver=_as_spans(sides["driver"]),
@@ -178,6 +242,7 @@ def rewritten(origins: Sequence[LineOrigin], provenance: Provenance) -> Rewritte
         work=_as_spans(sides["work"]),
         base=provenance.base,
         ref=provenance.ref,
+        owners=tuple(owners),
     )
 
 
@@ -226,3 +291,60 @@ def _span_or_none(item: object) -> LineSpan | None:
             return LineSpan(first, last)
         case _:
             return None
+
+
+@dataclass
+class GreenRewrites:
+    """What `report.md` says of the code each implementation rewrote before the run's base.
+
+    The same rule as the refactor's (0.32.0): every green that rewrote such code is told with its
+    lines and who wrote them last; one whose owners include a scenario the sealed conflict named
+    goes in «Resumen» too. Only the last commit of each line is known: none named doesn't rule
+    the crossing out.
+    """
+
+    # By scenario: a kill in `commit` after its event repeats the event, and the last one counts
+    # (M1 of the code review of 0.32.0).
+    _greens: dict[str, tuple[str, Rewritten, tuple[str, ...]]] = field(default_factory=dict)
+
+    def green(self, sid: str, data: Mapping[str, object]) -> None:
+        """A scenario's own green, with what its implementation rewrote, if it rewrote any."""
+        found = Rewritten.of(data.get("rewritten"))
+        if found.empty:
+            self._greens.pop(sid, None)
+            return
+        raw = data.get("conflict_owners")
+        named = tuple(o for o in raw if isinstance(o, str)) if isinstance(raw, list) else ()
+        commit = data.get("commit")
+        self._greens[sid] = (commit if isinstance(commit, str) else "", found, named)
+
+    def summary_lines(self) -> list[str]:
+        """The line of «Resumen» for each green that rewrote code of the conflict's scenarios."""
+        return [
+            f"- **Código del conflicto reescrito**: {sid} reescribió código de {', '.join(named)}, "
+            f"{_with_which(named)} el driver declaró el conflicto"
+            for sid, (_, _, named) in self._greens.items()
+            if named
+        ]
+
+    def section_lines(self) -> list[str]:
+        """«Código anterior reescrito por la implementación»: each green, its lines and owners."""
+        lines: list[str] = []
+        for sid, (commit, found, named) in self._greens.items():
+            lines.append(f"- **{sid}** (`{commit[:_SHORT_SHA]}`):")
+            lines.extend(found.report_lines())
+            if found.owners:
+                lines.append(
+                    f"  - Lo escribieron por última vez: {', '.join(found.owners)} (de cada línea "
+                    "solo se sabe su último commit)"
+                )
+            if named:
+                lines.append(
+                    f"  - {', '.join(named)}: {_with_which(named)} el driver declaró el conflicto"
+                )
+        return lines
+
+
+def _with_which(named: Sequence[str]) -> str:
+    """«con el que» one scenario, «con los que» several."""
+    return "con el que" if len(named) == 1 else "con los que"

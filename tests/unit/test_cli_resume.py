@@ -89,29 +89,47 @@ class _Preconditions:
 
 @dataclass
 class _Journal:
-    events: list[Event] = field(default_factory=list)
+    recorded: list[Event] = field(default_factory=list)
 
     def append(self, event: Event) -> None:
-        self.events.append(event)
+        self.recorded.append(event)
+
+    def events(self, run_id: str | None = None) -> list[Event]:
+        return [e for e in self.recorded if run_id is None or e.runid == run_id]
+
+
+@dataclass
+class _Reports:
+    """Every rebuild of `report.md`: each pause rebuilds it (P5 of 0.32.0)."""
+
+    runs: list[str | None] = field(default_factory=list)
+
+    def execute(self, request: Any) -> None:
+        self.runs.append(request.run_id)
 
 
 @dataclass
 class _Runtime:
     vcs: _Vcs = field(default_factory=_Vcs)
+    build_report: _Reports = field(default_factory=_Reports)
     config_hash: str = "config-0"
     spec_source: _SpecSource = field(default_factory=_SpecSource)
     preconditions: _Preconditions = field(default_factory=_Preconditions)
     event_log: _Journal = field(default_factory=_Journal)
     clock: FixedClock = field(default_factory=FixedClock)
     graph_context: SimpleNamespace = field(
-        default_factory=lambda: SimpleNamespace(paths_driver=["tests/acceptance/"])
+        default_factory=lambda: SimpleNamespace(
+            paths_driver=["tests/acceptance/"],
+            project_root=Path("/proyecto"),
+            invocation=SimpleNamespace(begin=lambda *_: None),
+        )
     )
 
     def as_bootstrap(self) -> BootstrapResult:
         return cast(BootstrapResult, self)
 
     def stops(self) -> list[dict[str, object]]:
-        return [e.data for e in self.event_log.events if e.type == "lictor.run.stopped.v1"]
+        return [e.data for e in self.event_log.recorded if e.type == "lictor.run.stopped.v1"]
 
 
 def _anchor(**changes: str) -> dict[str, str]:

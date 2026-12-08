@@ -18,6 +18,7 @@ from lictor.domain.rewritten import (
     Provenance,
     Rewritten,
     rewritten,
+    unreadable,
 )
 
 
@@ -114,15 +115,27 @@ class CommitRefactor:
 
     def _rewritten(self, request: CommitRefactorRequest, parent: str, own: str) -> Rewritten:
         """What the refactor rewrote of its parent that its green didn't write (S63, S43), told
-        apart by the run's base (S88)."""
+        apart by the run's base (S88).
+
+        It only tells, after the branch moved: a failure reading it is told in its place and
+        never keeps the refactor from its event (as `CommitGreen`, M3 of 0.32.0).
+        """
         if not request.refactor_of or not request.base:
             return NOTHING_REWRITTEN
+        try:
+            return self._read_rewritten(request, request.refactor_of, request.base, parent, own)
+        except Exception as error:  # told with the refactor, never swallowed silently
+            return unreadable(request.base, request.base_ref, error)
+
+    def _read_rewritten(
+        self, request: CommitRefactorRequest, green: str, base: str, parent: str, own: str
+    ) -> Rewritten:
         origins = self.vcs.line_origins(parent, own)
         provenance = Provenance(
-            own=frozenset({request.refactor_of}),
-            work=self.vcs.commits_since(request.base, parent),
+            own=frozenset({green}),
+            work=self.vcs.commits_since(base, parent),
             driver_subject=DRIVER_COMMIT_MESSAGE,
-            base=request.base,
+            base=base,
             ref=request.base_ref,
         )
         return rewritten(origins, provenance)

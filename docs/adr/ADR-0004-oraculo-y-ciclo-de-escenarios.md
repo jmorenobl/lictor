@@ -2,6 +2,7 @@
 
 ## Estado
 Aceptada. La ADR-0011 cambia el punto 3 para un escenario nuevo que pasa con un driver nuevo: se prueba con un impostor de la interfaz antes de rechazar el driver, y si queda probado se registra como verde colateral después del sello. La ADR-0012 cambia `impostors`: un pendiente nuevo tiene que fallar por una aserción del driver en un Entonces con alguna constante, entre las que hay dos dobles.
+The amendment for 0.32.0 (at the end) is Proposed — accepted by Fable review (two rounds), pending Jorge.
 
 ## Contexto
 El driver sellado decide qué escenario está en verde. La auditoría de la v0.1 mostró cuatro huecos en ese ciclo:
@@ -94,3 +95,73 @@ settle a contradiction when the cause was the environment.
 **Consequences.** Exit 11 keeps its meaning, «the specification contradicts itself», and loses a
 source that wasn't one. No exit code is added. A conflict whose attempt the environment left
 unjudged costs the attempts left, as any attempt the environment fails.
+
+## Amendment for 0.32.0 (2026-12-09): a driver sealed with a conflict on pending scenarios pauses the run, and a person decides on resume
+
+**Status.** Proposed — accepted by Fable review (two rounds), pending Jorge.
+
+**Context.** Since 0.27.0 the driver may declare a conflict, and since 0.31.0 the declaration has a
+shape (`scenarios`, `rules`, `driver`, `reason`) and a class judged against the run
+(`domain/declared_conflict.py`). A conflict is judged by its attempt (F54, S37): if the red check
+can't seal the attempt, the run stops with 11; if it seals it, the run goes on, and 0.31.0 only made
+the conflict visible (journal, terminal, `report.md`, the final line of every exit).
+
+In a real project's tenth milestone the driver declared that a pending scenario (RIT-003) could not
+pass without breaking an integrated one (CON-006). Its attempt was sealed: the pending scenario
+failed by an assertion, as the red asks. The implementer of RIT-003 then relaxed the integrated rule
+to make it pass; the scenarios that guarded that rule looked at another case and stayed green, and
+the run exited 0 after 17 more minutes and 3.47 $. A reviewer outside Lictor found it. The seal
+proves that the driver's tests are valid; it can't prove that a pending scenario and an integrated
+one can both be met. For a conflict on scenarios only a person can decide, and the cheapest moment
+is before anything is implemented on top of it. The driver also named only one of the three
+affected scenarios in its declaration (the other two only in its prose), so holding exactly what it
+names is not safe.
+
+**Decision.**
+
+1. A conflict of class `scenarios` whose sealed attempt leaves at least one named pending scenario
+   still not green after the red check (`pausing_ids`) pauses the run right after the seal, before
+   `pick_next`: exit 11, resumable. A named scenario that already passes in the red check,
+   registered as a collateral (ADR-0011), doesn't pause, as F54 refutes the implementer's.
+   A conflict of class `rules` doesn't pause, by decision: it names no scenario a person could hold,
+   and it keeps the note of 0.31.0; not because the seal refutes it, which it can't. `driver` keeps
+   the rule of 0.27.0, judged by its attempt. `no_id`, `empty` and `unformed` never give 11.
+2. The pause is an interrupt like the others (`pause_reason` `sealed_conflict`), but it resumes only
+   with an explicit decision, `lictor run --conflict <decision>`, passed as the value of LangGraph's
+   `Command(resume=…)`. Without it, `lictor run` repeats the pause and spends nothing. There is no
+   interactive question: runs are unattended. There are two decisions:
+   - `dismiss`: go on as 0.31.0 did; every later exit says the person decided to go on.
+   - `hold --hold <ID>...` (at least one): those scenarios, any pending ones and not only the named,
+     are held. `held` is a state field of its own, not a value of `status`: a held scenario stays
+     pending, is never picked and never turns green as a collateral (unlike a quarantine, S70), and
+     a run that ends with any exits 11 saying that a new run would implement them as written.
+
+   The decision is recorded in the checkpoint and is idempotent: the same one again is a no-op
+   anywhere, and a different one is refused with 10 and leaves the state alone. A kill between its
+   event and its checkpoint leaves it only in the journal (`conflict.decided`): it was taken, so the
+   relaunch applies it again, with the same option or none, and refuses a different one.
+3. The third way, fixing the specification, is the one that already exists: the person commits the
+   fix of the `.feature` in the checkout, without integrating the run's branch, and starts again
+   with `lictor run --new --branch <nombre> --replace`; the driver starts from scratch. An `amend`
+   decision that keeps the run and rebuilds the driver from a corrected HEAD goes with 0.33.0, which
+   rebuilds the driver by scenario.
+4. Exit 11 keeps its meaning, «the specification contradicts itself; a person decides», and gains a
+   resumable source. Whether an 11 can go on is told by its reason and by `lictor status`
+   (`awaiting_decision` in `--json`), as with 10 and 40.
+
+**Consequences.**
+
+- A real conflict on scenarios costs the driver's call and its red check, and then waits for a
+  person; an unattended run no longer goes on implementing on a specification nobody has decided.
+- `dismiss` gives back the behaviour of 0.31.0 for a person who judges the conflict false.
+- A held scenario is deferred, not resolved: it stays pending, and a new run picks it up unless its
+  `.feature` changes. Its sealed test may still fail, or another scenario's code may already meet
+  it: the report says from which verified tree it passes.
+- Fixing the `.feature` costs another driver call and another red check, and discards the run's
+  greens (their evidence is kept).
+- New journal events (`lictor.conflict.decided.v1`; `run.stopped` with the pause, the conflict and
+  the pending IDs; `run.resumed` with the decision) and three new kill classes in the recovery
+  matrix («pausa sin interrupción», «decisión sin registrar», «decisión registrada»).
+- Known limit: what the driver names in prose but not in `scenarios` is only in its text; the prompt
+  asks it to name every affected pending scenario in `scenarios`, even when the clash is with a rule,
+  and `--hold` takes any pending ID.

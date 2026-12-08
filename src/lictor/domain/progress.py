@@ -11,7 +11,19 @@ from typing import Any, Final
 
 from lictor.domain.basic_stub_proof import seal_warning
 from lictor.domain.blind_spots import blind_spot_lines
-from lictor.domain.declared_conflict import finished_line, sealed_line
+from lictor.domain.conflict_pause import (
+    CONFLICT_DECIDED,
+    SEALED_CONFLICT,
+    awaiting_decision,
+    decided_line,
+    paused_line,
+)
+from lictor.domain.declared_conflict import (
+    conflict_from_record,
+    conflict_subject,
+    finished_line,
+    sealed_line,
+)
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
@@ -235,6 +247,28 @@ def _proof_lines(proof: ProofLevel | None) -> list[str]:
     ]
 
 
+def _rewritten_lines(event: Event) -> list[str]:
+    """What a green's implementation rewrote that was there before the run's base (0.32.0).
+
+    The same rule as the refactor's: a warning for code before the base, whoever wrote it. An
+    owner the sealed conflict named is said apart; none named doesn't rule the crossing out.
+    """
+    sid = str(event.scenarioid)
+    found = Rewritten.of(event.data.get("rewritten"))
+    warning = found.warning(sid)
+    if not warning:
+        return []
+    if found.unread:
+        return [f"⚠ {sid}: {found.warning('su implementación')}."]
+    lines = [f"⚠ {warning}: {found.prior_spans_text()}."]
+    named = _strings(event.data.get("conflict_owners"))
+    if named:
+        one = len(named) == 1
+        which = "es el escenario con el que" if one else "son los escenarios con los que"
+        lines.append(f"⚠ {sid}: {', '.join(named)} {which} el driver declaró el conflicto.")
+    return lines
+
+
 @dataclass
 class RunProgress:
     """Fold a run's events, one at a time, into what it has done and a line per step."""
@@ -248,6 +282,8 @@ class RunProgress:
     unchecked: int = 0  # new tests the driver's own constants left unchecked (ADR-0021)
     reregistered: list[str] = field(default_factory=list)
     quarantined: list[str] = field(default_factory=list)
+    # The pending scenarios a person held on the driver's sealed conflict (0.32.0).
+    held: list[str] = field(default_factory=list)
     # How each refactor ended (ADR-0010), by scenario: applied, discarded, unchanged or skipped.
     refactors: dict[str, str] = field(default_factory=dict)
     # What a green of the run can be trusted for, as `run.started` kept it (ADR-0020).
@@ -348,6 +384,8 @@ class RunProgress:
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
             "lictor.run.finished.v1": self._run_finished,
+            "lictor.run.stopped.v1": self._run_stopped,
+            CONFLICT_DECIDED: self._conflict_decided,
         }
 
     def _owner(self, event: Event) -> Spend:
@@ -462,6 +500,17 @@ class RunProgress:
         conflict = sealed_line(event.data.get("conflict"))
         return [*lines, conflict] if conflict else lines
 
+    def _run_stopped(self, event: Event) -> list[str]:
+        """A pause for the driver's sealed conflict says so; the others say it on their exit."""
+        if event.data.get("pause") != SEALED_CONFLICT:
+            return []
+        return [paused_line(event.data.get("conflict"))]
+
+    def _conflict_decided(self, event: Event) -> list[str]:
+        self.held = _strings(event.data.get("held"))
+        line = decided_line(event.data)
+        return [line] if line else []
+
     def _reregistered(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
         self.reregistered.append(sid)
@@ -490,7 +539,7 @@ class RunProgress:
         attempt = event.data.get("attempt")
         lines = [f"{sid}: verde, intento {attempt}, {took}, {cost_text(spend.cost_usd)}."]
         warning = self._api_broken.pop(sid, None)
-        return [*lines, f"⚠ {sid}: {warning}"] if warning else lines
+        return [*lines, *([f"⚠ {sid}: {warning}"] if warning else []), *_rewritten_lines(event)]
 
     def _quarantined(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
@@ -524,10 +573,12 @@ class RunProgress:
         if not self.scenario_ids:
             return []
         greens, quarantined = len(self.greens), len(self.quarantined)
-        pending = len(self.scenario_ids) - greens - quarantined
+        held = len([sid for sid in self.held if sid not in self.greens])
+        pending = len(self.scenario_ids) - greens - quarantined - held
+        kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
         return [
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
-            f"{quarantined} en cuarentena, {_pending_text(pending)}."
+            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}."
         ]
 
 
@@ -581,12 +632,35 @@ def _state_line(view: StatusView) -> list[str]:
         if view.resumption is None:
             return [f"Estado: sin terminar; siguiente paso: {step}."]
         state, follow = resumption_lines(view.resumption, view.name)
-        return [f"Estado: {state}; siguiente paso: {step}.", f"Para seguir: {follow}."]
+        return [
+            f"Estado: {state}; siguiente paso: {step}.",
+            *_awaiting_line(view),
+            f"Para seguir: {follow}.",
+        ]
     code = values.get("exit_code")
     if code is None:
         return ["Estado: sin empezar."]
     reason = values.get("exit_reason")
     return [f"Estado: terminada con código {code}.", *([f"Motivo: {reason}"] if reason else [])]
+
+
+def _awaiting_line(view: StatusView) -> list[str]:
+    """The conflict a paused run waits a decision on, and the third way, a new run (0.32.0)."""
+    if not awaiting_decision(view.next_nodes, view.values):
+        return []
+    conflict = conflict_from_record(view.values.get("sealed_conflict"))
+    subject = conflict_subject(conflict) if conflict is not None else ""
+    branch = f" --branch {view.name}" if view.name else " --branch <nombre>"
+    return [
+        f"Pausada por un conflicto del driver {subject}: decide una persona, nunca el agente que "
+        "orquesta. Para corregir los .feature, confírmalos en tu checkout y empieza de nuevo con "
+        f"`lictor run --new{branch} --replace`."
+    ]
+
+
+def _held(view: StatusView) -> list[str]:
+    raw = view.values.get("held")
+    return [str(sid) for sid in raw] if isinstance(raw, list) else []
 
 
 def _step(view: StatusView) -> str | None:
@@ -630,11 +704,21 @@ def _greens_line(view: StatusView, status: Mapping[str, str]) -> str:
         if counts[kind]
     ]
     detail = f" ({', '.join(parts)})" if parts else ""
-    pending = len(status) - len(greens) - quarantined
+    held = _held_pending(view, status)
+    pending = len(status) - len(greens) - quarantined - held
     return (
-        f"Verdes: {len(greens)} de {len(status)}{detail}. En cuarentena: {quarantined}. "
-        f"Pendientes: {pending}."
+        f"Verdes: {len(greens)} de {len(status)}{detail}. En cuarentena: {quarantined}."
+        f"{_held_text(held)} Pendientes: {pending}."
     )
+
+
+def _held_pending(view: StatusView, status: Mapping[str, str]) -> int:
+    """The held scenarios still pending: held is a field of its own, never a status (N6)."""
+    return len([sid for sid in _held(view) if status.get(sid) == "pending"])
+
+
+def _held_text(held: int) -> str:
+    return f" Retenidos: {held}." if held else ""
 
 
 def _spend_line(progress: RunProgress) -> str:
@@ -698,6 +782,17 @@ def id_ranges(ids: Sequence[str]) -> str:
     return ", ".join(parts)
 
 
+def _green_label(view: StatusView, sid: str, current: object) -> str | None:
+    """How a green got there; None for one from before, which shares a line at the end."""
+    kind = _green_kind(view, sid)
+    if kind == "previous" and sid not in view.by_hand:
+        return None
+    label = "registrado a mano" if sid in view.by_hand else _LABELS.get(kind, "")
+    if sid == current and _step(view) in _REFACTOR_NODES:
+        label = f"{label}, refactor en curso" if label else "refactor en curso"
+    return label
+
+
 def _scenario_lines(view: StatusView, status: Mapping[str, str]) -> list[str]:
     """Each scenario on its line, but the greens from before and those simply waiting.
 
@@ -709,6 +804,7 @@ def _scenario_lines(view: StatusView, status: Mapping[str, str]) -> list[str]:
     order = [sid for sid in view.progress.scenario_ids if sid in status]
     order += [sid for sid in status if sid not in order]
     current = view.values.get("current") if view.next_nodes else None
+    held = _held(view)
     lines = ["Escenarios:"]
     previous: list[str] = []
     waiting: list[str] = []
@@ -716,15 +812,15 @@ def _scenario_lines(view: StatusView, status: Mapping[str, str]) -> list[str]:
         st = status[sid]
         label = ""
         if st == "green":
-            kind = _green_kind(view, sid)
-            if kind == "previous" and sid not in view.by_hand:
+            found = _green_label(view, sid, current)
+            if found is None:
                 previous.append(sid)
                 continue
-            label = "registrado a mano" if sid in view.by_hand else _LABELS.get(kind, "")
-            if sid == current and _step(view) in _REFACTOR_NODES:
-                label = f"{label}, refactor en curso" if label else "refactor en curso"
+            label = found
         elif sid == current:
             label = "en curso"
+        elif sid in held:
+            label = "retenido por la persona"
         elif st == "pending":
             waiting.append(sid)
             continue

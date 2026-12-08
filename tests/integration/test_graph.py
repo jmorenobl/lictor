@@ -738,9 +738,10 @@ _SCENARIOS = json.dumps(
     {"scenarios": ["IVA-001", "IVA-002"], "reason": "IVA-002 ya fija el tipo"}, ensure_ascii=False
 )
 _SEALED_NOTE = (
-    "El driver declaró un conflicto en IVA-001, IVA-002 y se selló igual: comprueba esos "
-    "escenarios antes de integrar. Detalle en .lictor/report.md"
+    "El driver declaró un conflicto en IVA-001, IVA-002 y se selló igual; la persona decidió "
+    "seguir: comprueba esos escenarios antes de integrar. Detalle en .lictor/report.md"
 )
+_DISMISS = {"decision": "dismiss", "held": []}
 
 
 class _ConflictingDriver(FakeExecutor):
@@ -774,7 +775,38 @@ def _driver_conflict_run(
     **options: Any,
 ) -> tuple[dict[str, Any], FakeExecutor]:
     """A run whose driver declares `declared`; `options` override the fake's, and `implemented`
-    what each scenario's implementer writes."""
+    what each scenario's implementer writes. A conflict on scenarios pauses it (0.32.0): with
+    `decision`, the pause gets it as its answer and the run goes on."""
+    decision = options.pop("decision", None)
+    graph, config, executor = _driver_conflict_graph(
+        tmp_path, driver_test, run_id, unbuildable=unbuildable, declared=declared, **options
+    )
+    state = {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+    final_state = graph.invoke(state, config=config, durability=DURABILITY)
+    if decision is not None:
+        final_state = graph.invoke(Command(resume=decision), config=config, durability=DURABILITY)
+    return final_state, executor
+
+
+def _driver_conflict_graph(
+    tmp_path: Path,
+    driver_test: str,
+    run_id: str,
+    *,
+    unbuildable: bool = False,
+    declared: str = _RULES,
+    **options: Any,
+) -> tuple[Any, RunnableConfig, FakeExecutor]:
+    """The graph of `_driver_conflict_run`, with its checkpointer, before it is invoked."""
     implemented = options.pop(
         "implemented",
         {
@@ -792,18 +824,8 @@ def _driver_conflict_run(
         context.check_red.environment = _UnbuildableEnvironment(DynamicTestRunner(tmp_path))
     saver = get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
     graph = create_graph(context, checkpointer=saver)
-    state = {
-        "run_id": run_id,
-        "config_hash": "h",
-        "driver_fresh": True,
-        "driver_attempts": 0,
-        "attempt": 0,
-        "status": {},
-        "reasons": {},
-        "totals": {},
-    }
-    config = {"configurable": {"thread_id": run_id}}
-    return graph.invoke(state, config=config, durability=DURABILITY), executor
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    return graph, config, executor
 
 
 def test_a_driver_that_declares_a_conflict_and_cant_be_sealed_stops_with_11(
@@ -908,19 +930,26 @@ def test_a_driver_that_declares_a_conflict_and_can_be_sealed_is_sealed(tmp_path:
 
 def test_a_driver_sealed_with_a_conflict_says_so_in_every_place(tmp_path: Path) -> None:
     """N1, phase 10: the run ended with 0 and «213 escenarios en verde», and the conflict was only
-    in the driver's raw output. The exit code stays 0 until 0.32.0's pause."""
+    in the driver's raw output. Since 0.32.0 it pauses; dismissed, it ends with 0 and says so."""
     final_state, _ = _driver_conflict_run(
-        tmp_path, DRIVER_TEST_CODE, "20261030-150000-0016", declared=_SCENARIOS
+        tmp_path,
+        DRIVER_TEST_CODE,
+        "20261030-150000-0016",
+        declared=_SCENARIOS,
+        decision=_DISMISS,
     )
 
     assert final_state.get("exit_code") == 0
     assert final_state["exit_reason"].endswith(_SEALED_NOTE)
     report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "- **Conflicto del driver**: en IVA-001, IVA-002: IVA-002 ya fija el tipo" in report
+    assert "- **Decisión de la persona**: decidió seguir" in report
     assert "## Conflictos declarados" in report
+    assert "Destino: sellado; la persona decidió seguir." in report
     assert "verde (conflicto declarado)" in report
     events = (tmp_path / ".lictor" / "journal.jsonl").read_text(encoding="utf-8")
-    assert events.count('"kind":"scenarios"') == 2  # agent.finished and driver.sealed
+    # agent.finished, driver.sealed and conflict.decided
+    assert events.count('"kind":"scenarios"') == 3
 
 
 def test_a_driver_conflict_outlives_a_pause_before_its_red_check() -> None:
@@ -949,8 +978,8 @@ def test_a_driver_conflict_outlives_a_pause_before_its_red_check() -> None:
 def test_a_resumed_run_still_tells_the_conflict_its_driver_was_sealed_with(
     tmp_path: Path,
 ) -> None:
-    """The conflict lives in the state the checkpoint keeps: a budget pause after the seal
-    doesn't lose it, and the run's last line still tells it."""
+    """The conflict lives in the state the checkpoint keeps: a budget pause after the seal and
+    the decision doesn't lose it, and the run's last line still tells it."""
     executor = _ConflictingDriver(
         declared=_SCENARIOS,
         mode="good",
@@ -980,6 +1009,9 @@ def test_a_resumed_run_still_tells_the_conflict_its_driver_was_sealed_with(
 
     context.invocation.begin(0.0, context.clock.now())
     graph.invoke(state, config=config, durability=DURABILITY)
+    decided = graph.get_state(config=config)
+    assert [i.value["reason"] for t in decided.tasks for i in t.interrupts] == ["sealed_conflict"]
+    graph.invoke(Command(resume=_DISMISS), config=config, durability=DURABILITY)
     paused = graph.get_state(config=config)
     assert [i.value["reason"] for task in paused.tasks for i in task.interrupts] == ["budget"]
     assert paused.values["sealed_conflict"]["pending"] == ["IVA-001", "IVA-002"]
@@ -1023,6 +1055,7 @@ def test_every_exit_after_the_seal_tells_the_conflict(
         declared=_SCENARIOS,
         implemented={"IVA-001": _UNMET, "IVA-002": _UNMET, "fail": _UNMET, "conflict": _UNMET},
         scenario_modes=modes,
+        decision=_DISMISS,
     )
 
     assert final_state.get("exit_code") == code, final_state.get("exit_reason")
@@ -1471,3 +1504,158 @@ def test_a_checkpoint_in_memory_keeps_its_connection(tmp_path: Path) -> None:
 
     assert saver.conn is before
     assert saver.get_tuple({"configurable": {"thread_id": "t"}}) is None
+
+
+def _interrupts(graph: Any, config: RunnableConfig) -> list[str]:
+    return [i.value["reason"] for t in graph.get_state(config=config).tasks for i in t.interrupts]
+
+
+def _start(graph: Any, config: RunnableConfig, run_id: str) -> dict[str, Any]:
+    state = {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+    result: dict[str, Any] = graph.invoke(state, config=config, durability=DURABILITY)
+    return result
+
+
+def test_a_seal_with_a_conflict_on_scenarios_pauses_before_implementing_anything(
+    tmp_path: Path,
+) -> None:
+    """0.32.0, phase 10: the run went on 17 min and 3.47 $ on a conflict nobody had decided."""
+    run_id = "20261030-150000-0071"
+    graph, config, executor = _driver_conflict_graph(
+        tmp_path, DRIVER_TEST_CODE, run_id, declared=_SCENARIOS
+    )
+
+    _start(graph, config, run_id)
+
+    assert _interrupts(graph, config) == ["sealed_conflict"]
+    assert executor.calls == ["driver"], "nothing is implemented on an undecided conflict"
+    paused = graph.get_state(config=config).values
+    assert paused["seal_ok"] is True
+    assert paused["resume_to"] == "pick_next"
+
+    graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+    assert _interrupts(graph, config) == ["sealed_conflict"], "M5: only a decision resumes it"
+    assert executor.calls == ["driver"]
+
+    final = graph.invoke(Command(resume=_DISMISS), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == 0
+    assert executor.calls == ["driver", "IVA-001", "IVA-002"]
+    assert final["conflict_decision"] == _DISMISS
+
+
+def test_held_scenarios_are_neither_implemented_nor_collaterals_and_end_with_11(
+    tmp_path: Path,
+) -> None:
+    """IVA-001's code also meets IVA-002: held, it doesn't enter green as a collateral (S70 took
+    SUS-003 and SUS-007 that way in phase 10), and the report says its test passes."""
+    run_id = "20261030-150000-0072"
+    both = {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"}
+    graph, config, executor = _driver_conflict_graph(
+        tmp_path,
+        DRIVER_TEST_CODE,
+        run_id,
+        declared=_SCENARIOS,
+        implemented={"IVA-001": both, "IVA-002": both},
+    )
+    _start(graph, config, run_id)
+
+    final = graph.invoke(
+        Command(resume={"decision": "hold", "held": ["IVA-002"]}),
+        config=config,
+        durability=DURABILITY,
+    )
+
+    assert executor.calls == ["driver", "IVA-001"]
+    assert final["status"]["IVA-002"] == "pending"
+    assert final["exit_code"] == ExitCode.SPEC_CONFLICT
+    assert final["exit_reason"].startswith("Retenido por la persona: IVA-002.")
+    assert "la persona retuvo IVA-002" in final["exit_reason"]
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "## Retenidos" in report
+    assert "- **IVA-002**: retenido por la persona; su test pasa desde `" in report
+    assert "el árbol verificado de IVA-001" in report
+    assert "| IVA-002 | " in report
+    assert "pendiente (retenido)" in report
+
+
+def test_holding_what_isnt_a_scenario_decides_nothing_and_the_pause_stays(tmp_path: Path) -> None:
+    run_id = "20261030-150000-0073"
+    graph, config, executor = _driver_conflict_graph(
+        tmp_path, DRIVER_TEST_CODE, run_id, declared=_SCENARIOS
+    )
+    _start(graph, config, run_id)
+
+    graph.invoke(
+        Command(resume={"decision": "hold", "held": ["ZZZ-001"]}),
+        config=config,
+        durability=DURABILITY,
+    )
+
+    assert _interrupts(graph, config) == ["sealed_conflict"]
+    assert executor.calls == ["driver"]
+
+
+def test_a_seal_with_a_conflict_of_rules_doesnt_pause(tmp_path: Path) -> None:
+    """Not because the seal refutes it: by decision; it keeps the note of 0.31.0."""
+    final_state, executor = _driver_conflict_run(tmp_path, DRIVER_TEST_CODE, "20261030-150000-0074")
+
+    assert final_state["exit_code"] == 0
+    assert executor.calls == ["driver", "IVA-001", "IVA-002"]
+    assert "conflict_decision" not in final_state
+
+
+def test_a_green_names_the_code_it_rewrote_before_the_run_and_whose_it_was(
+    tmp_path: Path,
+) -> None:
+    """0.32.0, phase 10: RIT-003 changed a line of CON-006 from before the run, and nothing
+    said it. With a real git: the line, its scenario by its trailer, and the conflict's mark."""
+    executor = _ConflictingDriver(
+        declared=json.dumps({"scenarios": ["IVA-001", "CON-006"]}),
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    context = dataclasses.replace(context, build_report=BuildReport(context.event_log))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "iva.py").write_text("# regla de CON-006\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src"], cwd=tmp_path, check=True, capture_output=True)
+    message = "feat(CON-006): regla\n\nScenario: CON-006\n"
+    subprocess.run(["git", "commit", "-qm", message], cwd=tmp_path, check=True)
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    run_id = "20261030-150000-0075"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    _start(graph, config, run_id)
+
+    final = graph.invoke(Command(resume=_DISMISS), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == 0
+    journal = [
+        json.loads(line)
+        for line in (tmp_path / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+    ]
+    greens = {
+        e["scenarioid"]: e["data"] for e in journal if e["type"] == "lictor.scenario.green.v1"
+    }
+    assert greens["IVA-001"]["rewritten"]["prior"] == {"src/iva.py": [[1, 1]]}
+    assert greens["IVA-001"]["rewritten"]["owners"] == ["CON-006"]
+    assert greens["IVA-001"]["conflict_owners"] == ["CON-006"]
+    assert not greens["IVA-002"].get("rewritten", {}).get("prior"), "this run's code isn't"
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "## Código anterior reescrito por la implementación" in report
+    assert "- **Código del conflicto reescrito**: IVA-001 reescribió código de CON-006" in report

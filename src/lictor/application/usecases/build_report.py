@@ -19,6 +19,13 @@ from lictor.domain.basic_stub_proof import (
 )
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.complexity import describe_over
+from lictor.domain.conflict_pause import (
+    CONFLICT_DECIDED,
+    SEALED_CONFLICT,
+    Decision,
+    HeldScenarios,
+    decision_clause,
+)
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.declared_conflict import DeclaredConflicts
@@ -80,7 +87,7 @@ from lictor.domain.results import (
     recorded_duration,
     recorded_from_failed_run,
 )
-from lictor.domain.rewritten import NOTHING_REWRITTEN, Rewritten
+from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
@@ -1063,12 +1070,12 @@ def _retirement_notes(events: list[Event], retired: Mapping[str, Event]) -> list
     ]
 
 
-def _status_cell(scenario: Mapping[str, Any], marked: bool) -> str:
+def _status_cell(scenario: Mapping[str, Any], marked: bool, held: bool = False) -> str:
     """A scenario's status, and for a green how it got there and whether the sealed driver
-    named it in a conflict (N1)."""
+    named it in a conflict (N1); a pending one a person held says so (0.32.0)."""
     status = status_text(scenario["status"])
     if scenario["status"] != "green":
-        return status
+        return f"{status} (retenido)" if held and scenario["status"] == "pending" else status
     if scenario["already_met"]:
         status = f"{status} (ya se cumplía)"
     elif scenario["collateral"]:
@@ -1091,7 +1098,7 @@ def _scenario_table(
         driver = info["driver"]
         lines.append(_row(DRIVER_OWNER, "Driver de aceptación", driver["status"], driver))
     for sid, s in sorted(info["scenarios"].items()):
-        status = _status_cell(s, info["conflicts"].marked(sid))
+        status = _status_cell(s, info["conflicts"].marked(sid), sid in info["held"].held)
         refactor = info["refactors"].get(sid)
         lines.append(_row(sid, s["name"], status, s, _refactor_text(refactor)))
     refactors = list(info["refactors"].values())
@@ -1241,6 +1248,9 @@ class BuildReport:
             "turns": Turns(),
             # Every conflict the calls declared, and what became of each (N1).
             "conflicts": DeclaredConflicts(),
+            # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
+            "held": HeldScenarios(),
+            "green_rewrites": GreenRewrites(),
             "stub_unchecked": [],
             "unchecked_why": "",
             "driver_exempt": [],
@@ -1278,6 +1288,7 @@ class BuildReport:
             "lictor.scenario.reregistered.v1": self._on_scenario_reregistered,
             REFACTORED: self._on_scenario_refactored,
             UNEXECUTED: self._on_unexecuted,
+            CONFLICT_DECIDED: self._on_conflict_decided,
         }
         handler = handlers.get(ev.type)
         if handler is not None:
@@ -1347,6 +1358,8 @@ class BuildReport:
             info["collateral"].append(
                 f"- **{sid}**: pasó {how} en `{str(ev.data.get('commit', ''))[:12]}`"
             )
+        if sid and not ev.data.get("collateral"):
+            info["green_rewrites"].green(sid, ev.data)
         if sid and sid in info["scenarios"]:
             info["scenarios"][sid]["status"] = "green"
             info["scenarios"][sid]["commit"] = str(ev.data.get("commit", "-"))
@@ -1370,7 +1383,17 @@ class BuildReport:
                 "last_error": str(ev.data.get("last_error") or ev.data.get("details") or ""),
             }
 
+    @staticmethod
+    def _on_conflict_decided(ev: Event, info: dict[str, Any]) -> None:
+        """The person's decision on the sealed conflict; a repeated one replaces the last."""
+        info["held"].decided(ev.data)
+        decision = Decision.of(ev.data)
+        if decision is not None:
+            info["conflicts"].decided(decision_clause(decision))
+
     def _on_run_stopped(self, ev: Event, info: dict[str, Any]) -> None:
+        if ev.data.get("pause") == SEALED_CONFLICT:
+            info["conflicts"].paused()
         info["finished_at"] = ev.time
         raw_exit = ev.data.get("exit_code", 0)
         if isinstance(raw_exit, (int, str)):
@@ -1497,6 +1520,7 @@ class BuildReport:
         attempt = ev.data.get("attempt")
         if ev.data.get("ok") and isinstance(attempt, int):
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
+        info["held"].verified(str(sid), ev.data)
         owner = _verified_owner(info, sid, refactor=refactor)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
@@ -1563,7 +1587,9 @@ class BuildReport:
     def _format_markdown(self, info: dict[str, Any]) -> str:
         greens = sum(1 for s in info["scenarios"].values() if s["status"] == "green")
         quarantined = len(info["quarantines"])
-        pending = len(info["scenarios"]) - greens - quarantined
+        held = info["held"].section_lines(_greens(info))
+        held_count = len(info["held"].waiting(_greens(info)))
+        pending = len(info["scenarios"]) - greens - quarantined - held_count
         refactors = list(info["refactors"].values())
         owners = [
             *info["scenarios"].values(),
@@ -1584,6 +1610,7 @@ class BuildReport:
             *([f"- **Ejecución**: {info['run_id']}"] if info.get("run_id") else []),
             f"- **Escenarios en verde**: {greens}",
             f"- **Escenarios en cuarentena**: {quarantined}",
+            *_held_summary(held_count),
             *_released_summary(info),
             f"- **Escenarios pendientes**: {pending}",
             f"- **Código de salida**: {info['exit_code']}",
@@ -1592,6 +1619,7 @@ class BuildReport:
             f"- **Coste total**: {cost_text(float(totals['cost_usd']), _COST_DECIMALS)}",
             f"- **Duración total**: {_total_duration(info)}",
             *info["conflicts"].summary_lines(),
+            *info["green_rewrites"].summary_lines(),
             *_fix_summary(info["fixes"]),
             *_proof_summary(info["proof"]),
         ]
@@ -1601,11 +1629,18 @@ class BuildReport:
         lines.extend(["", "## Por fichero", *_file_lines(info, float(totals["cost_usd"]))])
 
         lines.extend(["", "## Cuarentenas", *_quarantine_lines(info)])
+        lines.extend(_section("Retenidos", held))
         lines.extend(_section("Salieron de cuarentena", _released_lines(info)))
         lines.extend(_section("Arreglos de Lictor", _fix_lines(info)))
 
         lines.extend(["", "## Comprobaciones del rojo", *_red_check_lines(info)])
         lines.extend(_green_sections(info))
+        lines.extend(
+            _section(
+                "Código anterior reescrito por la implementación",
+                info["green_rewrites"].section_lines(),
+            )
+        )
         lines.extend(["", "## Refactors", *_refactor_lines(info)])
 
         lines.extend(["", "## Denegaciones"])
@@ -1683,6 +1718,15 @@ class BuildReport:
 
         lines.append("")
         return "\n".join(lines)
+
+
+def _held_summary(held: int) -> list[str]:
+    """«Escenarios retenidos» in «Resumen», only when the person held any (0.32.0)."""
+    return [f"- **Escenarios retenidos**: {held}"] if held else []
+
+
+def _greens(info: Mapping[str, Any]) -> list[str]:
+    return [sid for sid, s in info["scenarios"].items() if s["status"] == "green"]
 
 
 def _has_gap(info: Mapping[str, Any], code: str) -> bool:
