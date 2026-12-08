@@ -5,11 +5,13 @@ before it raised first, so pytest-bdd never looked the When up, and the red look
 runs with the stubs replaced reached it, and told the agent a wrong recipe («compara con assert…»)
 as an error outside the project.
 
-Here the Given of every scenario calls the stub, and the When of IVA-001 has no definition. The
-profile's plugin looks every step up before the first one runs, with pytest-bdd's own lookup, so
-the red already names it: the first attempt is rejected as `paso_sin_definir` before any impostor
-runs. If that lookup went away, only pytest-bdd's hook would tell it, past the Given, and this
-case would fail: it is the test that the internal API still holds.
+Here the Given of every scenario calls the stub, and the When of IVA-001 and IVA-003 has no
+definition. The profile's plugin looks every step up before the first one runs, with pytest-bdd's
+own lookup, so the red already names it: the first attempt is rejected with both tests to fix as
+`undefined_step` (0.33.0: judged test by test, the rejection's `reason` is `escenarios`). The
+stubs' impostors still run for the tests in play, but the cause the red found first stands. If
+that lookup went away, only pytest-bdd's hook would tell it, past the Given, and this case would
+fail: it is the test that the internal API still holds.
 """
 
 from lictor.domain.model import AgentTask
@@ -57,11 +59,15 @@ def test_an_undefined_step_a_stub_hides_is_named_at_the_red(make_project: Projec
 
     assert outcome == Outcome(0), agent.calls
     [rejected] = events_of(root, "driver.rejected")
-    assert (rejected["data"]["attempt"], rejected["data"]["reason"]) == (1, "paso_sin_definir")
+    assert (rejected["data"]["attempt"], rejected["data"]["reason"]) == (1, "escenarios")
+    undefined = {"verdict": "to_fix", "kind": "undefined_step"}
+    scenarios = rejected["data"]["scenarios"]
+    assert (scenarios["IVA-001"], scenarios["IVA-003"]) == (undefined, undefined)
     assert "«Cuando calculo el IVA general»" in rejected["data"]["error"]
     assert "defínelo en tests/acceptance" in rejected["data"]["error"]
-    # Rejected before the stubs' impostors ran: no run with the stubs replaced.
-    red = next((root / ".lictor" / "runs").glob("*/driver/001-red"))
-    assert not list(red.glob("impostor-*"))
+    # The red names it first: the stubs' impostors, which still run for the tests in play,
+    # never tell it the wrong recipe of a test that doesn't check what the stubs return.
+    assert "compara con assert" not in rejected["data"]["error"]
+    assert "pasa también" not in rejected["data"]["error"]
     assert "«Cuando calculo el IVA general»" in agent.prompts["driver"][1]
     assert false_greens(root) == []

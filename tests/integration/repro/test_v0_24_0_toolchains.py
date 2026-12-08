@@ -59,8 +59,20 @@ def _impl(source: str = GO_IMPL) -> object:
     return impl
 
 
-def _rejections(root: Path) -> list[str]:
-    return [e["data"]["reason"] for e in events_of(root, "driver.rejected")]
+def _rejections(root: Path) -> list[tuple[str, dict[str, str]]]:
+    """Each rejection's reason and the cause of each test it asks to fix (0.33.0: judged test by
+    test, a rejection with only per-test problems has `escenarios` as its reason)."""
+    return [
+        (
+            e["data"]["reason"],
+            {
+                sid: judged["kind"]
+                for sid, judged in e["data"]["scenarios"].items()
+                if judged["verdict"] == "to_fix"
+            },
+        )
+        for e in events_of(root, "driver.rejected")
+    ]
 
 
 @pytest.mark.parametrize("check", ["vacuo", "debil"])
@@ -77,7 +89,7 @@ def test_go_a_test_that_passes_with_every_constant_is_rejected_and_its_retry_is_
 
     outcome = run_lictor(root, agent)
 
-    assert _rejections(root) == ["impostor"]
+    assert _rejections(root) == [("escenarios", {"NIF-002": "basic_impostor"})]
     told = agent.prompts["driver"][1]
     assert "El test Test_NIF_002 del escenario NIF-002 pasa también" in told
     assert "return false" not in told.split("El intento anterior falló")[1]
@@ -230,7 +242,7 @@ def test_node_a_test_that_asserts_nothing_is_rejected(tmp_path: Path) -> None:
 
     assert run_lictor(root, agent) == Outcome(0)
 
-    assert _rejections(root) == ["impostor"]
+    assert _rejections(root) == [("escenarios", {"IVA-001": "basic_impostor"})]
     assert (
         "El test IVA-001 IVA general del escenario IVA-001 pasa también"
         in (agent.prompts["driver"][1])
@@ -319,7 +331,8 @@ def test_go_one_rejection_says_both_the_vacuous_test_and_the_vet_warning(tmp_pat
 
     assert run_lictor(root, agent) == Outcome(0)
 
-    assert _rejections(root) == ["impostor"]
+    # The control's rejection is the whole driver's, and still names the vacuous test to fix.
+    assert _rejections(root) == [("control", {"NIF-002": "basic_impostor"})]
     told = agent.prompts["driver"][1]
     assert "El test Test_NIF_002 del escenario NIF-002 pasa también" in told
     assert "El commit del driver no pasa el control 'vet'" in told
