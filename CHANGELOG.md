@@ -7,6 +7,88 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.33.0] - 2026-12-09
+
+### Añadido
+
+- **Un escenario que Lictor no puede probar espera a una persona al final del run.** Un test que
+  pasa y que Lictor no puede probar que compruebe el resultado (un resultado de la interfaz que no
+  se puede alterar, un perfil sin impostor de la interfaz o un escenario reabierto que sigue
+  pasando) ya no para el run con 10. El driver se sella sin él y, con todo lo demás hecho, el run
+  vuelve a ejecutar la aceptación sobre HEAD: registra lo que el impostor de la interfaz prueba
+  ahora y se pausa con 11 para el resto, nombrando cada test y por qué. La persona responde con
+  `lictor run --assert <ID>` (repetible o con comas; `--yes` sin terminal) o `--no-assert`, nunca
+  el agente que orquesta. Lo afirmado entra en un commit con `Lictor-Asserted-By` y `Lictor-Run`,
+  con el test, el commit en que pasó y lo que dijo la interfaz; lo no afirmado queda pendiente, el
+  run acaba con 10 y el siguiente en ese worktree vuelve a preguntar. Un test que ya no pasa, que
+  no existe, que no comprueba el resultado o que es de dos escenarios no se pregunta: 10 con la
+  causa. La misma respuesta otra vez no hace nada, otra distinta sale con 10 sin escribir nada, y
+  una que un kill dejó solo en el diario se aplica al relanzar. Enmienda de la ADR-0011.
+- **Cada verificación vigila los tests que esperan afirmación como verdes.** Un intento de
+  implementación o de refactor que rompe uno se rechaza («el test de SID, que el código ya
+  cumplía, deja de pasar»); si acaba en cuarentena, el motivo lo nombra primero. Los prompts del
+  implementador y del refactor los nombran para que no los rompan.
+- **`driver_declarado`: un implementador que culpa al driver sellado va a una cuarentena propia**
+  (salida 30, no 11), con las rutas que nombra y lo que hace la persona: integrar la rama del run,
+  corregir el driver en el checkout sin tocar el escenario y lanzar `lictor run --new`. Si un verde
+  posterior lo saca de cuarentena, el run sale con 0 y dice que el driver no se lo impedía.
+- **El diario, la terminal, `report.md` y `status` cuentan lo no probado y la afirmación.** Nuevos
+  eventos `lictor.assertion.decided.v1` y `lictor.scenario.asserted.v1`; `driver.rejected` y
+  `driver.sealed` llevan el veredicto y la causa de cada test, y `driver.sealed` y
+  `driver.checked` los que quedan por afirmar, con `to_assert.txt` para la persona. La terminal
+  avisa con ⚠ al sellar y dice la pausa; `report.md` cuenta «Escenarios sin probar», marca
+  «pendiente (sin probar)», «pendiente (sin afirmar)» y «verde (afirmado)», dice quién afirmó cada
+  verde en el run, y separa un verde afirmado por una persona, en un run o con `register`, de uno
+  registrado a mano; `status` dice «pausada al final, espera tu afirmación»
+  con las dos órdenes, y `status --json` gana `awaiting_assertion`, `asserted_by_person` y los
+  verdes `asserted`.
+- **La skill explica la pausa de afirmación**: qué leer con la persona, las dos salidas, y que el
+  agente que orquesta nunca elige `--assert` ni `--no-assert` por ella.
+
+### Cambiado
+
+- **El rojo de un driver nuevo se juzga test a test.** Antes paraba en la primera fase que
+  rechazaba, y un solo test que el impostor no podía probar rechazaba el driver entero. Ahora cada
+  test queda aceptado, por corregir o por afirmar; solo un problema del driver entero (el entorno,
+  una aceptación caída, el mapeo, tests sin escenario, un control, un verde que deja de pasar)
+  corta las fases. Con tests por corregir hay otro intento, y su error dice cada test con su
+  causa, primero lo que el intento anterior aceptaba y este ya no; al agotar los intentos sale con
+  10, nombrando las causas de cada intento. Los tests por afirmar nunca gastan un intento.
+- **Lo que no se probó viaja con el sello.** `seal.json` nombra los tests con los que el driver se
+  selló sin probarlos: el rojo del driver sellado nunca los registra como colaterales, ni en este
+  run ni en otro que conserve el sello. Enmienda de la ADR-0004.
+- **`lictor register` pide un test.** Ejecuta la aceptación sobre HEAD en el entorno de
+  verificación (sin él sale con 40): registra sin preguntar lo que prueba el impostor de la
+  interfaz, y pide afirmar el resto. Un escenario sin test, con uno que falla, que no comprueba el
+  resultado o que es de dos escenarios no registra nada, ni los demás; uno sin test remite a
+  `lictor run`. Sus commits llevan `Lictor-Run: register-<id>`. Adoptar un proyecto con código va
+  ahora por `lictor run`, que pregunta al final. Enmienda de la ADR-0006.
+- **El código de salida 11 puede ser la pausa del final**, además de la del conflicto del driver.
+  Si sigue lo dicen su motivo y `lictor status` (`awaiting_assertion` en `--json`).
+- **El 10 cuenta lo que la persona no afirmó**, después del 11 y del 30, y toda salida anterior al
+  final nombra los tests por afirmar que aún no se han preguntado.
+- **`status --json` cambia `held` por `excluded`**, que da por escenario si lo retuvo la persona
+  (`held`) o espera afirmación (`to_assert`). No se reanuda una ejecución de una versión anterior.
+- **El grafo pasa a 16 nodos** con `assert_scenarios` y `commit_assertions`; la guarda de la
+  reanudación acepta sus commits vacíos solo con su nodo pendiente y nombrando lo que el checkpoint
+  permite.
+- **La mutación de Lictor va en dos partes, cada una con su 95 %.** La pasada entera llegó a
+  16 680 mutantes y al corte de 900 s de su control. `scripts/mutation_score.py --shard K/N` reparte
+  los módulos de `[tool.mutmut]` enteros, equilibrados por los nodos de sus funciones, y cuenta solo
+  los mutantes de su parte; cada parte es un control de `lictor.json` (`mutation-1`,
+  `mutation-2`) y un job de la CI («Mutación (parte N de 2)»), con el mismo `min_score` sobre sus
+  propios mutantes. Si cada parte llega, llega la pasada entera.
+
+### Corregido
+
+- **Un escenario reabierto que sigue pasando ya no para el run con 10** pidiendo
+  `lictor register`: se pregunta a la persona al final, con todo lo demás hecho.
+- **El prompt del driver y el «Nivel de prueba» de `doctor`** ya no dicen que un escenario que el
+  código ya cumple, sin impostor de la interfaz, rechaza el driver hasta agotar sus intentos.
+- **Un problema de todo el driver tan largo como el límite del rechazo se dice solo**, sin pasarse
+  del límite con «… y N más»; y `status` de una pausa por conflicto cuyo registro no se puede leer
+  ya no escribe «driver :».
+
 ## [0.32.0] - 2026-12-09
 
 ### Añadido
@@ -1876,7 +1958,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.32.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/jmorenobl/lictor/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/jmorenobl/lictor/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/jmorenobl/lictor/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/jmorenobl/lictor/compare/v0.29.0...v0.30.0

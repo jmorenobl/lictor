@@ -103,7 +103,8 @@ def test_a_test_that_reads_without_asserting_is_rejected(make_project: ProjectFa
     assert outcome == Outcome(0), agent.calls
     assert agent.calls[:2] == ["driver", "driver"]
     [rejected] = events_of(root, "driver.rejected")
-    assert rejected["data"]["reason"] == "impostor"
+    assert rejected["data"]["reason"] == "escenarios"
+    assert rejected["data"]["scenarios"]["IVA-001"]["kind"] == "stub_impostor"
     error = str(rejected["data"]["error"])
     assert (
         "El test test_iva_001 del escenario IVA-001 pasa también cuando los stubs devuelven otro "

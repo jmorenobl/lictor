@@ -1,19 +1,32 @@
 """CheckRed use case for verifying acceptance test driver against red rule."""
 
-import json
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal, get_args
 
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.events import new_event
+from lictor.application.interface_check import (
+    AcceptanceSetup,
+    Changes,
+    InterfaceCheck,
+    InterfaceRuns,
+    Proving,
+    RunBroken,
+    SuiteRun,
+    ToProve,
+    inside,
+    scenario_str,
+    targets_env,
+    writable_files,
+)
 from lictor.application.ports import AuditSink, ReportReader, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
     DRIVER_OWNER,
     attempt_prefix,
     describe_crash,
-    fill_report_paths,
     format_output,
     new_step_dir,
     relative_to_project,
@@ -74,23 +87,39 @@ from lictor.domain.driver_measures import (
     variant_word,
 )
 from lictor.domain.driver_rejections import DriverRejection, driver_exhausted_reason
+from lictor.domain.driver_verdict import (
+    BASIC_IMPOSTOR,
+    INTERFACE_FIXABLE,
+    KEPT_STUB,
+    NO_INTERFACE_IMPOSTOR,
+    PROVED,
+    RED,
+    RED_RULE,
+    RESPECIFIED,
+    STUB_IMPOSTOR,
+    STUB_UNCHECKED,
+    UNDEFINED_STEP,
+    DriverJudgement,
+    WholeProblem,
+    interface_final,
+    judged,
+    judgement_text,
+    next_step,
+    sealed_unproved_kind,
+    to_assert_text,
+    verdict_of,
+)
 from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
-from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
 from lictor.domain.head_controls import (
     driver_control_problem,
     driver_controls,
 )
 from lictor.domain.interface_proof import (
-    ALTERED_STEPS,
     InterfaceImpostor,
     InterfaceProof,
-    interface_proofs,
     person_notes,
     unproved_reason,
-    unreadable,
-    weighed_proof,
-    weighs_the_gherkin,
     without_impostor_reason,
 )
 from lictor.domain.model import Candidate, CommandOutput, ScenarioId, TestCaseResult
@@ -98,25 +127,24 @@ from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import (
-    ACCEPTANCE_ENV,
     NOT_IMPLEMENTED,
     RETIRED_TRAILER,
     Impostors,
     MapLink,
     RedOracle,
     RedVerdict,
+    ScenarioClass,
     StubConstant,
     condense_error,
     describe_suppressions,
     impostor_problem,
-    impostor_source,
     judge_red,
     map_test_cases_to_scenarios,
     mapping_failure_reason,
     present_scenarios,
+    reason_room,
     registration_subject,
     render_full_error,
-    stub_lines,
     suppression_matches,
     unmapped_cases,
 )
@@ -128,31 +156,8 @@ from lictor.domain.stub_proof import (
     stub_reason,
     stub_verdict,
 )
-from lictor.domain.value_runs import ValueGroup, value_groups
+from lictor.domain.value_runs import value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
-
-_REGISTER_HINT = (
-    "Corrige el test para que compruebe el resultado. Solo si el código ya cumplía el escenario "
-    "antes de esta ejecución, regístralo tú y relanza: `lictor register {ids}`. Al adoptar Lictor "
-    "en un proyecto con código, hazlo antes de la primera ejecución."
-)
-
-# What no retry of the driver can change: the impostor can't alter what the interface returns, or
-# a run of it told nothing. Neither says the test is wrong, so this doesn't either.
-_UNDECIDED_HINT = (
-    "Otro intento del driver no lo cambiaría. Si el código ya cumplía estos escenarios, "
-    "regístralos tú y relanza: `lictor register {ids}`. Si no, revisa antes su test: nada ha "
-    "probado que compruebe el resultado."
-)
-
-# The same, when some test only proved it reads its scenario's value, or the code raised for a value
-# the impostor altered: such a test may compare the value with what a Given stored, so nothing
-# invites to register it before reading it (ADR-0016).
-_READ_THEM_HINT = (
-    "Lee antes esos tests: nada ha probado que comparen lo que devuelve el código con el valor "
-    "del escenario."
-)
-_NO_RETRY = "Otro intento del driver no lo cambiaría."
 
 PROOF_TRAILER = "Lictor-Proof"
 INTERFACE_PROOF = "interfaz"  # the trailer's value: the impostor of the interface proved it
@@ -169,9 +174,8 @@ RejectionKind = Literal[
     "regla_del_rojo",
     "paso_sin_definir",
     "impostor",
-    "sin_prueba",
-    "especificacion_cambiada",
     "control",
+    "escenarios",  # no problem of the whole driver: some tests keep it from the seal (0.33.0)
 ]
 
 
@@ -211,6 +215,27 @@ class CheckRedRequest:
     # What the fresh driver's call declared, judged: told with its seal or its rejection (N1).
     conflict: DeclaredConflict | None = None
 
+    @property
+    def setup(self) -> AcceptanceSetup:
+        """How the acceptance runs and is read, as every run of the red check shares it."""
+        return AcceptanceSetup(
+            project_root=self.project_root,
+            run_id=self.run_id,
+            acceptance_run=self.acceptance_run,
+            acceptance_timeout_s=self.acceptance_timeout_s,
+            acceptance_failure_exit_codes=self.acceptance_failure_exit_codes,
+            scenario_files=self.scenario_files,
+            oracle=self.oracle,
+            link=self.link,
+            impostors=self.impostors,
+            targets_variable=self.targets_variable,
+        )
+
+    @property
+    def scenario_ids(self) -> list[str]:
+        """Every scenario of the specification, by its ID."""
+        return [scenario_str(sid) for sid in self.all_scenario_ids]
+
 
 @dataclass(frozen=True)
 class _Rejection:
@@ -223,6 +248,37 @@ class _Rejection:
     output: str = ""
     # The blocking controls the driver's commit didn't pass, for the person once attempts run out.
     controls: tuple[str, ...] = ()
+    # The reason unbounded, for `runs/`, when `reason` was already bounded for the next prompt.
+    full: str | None = None
+
+
+@dataclass
+class _Judging:
+    """What the red check found of each test of a fresh driver, phase after phase (0.33.0).
+
+    Only kinds and facts: the texts the agent and the person read are rebuilt from them. Each
+    phase adds what it found; `judged` keeps the worst of each test.
+    """
+
+    kinds: list[tuple[str, str]] = field(default_factory=list)
+    details: dict[str, str] = field(default_factory=dict)  # the facts of each test's problem
+    cases: list[TestCaseResult] = field(default_factory=list)  # what the red rule showed failing
+    notes: list[str] = field(default_factory=list)  # told after the tests, for the next attempt
+    outputs: list[str] = field(default_factory=list)  # of the runs that told nothing, for `runs/`
+    person: list[str] = field(default_factory=list)  # why the interface couldn't judge some
+
+    def add(
+        self, sid: str, kind: str, detail: str = "", case: TestCaseResult | None = None
+    ) -> None:
+        self.kinds.append((sid, kind))
+        if detail and verdict_of(kind) in ("to_fix", "to_assert"):
+            self.details.setdefault(sid, detail)
+        if case is not None:
+            self.cases.append(case)
+
+    def judgement(self, whole: "_Rejection | None" = None) -> DriverJudgement:
+        problems = [WholeProblem(whole.kind, whole.reason)] if whole is not None else []
+        return judged(self.kinds, problems)
 
 
 @dataclass(frozen=True)
@@ -247,6 +303,8 @@ class _Registration:
     stub_unchecked: tuple[str, ...] = ()
     unchecked_why: str = ""  # "interfaz", "sin_stub" or "sin_marca": the person reads why
     measures: DriverMeasures | None = None  # what the stricter rules would say; a fresh driver's
+    # What each phase said of each test, shared by every copy `replace` makes.
+    judging: _Judging = field(default_factory=_Judging)
 
     @property
     def subject(self) -> str:
@@ -257,90 +315,6 @@ class _Registration:
         if not self.collateral:
             return "volver a registrar sin agente"
         return "registrar sin agente"
-
-
-@dataclass(frozen=True)
-class _InterfaceRuns:
-    """What the impostor of the interface proved, and what each of its runs reported."""
-
-    proofs: dict[str, InterfaceProof]
-    control: Mapping[str, TestCaseResult]  # empty when the run told nothing
-    modes: Mapping[str, Mapping[str, TestCaseResult]]
-    gherkin: Mapping[str, GherkinFacts] = field(default_factory=dict)  # ADR-0016
-    unweighed: Mapping[str, InterfaceProof] = field(default_factory=dict)  # the interface's alone
-
-
-@dataclass(frozen=True)
-class _Proving:
-    """One proof by the impostors: what is judged, over which candidate, and where its evidence
-    goes (`interfaz-<modo>`, `gherkin-<modo>-<n>`; `stubs-` before them over the stubs)."""
-
-    request: CheckRedRequest
-    step_dir: Path
-    rev: str
-    impostor: InterfaceImpostor
-    judged: "_ToProve"
-
-    def evidence(self, impostor: str, run: str) -> Path:
-        prefix = impostor if self.judged.stubs_at is None else f"stubs-{impostor}"
-        return self.step_dir / f"{prefix}-{run}"
-
-
-@dataclass(frozen=True)
-class _Told:
-    """What one run of the impostors is told: the interface's mode, whether it traces the
-    driver's calls, and what the impostor of the Gherkin does (None: it isn't told)."""
-
-    mode: str
-    trace: bool = False
-    gherkin: Mapping[str, object] | None = None
-    targets: Sequence[str] | None = None  # the tests it runs alone (None: the whole acceptance)
-
-
-@dataclass(frozen=True)
-class _Changes:
-    """What the runs of one value change: in which modes, and whether it is a Given's (S55)."""
-
-    modes: tuple[str, ...]
-    given: bool = False
-
-    def told(self, mode: str, number: int) -> dict[str, object]:
-        if self.given:
-            return {"mode": mode, "given": True, "given_target": number}
-        return {"mode": mode, "target": number}
-
-
-@dataclass
-class _ValueRuns:
-    """What the runs of the values reported: each number's second control, and each change, by
-    mode and number."""
-
-    again: dict[int, Mapping[str, TestCaseResult]] = field(default_factory=dict)
-    changed: dict[tuple[str, int], Mapping[str, TestCaseResult]] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class _Ran:
-    """Where one run of the impostors left its report, and how it ended."""
-
-    run_dir: Path
-    output: CommandOutput
-    mode: str
-
-
-@dataclass(frozen=True)
-class _ToProve:
-    """What the impostor of the interface judges: these tests, over the stubs at a constant or,
-    without one, over the code as it is."""
-
-    scenario_ids: Sequence[str]
-    stubs_at: StubConstant | None = None
-    # Wrap the stubs too, as any function: only to trace what reaches them, never to alter (S55).
-    wrap_stubs: bool = False
-
-    def told(self, stubs: Mapping[str, list[int]]) -> list[tuple[str, list[int]]]:
-        """The stubs' lines the impostor of the interface leaves unwrapped."""
-        return [] if self.wrap_stubs else list(stubs.items())
 
 
 @dataclass
@@ -362,16 +336,16 @@ def _test_lines(
     outcomes: Mapping[str, BasicOutcome],
     ran: _DeclaredRuns,
     writable: Sequence[str],
-) -> list[str]:
+) -> dict[str, str]:
     """A line per rejected test: none may let the driver be sealed silently. With no variant that
     ran, what failed is the variants, said apart, not each test (V1 of Fable's second look)."""
     ran_some = any(run is not None for run in ran.reported)
-    return [
-        basic_reason(sid, registration.pending_names.get(sid, sid), outcome, writable)
+    return {
+        sid: basic_reason(sid, registration.pending_names.get(sid, sid), outcome, writable)
         for sid, outcome in outcomes.items()
         if outcome in ("sobrevive", "sigue_sin_implementar")
         or (outcome == "sin_juzgar" and ran_some)
-    ]
+    }
 
 
 def _with_declared(
@@ -411,6 +385,8 @@ class CheckRedResult:
     failed_at: str | None = None
     # What rejected this attempt, for the cause of each one once they run out (S36).
     rejection: DriverRejection | None = None
+    # Passing tests no retry can prove (0.33.0): sealed without them, for a person to decide.
+    to_assert: tuple[str, ...] = ()
 
 
 class CheckRed:
@@ -437,6 +413,7 @@ class CheckRed:
         self._runs: list[tuple[str, int]] = []
         self._started = self.clock.now()
         self._step_name = ""
+        self.interface = InterfaceCheck(environment, vcs, self.reader, on_run=self._ran)
 
     def execute(self, request: CheckRedRequest) -> CheckRedResult:
         """Run acceptance tests, check red rule, and seal driver if fresh and valid."""
@@ -467,14 +444,22 @@ class CheckRed:
             if isinstance(judged, CheckRedResult):
                 return judged
             registration = judged
-
-            commit_sha: str | None = None
-            if request.driver_fresh:
-                commit_sha = self._seal(request, tree, candidate, step_dir, registration)
+            judgement = registration.judging.judgement()
+            if _rejected_by_its_tests(request, judgement):
+                return self._reject_judged(request, step_dir, registration, None)
+            commit_sha = (
+                self._seal(request, tree, candidate, step_dir, registration)
+                if request.driver_fresh
+                else None
+            )
             self._advance(request, candidate, registration)
+            status = _without_to_assert(result.scenario_status, judgement.to_assert)
             if not request.driver_fresh:
-                self._checked(request, step_dir, result)
-        return replace(result, commit_sha=commit_sha)
+                checked = replace(result, scenario_status=status)
+                self._checked(request, step_dir, checked, judgement.to_assert)
+        return replace(
+            result, scenario_status=status, commit_sha=commit_sha, to_assert=judgement.to_assert
+        )
 
     def _judge_beyond_the_red(
         self,
@@ -498,21 +483,17 @@ class CheckRed:
             rejection, registration = self._stub_impostors(
                 request, step_dir, rev, tree, registration
             )
-        proofs: dict[str, InterfaceProof] | None = None
         if rejection is None:
-            rejection, registration, proofs = self._interface_step(
-                request, step_dir, rev, registration
-            )
+            rejection, registration = self._interface_step(request, step_dir, rev, registration)
         if registration.measures is not None:
             self._measured(request, step_dir, registration.measures)
-        rejection = self._with_controls(request, step_dir, rev, rejection)
+        for sid in registration.stub_unchecked:
+            registration.judging.add(sid, STUB_UNCHECKED)
+        if rejection is None:
+            # Every reason the agent can fix, in one rejection: two attempts may be all it has.
+            rejection = self._driver_controls(request, step_dir, rev)
         if rejection is not None:
-            return self._reject_or_raise(request, step_dir, rejection)
-        if registration.unproven:
-            proved = self._prove_or_reject(request, step_dir, registration, proofs)
-            if isinstance(proved, CheckRedResult):
-                return proved
-            registration = replace(registration, already_met=proved)
+            return self._reject_judged(request, step_dir, registration, rejection)
         return registration
 
     def _stubs_step(
@@ -548,20 +529,20 @@ class CheckRed:
             stub_unchecked=unchecked,
             unchecked_why=UNCHECKED_BY_INTERFACE if unchecked else "",
         )
-        rejection = self._stub_rejection(request, registration, proofs, interface)
-        return self._with_givens(request, step_dir, rev, rejection, registration)
+        rejected = self._stub_rejection(request, registration, proofs, interface)
+        return self._with_givens(request, step_dir, rev, rejected, registration)
 
     def _with_givens(
         self,
         request: CheckRedRequest,
         step_dir: Path,
         rev: str,
-        rejection: _Rejection | None,
+        stub_rejected: bool,
         registration: _Registration,
     ) -> tuple[_Rejection | None, _Registration]:
-        """Measure what each Given value reaches, once the stubs accept the driver (S55)."""
-        if rejection is not None or registration.measures is None:
-            return rejection, registration
+        """Measure what each Given value reaches, once the stubs accept every test (S55)."""
+        if stub_rejected or registration.measures is None:
+            return None, registration
         given = self._given_effects(request, step_dir, rev, registration.new_pending)
         if isinstance(given, _Rejection):
             return given, registration
@@ -577,26 +558,28 @@ class CheckRed:
         face = request.interface_impostor
         if face is None or face.gherkin is None or request.impostors is None:
             return None
-        judged = _ToProve(ids, stubs_at=request.impostors.replacements[0], wrap_stubs=True)
-        proving = _Proving(request, step_dir, rev, face, judged)
+        judged = ToProve(ids, stubs_at=request.impostors.replacements[0], wrap_stubs=True)
+        proving = Proving(request.setup, request.scenario_ids, step_dir, rev, face, judged)
         told = {"mode": face.control, "given": True}
-        control = self._gherkin_run(proving, proving.evidence("dado", face.control), told, ids)
-        if isinstance(control, _Rejection):
-            return control
+        control = self.interface.gherkin_run(
+            proving, proving.evidence("dado", face.control), told, ids
+        )
+        if isinstance(control, RunBroken):
+            return _broken(control)
         return self._weigh_givens(proving, control)
 
     def _weigh_givens(
-        self, proving: "_Proving", control: Mapping[str, TestCaseResult]
+        self, proving: Proving, control: Mapping[str, TestCaseResult]
     ) -> dict[str, GivenFacts] | _Rejection:
         """One run per value, in the impostor's first mode (whether a call changes needs no
         second one), each over the tests with a value of its number, beside a second control."""
         targets = given_targets(control)
         groups = value_groups({sid: control[sid].given.alterable for sid in targets})
         told = {"mode": proving.impostor.control, "given": True}
-        changes = _Changes((proving.impostor.modes[0],), given=True)
-        ran = self._value_runs(proving, "dado", groups, told, changes)
-        if isinstance(ran, _Rejection):
-            return ran
+        changes = Changes((proving.impostor.modes[0],), given=True)
+        ran = self.interface.value_runs(proving, "dado", groups, told, changes)
+        if isinstance(ran, RunBroken):
+            return _broken(ran)
         return {
             sid: given_facts(
                 case,
@@ -605,35 +588,6 @@ class CheckRed:
             )
             for sid, case in control.items()
         }
-
-    def _value_runs(
-        self,
-        proving: "_Proving",
-        impostor: str,
-        groups: Sequence[ValueGroup],
-        control: Mapping[str, object],
-        changes: "_Changes",
-    ) -> "_ValueRuns | _Rejection":
-        """For each group, a second control of its tests, then one run per number and mode over
-        them alone: each run is compared with the control of the same tests (ADR-0016)."""
-        found = _ValueRuns()
-        for index, group in enumerate(groups, start=1):
-            bis = f"{proving.impostor.control}-bis" + ("" if index == 1 else f"-{index}")
-            again = self._gherkin_run(
-                proving, proving.evidence(impostor, bis), control, group.tests
-            )
-            if isinstance(again, _Rejection):
-                return again
-            for number in group.numbers:
-                found.again[number] = again
-                for mode in changes.modes:
-                    where = proving.evidence(impostor, f"{mode}-{number}")
-                    told = changes.told(mode, number)
-                    ran = self._gherkin_run(proving, where, told, group.tests)
-                    if isinstance(ran, _Rejection):
-                        return ran
-                    found.changed[(mode, number)] = ran
-        return found
 
     def _deleted_by_driver(self, request: CheckRedRequest) -> list[str]:
         """The paths the driver's tree removes from HEAD."""
@@ -653,17 +607,6 @@ class CheckRed:
         if request.declared_impostors:
             return self._declared_step(request, step_dir, rev, tree, registration)
         return self._stubs_step(request, step_dir, rev, tree, registration)
-
-    def _with_controls(
-        self, request: CheckRedRequest, step_dir: Path, rev: str, rejection: _Rejection | None
-    ) -> _Rejection | None:
-        """Every reason the agent can fix, in one rejection: two attempts may be all it has (I6).
-
-        A rejection for what it can't fix in the same retry stands alone, without the controls.
-        """
-        if rejection is not None and rejection.kind not in _JOINED:
-            return rejection
-        return _joined(rejection, self._driver_controls(request, step_dir, rev))
 
     def _driver_controls(
         self, request: CheckRedRequest, step_dir: Path, rev: str
@@ -771,19 +714,23 @@ class CheckRed:
         outcomes: Mapping[str, BasicOutcome],
         ran: "_DeclaredRuns",
     ) -> _Rejection | None:
-        """One rejection with every test the basic rule rejected, each with what to change."""
+        """Each test the basic rule rejected, with what to change; the driver whole only when no
+        variant ran, since then what failed is the variants, not any test (V1)."""
+        judging = registration.judging
         lines = _test_lines(registration, outcomes, ran, request.oracle.writable)
+        for sid, line in lines.items():
+            judging.add(sid, BASIC_IMPOSTOR, line)
         left_unjudged = "sin_juzgar" in outcomes.values()
+        if left_unjudged and not lines:
+            return _Rejection("impostor", "\n".join(ran.unjudged), output="\n".join(ran.outputs))
         if left_unjudged:
-            lines.extend(ran.unjudged)
-        if not lines:
-            return None
+            judging.notes.extend(ran.unjudged)
+            judging.outputs.extend(ran.outputs)
         survived = any(outcome == "sobrevive" for outcome in outcomes.values())
         if survived and request.driver_attempts >= request.max_driver_attempts:
             # Only what passes with every constant may be a right test of «there is a result».
-            lines.append(BASIC_LIMITS_NOTE)
-        output = "\n".join(ran.outputs) if left_unjudged else ""
-        return _Rejection("impostor", "\n".join(lines), output=output)
+            judging.notes.append(BASIC_LIMITS_NOTE)
+        return None
 
     def _declared_in(
         self, request: CheckRedRequest, tree: Path
@@ -795,7 +742,7 @@ class CheckRed:
         added = set(self.vcs.added_lines(request.tree)) if request.tree is not None else set()
         stubs: list[DeclaredStub] = []
         problems: list[str] = []
-        for path, rel in _writable_files(tree, request.oracle):
+        for path, rel in writable_files(tree, request.oracle):
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -816,7 +763,7 @@ class CheckRed:
             return False
         changed = self.vcs.changed_paths(self.vcs.get_head_sha(), rev)
         oracle = request.oracle
-        return any(_inside(p, oracle.writable) and not _inside(p, oracle.driver) for p in changed)
+        return any(inside(p, oracle.writable) and not inside(p, oracle.driver) for p in changed)
 
     def _declared_run(
         self, request: CheckRedRequest, step_dir: Path, rev: str, variant: int
@@ -829,7 +776,7 @@ class CheckRed:
         run_dir = step_dir / f"impostor-{variant + 1}"
         run_dir.mkdir()
         with verification_tree(self.vcs, rev, request.project_root) as clone:
-            for path, _ in _writable_files(clone, request.oracle):
+            for path, _ in writable_files(clone, request.oracle):
                 try:
                     # Each line keeps its own end: `\r\n` stays as it was written.
                     text = path.read_bytes().decode("utf-8")
@@ -838,12 +785,11 @@ class CheckRed:
                 changed, count = declared_variant(text, variant)
                 if count:
                     path.write_bytes(changed.encode("utf-8"))
-            command, output, tampered = self._run_acceptance_suite(
-                request, run_dir / "acceptance.xml", clone
-            )
-        broken = self._after_run(request, run_dir, (command, output, tampered))
+            ran = self.interface.run_suite(request.setup, run_dir / "acceptance.xml", clone)
+        broken = self._after_run(request, run_dir, ran)
         if broken is not None:
             return broken
+        output = ran[1]
         raw_output = format_output(output)
         junit = self.reader.read(run_dir / "acceptance.xml")
         trusted = trust(
@@ -854,7 +800,7 @@ class CheckRed:
         if isinstance(trusted, Crashed):
             # What the compiler said of a constant reaches the retry, as at the red.
             return None, describe_crash(trusted.reason, raw_output), raw_output
-        ids = [_scenario_str(s) for s in request.all_scenario_ids]
+        ids = request.scenario_ids
         try:
             mapped = map_test_cases_to_scenarios(
                 trusted.cases, ids, request.link, request.scenario_files
@@ -891,7 +837,7 @@ class CheckRed:
         face = request.interface_impostor
         if to_interface and face is not None:
             ran = self._prove_interface(
-                request, step_dir, rev, face, _ToProve(to_interface, stubs_at=constants[0])
+                request, step_dir, rev, face, ToProve(to_interface, stubs_at=constants[0])
             )
             if isinstance(ran, _Rejection):
                 return ran
@@ -909,28 +855,25 @@ class CheckRed:
         registration: _Registration,
         proofs: Mapping[str, StubProof],
         interface: Mapping[str, InterfaceProof],
-    ) -> _Rejection | None:
-        """Reject the driver for every test C rejected, each with what the agent can change."""
+    ) -> bool:
+        """Judge each test C rejected, with what the agent can change; whether there was any."""
         rejected = [
             sid
             for sid, proof in proofs.items()
             if stub_verdict(proof, interface.get(sid)) == "rechazado"
         ]
-        if not rejected:
-            return None
-        lines = [
-            stub_reason(
+        for sid in rejected:
+            reason = stub_reason(
                 sid,
                 registration.pending_names.get(sid, sid),
                 proofs[sid],
                 interface.get(sid),
                 request.oracle.writable,
             )
-            for sid in rejected
-        ]
-        if request.driver_attempts >= request.max_driver_attempts:
-            lines.append(STUB_LIMITS_NOTE)
-        return _Rejection("impostor", "\n".join(lines))
+            registration.judging.add(sid, STUB_IMPOSTOR, reason)
+        if rejected and request.driver_attempts >= request.max_driver_attempts:
+            registration.judging.notes.append(STUB_LIMITS_NOTE)
+        return bool(rejected)
 
     def _interface_step(
         self,
@@ -938,26 +881,32 @@ class CheckRed:
         step_dir: Path,
         rev: str,
         registration: _Registration,
-    ) -> tuple[_Rejection | None, _Registration, dict[str, InterfaceProof] | None]:
-        """Run the impostor of the interface over the new tests that pass, and measure them.
+    ) -> tuple[_Rejection | None, _Registration]:
+        """Judge each new test that passes with the impostor of the interface, and measure them.
 
-        Without one in the profile, or nothing to prove, there are no proofs.
+        What it proves the code already met; what it can't prove for good, or without one in the
+        profile, no retry changes: a person decides it (`to_assert`). Only what writing the test
+        again can prove is the agent's to fix.
         """
+        unproven, judging = registration.unproven, registration.judging
+        if not unproven:
+            return None, registration
         impostor = request.interface_impostor
-        if not registration.unproven or impostor is None:
-            return None, registration, None
-        ran = self._prove_interface(
-            request, step_dir, rev, impostor, _ToProve(list(registration.unproven))
-        )
+        if impostor is None:
+            for sid, case in unproven.items():
+                judging.add(sid, NO_INTERFACE_IMPOSTOR, without_impostor_reason(sid, case.name))
+            return None, registration
+        ran = self._prove_interface(request, step_dir, rev, impostor, ToProve(list(unproven)))
         if isinstance(ran, _Rejection):
-            return ran, registration, None
+            return ran, registration
         measures = registration.measures
         if measures is not None:
             found = interface_measures(
                 ran.proofs, ran.control, ran.modes, ran.unweighed, ran.gherkin
             )
             measures = replace(measures, interface=found)
-        return None, replace(registration, measures=measures), ran.proofs
+        proved = _judge_proofs(judging, unproven, ran.proofs, request.oracle.writable)
+        return None, replace(registration, measures=measures, already_met=proved)
 
     def _measured(self, request: CheckRedRequest, step_dir: Path, measures: DriverMeasures) -> None:
         """Record what the stricter rules would say of a fresh driver; they decide nothing yet.
@@ -979,8 +928,15 @@ class CheckRed:
             )
         )
 
-    def _checked(self, request: CheckRedRequest, step_dir: Path, result: CheckRedResult) -> None:
-        """Record a sealed driver that passed, so its evidence is in the journal like any other."""
+    def _checked(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        result: CheckRedResult,
+        to_assert: Sequence[str],
+    ) -> None:
+        """Record a sealed driver that passed, so its evidence is in the journal like any other,
+        with the tests it was sealed without that pass, which a person decides (0.33.0)."""
         self.event_log.append(
             new_event(
                 self.clock,
@@ -989,6 +945,7 @@ class CheckRed:
                 data={
                     "attempt": request.driver_attempts,
                     "scenario_status": dict(result.scenario_status),
+                    "to_assert": list(to_assert),
                     "evidence": step_evidence(step_dir, request.project_root),
                     **self._timing(),
                 },
@@ -1058,7 +1015,7 @@ class CheckRed:
         tree: Path,
     ) -> tuple[CheckRedResult, _Registration | None]:
         out_file = step_dir / "acceptance.xml"
-        command, output, tampered = self._run_acceptance_suite(request, out_file, tree)
+        command, output, tampered = self.interface.run_suite(request.setup, out_file, tree)
         save_output(step_dir / "acceptance.log", command, output)
         if tampered:
             reason = describe_tampering(tampered)
@@ -1081,7 +1038,7 @@ class CheckRed:
             return self._reject_or_raise(request, step_dir, rejection), None
         cases = trusted.cases
 
-        ids = [_scenario_str(sid) for sid in request.all_scenario_ids]
+        ids = request.scenario_ids
         try:
             mapped = map_test_cases_to_scenarios(cases, ids, request.link, request.scenario_files)
         except DriverError as exc:
@@ -1104,17 +1061,11 @@ class CheckRed:
 
         # Git says what was green, and for which specification: the checkpoint has no say.
         classes = self.history.classify({sid: request.scenario_hashes.get(sid, "") for sid in ids})
-        verdict = judge_red(mapped, classes, request.oracle, driver_fresh=request.driver_fresh)
-        if verdict.ok and verdict.respecified:
-            # Only a person knows whether the specification changed in wording or in substance.
-            reason = _respecified_reason(verdict.respecified)
-            self._reject(
-                request, step_dir, _Rejection("especificacion_cambiada", reason), final=True
-            )
-            raise DriverError(reason)
-        judged = _verdict_rejection(request, verdict, mapped, cases, raw_output)
-        if judged is not None:
-            return self._reject_or_raise(request, step_dir, judged), None
+        verdict, judging, whole = self._judge_red(request, mapped, classes)
+        if whole is not None:
+            whole = replace(whole, all_cases=cases, output=raw_output)
+            rejected = _Registration(red_cases=tuple(cases), red_output=raw_output, judging=judging)
+            return self._reject_judged(request, step_dir, rejected, whole), None
         new_pending = tuple(sid for sid in verdict.pending if classes[sid] == "new")
         registration = _Registration(
             reopened=tuple(sid for sid in verdict.register if classes[sid] == "reopened"),
@@ -1129,9 +1080,29 @@ class CheckRed:
             measures=DriverMeasures(red_measures(verdict.pending, mapped, request.oracle.driver))
             if request.driver_fresh
             else None,
+            judging=judging,
         )
         scenario_status = {sid: "pending" if sid in verdict.pending else "green" for sid in ids}
         return CheckRedResult(ok=True, scenario_status=scenario_status), registration
+
+    def _judge_red(
+        self,
+        request: CheckRedRequest,
+        mapped: Mapping[str, TestCaseResult],
+        classes: Mapping[str, ScenarioClass],
+    ) -> tuple[RedVerdict, _Judging, _Rejection | None]:
+        """Judge the red by class: a fresh driver test by test, a sealed one as a whole, with
+        the tests its seal names as unproved (0.33.0)."""
+        judging = _Judging()
+        if request.driver_fresh:
+            verdict = judge_red(mapped, classes, request.oracle, driver_fresh=True)
+            return verdict, judging, _red_by_test(judging, verdict, mapped, classes)
+        unproved = self.spec_source.read_seal_unproved(request.project_root)
+        verdict = judge_red(mapped, classes, request.oracle, driver_fresh=False, unproved=unproved)
+        # Those it was sealed without still pass: a person decides them, never this check.
+        for sid in verdict.to_assert:
+            judging.add(sid, sealed_unproved_kind(unproved.get(sid)))
+        return verdict, judging, _verdict_rejection(verdict)
 
     def _check_impostors(
         self,
@@ -1150,9 +1121,10 @@ class CheckRed:
         impostors = request.impostors
         if impostors is None:
             return None, 0, [], None
-        stubs = self._impersonate(tree, request.oracle, impostors.pattern, None)
+        stubs = self.interface.impersonate(tree, request.oracle, impostors.pattern, None)
         if stubs == 0:
-            return _without_stubs(registration), 0, [], None
+            _without_stubs(registration)
+            return None, 0, [], None
         rejection, runs, apart = self._run_stub_impostors(
             request, step_dir, rev, impostors, registration.new_pending
         )
@@ -1250,11 +1222,15 @@ class CheckRed:
         impostors, replacement = constant
         run_dir.mkdir()
         with verification_tree(self.vcs, rev, request.project_root) as clone:
-            self._impersonate(clone, request.oracle, impostors.pattern, replacement.code)
-            command, output, tampered = self._run_acceptance_suite(
-                request, run_dir / "acceptance.xml", clone, _targets_env(request, targets)
+            self.interface.impersonate(clone, request.oracle, impostors.pattern, replacement.code)
+            ran = self.interface.run_suite(
+                request.setup,
+                run_dir / "acceptance.xml",
+                clone,
+                targets_env(request.setup, targets),
             )
-        broken = self._after_run(request, run_dir, (command, output, tampered))
+        broken = self._after_run(request, run_dir, ran)
+        output = ran[1]
         if broken is not None:
             return broken
         ids = targets if targets is not None else request.all_scenario_ids
@@ -1264,40 +1240,12 @@ class CheckRed:
             return _Rejection("impostor", reason, output=format_output(output))
         return results, problem
 
-    def _prove_or_reject(
-        self,
-        request: CheckRedRequest,
-        step_dir: Path,
-        registration: _Registration,
-        proofs: dict[str, InterfaceProof] | None,
-    ) -> tuple[str, ...] | CheckRedResult:
-        """Register the new scenarios that pass if the impostor proved them all, or reject the
-        driver for those it couldn't (ADR-0011); without an impostor, `proofs` is None.
-
-        Nothing is registered unless every one is proved: once sealed, the next red check would
-        register an unproved one as a collateral green.
-        """
-        unproven = registration.unproven
-        failed = [sid for sid in unproven if proofs is None or not proofs[sid].proved]
-        if not failed:
-            return tuple(unproven)
-        told = _unproved_text(request, unproven, failed, proofs)
-        cases = tuple(unproven[sid] for sid in failed)
-        if told.final:
-            # No retry of the driver changes what the impostor can tell: a person decides.
-            reason = "\n".join([*told.lines, *told.note, told.hint])
-            rejection = _Rejection(
-                "sin_prueba", reason, cases, registration.red_cases, registration.red_output
-            )
-            self._reject(request, step_dir, rejection, final=True)
-            raise DriverError(reason)
-        lines = list(told.lines)
-        if request.driver_attempts >= request.max_driver_attempts:
-            lines.extend([*told.note, told.hint])
-        rejection = _Rejection(
-            "sin_prueba", "\n".join(lines), cases, registration.red_cases, registration.red_output
-        )
-        return self._reject_or_raise(request, step_dir, rejection)
+    def _after_run(
+        self, request: CheckRedRequest, run_dir: Path, ran: SuiteRun
+    ) -> _Rejection | None:
+        """Keep a run of the impostors' log, and say if it tampered or changed the environment."""
+        broken = self.interface.after_run(request.setup, run_dir, ran)
+        return None if broken is None else _broken(broken)
 
     def _prove_interface(
         self,
@@ -1305,202 +1253,18 @@ class CheckRed:
         step_dir: Path,
         rev: str,
         impostor: InterfaceImpostor,
-        judged: "_ToProve",
-    ) -> _InterfaceRuns | _Rejection:
-        """Run the acceptance once per mode of the impostor, each in a clean clone of `rev`.
-
-        With `stubs_at`, each clone has its stubs at that constant, and the impostor is told
-        their lines so that it leaves them unwrapped (ADR-0012). The control traces the driver's
-        calls and, with the impostor of the Gherkin, numbers what each Then receives: what the
-        interface can't prove is then weighed with the scenario's values (ADR-0016).
-        """
-        proving = _Proving(request, step_dir, rev, impostor, judged)
-        runs = self._interface_runs(proving)
-        if isinstance(runs, _Rejection):
-            return runs
-        control_run = runs.pop(impostor.control)
-        proofs = interface_proofs(judged.scenario_ids, control_run, runs, request.oracle.driver)
-        control_cases = {} if isinstance(control_run, str) else control_run
-        modes = {mode: {} if isinstance(run, str) else run for mode, run in runs.items()}
-        if impostor.gherkin is None or not control_cases:
-            return _InterfaceRuns(proofs, control_cases, modes)
-        facts = self._weigh_the_gherkin(proving, proofs, control_cases)
-        if isinstance(facts, _Rejection):
-            return facts
-        weighed = {
-            sid: weighed_proof(proof, facts.get(sid), control_cases.get(sid))
-            for sid, proof in proofs.items()
-        }
-        return _InterfaceRuns(weighed, control_cases, modes, facts, proofs)
-
-    def _interface_runs(
-        self, proving: "_Proving"
-    ) -> dict[str, Mapping[str, TestCaseResult] | str] | _Rejection:
-        """The control, which traces and tells the Gherkin's impostor to count, and each mode."""
-        impostor = proving.impostor
-        ids = [_scenario_str(s) for s in proving.request.all_scenario_ids]
-        runs: dict[str, Mapping[str, TestCaseResult] | str] = {}
-        for mode in (impostor.control, *impostor.modes):
-            control = mode == impostor.control
-            told = _Told(mode, trace=control, gherkin={"mode": mode} if control else None)
-            ran = self._impostor_run(proving, proving.evidence("interfaz", mode), told)
-            if isinstance(ran, _Rejection):
-                return ran
-            runs[mode] = self._interface_results(proving.request, ran, ids)
-        return runs
-
-    def _weigh_the_gherkin(
-        self,
-        proving: "_Proving",
-        proofs: Mapping[str, InterfaceProof],
-        control: Mapping[str, TestCaseResult],
-    ) -> dict[str, GherkinFacts] | _Rejection:
-        """Change each value the Then steps of an unproved test read from the Gherkin, alone and
-        once per mode, each run over the tests with a value of its number; a second control of
-        the same tests tells what changes by itself.
-
-        A test with a value its Then never reads needs no run: that is a fact of its code.
-        """
-        ids = proving.judged.scenario_ids
-        facts = {sid: static_facts(control[sid]) for sid in ids if sid in control}
-        targets = _gherkin_targets(facts, proofs, control)
-        if not targets:
-            return facts
-        face = proving.impostor
-        groups = value_groups({sid: to_change(control[sid]) for sid in targets})
-        ran = self._value_runs(
-            proving, "gherkin", groups, {"mode": face.control}, _Changes(face.modes)
-        )
-        if isinstance(ran, _Rejection):
-            return ran
-        for sid in targets:
-            facts[sid] = gherkin_facts(
-                control[sid],
-                {n: run.get(sid) for n, run in ran.again.items()},
-                {key: run.get(sid) for key, run in ran.changed.items()},
-                face.modes,
-                proving.request.oracle.driver,
-            )
-        return facts
-
-    def _gherkin_run(
-        self,
-        proving: "_Proving",
-        run_dir: Path,
-        gherkin: Mapping[str, object],
-        targets: Sequence[str],
-    ) -> Mapping[str, TestCaseResult] | _Rejection:
-        """One run of `targets` alone, with the interface in control, tracing, and the Gherkin
-        told `gherkin`; a run that told nothing counts for none of them."""
-        told = _Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
-        ran = self._impostor_run(proving, run_dir, told)
-        if isinstance(ran, _Rejection):
-            return ran
-        results = self._interface_results(proving.request, ran, targets)
-        return {} if isinstance(results, str) else results
-
-    def _impostor_run(
-        self, proving: "_Proving", run_dir: Path, told: "_Told"
-    ) -> "_Ran | _Rejection":
-        """Run the acceptance in a clean clone of the candidate, with the impostors told `told`."""
-        request, impostor = proving.request, proving.impostor
-        run_dir.mkdir()
-        with verification_tree(self.vcs, proving.rev, request.project_root) as clone:
-            stubs = self._stubs_at(clone, request, proving.judged.stubs_at)
-            face = {
-                "mode": told.mode,
-                "writable": [str(clone / root.strip("/")) for root in request.oracle.writable],
-                "driver": [str(clone / root.strip("/")) for root in request.oracle.driver],
-                "steps": list(ALTERED_STEPS),
-                "stubs": {str(clone / rel): lines for rel, lines in proving.judged.told(stubs)},
-                "trace": told.trace,
-                "root": str(clone),
-            }
-            env = {impostor.variable: json.dumps(face), **_targets_env(request, told.targets)}
-            if told.gherkin is not None and impostor.gherkin is not None:
-                env[impostor.gherkin] = json.dumps(told.gherkin)
-            command, output, tampered = self._run_acceptance_suite(
-                request, run_dir / "acceptance.xml", clone, env
-            )
-        broken = self._after_run(request, run_dir, (command, output, tampered))
-        if broken is not None:
-            return broken
-        return _Ran(run_dir, output, told.mode)
-
-    def _after_run(
-        self,
-        request: CheckRedRequest,
-        run_dir: Path,
-        ran: tuple[Sequence[str], CommandOutput, Sequence[str]],
-    ) -> _Rejection | None:
-        """Keep a run of the impostors' log, and say if it tampered or changed the environment.
-
-        `ran` is what `_run_acceptance_suite` gave: the command, its output and what it changed.
-        """
-        command, output, tampered = ran
-        save_output(run_dir / "acceptance.log", command, output)
-        if tampered:
-            return _Rejection("L0-estado", describe_tampering(tampered))
-        env_problem = self.environment.ensure(request.run_id)
-        if env_problem:
-            return _Rejection("L0-entorno", env_problem)
-        return None
-
-    def _interface_results(
-        self, request: CheckRedRequest, ran: "_Ran", ids: Sequence[str]
-    ) -> Mapping[str, TestCaseResult] | str:
-        """What one run of the impostor reported of each of `ids`, or why it told nothing."""
-        junit = self.reader.read(ran.run_dir / "acceptance.xml")
-        execution = Execution.of(ran.output, request.acceptance_timeout_s)
-        trusted = trust(junit, execution, request.acceptance_failure_exit_codes)
-        mode = ran.mode
-        if isinstance(trusted, Crashed):
-            return f"la aceptación con el modo {mode} del impostor no dejó un informe válido: " + (
-                trusted.reason
-            )
-        try:
-            return map_test_cases_to_scenarios(
-                trusted.cases, list(ids), request.link, request.scenario_files
-            )
-        except DriverError as exc:
-            return f"la aceptación con el modo {mode} del impostor no se pudo emparejar: {exc}"
-
-    def _impersonate(
-        self, clone: Path, oracle: RedOracle, pattern: str, replacement: str | None
-    ) -> int:
-        """Replace the stubs in the code the agent may write, never in the driver.
-
-        Return how many lines matched; with no replacement, only count them.
-        """
-        total = 0
-        for path, _ in _writable_files(clone, oracle):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                continue
-            changed, count = impostor_source(text, pattern, replacement or "")
-            total += count
-            if count and replacement is not None:
-                path.write_text(changed, encoding="utf-8")
-        return total
-
-    def _stubs_at(
-        self, clone: Path, request: CheckRedRequest, constant: StubConstant | None
-    ) -> dict[str, list[int]]:
-        """Put the stubs at `constant`, and say which lines they are, by path in the project."""
-        if constant is None or request.impostors is None:
-            return {}
-        pattern = request.impostors.pattern
-        found: dict[str, list[int]] = {}
-        for path, rel in _writable_files(clone, request.oracle):
-            try:
-                lines = stub_lines(path.read_text(encoding="utf-8"), pattern)
-            except UnicodeDecodeError:
-                continue
-            if lines:
-                found[rel] = lines
-        self._impersonate(clone, request.oracle, pattern, constant.code)
-        return found
+        judged: ToProve,
+    ) -> InterfaceRuns | _Rejection:
+        """The impostor of the interface over `judged`, each run mapping every scenario."""
+        proving = Proving(request.setup, request.scenario_ids, step_dir, rev, impostor, judged)
+        ran = self.interface.prove(proving)
+        if isinstance(ran, RunBroken):
+            return _broken(ran)
+        if ran.untold:
+            # The impostor told nothing of every test it ran: no test's own problem (0.33.0).
+            reason = "El impostor de la interfaz no dio resultado: " + "; ".join(ran.untold)
+            return _Rejection("impostor", reason)
+        return ran
 
     def _impostor_results(
         self,
@@ -1521,58 +1285,55 @@ class CheckRed:
         kept = impostor_problem(None, None, cases)
         try:
             mapped = map_test_cases_to_scenarios(
-                cases, [_scenario_str(s) for s in ids], request.link, request.scenario_files
+                cases, [scenario_str(s) for s in ids], request.link, request.scenario_files
             )
         except DriverError as exc:
             return {}, str(exc), kept
         return mapped, None, kept
 
-    def _run_acceptance_suite(
-        self,
-        request: CheckRedRequest,
-        out_file: Path,
-        tree: Path,
-        extra_env: Mapping[str, str] | None = None,
-    ) -> tuple[list[str], CommandOutput, list[str]]:
-        cmd_args = fill_report_paths([(request.acceptance_run, out_file)])
-
-        lictor_dir = request.project_root / ".lictor"
-        snapshot = IntegritySnapshot(lictor_dir, request.project_root, self.vcs)
-        env = {**ACCEPTANCE_ENV, **(extra_env or {})}
-        output = self.environment.run(cmd_args, tree, request.acceptance_timeout_s, env)
-        snapshot.verify_and_restore()
-        phase = red_check_phase(out_file.parent.name, self._step_name)
-        self._runs.append((phase, output.duration_ms))
-        return cmd_args, output, snapshot.changes
+    def _ran(self, out_file: Path, duration_ms: int) -> None:
+        """Count one run of the acceptance in the phase its report's directory says (F52)."""
+        self._runs.append((red_check_phase(out_file.parent.name, self._step_name), duration_ms))
 
     def _timing(self) -> dict[str, object]:
         """How long the red check has taken so far, and each of its phases."""
         elapsed = self.clock.now() - self._started
         return red_check_timing(self._runs, int(elapsed.total_seconds() * 1000))
 
+    def _reject_judged(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        registration: _Registration,
+        whole: _Rejection | None,
+    ) -> CheckRedResult:
+        """Reject an attempt for what was judged of it: its problem of the whole, if any, and
+        each test that keeps it from the seal (0.33.0). A sealed driver stops as before.
+        """
+        if not request.driver_fresh and whole is not None:
+            return self._reject_or_raise(request, step_dir, whole)
+        judgement = registration.judging.judgement(whole)
+        rejection = _judged_rejection(request, registration, judgement, whole or _NO_WHOLE)
+        return self._reject_or_raise(request, step_dir, rejection, judgement)
+
     def _reject_or_raise(
         self,
         request: CheckRedRequest,
         step_dir: Path,
         rejection: _Rejection,
+        judgement: DriverJudgement | None = None,
     ) -> CheckRedResult:
         """Give a fresh driver another try, or stop: nobody can fix a sealed or exhausted one."""
         exhausted = request.driver_attempts >= request.max_driver_attempts
         final = not request.driver_fresh or exhausted
-        result = self._reject(request, step_dir, rejection, final=final)
+        result = self._reject(request, step_dir, rejection, final=final, judgement=judgement)
         if not request.driver_fresh:
             raise DriverError(f"El driver sellado no es válido.\n{result.last_error}")
-        if exhausted:
-            current = DriverRejection(
-                request.driver_attempts,
-                rejection.kind,
-                rejection.controls,
-                rejection_note(request.conflict),
-            )
+        if exhausted and result.rejection is not None:
             raise DriverExhaustedError(
                 driver_exhausted_reason(
                     request.driver_attempts,
-                    (*request.earlier_rejections, current),
+                    (*request.earlier_rejections, result.rejection),
                     result.last_error or rejection.reason,
                 ),
                 rejection.kind,
@@ -1586,19 +1347,23 @@ class CheckRed:
         rejection: _Rejection,
         *,
         final: bool = False,
+        judgement: DriverJudgement | None = None,
     ) -> CheckRedResult:
         """Leave the reason for the next attempt, in the journal and in full in `runs/`."""
         all_cases = rejection.cases if rejection.all_cases is None else rejection.all_cases
         error_path = step_dir / "error.txt"
         write_text(
             error_path,
-            render_full_error("red_check", rejection.reason, all_cases, rejection.output),
+            render_full_error(
+                "red_check", rejection.full or rejection.reason, all_cases, rejection.output
+            ),
         )
         condensed = condense_error(
-            failed_at=rejection.kind if rejection.kind in _OWN_GATES else "red_check",
+            failed_at=_gate(rejection.kind),
             raw_error=rejection.reason,
             test_cases=rejection.cases,
             max_chars=request.error_max_chars,
+            bounded=rejection.full is not None,
         )
         # Only for an attempt that follows: the person reads the declaration in the reason.
         uncounted = None if final else uncounted_note(request.conflict)
@@ -1615,6 +1380,7 @@ class CheckRed:
                     "final": final,
                     "error": condensed,
                     "error_path": relative_to_project(error_path, request.project_root),
+                    "scenarios": judgement.record() if judgement is not None else {},
                     **self._timing(),
                     "evidence": step_evidence(step_dir, request.project_root),
                 },
@@ -1629,6 +1395,8 @@ class CheckRed:
                 rejection.kind,
                 rejection.controls,
                 rejection_note(request.conflict),
+                tests=tuple(judgement.causes().items()) if judgement is not None else (),
+                accepted=judgement.accepted if judgement is not None else (),
             ),
         )
 
@@ -1704,13 +1472,18 @@ class CheckRed:
         The event says how many stubs the impostors replaced (none ran when it is 0) and which
         new scenarios the impostor of the interface proved the code already met.
         """
+        judgement = registration.judging.judgement()
+        causes = judgement.causes()
         seal_data = self.spec_source.write_seal(
             project_root=request.project_root,
             run_id=request.run_id,
             driver_paths=request.driver_paths,
             source_root=tree,
+            # What it was sealed without travels with it: the sealed driver never registers it.
+            unproved={sid: causes[sid] for sid in judgement.to_assert},
         )
         commit_sha = candidate.sha if candidate is not None else self.vcs.get_head_sha()
+        told_path = _write_to_assert(request, step_dir, registration.judging, judgement)
 
         event = new_event(
             self.clock,
@@ -1727,6 +1500,9 @@ class CheckRed:
                     c.id for c in request.controls if c.mode == "block" and not c.checks_driver
                 ],
                 "already_met": list(registration.already_met),
+                "scenarios": judgement.record(),
+                "to_assert": list(judgement.to_assert),
+                **told_path,
                 "public_names": self._created_names(request, commit_sha, step_dir),
                 **(
                     {"conflict": conflict_record(request.conflict)}
@@ -1759,140 +1535,167 @@ class CheckRed:
         return created_names(parent, driver)
 
 
-def _verdict_rejection(
-    request: CheckRedRequest,
-    verdict: RedVerdict,
-    mapped: Mapping[str, TestCaseResult],
-    all_cases: Sequence[TestCaseResult],
-    output: str,
-) -> _Rejection | None:
-    """Say why the verdict rejects a driver its agent may still fix."""
+def _verdict_rejection(verdict: RedVerdict) -> _Rejection | None:
+    """Say why the verdict rejects a sealed driver: any problem stops it, as before."""
     if not verdict.ok:
         reason = "\n".join(verdict.problems)
         # A step with no definition hides what the impostors would judge: it goes first.
         kind: RejectionKind = "paso_sin_definir" if verdict.undefined else "regla_del_rojo"
-        return _Rejection(kind, reason, verdict.cases, all_cases, output)
+        return _Rejection(kind, reason, verdict.cases)
     return None
 
 
-def _without_stubs(registration: _Registration) -> _Rejection | None:
-    """With no stub to replace, the impostors can't run: say so of a test that fails by one."""
-    kept = [
-        sid
-        for sid in registration.new_pending
-        if registration.pending_kinds.get(sid) == NOT_IMPLEMENTED
-    ]
-    if not kept:
-        return None
-    return _Rejection(
-        "impostor",
-        f"Los tests de {', '.join(kept)} fallan por NotImplementedError, pero no hay ningún stub "
-        "que sustituir: escribe cada `raise NotImplementedError` en una sola línea",
-    )
+def _red_by_test(
+    judging: _Judging,
+    verdict: RedVerdict,
+    mapped: Mapping[str, TestCaseResult],
+    classes: Mapping[str, ScenarioClass],
+) -> _Rejection | None:
+    """Judge a fresh driver's red test by test (0.33.0): a pending test's problem is its own to
+    fix, a green that stops passing is the whole driver's, and a reopened test that passes is a
+    person's to decide. What else the red accepts stays in play for the phases that follow."""
+    greens: list[str] = []
+    for sid, problem in verdict.problem_of.items():
+        case = mapped.get(sid)
+        if classes.get(sid) == "green" or case is None:
+            greens.append(sid)
+            continue
+        judging.add(sid, UNDEFINED_STEP if sid in verdict.undefined else RED_RULE, problem, case)
+    for sid in verdict.pending:
+        judging.add(sid, RED)
+    for sid in verdict.respecified:
+        judging.add(sid, RESPECIFIED, _respecified_detail(sid, mapped[sid].name))
+    return _broken_greens(verdict, mapped, greens) if greens else None
 
 
-def _respecified_reason(scenarios: Sequence[str]) -> str:
-    names = ", ".join(scenarios)
-    ids = " ".join(scenarios)
-    return (
-        f"La especificación de {names} cambió y su test pasa con un driver nuevo: nada distingue "
-        "una implementación que ya cumple la nueva de un test que no detecta el cambio. Si la "
-        f"implementación ya la cumple, regístralos tú y relanza: `lictor register {ids}`. "
-        "Si no, su test no detecta el cambio: corrígelo."
-    )
+def _broken_greens(
+    verdict: RedVerdict, mapped: Mapping[str, TestCaseResult], greens: Sequence[str]
+) -> _Rejection:
+    """A green that stops passing, or a test without its result: the whole driver's problem."""
+    reason = "\n".join(verdict.problem_of[sid] for sid in greens)
+    broken = tuple(mapped[sid] for sid in greens if sid in mapped)
+    undefined = any(sid in verdict.undefined for sid in greens)
+    kind: RejectionKind = "paso_sin_definir" if undefined else "regla_del_rojo"
+    return _Rejection(kind, reason, broken)
 
 
-@dataclass(frozen=True)
-class _UnprovedText:
-    """What a rejection for unproved tests says: to the agent (`lines`), and to the person once
-    no retry is left (`note`, why the impostor couldn't judge some, and `hint`, what to do)."""
-
-    lines: tuple[str, ...]
-    note: tuple[str, ...]
-    hint: str
-    final: bool  # no retry of the driver changes what the impostor can tell
-
-
-def _unproved_text(
-    request: CheckRedRequest,
-    unproven: Mapping[str, TestCaseResult],
-    failed: Sequence[str],
-    proofs: Mapping[str, InterfaceProof] | None,
-) -> _UnprovedText:
-    ids = " ".join(failed)
-    if proofs is None:
-        lines = tuple(without_impostor_reason(sid, unproven[sid].name) for sid in failed)
-        return _UnprovedText(lines, (), _REGISTER_HINT.format(ids=ids), final=False)
-    judged = {sid: proofs[sid] for sid in failed}
-    lines = tuple(
-        unproved_reason(sid, unproven[sid].name, proof, request.oracle.writable)
-        for sid, proof in judged.items()
-    )
-    final = not any(proof.fixable for proof in judged.values())
-    hint = _person_hint(judged, ids, final=final)
-    return _UnprovedText(lines, tuple(person_notes(judged)), hint, final)
-
-
-def _person_hint(judged: Mapping[str, InterfaceProof], ids: str, *, final: bool) -> str:
-    """What the person reads last: to register what the code already met, unless some test only
-    proved it reads its scenario's value, which a test comparing it with a Given's looks like."""
-    if unreadable(judged):
-        return f"{_NO_RETRY} {_READ_THEM_HINT}" if final else _READ_THEM_HINT
-    return (_UNDECIDED_HINT if final else _REGISTER_HINT).format(ids=ids)
-
-
-def _targets_env(request: CheckRedRequest, targets: Sequence[str] | None) -> dict[str, str]:
-    """The variable that tells the profile's plugins which scenarios a run judges alone."""
-    if targets is None or request.targets_variable is None:
+def _write_to_assert(
+    request: CheckRedRequest, step_dir: Path, judging: _Judging, judgement: DriverJudgement
+) -> dict[str, str]:
+    """What a person reads before deciding, in `to_assert.txt`: each test the driver is sealed
+    without, and why Lictor couldn't prove it; the event's field that points to it."""
+    if not judgement.to_assert:
         return {}
-    return {request.targets_variable: json.dumps(list(targets))}
+    told = to_assert_text(judgement, judging.details)
+    path = step_dir / "to_assert.txt"
+    write_text(path, _joined_parts(told, "\n".join(judging.person)))
+    return {"to_assert_path": relative_to_project(path, request.project_root)}
 
 
-def _gherkin_targets(
-    facts: Mapping[str, GherkinFacts],
+def _rejected_by_its_tests(request: CheckRedRequest, judgement: DriverJudgement) -> bool:
+    """Whether a fresh driver's tests keep it from its seal: some to fix, and an attempt left
+    to fix them, or none left. What is a person's never does (0.33.0)."""
+    attempts = (request.driver_attempts, request.max_driver_attempts)
+    return request.driver_fresh and next_step(judgement, *attempts) != "seal"
+
+
+def _without_to_assert(status: Mapping[str, str], to_assert: Sequence[str]) -> dict[str, str]:
+    """What a person still decides isn't green: its test passes, but nothing proved it."""
+    return {sid: "pending" if sid in to_assert else state for sid, state in status.items()}
+
+
+def _judge_proofs(
+    judging: _Judging,
+    unproven: Mapping[str, TestCaseResult],
     proofs: Mapping[str, InterfaceProof],
-    control: Mapping[str, TestCaseResult],
-) -> list[str]:
-    """The tests the scenario's values can still decide: unproved, every value read in their code,
-    and some value the impostor of the Gherkin can change."""
-    return [
-        sid
-        for sid, fact in facts.items()
-        if weighs_the_gherkin(proofs[sid]) and not fact.unread and to_change(control[sid])
-    ]
+    writable: Sequence[str],
+) -> tuple[str, ...]:
+    """Judge each new test that passes by what the impostor of the interface told of it; give
+    back those it proved."""
+    for sid, case in unproven.items():
+        proof = proofs[sid]
+        if proof.proved:
+            judging.add(sid, PROVED)
+            continue
+        kind = INTERFACE_FIXABLE if proof.fixable else interface_final(proof.outcome)
+        judging.add(sid, kind, unproved_reason(sid, case.name, proof, writable))
+    final = {sid: p for sid, p in proofs.items() if not (p.proved or p.fixable)}
+    judging.person.extend(person_notes(final))
+    return tuple(sid for sid in unproven if proofs[sid].proved)
 
 
-def _scenario_str(sid: ScenarioId | str) -> str:
-    return str(sid.value if isinstance(sid, ScenarioId) else sid)
+# An attempt with no problem of the whole: only its tests reject it.
+_NO_WHOLE: Final = _Rejection("escenarios", "")
 
 
-def _writable_files(tree: Path, oracle: RedOracle) -> list[tuple[Path, str]]:
-    """The files the agent may write, outside the driver, with their path in the project."""
-    found: list[tuple[Path, str]] = []
-    for root in oracle.writable:
-        for path in sorted((tree / root).rglob("*")):
-            rel = path.relative_to(tree).as_posix()
-            if path.is_file() and not path.is_symlink() and not _inside(rel, oracle.driver):
-                found.append((path, rel))
-    return found
+def _judged_rejection(
+    request: CheckRedRequest,
+    registration: _Registration,
+    judgement: DriverJudgement,
+    whole: _Rejection,
+) -> _Rejection:
+    """The rejection of a judged attempt: its problem of the whole first, then each test, the
+    regressions of what the attempt before accepted first, bounded for the agent; whole in
+    `error.txt`, with what a person reads."""
+    judging = registration.judging
+    kind = _rejection_kind(judgement.reason)
+    cases = (*whole.cases, *judging.cases)
+    before = request.earlier_rejections[-1].accepted if request.earlier_rejections else ()
+    notes = "\n".join(judging.notes)
+    room = reason_room(_gate(kind), cases, request.error_max_chars) - len(notes) - 2
+    told = judgement_text(judgement, judging.details, before, max(room, 0))
+    full = judgement_text(judgement, judging.details, before, sys.maxsize)
+    output = "\n".join(part for part in (whole.output, *judging.outputs) if part)
+    return _Rejection(
+        kind,
+        _joined_parts(told, notes),
+        cases,
+        whole.all_cases if whole.all_cases is not None else (registration.red_cases or None),
+        output or registration.red_output,
+        whole.controls,
+        full=_joined_parts(full, notes, "\n".join(judging.person)),
+    )
 
 
-def _inside(path: str, roots: Sequence[str]) -> bool:
-    return any(path == r.strip("/") or path.startswith(f"{r.strip('/')}/") for r in roots)
+def _joined_parts(*parts: str) -> str:
+    return "\n\n".join(part for part in parts if part)
 
 
-# The rejections the controls' failures join: what the agent can fix in the same retry (I6).
-_JOINED: tuple[RejectionKind, ...] = ("impostor",)
+def _respecified_detail(sid: str, test_name: str) -> str:
+    """What a person reads of a reopened scenario whose test passes with a fresh driver."""
+    return (
+        f"El test {test_name} del escenario {sid} pasa con un driver nuevo y su especificación "
+        "cambió: si solo cambió la redacción, el código ya la cumple; si no, su test no detecta "
+        "el cambio y hay que corregirlo."
+    )
 
 
-def _joined(first: _Rejection | None, second: _Rejection | None) -> _Rejection | None:
-    """One rejection with both reasons; a tampering or a changed environment stands alone."""
-    if first is None or second is None:
-        return first or second
-    if second.kind not in ("control",):
-        return second
-    controls = (*first.controls, *(c for c in second.controls if c not in first.controls))
-    return replace(first, reason=f"{first.reason}\n\n{second.reason}", controls=controls)
+def _rejection_kind(reason: str) -> RejectionKind:
+    """The kind a judgement's `reason` names: a problem of the whole, or its tests."""
+    kinds: tuple[RejectionKind, ...] = get_args(RejectionKind)
+    return next((kind for kind in kinds if kind == reason), "escenarios")
+
+
+def _gate(kind: str) -> str:
+    """Where a rejection says it failed: L0's own gates by name, the rest at the red check."""
+    return kind if kind in _OWN_GATES else "red_check"
+
+
+def _broken(broken: RunBroken) -> _Rejection:
+    """A run that tampered or changed the environment, as the red check rejects it."""
+    return _Rejection(broken.kind, broken.reason)
+
+
+def _without_stubs(registration: _Registration) -> None:
+    """With no stub to replace, the impostors can't run: say so of each test that fails by one."""
+    for sid in registration.new_pending:
+        if registration.pending_kinds.get(sid) == NOT_IMPLEMENTED:
+            registration.judging.add(
+                sid,
+                KEPT_STUB,
+                f"El test de {sid} falla por NotImplementedError, pero no hay ningún stub que "
+                "sustituir: escribe cada `raise NotImplementedError` en una sola línea",
+            )
 
 
 def _marked(mapped: Mapping[str, TestCaseResult], pending: Sequence[str]) -> dict[str, bool]:

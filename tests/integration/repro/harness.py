@@ -192,6 +192,12 @@ def good_driver(task: AgentTask, _attempt: int = 1) -> None:
     write(task.cwd, "tests/unit/test_smoke.py", UNIT_TEST)
 
 
+def write_driver_over_code(task: AgentTask, _attempt: int = 1) -> None:
+    """A driver for a project with code: tests and nothing else, the code stays as it is."""
+    write(task.cwd, DRIVER_PATH, DRIVER)
+    write(task.cwd, "tests/unit/test_smoke.py", UNIT_TEST)
+
+
 def no_op_change(task: AgentTask) -> None:
     """Change the tree without changing behaviour: an attempt with no change stops at L0.
 
@@ -312,14 +318,18 @@ class Outcome:
         return isinstance(self.exception, KeyboardInterrupt)
 
 
-def run_lictor(root: Path, agent: Agent, *, new: bool = False) -> Outcome:
+def run_lictor(
+    root: Path, agent: Agent, *, new: bool = False, assertion: cli._Assertion | None = None
+) -> Outcome:
     """Run in `root` itself, as Lictor does inside a linked worktree.
 
     In production a normal checkout gets a worktree of its own (`run_from_checkout`); running
     in place is the same code with the git directory in one place instead of two, which the
-    linked-worktree cases of `test_v0_3_0_worktree.py` cover.
+    linked-worktree cases of `test_v0_3_0_worktree.py` cover. `assertion` is what `--assert`,
+    `--no-assert` and `--yes` give, on a run paused for a person's assertion (0.33.0).
     """
-    return _invoke(agent, lambda: cli._run_here(root, new))
+    answer = cli._Answer(None, assertion)
+    return _invoke(agent, lambda: cli._run_here(root, new, answer=answer))
 
 
 def run_from_checkout(

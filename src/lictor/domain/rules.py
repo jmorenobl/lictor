@@ -5,11 +5,12 @@ import re
 import shlex
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Final, Literal
 
 from lictor.domain.errors import AmbiguousMappingError, DriverError, ExitCode
+from lictor.domain.excluded import excluded_for, to_assert_left, to_assert_outcome
 from lictor.domain.model import (
     AgentSignal,
     AgentStatus,
@@ -36,6 +37,8 @@ _OMISSION_RESERVE = 60
 _FAILED_STATUSES = ("failure", "error")
 NOT_IMPLEMENTED = "not_implemented"
 SUSPICIOUS_DRIVER = "driver_sospechoso"
+# The implementer said the sealed driver stops it, naming a path of it (S68, 0.33.0).
+DECLARED_DRIVER = "driver_declarado"
 # What the clock generates: the date first, so that sorting the names sorts the runs.
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _ENV_PLACEHOLDER = "{env_dir}"
@@ -107,7 +110,7 @@ def map_test_cases_to_scenarios(
     return mapped
 
 
-def _named_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
+def named_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
     """Return the scenarios whose ID the test carries in its name or class."""
     names = (_normalize(case.name), _normalize(case.classname))
     found: list[str] = []
@@ -123,7 +126,7 @@ def _linked_id(
 ) -> str | None:
     """Return the scenario a test executed, checking its name and the file it read it from."""
     linked = [sid for sid in scenario_ids if sid in case.scenario_tags]
-    named = _named_ids(case, scenario_ids)
+    named = named_ids(case, scenario_ids)
     if not linked:
         if named:
             raise DriverError(
@@ -210,7 +213,7 @@ def mapping_failure_reason(
 
 def _present_ids(case: TestCaseResult, scenario_ids: Sequence[str], link: MapLink) -> list[str]:
     if link == "name":
-        return _named_ids(case, scenario_ids)
+        return named_ids(case, scenario_ids)
     return [sid for sid in scenario_ids if sid in case.scenario_tags]
 
 
@@ -279,6 +282,10 @@ class RedVerdict:
     unproven: tuple[str, ...] = ()  # new, pass with a test nobody has validated yet
     respecified: tuple[str, ...] = ()  # reopened, pass with a test nobody has validated yet
     undefined: tuple[str, ...] = ()  # some step of their scenario has no definition
+    # Sealed without them, and they pass: only a person may turn them green (0.33.0).
+    to_assert: tuple[str, ...] = ()
+    # Each scenario's problem, by its ID: a fresh driver is judged test by test (0.33.0).
+    problem_of: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -328,11 +335,7 @@ class _ScenarioRed:
 
 
 def _judge_scenario(
-    sid: str,
-    cls: ScenarioClass,
-    case: TestCaseResult | None,
-    oracle: RedOracle,
-    driver_fresh: bool,
+    sid: str, cls: ScenarioClass, case: TestCaseResult | None, oracle: RedOracle, passes_to: str
 ) -> _ScenarioRed:
     if case is None:
         return _ScenarioRed(f"El escenario {sid} no tiene resultado")
@@ -345,16 +348,26 @@ def _judge_scenario(
         return _ScenarioRed(
             f"El escenario {sid} estaba en verde y ahora no pasa: {case.name}", True
         )
-    return _judge_pending(sid, cls, case, oracle, driver_fresh)
+    return _judge_pending(sid, case, oracle, passes_to)
+
+
+def _passes_to(cls: ScenarioClass, driver_fresh: bool, unproved: bool) -> str:
+    """Where a pending scenario whose test passes goes.
+
+    The sealed driver proved its tests, but those it was sealed without (0.33.0): one of those
+    goes to a person, never to the register.
+    """
+    if driver_fresh:
+        return "respecified" if cls == "reopened" else "unproven"
+    return "to_assert" if unproved else "register"
 
 
 def _judge_pending(
-    sid: str, cls: ScenarioClass, case: TestCaseResult, oracle: RedOracle, driver_fresh: bool
+    sid: str, case: TestCaseResult, oracle: RedOracle, passes_to: str
 ) -> _ScenarioRed:
     """A scenario not green: it fails with a valid red, or passes with a test someone proved."""
     if case.status == "passed":
-        unchecked = "respecified" if cls == "reopened" else "unproven"
-        return _ScenarioRed(goes_to=unchecked if driver_fresh else "register")
+        return _ScenarioRed(goes_to=passes_to)
     if case.status not in _FAILED_STATUSES:
         return _ScenarioRed(
             f"El test {case.name} del escenario {sid} debía fallar, pero su estado es {case.status}"
@@ -367,7 +380,7 @@ def _judge_pending(
     )
 
 
-_RED_LISTS: Final = ("pending", "register", "unproven", "respecified", "undefined")
+_RED_LISTS: Final = ("pending", "register", "unproven", "respecified", "undefined", "to_assert")
 
 
 def judge_red(
@@ -376,28 +389,43 @@ def judge_red(
     oracle: RedOracle,
     *,
     driver_fresh: bool,
+    unproved: Collection[str] = (),
 ) -> RedVerdict:
     """Judge each scenario of the red run by its class.
 
     A green must pass. A pending one must fail with a valid red, unless the sealed driver already
     proved its test: then passing registers a reopened one again and makes a new one a collateral
     green. With a fresh driver nothing tells a pass from a vacuous test: a new one is `unproven`,
-    for the agent to fix, and a reopened one is `respecified`, for a person to decide whether its
-    specification changed only in wording.
+    and a reopened one is `respecified`. The sealed driver's `unproved` are the tests it was sealed
+    without (0.33.0): one that passes is `to_assert`, for a person, and one that fails is judged
+    as any pending one.
     """
     problems: list[str] = []
+    problem_of: dict[str, str] = {}
     cases: list[TestCaseResult] = []
     lists: dict[str, list[str]] = {name: [] for name in _RED_LISTS}
     for sid, cls in classes.items():
         case = mapped.get(sid)
-        judged = _judge_scenario(sid, cls, case, oracle, driver_fresh)
+        passes_to = _passes_to(cls, driver_fresh, sid in unproved)
+        judged = _judge_scenario(sid, cls, case, oracle, passes_to)
         if judged.problem is not None:
             problems.append(judged.problem)
+            problem_of[sid] = judged.problem
         if judged.shown and case is not None:
             cases.append(case)
         if judged.goes_to is not None:
             lists[judged.goes_to].append(sid)
-    return RedVerdict(tuple(problems), tuple(cases), *(tuple(lists[name]) for name in _RED_LISTS))
+    return RedVerdict(
+        tuple(problems),
+        tuple(cases),
+        pending=tuple(lists["pending"]),
+        register=tuple(lists["register"]),
+        unproven=tuple(lists["unproven"]),
+        respecified=tuple(lists["respecified"]),
+        undefined=tuple(lists["undefined"]),
+        to_assert=tuple(lists["to_assert"]),
+        problem_of=problem_of,
+    )
 
 
 @dataclass(frozen=True)
@@ -463,18 +491,19 @@ _COLLATERAL_STATUSES: Final = frozenset({"pending", "quarantined"})
 
 
 def collateral_candidates(
-    scenario_ids: Sequence[str], status: Mapping[str, str], held: Collection[str] = ()
+    scenario_ids: Sequence[str], status: Mapping[str, str], excluded: Collection[str] = ()
 ) -> list[str]:
     """The scenarios a passing tree may also turn green, in the order of the spec.
 
     A pending one, or one without status yet, and a quarantined one: passing in a verified tree
-    is the same proof for both, and the regression rule keeps it green from then on (S70). One a
-    person held on a sealed conflict never is (0.32.0): it would enter green as it is written.
+    is the same proof for both, and the regression rule keeps it green from then on (S70). One the
+    run leaves out never is: what a person held on a sealed conflict (0.32.0) would enter green as
+    it is written, and a test left to assert (0.33.0) passed already, which proves nothing.
     """
     return [
         sid
         for sid in scenario_ids
-        if status.get(sid, "pending") in _COLLATERAL_STATUSES and sid not in held
+        if status.get(sid, "pending") in _COLLATERAL_STATUSES and sid not in excluded
     ]
 
 
@@ -525,28 +554,73 @@ def acceptance_failure(
     scenario_id: str | None,
     green_scenario_ids: Sequence[str],
     mapped: dict[str, TestCaseResult],
+    guarded: Sequence[str] = (),
 ) -> tuple[str, tuple[TestCaseResult, ...]] | None:
     """Explain why an attempt fails acceptance, or return None if it passes.
 
-    Only the current scenario and broken greens matter: pending scenarios are expected to fail. A
-    refactor has no current scenario (ADR-0010): only the greens, its own among them, matter.
+    Only the current scenario, broken greens and broken guarded tests matter: pending scenarios
+    are expected to fail. A refactor has no current scenario (ADR-0010): only the greens, its own
+    among them, matter. `guarded` are the tests a person still has to assert (0.33.0, A1): they
+    passed when the driver was sealed without them, and they are guarded as a green is.
     """
     reasons: list[str] = []
     cases: list[TestCaseResult] = []
     if scenario_id is not None:
-        current = mapped.get(scenario_id)
-        if current is None:
-            reasons.append(f"Escenario {scenario_id} no pasó (sin resultado)")
-        elif current.status != "passed":
-            reasons.append(f"Escenario {scenario_id} no pasó ({current.status})")
-            cases.append(current)
+        _current_failure(scenario_id, mapped, reasons, cases)
     for green_id in green_scenario_ids:
         case = mapped.get(green_id)
         if case is None or case.status != "passed":
             reasons.append(f"Regresión detectada en escenario verde previo: {green_id}")
             if case is not None:
                 cases.append(case)
+    for sid in broken_guarded(guarded, mapped):
+        reasons.append(guarded_regression(sid))
+        if sid in mapped:
+            cases.append(mapped[sid])
     return ("\n".join(reasons), tuple(cases)) if reasons else None
+
+
+def _current_failure(
+    scenario_id: str,
+    mapped: Mapping[str, TestCaseResult],
+    reasons: list[str],
+    cases: list[TestCaseResult],
+) -> None:
+    """Add why the attempt's own scenario didn't pass, if it didn't."""
+    current = mapped.get(scenario_id)
+    if current is None:
+        reasons.append(f"Escenario {scenario_id} no pasó (sin resultado)")
+    elif current.status != "passed":
+        reasons.append(f"Escenario {scenario_id} no pasó ({current.status})")
+        cases.append(current)
+
+
+def broken_guarded(guarded: Sequence[str], results: Mapping[str, object]) -> list[str]:
+    """The guarded tests a tree doesn't pass; `results` holds a case or a status by scenario."""
+    return [sid for sid in guarded if not _passed(results.get(sid))]
+
+
+def _passed(result: object) -> bool:
+    status = result.status if isinstance(result, TestCaseResult) else result
+    return status == "passed"
+
+
+def guarded_quarantine_note(broken: Sequence[str]) -> str:
+    """What a quarantine says first when its last attempt broke a guarded test (M6)."""
+    ids = ", ".join(broken)
+    their = "el test de" if len(broken) == 1 else "los tests de"
+    return (
+        f"El intento rompió {their} {ids}, que el código ya cumplía y que espera la afirmación de "
+        "una persona: mira esa afirmación primero."
+    )
+
+
+def guarded_regression(sid: str) -> str:
+    """Why a tree that breaks a test a person still has to assert is rejected (A1)."""
+    return (
+        f"Regresión: el test de {sid}, que el código ya cumplía, deja de pasar (espera que una "
+        "persona lo afirme: no es un verde, pero no lo rompas)"
+    )
 
 
 def _clip(text: str, limit: int) -> str:
@@ -685,20 +759,23 @@ def condense_error(
     raw_error: str,
     test_cases: Sequence[TestCaseResult] = (),
     max_chars: int = 4000,
+    *,
+    bounded: bool = False,
 ) -> str:
     """Condense an error for the agent's next prompt, so that the reason survives the limit.
 
     In order of priority: header, reason (`raw_error`), and for each failed case its name and
     message, then its first lines and assertion lines. Callers pass only the cases that matter;
-    the rest belongs in the full error, under `runs/`.
+    the rest belongs in the full error, under `runs/`. A reason the caller already `bounded`
+    to its share (`reason_room`) is kept whole: cutting its middle would drop what it chose.
     """
     header = f"Falló {failed_at}"
     limit = max_chars - len(header) - 2
-    reason = _condense_reason(raw_error)
+    reason = raw_error.strip() if bounded else _condense_reason(raw_error)
     failed_cases = [tc for tc in test_cases if tc.status in _FAILED_STATUSES]
 
     if failed_cases:
-        kept_reason = _clip(reason, limit // 2)
+        kept_reason = reason if bounded else _clip(reason, limit // 2)
         room = limit - len(kept_reason) - 2
         body = "\n\n".join(filter(None, [kept_reason, _condense_cases(failed_cases, room)]))
     else:
@@ -706,6 +783,14 @@ def condense_error(
 
     full = f"{header}\n\n{body}" if body else header
     return full[:max_chars]
+
+
+def reason_room(failed_at: str, test_cases: Sequence[TestCaseResult], max_chars: int) -> int:
+    """How long a reason may be for `condense_error` to keep it whole: half of what is left with
+    failed cases to show, all of it otherwise."""
+    limit = max_chars - len(f"Falló {failed_at}") - 2
+    failed = any(tc.status in _FAILED_STATUSES for tc in test_cases)
+    return limit // 2 if failed else limit
 
 
 def render_full_error(
@@ -743,33 +828,53 @@ def standing_reasons(status: Mapping[str, str], reasons: Mapping[str, str]) -> d
 
 
 def run_outcome(
-    status: dict[str, str], reasons: dict[str, str], held: Sequence[str] = ()
+    status: dict[str, str],
+    reasons: dict[str, str],
+    excluded: Mapping[str, str] | None = None,
 ) -> tuple[int, str]:
     """Return the exit code of a run that reached the end, and the reason for it.
 
     Only what is still in quarantine counts (`standing_reasons`). A declared conflict among those
     that left was refuted by that tree, as F54 judges a conflict: the run exits 0 and says so.
     What a person held on a sealed conflict (0.32.0) ends it with 11, as a quarantine for a
-    conflict does, and the reason names the quarantines too: 11 wins over 30.
+    conflict does, and the reason names the quarantines too: 11 wins over 30. The pause for a
+    person's assertion (0.33.0) comes before all of them: the run never reaches its end while a
+    test is left to assert and unasked. What a person then didn't assert ends it with 10, after
+    11 and 30, and every exit names it.
     """
+    held = excluded_for(excluded, "held")
+    to_assert = to_assert_left(excluded, status)
+    told = _to_assert_note(to_assert)
     kept = standing_reasons(status, reasons)
     released = sorted(set(reasons) - set(kept))
     note = f" {released_note(released, reasons)}" if released else ""
     quarantined = sorted({sid for sid, st in status.items() if st == "quarantined"} | set(kept))
     conflicts = _with_reason(kept, "spec_conflict")
     if conflicts or held:
-        return int(ExitCode.SPEC_CONFLICT), _conflict_outcome(conflicts, held, quarantined, note)
+        reason = _conflict_outcome(conflicts, held, quarantined, f"{note}{told}")
+        return int(ExitCode.SPEC_CONFLICT), reason
     if quarantined:
         return int(ExitCode.QUARANTINED), (
-            f"Escenarios en cuarentena: {', '.join(quarantined)}.{_suspicion_note(kept)}{note} "
-            f"{_REPORT_DETAIL}"
+            f"Escenarios en cuarentena: {', '.join(quarantined)}.{_suspicion_note(kept)}"
+            f"{_declared_driver_note(kept)}{note}{told} {_REPORT_DETAIL}"
         )
+    return _finished_outcome(status, told, note)
+
+
+def _finished_outcome(status: Mapping[str, str], told: str, note: str) -> tuple[int, str]:
+    """A run with nothing held nor quarantined: 10 if something is left to assert, else 0."""
+    if told:
+        return int(ExitCode.PRECONDITION), f"{told.lstrip()}{note} {_REPORT_DETAIL}"
     greens = sum(1 for st in status.values() if st == "green")
     ended = f"Ejecución completada: {greens} escenarios en verde"
     return int(ExitCode.OK), f"{ended}.{note} {_REPORT_DETAIL}" if note else ended
 
 
 _REPORT_DETAIL: Final = "Detalle en .lictor/report.md"
+
+
+def _to_assert_note(to_assert: Sequence[str]) -> str:
+    return f" {to_assert_outcome(to_assert)}" if to_assert else ""
 
 
 def held_outcome(held: Sequence[str]) -> str:
@@ -813,6 +918,17 @@ def _suspicion_note(reasons: Mapping[str, str]) -> str:
     )
 
 
+def _declared_driver_note(reasons: Mapping[str, str]) -> str:
+    blamed = _with_reason(reasons, DECLARED_DRIVER)
+    if not blamed:
+        return ""
+    return (
+        f" El agente dice que el driver sellado le impide cumplir {', '.join(blamed)}: integra la "
+        "rama del run, corrige el driver en el checkout sin tocar el escenario y lanza "
+        "`lictor run --new`."
+    )
+
+
 def released_note(released: Sequence[str], reasons: Mapping[str, str]) -> str:
     """Say which scenarios left their quarantine, and that a conflict among them was refuted."""
     conflicts = [sid for sid in released if reasons.get(sid) == "spec_conflict"]
@@ -823,6 +939,12 @@ def released_note(released: Sequence[str], reasons: Mapping[str, str]) -> str:
         refuted = (
             f" Los conflictos declarados en {', '.join(conflicts)} quedaron refutados por ese "
             "código."
+        )
+    blamed = [sid for sid in released if reasons.get(sid) == DECLARED_DRIVER]
+    if blamed:
+        refuted += (
+            f" El driver sellado no le impedía cumplir {', '.join(blamed)}, como decía el agente: "
+            "ese código lo cumple."
         )
     left, pass_ = ("salió", "pasa") if len(released) == 1 else ("salieron", "pasan")
     return (
@@ -991,6 +1113,7 @@ PauseReason = Literal[
     "agent_not_started",
     "budget",
     "sealed_conflict",
+    "awaiting_assertion",
 ]
 
 
@@ -998,10 +1121,13 @@ def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
     """Why a run pauses, from the last call's signal and status: what its exit will say.
 
     `sealed_conflict` is the red check's: the driver was sealed with a conflict a person decides
-    (0.32.0).
+    (0.32.0). `awaiting_assertion` is the end's: tests Lictor couldn't prove, which a person
+    asserts (0.33.0).
     """
     if signal == "sealed_conflict":
         return "sealed_conflict"
+    if signal == "awaiting_assertion":
+        return "awaiting_assertion"
     if signal == "rate_limited":
         return "rate_limited"
     if signal == "blocked":
@@ -1355,22 +1481,59 @@ def score_from_record(raw: object) -> Score | None:
     return None
 
 
+@dataclass(frozen=True)
+class HeadCommit:
+    """What a resume guard reads of HEAD: its parent, its tree and the trailers it carries."""
+
+    parent: str
+    tree: str
+    scenarios: Sequence[str] = ()
+    proof: Sequence[str] = ()
+    asserted_by: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
+class CheckpointNames:
+    """What the checkpoint says an empty commit of the pending node may name (0.33.0)."""
+
+    to_assert: Collection[str] = ()  # `excluded == "to_assert"`
+    asserted: Collection[str] = ()  # `assertion_decision.asserted`
+
+
 def baseline_head_accepted(
     *,
     pending_node: str | None,
-    head_parent: str,
-    head_tree: str,
+    head: HeadCommit,
     anchored_head: str,
     anchored_tree: str,
+    names: CheckpointNames | None = None,
 ) -> bool:
-    """Accept the commit a red check registers on top of the anchored head, and nothing else.
+    """Accept the empty commit a node registers on top of the anchored head, and nothing else.
 
-    It changes no file and the resume repeats the red check, which tests every green again: a
-    trailer forged in that gap is refuted on the spot.
+    For `red_check` any: it changes no file and the resume repeats the red check, which tests
+    every green again, so a trailer forged in that gap is refuted on the spot. For
+    `assert_scenarios` only one that the interface proved, of tests the checkpoint left to assert:
+    the repeated pass runs the probe again over every one of them, and stops with 10 if one it
+    registered isn't proved (F1 of the third review). For `commit_assertions`, one a person
+    asserted, of the tests the checkpoint's decision asserts.
     """
-    return (
-        pending_node == "red_check" and head_parent == anchored_head and head_tree == anchored_tree
-    )
+    if head.parent != anchored_head or head.tree != anchored_tree:
+        return False
+    if pending_node == "red_check":
+        return True
+    allowed = names or CheckpointNames()
+    named = set(head.scenarios)
+    if not named:
+        return False
+    if pending_node == "assert_scenarios":
+        return INTERFACE_PROOF_VALUE in head.proof and named <= set(allowed.to_assert)
+    if pending_node == "commit_assertions":
+        return bool(head.asserted_by) and named <= set(allowed.asserted)
+    return False
+
+
+# The value of `Lictor-Proof` of a green the impostor of the interface proved.
+INTERFACE_PROOF_VALUE: Final = "interfaz"
 
 
 # 0.3.0 also hashes the common directory of a linked worktree; 0.2.0 anchors carry no format.

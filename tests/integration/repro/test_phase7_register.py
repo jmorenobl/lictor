@@ -19,7 +19,7 @@ from tests.integration.repro.harness import (
     false_greens,
     git,
     good_impl,
-    green_ids,
+    require,
     run_lictor,
     write,
 )
@@ -45,34 +45,89 @@ def _driver_over_existing_code(task: AgentTask, _attempt: int = 1) -> None:
     write(task.cwd, "tests/unit/test_smoke.py", UNIT_TEST)
 
 
-def test_a_registered_scenario_is_green_by_hand_and_the_rest_by_lictor(
+def _with_iva_001_and_its_test(make_project: ProjectFactory) -> Path:
+    """demo-iva whose code meets IVA-001, with the test a person wrote for it (0.33.0)."""
+    root = _with_iva_001_done(make_project)
+    write(root, DRIVER_PATH, DRIVER)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "test: aceptación escrita a mano")
+    return root
+
+
+def _reopened(make_project: ProjectFactory) -> Path:
+    """IVA-001 registered, then its values changed: the code and its test meet them too."""
+    root = _with_iva_001_and_its_test(make_project)
+    require(_register(root, "IVA-001")[0] == 0, "IVA-001 debía quedar probado")
+    feature = root / "features" / "iva.feature"
+    old = "importe 100\n    Cuando calculo el IVA general\n    Entonces el total es 121"
+    text = feature.read_text(encoding="utf-8")
+    require(old in text, "el escenario IVA-001 debía tener sus valores de siempre")
+    feature.write_text(
+        text.replace(old, old.replace("100", "200").replace("121", "242")), encoding="utf-8"
+    )
+    git(root, "commit", "-qam", "spec: IVA general sobre 200")
+    return root
+
+
+def test_what_the_interface_proves_is_registered_without_asking(
     make_project: ProjectFactory,
 ) -> None:
-    root = _with_iva_001_done(make_project)
+    """0.33.0: the test a person wrote goes through the impostor of the interface, as a fresh
+    driver's would; proved, nobody has to assert it, not even without a terminal."""
+    root = _with_iva_001_and_its_test(make_project)
+    head = git(root, "rev-parse", "HEAD")
+
+    code, output = _register(root, "IVA-001")
+
+    assert code == 0, output
+    assert "probados por la interfaz: IVA-001. No hace falta que los afirmes." in output
+    assert "Afirmas" not in output
+    assert git(root, "rev-parse", "HEAD^") == head
+    message = git(root, "log", "-1", "--format=%B")
+    assert "Scenario: IVA-001" in message
+    assert "Lictor-Proof: interfaz" in message
+    assert "Lictor-Run: register-" in message
+    assert "Lictor-Asserted-By" not in message
+    assert "Test escrito por una persona: no juzgado frente al rojo." in message
+    assert false_greens(root) == []
+
+
+def test_a_reopened_test_is_a_persons_to_assert(make_project: ProjectFactory) -> None:
+    """Only a person knows the change was only of wording: the interface never judges it."""
+    root = _reopened(make_project)
 
     code, output = _register(root, "IVA-001", "--yes")
 
     assert code == 0, output
-    assert "Afirmas que el código de HEAD ya cumple IVA-001" in output
+    assert (
+        "- Afirmas que solo cambió la redacción de IVA-001; su test `test_iva_001` sigue "
+        "pasando; el test lo escribió una persona: Lictor no lo ha juzgado frente al rojo."
+    ) in output
     message = git(root, "log", "-1", "--format=%B")
-    assert "Scenario: IVA-001" in message
     assert "Lictor-Asserted-By: Test User <test@example.com>" in message
-    assert "Lictor-Run" not in message
-
-    agent = Agent(driver=_driver_over_existing_code)
-    outcome = run_lictor(root, agent)
-
-    assert outcome.exit_code == 0
-    assert agent.calls == ["driver", "IVA-002", "IVA-003"]
-    assert sorted(green_ids(root)) == ["IVA-001", "IVA-002", "IVA-003"]
+    assert "Lictor-Run: register-" in message
+    assert "momento: lictor register." in message
     assert false_greens(root) == []
-    report = (root / ".lictor" / "report.md").read_text(encoding="utf-8")
-    assert "- **IVA-001**: registrado a mano en" in report
-    assert "por Test User <test@example.com>; Lictor no lo ha probado" in report
-    assert "La marca es informativa" in report
-    status = CliRunner().invoke(app, ["status", "--cwd", str(root)])
-    assert "IVA-001: verde (registrado a mano)" in status.output
-    assert "IVA-002: verde (implementado)\n" in status.output
+
+
+def test_a_scenario_without_a_test_is_sent_to_the_run(make_project: ProjectFactory) -> None:
+    root = _with_iva_001_done(make_project)
+    without = DRIVER.replace(
+        '@scenario(FEATURE, "IVA general")\ndef test_iva_001():\n    pass\n', ""
+    )
+    write(root, DRIVER_PATH, without)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "test: aceptación de IVA-002 y IVA-003")
+    head = git(root, "rev-parse", "HEAD")
+
+    code, output = _register(root, "IVA-001", "--yes")
+
+    assert code == 10
+    assert (
+        "IVA-001 no tiene test en HEAD. Si el código ya lo cumple, lanza `lictor run`: su driver "
+        "escribirá el test y, si Lictor no puede probarlo, el run te preguntará al final"
+    ) in " ".join(output.split())
+    assert git(root, "rev-parse", "HEAD") == head
 
 
 def test_without_registering_lictor_proves_what_the_code_already_meets(
@@ -113,7 +168,7 @@ def test_registering_is_all_or_nothing(
 
 
 def test_a_green_scenario_isnt_registered_again(make_project: ProjectFactory) -> None:
-    root = make_project()
+    root = _with_iva_001_and_its_test(make_project)
     assert _register(root, "IVA-001", "--yes")[0] == 0
 
     code, output = _register(root, "IVA-001", "--yes")
@@ -125,7 +180,7 @@ def test_a_green_scenario_isnt_registered_again(make_project: ProjectFactory) ->
 def test_without_a_terminal_nothing_is_asserted_on_anyones_behalf(
     make_project: ProjectFactory,
 ) -> None:
-    root = make_project()
+    root = _reopened(make_project)
     head = git(root, "rev-parse", "HEAD")
 
     code, output = _register(root, "IVA-001")

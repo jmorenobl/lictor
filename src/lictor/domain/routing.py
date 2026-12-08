@@ -162,12 +162,29 @@ def route_commit_refactor(state: Mapping[str, Any]) -> str:
 def route_pause(state: Mapping[str, Any]) -> str:
     """Route after pause node when resumed.
 
-    A pause for a sealed conflict that got no valid decision keeps its signal, and pauses again
-    (0.32.0): only a person's decision lets the run go on.
+    A pause for a sealed conflict or for a person's assertion that got no valid decision keeps its
+    signal, and pauses again (0.32.0, 0.33.0): only a person's decision lets the run go on.
     """
-    if state.get("agent_signal") == "sealed_conflict":
+    if state.get("agent_signal") in ("sealed_conflict", "awaiting_assertion"):
         return "pause"
     resume_target = state.get("resume_to")
     if isinstance(resume_target, str) and resume_target:
         return resume_target
     return "implement"
+
+
+def route_assert_scenarios(state: Mapping[str, Any]) -> str:
+    """Route after the probe at the end (0.33.0): a person asserts what it couldn't prove, at a
+    pause; a branch that can't advance waits for the user; with nothing to ask, the run ends."""
+    if state.get("exit_code") is not None:
+        return END
+    if state.get("agent_signal") in ("awaiting_assertion", "blocked"):
+        return "pause"
+    return "report"
+
+
+def route_commit_assertions(state: Mapping[str, Any]) -> str:
+    """Route after the assertion's commit: the run ends, unless the branch can't advance."""
+    if state.get("exit_code") is not None:
+        return END
+    return "pause" if state.get("agent_signal") == "blocked" else "report"

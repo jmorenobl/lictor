@@ -424,8 +424,14 @@ class SpecSource(Protocol):
         run_id: str,
         driver_paths: Sequence[str],
         source_root: Path | None = None,
+        unproved: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Hash `source_root`, or the project, and write the seal to .lictor/seal.json."""
+        """Hash `source_root`, or the project, and write the seal to .lictor/seal.json, with the
+        tests the driver was sealed without (`unproved`, by scenario, with their kind)."""
+        ...
+
+    def read_seal_unproved(self, project_root: Path) -> dict[str, str]:
+        """The tests the driver of .lictor/seal.json was sealed without, with their kind."""
         ...
 
 

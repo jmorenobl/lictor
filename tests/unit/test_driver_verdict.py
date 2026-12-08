@@ -1,0 +1,329 @@
+"""The fresh driver judged test by test (0.33.0, amendment of ADR-0011)."""
+
+import pytest
+
+from lictor.domain.driver_verdict import (
+    BASIC_IMPOSTOR,
+    FINAL_INTERFACE_RESULTS,
+    INTERFACE_FIXABLE,
+    KEPT_STUB,
+    NO_IMPOSTOR_REMEDY,
+    NO_INTERFACE_IMPOSTOR,
+    PROVED,
+    RED,
+    RED_RULE,
+    RESPECIFIED,
+    SCENARIOS_KIND,
+    SEALED_WITHOUT,
+    STUB_IMPOSTOR,
+    STUB_UNCHECKED,
+    UNDEFINED_STEP,
+    DriverJudgement,
+    ScenarioJudgement,
+    WholeProblem,
+    interface_final,
+    judged,
+    judgement_text,
+    kind_text,
+    next_step,
+    regressions,
+    sealed_unproved_kind,
+    to_assert_text,
+    verdict_of,
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "verdict"),
+    [
+        (RED_RULE, "to_fix"),
+        (UNDEFINED_STEP, "to_fix"),
+        (STUB_IMPOSTOR, "to_fix"),
+        (BASIC_IMPOSTOR, "to_fix"),
+        (KEPT_STUB, "to_fix"),
+        (INTERFACE_FIXABLE, "to_fix"),
+        (NO_INTERFACE_IMPOSTOR, "to_assert"),
+        (RESPECIFIED, "to_assert"),
+        (STUB_UNCHECKED, "unchecked"),
+        (RED, "accepted"),
+        (PROVED, "accepted"),
+        ("cualquier_otro", "accepted"),
+    ],
+)
+def test_each_cause_leads_to_one_verdict(kind: str, verdict: str) -> None:
+    assert verdict_of(kind) == verdict
+
+
+@pytest.mark.parametrize("result", sorted(FINAL_INTERFACE_RESULTS))
+def test_what_the_interface_can_t_prove_for_good_goes_to_a_person(result: str) -> None:
+    assert interface_final(result) == f"interface_final:{result}"
+    assert verdict_of(interface_final(result)) == "to_assert"
+
+
+def test_the_final_results_are_those_the_spec_names() -> None:
+    assert {
+        "sin_alterar",
+        "a_traves",
+        "no_concluyente",
+        "provocada",
+        "solo_el_valor",
+        "ilegible",
+    } == FINAL_INTERFACE_RESULTS
+
+
+def test_a_kind_that_only_starts_like_the_family_is_not_one() -> None:
+    assert verdict_of("interface_finalista") == "accepted"
+
+
+def test_a_later_phase_may_only_make_a_test_worse() -> None:
+    found = judged(
+        [
+            ("A", RED),
+            ("A", STUB_IMPOSTOR),
+            ("B", RED),
+            ("B", STUB_UNCHECKED),
+            ("C", STUB_UNCHECKED),
+            ("C", RED),
+            ("D", RED_RULE),
+            ("D", RESPECIFIED),
+            ("E", RESPECIFIED),
+            ("E", RED_RULE),
+            ("F", NO_INTERFACE_IMPOSTOR),
+            ("F", PROVED),
+        ]
+    )
+
+    assert {sid: j.kind for sid, j in found.scenarios.items()} == {
+        "A": STUB_IMPOSTOR,
+        "B": STUB_UNCHECKED,
+        "C": STUB_UNCHECKED,
+        "D": RED_RULE,  # between two problems, the first stands
+        "E": RESPECIFIED,
+        "F": NO_INTERFACE_IMPOSTOR,
+    }
+    assert list(found.scenarios) == ["A", "B", "C", "D", "E", "F"]
+
+
+def test_the_judgement_lists_each_verdict_and_its_record() -> None:
+    judgement = judged(
+        [("A", RED), ("B", RED_RULE), ("C", RESPECIFIED), ("D", STUB_UNCHECKED)],
+        [WholeProblem("control", "no pasa el lint")],
+    )
+
+    assert judgement.accepted == ("A",)
+    assert judgement.to_fix == ("B",)
+    assert judgement.to_assert == ("C",)
+    assert judgement.having("unchecked") == ("D",)
+    assert judgement.reason == "control"
+    assert judgement.record() == {
+        "A": {"verdict": "accepted", "kind": RED},
+        "B": {"verdict": "to_fix", "kind": RED_RULE},
+        "C": {"verdict": "to_assert", "kind": RESPECIFIED},
+        "D": {"verdict": "unchecked", "kind": STUB_UNCHECKED},
+    }
+    assert judgement.causes() == {"B": RED_RULE, "C": RESPECIFIED}
+
+
+def test_without_a_problem_of_the_whole_the_reason_is_its_tests() -> None:
+    assert judged([("A", RED_RULE)]).reason == SCENARIOS_KIND == "escenarios"
+    assert DriverJudgement().reason == "escenarios"
+
+
+@pytest.mark.parametrize(
+    ("whole", "kinds", "attempt", "step"),
+    [
+        ((), [("A", RED)], 1, "seal"),
+        ((), [("A", RED), ("B", RESPECIFIED)], 1, "seal"),
+        ((), [("A", RED), ("B", RESPECIFIED)], 2, "seal"),
+        ((), [("A", STUB_UNCHECKED)], 2, "seal"),
+        ((), [], 1, "seal"),
+        ((), [("A", RED_RULE)], 1, "retry"),
+        ((), [("A", RED_RULE), ("B", RESPECIFIED)], 1, "retry"),
+        ((), [("A", RED_RULE)], 2, "stop"),
+        ((), [("A", RED_RULE)], 3, "stop"),
+        ((WholeProblem("mapeo", "x"),), [], 1, "retry"),
+        ((WholeProblem("mapeo", "x"),), [("A", RESPECIFIED)], 2, "stop"),
+    ],
+)
+def test_next_step(
+    whole: tuple[WholeProblem, ...], kinds: list[tuple[str, str]], attempt: int, step: str
+) -> None:
+    assert next_step(judged(kinds, whole), attempt, max_attempts=2) == step
+
+
+def test_the_verdict_never_depends_on_the_attempt() -> None:
+    """M2: the same cause leads to the same verdict in the first attempt and in the last."""
+    for attempt in (1, 2, 5):
+        judgement = judged([("A", NO_INTERFACE_IMPOSTOR)])
+        assert judgement.scenarios["A"] == ScenarioJudgement(
+            "A", "to_assert", NO_INTERFACE_IMPOSTOR
+        )
+        assert next_step(judgement, attempt, max_attempts=2) == "seal"
+
+
+def test_regressions_are_what_the_attempt_before_accepted_and_this_one_doesn_t() -> None:
+    judgement = judged([("A", RED_RULE), ("B", RED), ("C", RESPECIFIED), ("D", STUB_UNCHECKED)])
+
+    assert regressions(judgement, ["A", "B", "C", "D", "Z"]) == ("A", "C", "D")
+    assert regressions(judgement, []) == ()
+
+
+def test_each_kind_is_told_in_a_few_words() -> None:
+    assert kind_text(RED_RULE) == "su test no falla por un rojo válido"
+    assert kind_text(interface_final("solo_el_valor")).endswith(
+        "no pudo probarlo: solo se probó que lee el valor de su escenario"
+    )
+    assert kind_text(interface_final("otro")).endswith("no pudo probarlo: otro")
+    assert NO_IMPOSTOR_REMEDY in kind_text(NO_INTERFACE_IMPOSTOR)
+    assert kind_text("desconocido") == "desconocido"
+
+
+def test_the_text_tells_the_whole_first_then_each_test_with_the_regressions_first() -> None:
+    judgement = judged(
+        [("A", RED_RULE), ("B", STUB_IMPOSTOR), ("C", RESPECIFIED), ("D", RED)],
+        [WholeProblem("control", "No pasa el control 'lint'.")],
+    )
+    details = {"A": "El test de A falla con error", "B": "El test de B pasa\ncon None"}
+
+    text = judgement_text(judgement, details, accepted_before=["B"], max_chars=4000)
+
+    assert text == (
+        "No pasa el control 'lint'.\n\n"
+        "Tests por corregir:\n"
+        "- B (el intento anterior lo aceptó): su test no comprueba lo que devuelven los stubs.\n"
+        "  El test de B pasa\n"
+        "  con None\n\n"
+        "- A: su test no falla por un rojo válido.\n"
+        "  El test de A falla con error\n\n"
+        "Tests que Lictor no puede probar (otro intento no lo cambia; si el resto se corrige, el "
+        "driver se sella sin ellos y los decide una persona):\n"
+        f"- C: {kind_text(RESPECIFIED)}."
+    )
+    assert "- D" not in text
+
+
+def test_the_text_is_bounded_and_names_the_tests_it_leaves_out() -> None:
+    ids = [f"S-{n:03}" for n in range(1, 41)]
+    judgement = judged([(sid, RED_RULE) for sid in ids])
+    details = dict.fromkeys(ids, "x" * 200)
+
+    text = judgement_text(judgement, details, [], max_chars=1500)
+
+    assert len(text) <= 1500
+    assert "- S-001:" in text
+    shown = [sid for sid in ids if f"- {sid}:" in text]
+    left = [sid for sid in ids if sid not in shown]
+    assert left
+    assert text.endswith(f"… y {len(left)} más: {', '.join(left)}")
+
+
+def test_everything_that_fits_is_told_whole() -> None:
+    judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
+
+    text = judgement_text(judgement, {}, [], max_chars=120)
+
+    assert "más:" not in text
+    assert text.count("su test no falla") == 2
+
+
+def test_a_whole_problem_longer_than_the_limit_is_cut() -> None:
+    judgement = judged([("A", RED_RULE)], [WholeProblem("mapeo", "m" * 50)])
+
+    assert judgement_text(judgement, {}, [], max_chars=20) == "m" * 20
+    assert judgement_text(judgement, {}, [], max_chars=50) == "m" * 50
+
+
+def test_what_a_person_reads_of_the_tests_left_out_of_the_seal() -> None:
+    judgement = judged([("A", RED), ("B", NO_INTERFACE_IMPOSTOR)])
+
+    text = to_assert_text(judgement, {"B": "El test test_b pasa con un driver nuevo."})
+
+    assert text == (
+        f"- B: {kind_text(NO_INTERFACE_IMPOSTOR)}.\n  El test test_b pasa con un driver nuevo."
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "read"),
+    [
+        (RESPECIFIED, RESPECIFIED),
+        (NO_INTERFACE_IMPOSTOR, NO_INTERFACE_IMPOSTOR),
+        (interface_final("ilegible"), interface_final("ilegible")),
+        (RED, SEALED_WITHOUT),
+        (PROVED, SEALED_WITHOUT),
+        ("", SEALED_WITHOUT),
+        (None, SEALED_WITHOUT),
+        (3, SEALED_WITHOUT),
+    ],
+)
+def test_what_a_seal_was_sealed_without_is_always_a_person_s(kind: object, read: str) -> None:
+    """Nothing a seal holds turns an unproved test into an accepted one (0.33.0)."""
+    assert sealed_unproved_kind(kind) == read
+    assert verdict_of(sealed_unproved_kind(kind)) == "to_assert"
+
+
+def test_a_result_of_the_interface_with_a_colon_is_told_whole() -> None:
+    assert kind_text(interface_final("otro:resultado")).endswith("no pudo probarlo: otro:resultado")
+
+
+def test_a_blank_line_of_a_detail_stays_blank() -> None:
+    judgement = judged([("A", RED_RULE)])
+
+    text = judgement_text(judgement, {"A": "uno\n\ndos"}, [], max_chars=4000)
+
+    assert text == (f"Tests por corregir:\n- A: {kind_text(RED_RULE)}.\n  uno\n\n  dos")
+
+
+def test_every_problem_of_the_whole_is_told_before_the_tests() -> None:
+    judgement = judged(
+        [("A", RED_RULE)], [WholeProblem("control", "Uno."), WholeProblem("mapeo", "Dos.")]
+    )
+
+    text = judgement_text(judgement, {}, [], max_chars=4000)
+
+    assert text == f"Uno.\n\nDos.\n\nTests por corregir:\n- A: {kind_text(RED_RULE)}."
+
+
+def test_a_text_exactly_at_the_limit_is_told_whole() -> None:
+    judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
+    full = judgement_text(judgement, {}, [], max_chars=4000)
+
+    assert judgement_text(judgement, {}, [], max_chars=len(full)) == full
+    assert judgement_text(judgement, {}, [], max_chars=len(full) - 1) != full
+
+
+def _three_pieces() -> tuple[DriverJudgement, dict[str, str], list[str]]:
+    judgement = judged([("A", RED_RULE), ("B", RED_RULE), ("C", RED_RULE)])
+    details = {"C": "c" * 300}
+    pieces = judgement_text(judgement, details, [], max_chars=10_000).split("\n\n")
+    assert len(pieces) == 3
+    return judgement, details, pieces
+
+
+def test_a_test_is_told_only_if_it_fits_with_the_names_of_the_rest() -> None:
+    """The first entry needs its own length, its separator and the reserve for «y N más» with the
+    IDs left after it: 80 characters and each ID with its separator."""
+    judgement, details, (a, _b, _c) = _three_pieces()
+    shown_a = len(a) + 2 + 80 + 2 * (1 + 2)
+
+    assert judgement_text(judgement, details, [], shown_a - 1) == "… y 3 más: A, B, C"
+    assert judgement_text(judgement, details, [], shown_a) == f"{a}\n\n… y 2 más: B, C"
+
+
+def test_each_test_told_counts_with_its_separator() -> None:
+    judgement, details, (a, b, _c) = _three_pieces()
+    shown_b = len(a) + 2 + len(b) + 2 + 80 + (1 + 2)
+
+    assert judgement_text(judgement, details, [], shown_b - 1) == f"{a}\n\n… y 2 más: B, C"
+    assert judgement_text(judgement, details, [], shown_b) == f"{a}\n\n{b}\n\n… y 1 más: C"
+
+
+def test_each_test_left_out_of_the_seal_is_told_apart() -> None:
+    judgement = judged([("A", RESPECIFIED), ("B", NO_INTERFACE_IMPOSTOR)])
+
+    text = to_assert_text(judgement, {"B": "Detalle de B."})
+
+    assert text == (
+        f"- A: {kind_text(RESPECIFIED)}.\n\n"
+        f"- B: {kind_text(NO_INTERFACE_IMPOSTOR)}.\n  Detalle de B."
+    )

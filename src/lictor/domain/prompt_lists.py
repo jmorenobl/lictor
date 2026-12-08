@@ -82,6 +82,26 @@ def greens_rule(count: int, role: Literal["implement", "refactor"]) -> str:
     return f"- {said[0].upper()}{said[1:]}: {_CHECKED_WHOLE}.\n"
 
 
+def guarded_rule(guarded: Sequence[str]) -> str:
+    """The tests a person still has to assert, which each verification guards (0.33.0, A1).
+
+    They aren't greens, and the prompts count only greens: without this line a rejection for
+    breaking one reads as a regression of something the agent never heard of.
+    """
+    if not guarded:
+        return ""
+    ids = _listed(guarded)
+    if len(guarded) == 1:
+        return (
+            f"- El código ya cumple {ids}, que espera que una persona lo afirme: no rompas su "
+            "test; la verificación lo comprueba como un verde.\n"
+        )
+    return (
+        f"- El código ya cumple {ids}, que esperan que una persona los afirme: no rompas sus "
+        "tests; la verificación los comprueba como verdes.\n"
+    )
+
+
 def driver_greens_rule(listed: Sequence[str], integrated: int) -> str:
     """The greens whose tests the driver must keep: named in a file it reads whole, counted in
     the integrated ones, which it reads as a line each (S65).

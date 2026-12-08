@@ -111,6 +111,10 @@ class ResumeRefusal:
     remedy: Remedy
 
 
+# What a paused run waits for from a person (0.32.0, 0.33.0).
+Awaiting = Literal["conflict", "assertion"]
+
+
 @dataclass(frozen=True)
 class Resumption:
     """Whether a run can go on: where it stands, and what the resume guard objects (0.26.0).
@@ -122,8 +126,10 @@ class Resumption:
     standing: Standing
     refusal: ResumeRefusal | None = None
     held: bool = False  # another process runs it now
-    # It paused for the conflict its driver was sealed with: only `--conflict` resumes it (0.32.0).
-    awaiting: bool = False
+    # It paused for a person: for the conflict its driver was sealed with, which `--conflict`
+    # resumes (0.32.0), or for the assertion of what Lictor couldn't prove, which `--assert` or
+    # `--no-assert` resume (0.33.0).
+    awaiting: Awaiting | None = None
 
     @property
     def resumable(self) -> bool:
@@ -143,9 +149,26 @@ def decision_commands(name: str | None, pending: Sequence[str] = ()) -> tuple[st
     return f"{run} --conflict dismiss`", f"{run} --conflict hold --hold {ids}`"
 
 
-def _decide(name: str | None) -> str:
+def assertion_commands(name: str | None, waiting: Sequence[str] = ()) -> tuple[str, str]:
+    """The two `lictor run` that answer the assertion's pause: assert, and leave pending."""
+    run = run_command(name).rstrip("`")
+    ids = ",".join(waiting) if waiting else "<ID>"
+    return f"{run} --assert {ids}`", f"{run} --no-assert`"
+
+
+def _decide(name: str | None, awaiting: Awaiting | None = "conflict") -> str:
+    if awaiting == "assertion":
+        asserted, declined = assertion_commands(name)
+        return f"afirma con {asserted} o deja pendiente con {declined}"
     dismiss, hold = decision_commands(name)
     return f"decide con {dismiss} o con {hold}"
+
+
+def _paused_for(awaiting: Awaiting | None) -> str:
+    """What a paused run waits for, as a clause."""
+    if awaiting == "assertion":
+        return "espera que una persona afirme lo que Lictor no pudo probar"
+    return "su driver se selló con un conflicto y espera tu decisión"
 
 
 def refusal_advice(refusal: ResumeRefusal, name: str | None) -> str:
@@ -170,8 +193,8 @@ def retire_refusal(verdict: Resumption, *, name: str, branch: str) -> str:
     """Why `retire` leaves a run that hasn't finished, never sending to a resume that fails."""
     if verdict.refusal is None and verdict.awaiting:
         return (
-            f"la ejecución de la rama {branch} está pausada: su driver se selló con un conflicto "
-            f"y espera tu decisión. No se ha tocado nada: {_decide(name)}, o abandónala con "
+            f"la ejecución de la rama {branch} está pausada: {_paused_for(verdict.awaiting)}. No "
+            f"se ha tocado nada: {_decide(name, verdict.awaiting)}, o abandónala con "
             f"`lictor retire {name} --abandon`, que guarda su evidencia."
         )
     if verdict.refusal is None:
@@ -211,6 +234,8 @@ def _unfinished(verdict: Resumption, name: str) -> str:
     """Where an unfinished run stands: refused, waiting for a decision, or resumable."""
     if verdict.refusal is not None:
         return f"no ha terminado y no se puede reanudar ({verdict.refusal.cause})"
+    if verdict.awaiting == "assertion":
+        return f"está pausada al final y {_paused_for('assertion')} ({_decide(name, 'assertion')})"
     if verdict.awaiting:
         return f"está pausada por un conflicto de su driver y espera una decisión ({_decide(name)})"
     return f"no ha terminado y se puede reanudar con {run_command(name)}"
@@ -238,7 +263,7 @@ def replace_refusal(verdict: Resumption, *, name: str, own: int) -> str:
     first = (
         "para corregir los .feature, haz un commit con la corrección en tu checkout sin integrar "
         "esta rama y reemplázala"
-        if verdict.awaiting and verdict.refusal is None
+        if verdict.awaiting == "conflict" and verdict.refusal is None
         else "intégralos y vuelve a lanzar, o reemplázala"
     )
     return (
@@ -288,6 +313,8 @@ def resumption_lines(verdict: Resumption, name: str | None) -> tuple[str, str]:
             f"sin terminar, no se puede reanudar: {verdict.refusal.cause}",
             refusal_advice(verdict.refusal, name),
         )
+    if verdict.awaiting == "assertion":
+        return "pausada al final, espera tu afirmación", _decide(name, "assertion")
     if verdict.awaiting:
         return "pausada, espera tu decisión sobre el conflicto del driver", _decide(name)
     return "sin terminar, se puede reanudar", f"sigue con {run_command(name)}"

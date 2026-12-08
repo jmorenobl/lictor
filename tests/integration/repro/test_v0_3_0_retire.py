@@ -13,6 +13,10 @@ from lictor.application.run_index import read_run_index
 from lictor.cli import app
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
+    DRIVER,
+    DRIVER_PATH,
+    GOOD_3,
+    MODULE_PATH,
     Agent,
     Outcome,
     events_of,
@@ -155,20 +159,28 @@ def test_status_and_report_take_a_run_by_its_branch(make_project: ProjectFactory
 def test_register_in_the_checkout_doesnt_step_on_a_run_in_its_worktree(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
-    """`register` moves the person's branch; the run anchored its own, in its worktree."""
+    """`register` moves the person's branch; the run anchored its own, in its worktree.
+
+    0.33.0: `register` needs the scenario's test in HEAD, which the person commits meanwhile."""
     root = make_project()
     point = "implement:durante"
     marker, release = tmp_path / "alcanzado", tmp_path / "suelta"
     command = _command(root, tmp_path, "verde", point, str(marker), str(release))
     run = _stop_at(command, point, marker, _environment(branch="iva"))
     try:
+        write(root, MODULE_PATH, GOOD_3)
+        write(root, DRIVER_PATH, DRIVER)
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "feat: a mano, con sus tests")
         registered = _lictor("register", "IVA-003", "--yes", "--cwd", str(root))
     finally:
         release.touch()
     output, _ = run.communicate(timeout=RESUME_TIMEOUT_S)
 
     assert registered.exit_code == 0, registered.output
-    assert "Lictor-Asserted-By" in git(root, "log", "-1", "--format=%B")
+    message = git(root, "log", "-1", "--format=%B")
+    assert "Scenario: IVA-003" in message
+    assert "Lictor-Run: register-" in message
     assert run.returncode == 0, output.decode()
     worktree = run_worktree(root, "lictor/iva")
     assert green_ids(worktree) == ALL_GREEN

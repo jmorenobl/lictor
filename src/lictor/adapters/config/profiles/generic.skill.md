@@ -49,7 +49,8 @@ Para cualquier lenguaje que deje un informe JUnit (Go, Node, Python sin `uv` o s
   complejidad ni de duplicación, así que tras cada verde el refactor se omite («sin medidas» en el
   informe) salvo que el proyecto declare uno con `report: "complexity"` o `"duplication"`.
 - **Adoptar un proyecto con código:** Lictor no prueba un escenario que el código ya cumple: el
-  run para y lo nombra. Regístralo antes con `lictor register <ID>…`.
+  driver se sella sin él y, al final del run, lo afirma una persona (`--assert`). Con su test ya
+  en HEAD, `lictor register <ID>…` lo pide fuera de un run.
 
 <!-- lictor: detalle -->
 

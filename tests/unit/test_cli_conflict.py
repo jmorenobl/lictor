@@ -66,7 +66,8 @@ def _resume(
     then: Any = None,
 ) -> tuple[int, _Graph]:
     graph = _Graph(then=then)
-    code = cli._resume_run(runtime.as_bootstrap(), graph, "r1", root, snapshot, decision)
+    answer = cli._Answer(decision)
+    code = cli._resume_run(runtime.as_bootstrap(), graph, "r1", root, snapshot, answer)
     return code, graph
 
 
@@ -287,7 +288,7 @@ def test_status_json_says_what_a_paused_run_waits_for() -> None:
     view = StatusView(
         run_id="r",
         next_nodes=("pause",),
-        values=_awaiting(held=[]),
+        values=_awaiting(excluded={}),
         progress=RunProgress(),
         by_hand=frozenset(),
         max_attempts=3,
@@ -304,18 +305,21 @@ def test_status_json_says_what_a_paused_run_waits_for() -> None:
         "`lictor run --branch fase10 --conflict dismiss`",
         "`lictor run --branch fase10 --conflict hold --hold RIT-003`",
     ]
-    assert payload["held"] == []
+    assert payload["excluded"] == {}
     done = StatusView(
         run_id="r",
         next_nodes=(),
-        values={"held": ["RIT-003"]},
+        values={"excluded": {"RIT-003": "held", "MAX-001": "to_assert"}},
         progress=RunProgress(),
         by_hand=frozenset(),
         max_attempts=3,
         max_driver_attempts=2,
     )
     assert cli._status_payload(done, [])["awaiting_decision"] is None
-    assert cli._status_payload(done, [])["held"] == ["RIT-003"]
+    assert cli._status_payload(done, [])["excluded"] == {
+        "RIT-003": "held",
+        "MAX-001": "to_assert",
+    }
 
 
 @pytest.mark.parametrize(

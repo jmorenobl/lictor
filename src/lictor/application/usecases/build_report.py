@@ -9,7 +9,9 @@ from typing import Any, Final
 
 from lictor.application.ports import EventLog, TextSearch
 from lictor.application.seal import hash_file, hash_tree
+from lictor.application.spec_history import by_register
 from lictor.domain.api import break_line, describe_api
+from lictor.domain.assertion import ASSERTION_DECIDED, SCENARIO_ASSERTED, AssertionDecision
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
     RELEASED_STUBS_NOTE,
@@ -230,6 +232,14 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     info["red_checks"].append(
         (f"- {which}{outcome}: {timing}", took if isinstance(took, int) else 0)
     )
+
+
+def _note_lists(info: dict[str, Any], data: Mapping[str, Any], keys: Sequence[str]) -> None:
+    """Keep each list of IDs an event names, as strings; one it doesn't name stays as it was."""
+    for key in keys:
+        listed = data.get(key)
+        if isinstance(listed, list):
+            info[key] = [str(item) for item in listed]
 
 
 def _released_line(
@@ -601,8 +611,9 @@ def _journal_lines(damage: JournalDamage) -> list[str]:
 
 _RUNS_DIR = (".lictor", "runs")
 _BY_HAND_NOTE = (
-    "- *Un verde cuyo commit no lleva `Lictor-Run` lo registró una persona, con `lictor register` "
-    "o con git. La marca es informativa: cualquiera puede escribir trailers.*"
+    "- *Un verde afirmado lleva `Lictor-Asserted-By`: lo afirmó esa persona, en la pausa del final "
+    "de un run o con `lictor register`. Uno sin esa marca ni `Lictor-Run` lo registró una persona "
+    "con git. La marca es informativa: cualquiera puede escribir trailers.*"
 )
 _EVIDENCE_MATCHES = "- *`runs/` coincide con lo registrado en la bitácora.*"
 
@@ -697,6 +708,28 @@ def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
         return []
     named = ", ".join(f"`{n}`" for n in names) or "ningún nombre público nuevo"
     return [f"- `{_short(str(sealed.get('commit', '')))}`: {named}"]
+
+
+def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | None:
+    """A green a person registered, in the three cases its trailers tell (0.33.0): asserted by
+    someone, with the run they asserted it in; by hand, without trailers; or Lictor's, None."""
+    who = green.get("asserted_by")
+    if who:
+        within = _asserted_within(green)
+        return (
+            f"- **{sid}**: afirmado por {who}{within} en `{commit[:12]}`; Lictor no lo ha probado"
+        )
+    if green.get("by_lictor") is False:
+        return f"- **{sid}**: registrado a mano en `{commit[:12]}`; Lictor no lo ha probado"
+    return None
+
+
+def _asserted_within(green: Mapping[str, Any]) -> str:
+    """Where a person asserted a green: with `lictor register`, at a run's pause, or, without a
+    `Lictor-Run`, somewhere the commit doesn't say (N6)."""
+    if by_register(green.get("run")):
+        return " con `lictor register`"
+    return " en un run" if green.get("by_lictor") else ""
 
 
 def _green_sections(info: Mapping[str, Any]) -> list[str]:
@@ -1070,17 +1103,36 @@ def _retirement_notes(events: list[Event], retired: Mapping[str, Event]) -> list
     ]
 
 
-def _status_cell(scenario: Mapping[str, Any], marked: bool, held: bool = False) -> str:
+def _status_cell(scenario: Mapping[str, Any], marked: bool, left_out: str = "") -> str:
     """A scenario's status, and for a green how it got there and whether the sealed driver
-    named it in a conflict (N1); a pending one a person held says so (0.32.0)."""
+    named it in a conflict (N1); a pending one the run left out says why: a person held it
+    (0.32.0), or its test passes unproved (0.33.0)."""
     status = status_text(scenario["status"])
     if scenario["status"] != "green":
-        return f"{status} (retenido)" if held and scenario["status"] == "pending" else status
+        pending = left_out and scenario["status"] == "pending"
+        return f"{status} ({left_out})" if pending else status
     if scenario["already_met"]:
         status = f"{status} (ya se cumplía)"
+    elif scenario.get("asserted"):
+        status = f"{status} (afirmado)"
     elif scenario["collateral"]:
         status = f"{status} (colateral)"
     return f"{status} (conflicto declarado)" if marked else status
+
+
+def _left_out(info: Mapping[str, Any], sid: str) -> str:
+    """Why the run left a scenario out, in a word for its status; "" if it didn't."""
+    if sid in info["held"].held:
+        return "retenido"
+    if sid in info["declined"]:
+        return "sin afirmar"
+    return "sin probar" if sid in info["to_assert"] else ""
+
+
+def _to_assert_waiting(info: Mapping[str, Any]) -> list[str]:
+    """The scenarios the driver was sealed without, still not green nor held (0.33.0)."""
+    greens = _greens(info)
+    return [sid for sid in info["to_assert"] if sid not in greens and sid not in info["held"].held]
 
 
 def _scenario_table(
@@ -1098,7 +1150,7 @@ def _scenario_table(
         driver = info["driver"]
         lines.append(_row(DRIVER_OWNER, "Driver de aceptación", driver["status"], driver))
     for sid, s in sorted(info["scenarios"].items()):
-        status = _status_cell(s, info["conflicts"].marked(sid), sid in info["held"].held)
+        status = _status_cell(s, info["conflicts"].marked(sid), _left_out(info, sid))
         refactor = info["refactors"].get(sid)
         lines.append(_row(sid, s["name"], status, s, _refactor_text(refactor)))
     refactors = list(info["refactors"].values())
@@ -1250,6 +1302,10 @@ class BuildReport:
             "conflicts": DeclaredConflicts(),
             # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
             "held": HeldScenarios(),
+            # What the driver was sealed without: their tests pass, unproved (0.33.0).
+            "to_assert": [],
+            # What the person didn't assert at the pause, by the last decision (0.33.0).
+            "declined": [],
             "green_rewrites": GreenRewrites(),
             "stub_unchecked": [],
             "unchecked_why": "",
@@ -1289,6 +1345,8 @@ class BuildReport:
             REFACTORED: self._on_scenario_refactored,
             UNEXECUTED: self._on_unexecuted,
             CONFLICT_DECIDED: self._on_conflict_decided,
+            SCENARIO_ASSERTED: self._on_scenario_asserted,
+            ASSERTION_DECIDED: self._on_assertion_decided,
         }
         handler = handlers.get(ev.type)
         if handler is not None:
@@ -1332,12 +1390,9 @@ class BuildReport:
         info["scenarios"][sid]["earlier"] = True
         info["scenarios"][sid]["status"] = "green"
         info["scenarios"][sid]["commit"] = commit
-        if green.get("by_lictor") is False:
-            who = green.get("asserted_by")
-            by = f" por {who}" if who else ""
-            info["by_hand"].append(
-                f"- **{sid}**: registrado a mano en `{commit[:12]}`{by}; Lictor no lo ha probado"
-            )
+        line = _registered_line(sid, commit, green)
+        if line:
+            info["by_hand"].append(line)
 
     def _on_scenario_green(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
@@ -1371,6 +1426,28 @@ class BuildReport:
                 info["scenarios"][sid]["attempts"] = max(
                     info["scenarios"][sid]["attempts"], int(raw_attempts)
                 )
+
+    @staticmethod
+    def _on_scenario_asserted(ev: Event, info: dict[str, Any]) -> None:
+        """A green a person asserted at this run's pause (0.33.0): green, told apart, and who."""
+        sid = ev.scenarioid
+        commit = str(ev.data.get("commit", "-"))
+        if not sid:
+            return
+        if sid in info["scenarios"]:
+            info["scenarios"][sid].update(status="green", commit=commit, asserted=True)
+            info["conflicts"].scenario(sid, "verde")
+        info["by_hand"].append(
+            f"- **{sid}**: afirmado por {ev.data.get('by') or 'una persona'} en esta ejecución "
+            f"en `{commit[:12]}`; Lictor no lo ha probado: {ev.data.get('interface') or '-'}"
+        )
+
+    @staticmethod
+    def _on_assertion_decided(ev: Event, info: dict[str, Any]) -> None:
+        """What the person didn't assert at the pause; a repeated decision replaces the last."""
+        decision = AssertionDecision.of(ev.data)
+        if decision is not None:
+            info["declined"] = list(decision.declined)
 
     def _on_scenario_quarantined(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
@@ -1406,12 +1483,8 @@ class BuildReport:
         info["driver_seen"] = True
         info["driver"]["status"] = "sellado"
         info["driver"]["commit"] = str(ev.data.get("commit", "-"))
-        exempt = ev.data.get("driver_exempt")
-        if isinstance(exempt, list):
-            info["driver_exempt"] = [str(cid) for cid in exempt]
-        retired = ev.data.get("retired")
-        if isinstance(retired, list):
-            info["retired"] = [str(sid) for sid in retired]
+        # The lists the seal names: what it exempted, retired, and was sealed without (0.33.0).
+        _note_lists(info, ev.data, ("driver_exempt", "retired", "to_assert"))
         info["driver_names"].extend(_created_lines(ev.data))
         unchecked = ev.data.get("stub_unchecked")
         if isinstance(unchecked, list) and unchecked:
@@ -1420,6 +1493,8 @@ class BuildReport:
 
     def _on_driver_checked(self, ev: Event, info: dict[str, Any]) -> None:
         _note_red_check(info, "comprobado", ev)
+        # What the sealed driver's red check leaves to assert again, as the seal named it (I2).
+        _note_lists(info, ev.data, ("to_assert",))
         info["driver_seen"] = True
         info["driver"]["status"] = "comprobado"
 
@@ -1589,7 +1664,8 @@ class BuildReport:
         quarantined = len(info["quarantines"])
         held = info["held"].section_lines(_greens(info))
         held_count = len(info["held"].waiting(_greens(info)))
-        pending = len(info["scenarios"]) - greens - quarantined - held_count
+        unproved = len(_to_assert_waiting(info))
+        pending = len(info["scenarios"]) - greens - quarantined - held_count - unproved
         refactors = list(info["refactors"].values())
         owners = [
             *info["scenarios"].values(),
@@ -1611,6 +1687,7 @@ class BuildReport:
             f"- **Escenarios en verde**: {greens}",
             f"- **Escenarios en cuarentena**: {quarantined}",
             *_held_summary(held_count),
+            *_unproved_summary(unproved),
             *_released_summary(info),
             f"- **Escenarios pendientes**: {pending}",
             f"- **Código de salida**: {info['exit_code']}",
@@ -1718,6 +1795,12 @@ class BuildReport:
 
         lines.append("")
         return "\n".join(lines)
+
+
+def _unproved_summary(unproved: int) -> list[str]:
+    """«Escenarios sin probar» in «Resumen», only when the driver was sealed without some
+    (0.33.0)."""
+    return [f"- **Escenarios sin probar**: {unproved}"] if unproved else []
 
 
 def _held_summary(held: int) -> list[str]:

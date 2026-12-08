@@ -119,7 +119,8 @@ def already_met_line(interface_impostor: bool) -> str:
     """What the driver hears of a scenario the code already meets: how Lictor will judge it.
 
     Only a profile with the impostor of the interface proves it by altering what the code returns
-    (ADR-0011); without one the run stops so a person registers it (ADR-0020).
+    (ADR-0011); without one the driver is sealed without it, and a person asserts it at the end
+    of the run (ADR-0020, amendment of ADR-0011 for 0.33.0).
     """
     if interface_impostor:
         return (
@@ -128,8 +129,8 @@ def already_met_line(interface_impostor: bool) -> str:
         )
     return (
         "Si el código ya la cumple, el test pasa,\ny Lictor no puede probar que mire el "
-        "resultado: rechaza el driver y, al agotar sus intentos,\npara para que una persona "
-        "registre el escenario. No lo cambies para que falle."
+        "resultado: sella el driver sin él y, al final del run,\nuna persona lo afirma. "
+        "No lo cambies para que falle."
     )
 
 

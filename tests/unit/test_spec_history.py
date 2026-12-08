@@ -3,7 +3,7 @@
 from unittest.mock import MagicMock
 
 from lictor.application.ports import SpecSource, Vcs
-from lictor.application.spec_history import GreenRecord, SpecHistory
+from lictor.application.spec_history import GreenRecord, SpecHistory, by_register
 
 FILES = {
     ("c2", "features/iva.feature"): "v2",
@@ -37,9 +37,9 @@ def test_each_scenario_takes_its_most_recent_green_commit() -> None:
     records = history.records()
 
     assert records == {
-        "A-1": GreenRecord("c2", "h1b"),
-        "A-2": GreenRecord("c1", "h2"),
-        "B-1": GreenRecord("c1", "hb"),
+        "A-1": GreenRecord("c2", "h1b", "r"),
+        "A-2": GreenRecord("c1", "h2", "r"),
+        "B-1": GreenRecord("c1", "hb", "r"),
     }
     vcs.trailer_commits.assert_any_call("Scenario")
     assert {call.args[1] for call in vcs.list_files.call_args_list} == {"features"}
@@ -47,7 +47,7 @@ def test_each_scenario_takes_its_most_recent_green_commit() -> None:
 
 def test_a_scenario_its_green_commit_does_not_describe_has_no_hash() -> None:
     history, _, _ = _history([("c2", ["A-2"])])
-    assert history.records() == {"A-2": GreenRecord("c2", None)}
+    assert history.records() == {"A-2": GreenRecord("c2", None, "r")}
 
 
 def test_the_first_feature_file_to_name_an_id_wins() -> None:
@@ -85,8 +85,10 @@ def test_a_green_lictor_didnt_commit_is_marked_with_who_asserted_it() -> None:
 
     records = history.records()
 
-    assert records["A-1"] == GreenRecord("c2", "h1b", False, "Ana <ana@example.com>")
-    assert records["A-2"] == GreenRecord("c1", "h2", True, None)
+    assert records["A-1"] == GreenRecord("c2", "h1b", None, "Ana <ana@example.com>")
+    assert records["A-2"] == GreenRecord("c1", "h2", "r1", None)
+    assert not records["A-1"].by_lictor
+    assert records["A-2"].by_lictor
 
 
 def test_a_green_without_either_trailer_was_registered_by_hand_by_someone() -> None:
@@ -94,7 +96,23 @@ def test_a_green_without_either_trailer_was_registered_by_hand_by_someone() -> N
         [("c1", ["A-2"])], {"Lictor-Run": [], "Lictor-Asserted-By": [("c1", [])]}
     )
 
-    assert history.records()["A-2"] == GreenRecord("c1", "h2", False, None)
+    assert history.records()["A-2"] == GreenRecord("c1", "h2", None, None)
+
+
+def test_a_green_keeps_the_run_that_committed_it_or_register() -> None:
+    """0.33.0: the value of `Lictor-Run` tells a run's commit from one of `lictor register`."""
+    history, _, _ = _history(
+        [("c2", ["A-1"]), ("c1", ["A-2"])],
+        {"Lictor-Run": [("c2", ["register-20261208-1"]), ("c1", ["20261208-2"])]},
+    )
+
+    records = history.records()
+
+    assert records["A-1"].run == "register-20261208-1"
+    assert by_register(records["A-1"].run)
+    assert records["A-2"].run == "20261208-2"
+    assert not by_register(records["A-2"].run)
+    assert not by_register(None)
 
 
 def test_a_green_the_specification_no_longer_has_is_retired_until_a_driver_says_so() -> None:

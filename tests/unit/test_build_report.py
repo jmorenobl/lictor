@@ -2027,3 +2027,92 @@ def test_report_of_code_an_implementation_rewrote_before_the_base(tmp_path: Path
     assert f"- **IVA-001** (`{'a' * 12}`):" in section
     assert "`services.py` 840" in section
     assert "- **Código del conflicto reescrito**: IVA-001 reescribió código de CON-006" in report
+
+
+def test_report_tells_the_three_cases_of_a_registered_green(tmp_path: Path) -> None:
+    """0.33.0: asserted by someone, with its run if it has one; by hand; or Lictor's."""
+
+    def green(sid: str, **marks: object) -> dict[str, object]:
+        return {"id": sid, "name": sid, "file": "features/a.feature", "green": marks}
+
+    scenarios = [
+        green("A-001", commit="a" * 40, by_lictor=True, run="r-1", asserted_by="Ana <ana@x>"),
+        green("A-002", commit="b" * 40, by_lictor=False, run=None, asserted_by="Ana <ana@x>"),
+        green("A-003", commit="c" * 40, by_lictor=False, run=None, asserted_by=None),
+        green("A-004", commit="d" * 40, by_lictor=True, run="r-1", asserted_by=None),
+        green("A-005", commit="e" * 40, by_lictor=True, run="register-1", asserted_by="Bea <b@x>"),
+    ]
+
+    report = _report(tmp_path, [_event("lictor.spec.loaded.v1", {"scenarios": scenarios})])
+    section = report.split("## Verdes registrados a mano")[1].split("\n## ")[0]
+
+    assert (
+        f"- **A-001**: afirmado por Ana <ana@x> en un run en `{'a' * 12}`; Lictor no lo ha probado"
+        in section
+    )
+    assert f"- **A-002**: afirmado por Ana <ana@x> en `{'b' * 12}`" in section
+    assert f"- **A-003**: registrado a mano en `{'c' * 12}`; Lictor no lo ha probado" in section
+    assert "A-004" not in section
+    assert f"- **A-005**: afirmado por Bea <b@x> con `lictor register` en `{'e' * 12}`" in section
+
+
+def _asserted_run(decided: dict[str, object], *asserted: str) -> list[Event]:
+    """A run sealed without A-001 and A-002, paused for a person, who decides at the end."""
+    scenarios = [
+        {"id": sid, "name": sid, "file": "features/a.feature"} for sid in ("A-001", "A-002")
+    ]
+    return [
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _event("lictor.driver.sealed.v1", {"commit": "f" * 40, "to_assert": ["A-001", "A-002"]}),
+        _event("lictor.run.stopped.v1", {"exit_code": 11, "pause": "awaiting_assertion"}),
+        _event("lictor.assertion.decided.v1", decided),
+        *(
+            _event(
+                "lictor.scenario.asserted.v1",
+                {"commit": "a" * 40, "by": "Ana <ana@x>", "interface": "sin impostor"},
+                sid,
+            )
+            for sid in asserted
+        ),
+        _event("lictor.run.finished.v1", {"exit_code": 0 if len(asserted) == 2 else 10}),
+    ]
+
+
+def test_report_counts_what_a_person_asserted_at_the_pause_as_green(tmp_path: Path) -> None:
+    """I2: the run in which the person asserts says so, and who, as its exit does."""
+    decided = {"asserted": ["A-001", "A-002"], "declined": [], "by": "Ana <ana@x>"}
+
+    report = _report(tmp_path, _asserted_run(decided, "A-001", "A-002"))
+
+    assert "- **Escenarios en verde**: 2" in report
+    assert "Escenarios sin probar" not in report
+    assert "| A-001 | A-001 | verde (afirmado) |" in report
+    section = _section(report, "Verdes registrados a mano")
+    assert (
+        f"- **A-001**: afirmado por Ana <ana@x> en esta ejecución en `{'a' * 12}`; Lictor no lo "
+        "ha probado: sin impostor"
+    ) in section
+
+
+def test_report_tells_what_the_person_did_not_assert(tmp_path: Path) -> None:
+    decided = {"asserted": ["A-001"], "declined": ["A-002"], "by": "Ana <ana@x>"}
+
+    report = _report(tmp_path, _asserted_run(decided, "A-001"))
+
+    assert "- **Escenarios en verde**: 1" in report
+    assert "- **Escenarios sin probar**: 1" in report
+    assert "| A-002 | A-002 | pendiente (sin afirmar) |" in report
+
+
+def test_report_reads_what_a_sealed_drivers_red_check_leaves_to_assert(tmp_path: Path) -> None:
+    """I2: a run over a sealed driver asks again; its `driver.checked` names them."""
+    scenarios = [{"id": "A-001", "name": "A-001", "file": "features/a.feature"}]
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _event("lictor.driver.checked.v1", {"to_assert": ["A-001"]}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- **Escenarios sin probar**: 1" in report
+    assert "| A-001 | A-001 | pendiente (sin probar) |" in report

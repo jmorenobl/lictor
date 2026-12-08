@@ -969,3 +969,11 @@ def test_the_implement_prompt_without_greens_or_suppressions_reads_whole(tmp_pat
     assert "{regla_" not in prompt
     assert "ya funcionan y deben seguir funcionando" not in prompt
     assert "- No añadas supresiones: ningún comentario ni llamada" in prompt
+
+
+def test_the_implementer_hears_the_guarded_tests_that_arent_greens(tmp_path: Path) -> None:
+    """A1 (0.33.0, M6): a verification that rejects it for one of them is no surprise."""
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), guarded_ids=["IVA-003"])
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert "- El código ya cumple IVA-003, que espera que una persona lo afirme" in prompt

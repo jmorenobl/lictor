@@ -7,13 +7,18 @@
 ├── examples/                   # demo-iva, and prestamos-biblioteca (adopting a project with code)
 ├── src/lictor/
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
+│   │                           # driver_verdict.py: the fresh driver judged test by test
+│   │                           # excluded.py: what a run leaves out (held, to_assert)
+│   │                           # scenario_tests.py: each asked scenario's test, by its ID
+│   │                           # assertion.py: what a person asserts, and the pause's rules
 │   ├── application/
 │   │   ├── ports.py            # Protocols (Executor, EventLog, Clock, Vcs, Runner, etc.)
 │   │   ├── anchor.py           # What the checkpoint records for a resume to compare
+│   │   ├── interface_check.py  # The interface impostor's proof, shared by red check and probe
 │   │   ├── run_files.py        # Evidence paths under runs/, the agent's copy and the clean tree
 │   │   ├── spec_history.py     # Green commits and the spec hash of each in its own tree
 │   │   ├── verification_env.py # Verification environment: build, hash, rebuild
-│   │   └── usecases/           # Application use case interactors
+│   │   └── usecases/           # Use cases; assert_scenarios.py probes what a person asserts
 │   ├── adapters/
 │   │   ├── agents/             # Agent executors (Claude CLI, Fake, etc.)
 │   │   ├── vcs/                # Version control adapters (git CLI)

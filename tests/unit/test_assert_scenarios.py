@@ -1,0 +1,239 @@
+"""The probe at the end of a run and of `register`, and the commits it leaves (0.33.0).
+
+Against doubles of the environment, the repository and the impostor's runs: the acceptance's
+report is real JUnit, read by the real reader. The graph's tests and the repro cases run it whole.
+"""
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from lictor.adapters.readers.junit import JUnitReader
+from lictor.application.interface_check import InterfaceRuns, RunBroken
+from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
+from lictor.application.usecases.assert_scenarios import (
+    AssertionAcceptance,
+    AssertionProbe,
+    AssertScenarios,
+    ProbeRequest,
+    Registered,
+)
+from lictor.application.verification_env import VerificationEnvironment
+from lictor.domain.assertion import ProbedTest
+from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
+from lictor.domain.model import Candidate, CommandOutput
+
+IDS = ["IVA-001", "IVA-002", "IVA-003"]
+PASSED = '<testcase name="test_{n}" classname="t" />'
+FAILED = '<testcase name="test_{n}" classname="t"><failure message="m">x</failure></testcase>'
+
+
+def _report(**cases: str) -> str:
+    body = "".join(case.format(n=name) for name, case in cases.items())
+    return f'<testsuites><testsuite name="s">{body}</testsuite></testsuites>'
+
+
+def _use_case(
+    tmp_path: Path,
+    report: str,
+    *,
+    impostor: bool = True,
+    returncode: int = 0,
+    tampered: list[str] | None = None,
+) -> tuple[AssertScenarios, MagicMock, MagicMock, MagicMock]:
+    environment = MagicMock(spec=VerificationEnvironment)
+    environment.ensure.return_value = None
+    vcs = MagicMock(spec=Vcs)
+    vcs.get_head_sha.return_value = "head"
+    vcs.get_tree.return_value = "arbol"
+    vcs.commit_tree.return_value = Candidate("nuevo", "arbol", "head")
+    event_log = MagicMock(spec=EventLog)
+    event_log.events.return_value = []
+    clock = MagicMock(spec=Clock)
+    clock.now_iso.return_value = "2026-12-08T10:00:00Z"
+    face = InterfaceImpostor(variable="V", control="control", modes=("cero",))
+    use_case = AssertScenarios(
+        environment,
+        vcs,
+        JUnitReader(),
+        AuditSink(event_log, clock),
+        AssertionAcceptance(
+            project_root=tmp_path,
+            acceptance_run="acceptance-runner {out}",
+            interface_impostor=face if impostor else None,
+        ),
+    )
+    interface = MagicMock()
+
+    def run_suite(_setup: Any, out_file: Path, _tree: Path) -> Any:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(report, encoding="utf-8")
+        return ["acceptance-runner"], CommandOutput(returncode, "", ""), tampered or []
+
+    interface.run_suite.side_effect = run_suite
+    interface.prove.return_value = InterfaceRuns({}, {}, {})
+    use_case.interface = interface
+    return use_case, vcs, event_log, interface
+
+
+def _probe(use_case: AssertScenarios, **classes: Any) -> AssertionProbe:
+    return use_case.probe(ProbeRequest("r1", classes, IDS))
+
+
+def test_a_new_test_that_passes_goes_to_the_interface_and_only_it(tmp_path: Path) -> None:
+    report = _report(iva_001=PASSED, iva_002=PASSED, iva_003=FAILED)
+    use_case, _, _, interface = _use_case(tmp_path, report)
+    interface.prove.return_value = InterfaceRuns({"IVA-001": InterfaceProof("probado")}, {}, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "reopened", "IVA-003": "new"})
+
+    assert probe.error is None
+    assert probe.rev == "head"
+    assert probe.tests == {
+        "IVA-001": ProbedTest("IVA-001", "proved", "proved", "test_iva_001"),
+        "IVA-002": ProbedTest("IVA-002", "unproved", "respecified", "test_iva_002"),
+        "IVA-003": ProbedTest("IVA-003", "failing", "failing:failure", "test_iva_003"),
+    }
+    proving = interface.prove.call_args.args[0]
+    assert list(proving.ids) == ["IVA-001"], "never a reopened one, nor one that fails"
+    assert proving.rev == "head"
+    assert (tmp_path / ".lictor" / "runs" / "r1" / "assert" / "acceptance.log").is_file()
+
+
+def test_without_an_impostor_nothing_is_proved(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED), impostor=False)
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.tests["IVA-001"].kind == "no_interface_impostor"
+    interface.prove.assert_not_called()
+
+
+def test_a_test_missing_or_shared_is_found_by_its_id(tmp_path: Path) -> None:
+    use_case, _, _, _ = _use_case(tmp_path, _report(iva_001_iva_002=PASSED))
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-003": "new"})
+
+    assert probe.having("ambiguous") == [ProbedTest("IVA-001", "ambiguous", "ambiguous")]
+    assert probe.having("no_test") == [ProbedTest("IVA-003", "no_test", "no_test")]
+
+
+def test_a_suite_that_crashed_judges_nothing(tmp_path: Path) -> None:
+    use_case, _, _, _ = _use_case(tmp_path, "no es xml", returncode=2)
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert (probe.error.kind, probe.error.environment) == ("suite_caida", False)
+    assert probe.tests == {}
+
+
+def test_a_suite_that_tampered_judges_nothing(tmp_path: Path) -> None:
+    use_case, _, _, _ = _use_case(tmp_path, _report(iva_001=PASSED), tampered=[".git/config"])
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert probe.error.kind == "L0-estado"
+
+
+def test_an_environment_that_cant_be_built_is_the_machines(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    environment = use_case.environment
+    assert isinstance(environment, MagicMock)
+    environment.ensure.return_value = "sin entorno"
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert (probe.error.cause, probe.error.environment) == ("sin entorno", True)
+    interface.run_suite.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "ran",
+    [
+        RunBroken("L0-entorno", "cambió el entorno"),
+        InterfaceRuns({}, {}, {}, untold=("el control se cayó",)),
+    ],
+)
+def test_an_impostor_that_broke_or_told_nothing_judges_nothing(
+    tmp_path: Path, ran: InterfaceRuns | RunBroken
+) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.prove.return_value = ran
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert probe.tests == {}
+
+
+def test_the_proved_commit_carries_the_proof_and_the_run(tmp_path: Path) -> None:
+    use_case, vcs, event_log, _ = _use_case(tmp_path, "")
+    probe = AssertionProbe("probada", {})
+
+    sha = use_case.commit_proved(probe, ["IVA-001"], "r1", "pause")
+
+    assert sha == "nuevo"
+    _, message, trailers = vcs.commit_tree.call_args.args
+    assert vcs.commit_tree.call_args.kwargs == {"parent": "probada", "empty": True}
+    vcs.get_tree.assert_called_once_with("probada")
+    assert message.endswith(
+        "Probado por el impostor de la interfaz al final (pausa al final de la ejecución)."
+    )
+    assert trailers == {
+        "Scenario": ["IVA-001"],
+        "Lictor-Collateral": "probada",
+        "Lictor-Proof": "interfaz",
+        "Lictor-Run": "r1",
+    }
+    vcs.advance_head.assert_called_once_with("nuevo", expected="probada")
+    [green] = [call.args[0] for call in event_log.append.call_args_list]
+    assert (green.type, green.scenarioid) == ("lictor.scenario.green.v1", "IVA-001")
+    assert green.data["proof"] == "interface"
+
+
+def test_the_asserted_commit_carries_who_and_what_they_read(tmp_path: Path) -> None:
+    use_case, vcs, event_log, _ = _use_case(tmp_path, "")
+    test = ProbedTest("IVA-002", "unproved", "respecified", "test_iva_002")
+    probe = AssertionProbe("0123456789abcdef", {"IVA-002": test})
+
+    use_case.commit_asserted(probe, ["IVA-002"], "Ana <ana@x>", "r1", "pause")
+
+    _, message, trailers = vcs.commit_tree.call_args.args
+    assert vcs.commit_tree.call_args.kwargs == {"parent": "head", "empty": True}
+    assert trailers == {
+        "Scenario": ["IVA-002"],
+        "Lictor-Asserted-By": "Ana <ana@x>",
+        "Lictor-Run": "r1",
+    }
+    assert "IVA-002: test `test_iva_002`; pasó en 0123456789ab; interfaz: cambió su" in message
+    [asserted] = [call.args[0] for call in event_log.append.call_args_list]
+    assert asserted.type == "lictor.scenario.asserted.v1"
+    assert asserted.data["by"] == "Ana <ana@x>"
+    assert asserted.data["test"] == "test_iva_002"
+    assert asserted.data["passed_at"] == "0123456789abcdef"
+    assert asserted.data["kind"] == "respecified"
+    assert asserted.data["moment"] == "pause"
+
+
+def test_a_registration_is_told_once_per_scenario_and_commit(tmp_path: Path) -> None:
+    """N1: a pass repeated after a kill tells the journal what it missed, and nothing twice."""
+    use_case, _, event_log, _ = _use_case(tmp_path, "")
+    told = use_case.commit_proved(AssertionProbe("probada", {}), ["IVA-001"], "r1", "pause")
+    [green] = [call.args[0] for call in event_log.append.call_args_list]
+    event_log.events.return_value = [green]
+
+    use_case.announce_proved(Registered(told, "r1", "pause"), ["IVA-001", "IVA-003"])
+    use_case.announce_proved(Registered("otro", "r1", "pause"), ["IVA-001"])
+
+    appended = [call.args[0] for call in event_log.append.call_args_list]
+    assert [(e.scenarioid, e.data["commit"]) for e in appended] == [
+        ("IVA-001", told),
+        ("IVA-003", told),
+        ("IVA-001", "otro"),
+    ]
+    event_log.events.assert_called_with(run_id="r1")

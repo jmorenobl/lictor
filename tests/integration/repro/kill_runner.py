@@ -16,7 +16,14 @@ a pending scenario, so the run pauses after the seal (0.32.0); `LICTOR_KILL_CONF
 decision it is launched with, as `--conflict` gives it: `dismiss`, or `hold:<ID>,<ID>`. Three
 points belong to that mode: `pause:sellado`, the red check's checkpoint written and the pause's
 interrupt not reached yet; `pause:decision`, the decision applied and not yet in the checkpoint;
-and `pick_next:decidida`, the first step after its checkpoint.
+and `pick_next:decidida`, the first step after its checkpoint. In the mode `afirmar` (0.33.0) the
+code already meets IVA-001, registered by hand before its specification changed: a fresh driver
+seals without it, and the run pauses at its end for a person's assertion; `LICTOR_KILL_ASSERT` is
+the assertion it is launched with, as `--assert <ID> --yes` gives it (`none` for `--no-assert`).
+Its points: `red_check:sin_afirmar`, the seal that left it to assert not yet in the checkpoint;
+`assert_scenarios:despues`, the probe at the end done; `pause:afirmacion`, the assertion applied
+and its event written, not yet in the checkpoint; and `commit_assertions:despues`, the branch
+moved to the assertion's commit.
 """
 
 import os
@@ -45,6 +52,7 @@ from tests.integration.repro.harness import (
     good_impl,
     good_refactor,
     planted_impl,
+    write_driver_over_code,
 )
 
 NODES = (
@@ -62,6 +70,8 @@ NODES = (
     "quarantine",
     "pause",
     "report",
+    "assert_scenarios",
+    "commit_assertions",
 )
 _STALL_S = 600
 
@@ -142,6 +152,10 @@ def _install(stall: _Stall) -> None:
     _around(_GraphNodes, "pause", partial(stall.at, "pause:sellado"), _nothing)
     # The decision is applied and its event written; the checkpoint doesn't have it yet.
     _around(_GraphNodes, "decided", _nothing, partial(stall.at, "pause:decision"))
+    # Sealed without a test for a person, the checkpoint doesn't know (0.33.0).
+    _around(_GraphNodes, "red_check", _nothing, partial(stall.at, "red_check:sin_afirmar"))
+    # The assertion is applied and its event written; the checkpoint doesn't have it yet.
+    _around(_GraphNodes, "decided_assertion", _nothing, partial(stall.at, "pause:afirmacion"))
     # Past the decision's checkpoint: the first step it leads to.
     _around(_GraphNodes, "pick_next", partial(stall.at, "pick_next:decidida"), _nothing)
     # The worktree and its branch exist, and nothing of the run has started in it.
@@ -153,7 +167,11 @@ def _install(stall: _Stall) -> None:
 
 def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
     def driver(task: AgentTask, attempt: int) -> None:
-        good_driver(task, attempt)
+        if mode == "afirmar":
+            # The code already meets IVA-001: tests and nothing else.
+            write_driver_over_code(task)
+        else:
+            good_driver(task, attempt)
         stall.at("build_driver:durante")
 
     def impl(task: AgentTask, scenario_id: str, attempt: int) -> AgentStatus | None:
@@ -194,6 +212,16 @@ def _decision() -> Decision | None:
     return None
 
 
+def _assertion() -> cli._Assertion | None:
+    """The assertion `LICTOR_KILL_ASSERT` gives, as `--assert <ID> --yes` or `--no-assert`."""
+    given = os.environ.get("LICTOR_KILL_ASSERT", "")
+    if not given:
+        return None
+    if given == "none":
+        return cli._Assertion(None, no_assert=True, yes=True)
+    return cli._Assertion(split_ids([given]), yes=True)
+
+
 def main(args: list[str]) -> int:
     root, profiles, mode, flags = Path(args[0]), Path(args[1]), args[2], Path(args[3])
     point = args[4] if len(args) > 4 else None
@@ -212,9 +240,11 @@ def main(args: list[str]) -> int:
     vars(cli)["bootstrap_runtime"] = bootstrap
     try:
         if os.environ.get("LICTOR_KILL_IN_PLACE"):
-            return cli._run_here(root, False, decision=_decision())
+            return cli._run_here(root, False, answer=cli._Answer(_decision(), _assertion()))
         branch = os.environ.get("LICTOR_KILL_BRANCH") or None
-        return cli._execute_run(root, force_new=False, branch=branch, decision=_decision())
+        return cli._execute_run(
+            root, force_new=False, branch=branch, decision=_decision(), assertion=_assertion()
+        )
     except LictorError as err:
         print(f"Error ({err.exit_code}): {err}", file=sys.stderr)
         return err.exit_code

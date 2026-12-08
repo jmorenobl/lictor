@@ -1,65 +1,90 @@
-"""Unit tests for registering scenarios as a person's assertion."""
+"""Unit tests for registering scenarios as a person's assertion, with a test in HEAD (0.33.0)."""
 
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from lictor.application.ports import AuditSink, Clock, EventLog, SpecSource, Vcs
 from lictor.application.spec_history import SpecHistory
+from lictor.application.usecases.assert_scenarios import (
+    AssertionProbe,
+    AssertScenarios,
+    ProbeError,
+)
 from lictor.application.usecases.register_scenarios import RegisterScenarios
+from lictor.domain.assertion import ProbedTest
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
-from lictor.domain.model import Candidate, PreconditionProblem, Scenario
+from lictor.domain.model import PreconditionProblem, Scenario, ScenarioId
+from lictor.domain.rules import precondition_exit_code
 
-SCENARIOS = [Scenario("IVA-001", "a", "f", 1, "h1"), Scenario("IVA-002", "b", "f", 2, "h2")]
+SCENARIOS = [
+    Scenario(ScenarioId("IVA-001"), "a", "features/iva.feature", 1, "h1"),
+    Scenario(ScenarioId("IVA-002"), "b", "features/iva.feature", 2, "h2"),
+    Scenario(ScenarioId("IVA-003"), "c", "features/iva.feature", 3, "h3"),
+]
+UNPROVED = ProbedTest("IVA-001", "unproved", "no_interface_impostor", "test_iva_001")
+REOPENED = ProbedTest("IVA-002", "unproved", "respecified", "test_iva_002")
+PROVED = ProbedTest("IVA-003", "proved", "proved", "test_iva_003")
 
 
-def _use_case() -> tuple[RegisterScenarios, MagicMock, MagicMock, MagicMock]:
+def _use_case(
+    *tests: ProbedTest, error: ProbeError | None = None
+) -> tuple[RegisterScenarios, MagicMock, MagicMock, MagicMock]:
     vcs = MagicMock(spec=Vcs)
     vcs.status.return_value = []
     vcs.committer_identity.return_value = "Ana <ana@example.com>"
-    vcs.get_head_sha.return_value = "head"
-    vcs.get_tree.return_value = "arbol"
-    vcs.commit_tree.return_value = Candidate("nuevo", "arbol", "head")
     history = MagicMock(spec=SpecHistory)
     history.spec_source = MagicMock(spec=SpecSource)
     history.spec_source.load.return_value = SCENARIOS
-    history.classify.return_value = {"IVA-001": "new", "IVA-002": "reopened"}
-    event_log = MagicMock(spec=EventLog)
-    clock = MagicMock(spec=Clock)
-    clock.now_iso.return_value = "2026-11-04T10:00:00Z"
-    use_case = RegisterScenarios(vcs, history, AuditSink(event_log, clock), Path("/p"))
-    return use_case, vcs, history, event_log
+    history.classify.return_value = {"IVA-001": "new", "IVA-002": "reopened", "IVA-003": "new"}
+    asserting = MagicMock(spec=AssertScenarios)
+    asserting.project_root = Path("/p")
+    asserting.probe.return_value = AssertionProbe("head", {test.sid: test for test in tests}, error)
+    asserting.commit_proved.return_value = "probado"
+    asserting.commit_asserted.return_value = "afirmado"
+    audit = AuditSink(MagicMock(spec=EventLog), MagicMock(spec=Clock))
+    return RegisterScenarios(vcs, history, audit, asserting), vcs, history, asserting
 
 
-def test_the_plan_says_what_each_class_asserts() -> None:
-    use_case, _, history, _ = _use_case()
+def test_the_plan_judges_the_tests_in_head_and_says_what_each_asserts() -> None:
+    use_case, _, history, asserting = _use_case(UNPROVED, REOPENED)
 
-    plan = use_case.plan(["IVA-002", "IVA-001", "IVA-002"])
+    plan = use_case.plan(["IVA-002", "IVA-001", "IVA-002"], "register-1")
 
     assert plan.problems == ()
-    assert list(plan.scenarios) == ["IVA-002", "IVA-001"]
     assert plan.identity == "Ana <ana@example.com>"
-    reopened, new = plan.statements()
-    assert reopened.startswith("Afirmas que la especificación de IVA-002 solo cambió de redacción")
-    assert new.startswith("Afirmas que el código de HEAD ya cumple IVA-001. Lictor no lo ha")
-    history.classify.assert_called_once_with({"IVA-001": "h1", "IVA-002": "h2"})
+    request = asserting.probe.call_args.args[0]
+    assert request.run_id == "register-1"
+    assert request.classes == {"IVA-002": "reopened", "IVA-001": "new"}
+    assert request.scenario_ids == ["IVA-001", "IVA-002", "IVA-003"]
+    assert request.scenario_files["IVA-001"] == "features/iva.feature"
+    new, reopened = plan.statements()
+    assert new.startswith(
+        "Afirmas que el código de HEAD cumple IVA-001 y su test `test_iva_001` lo comprueba"
+    )
+    assert reopened.startswith("Afirmas que solo cambió la redacción de IVA-002")
+    assert new.endswith("el test lo escribió una persona: Lictor no lo ha juzgado frente al rojo.")
+    history.classify.assert_called_once_with({"IVA-001": "h1", "IVA-002": "h2", "IVA-003": "h3"})
 
 
 def test_a_dirty_tree_is_the_repositorys_problem() -> None:
-    use_case, vcs, _, _ = _use_case()
+    use_case, vcs, _, asserting = _use_case()
     vcs.status.return_value = ["src/a.py"]
 
-    (problem,) = use_case.plan(["IVA-001"]).problems
+    (problem,) = use_case.plan(["IVA-001"], "r").problems
 
     assert problem.kind == "repository"
     assert "src/a.py" in problem.message
     vcs.committer_identity.assert_not_called()
+    asserting.probe.assert_not_called()
 
 
 def test_no_identity_is_the_machines_problem() -> None:
     use_case, vcs, _, _ = _use_case()
     vcs.committer_identity.side_effect = EnvironmentUnavailableError("sin identidad")
 
-    assert use_case.plan(["IVA-001"]).problems == (
+    assert use_case.plan(["IVA-001"], "r").problems == (
         PreconditionProblem("environment", "sin identidad"),
     )
 
@@ -68,40 +93,86 @@ def test_an_invalid_spec_is_the_projects_problem() -> None:
     use_case, _, history, _ = _use_case()
     history.spec_source.load.side_effect = SpecError("ID repetido")
 
-    assert use_case.plan(["IVA-001"]).problems == (
+    assert use_case.plan(["IVA-001"], "r").problems == (
         PreconditionProblem("config", "Spec inválida: ID repetido"),
     )
 
 
 def test_one_scenario_that_cant_be_registered_registers_none() -> None:
-    use_case, _, history, _ = _use_case()
+    use_case, _, history, asserting = _use_case()
     history.classify.return_value = {"IVA-001": "new", "IVA-002": "green"}
 
-    plan = use_case.plan(["IVA-001", "IVA-002"])
+    plan = use_case.plan(["IVA-001", "IVA-002"], "r")
 
-    assert plan.scenarios == {}
+    assert plan.probe is None
     assert [p.kind for p in plan.problems] == ["config"]
     assert "IVA-002 ya está en verde" in plan.problems[0].message
+    asserting.probe.assert_not_called()
 
 
-def test_registering_makes_one_empty_commit_and_moves_the_branch() -> None:
-    use_case, vcs, _, event_log = _use_case()
-    plan = use_case.plan(["IVA-001", "IVA-002"])
+def test_a_scenario_without_a_test_sends_to_the_run() -> None:
+    use_case, _, _, _ = _use_case(UNPROVED, ProbedTest("IVA-002", "no_test", "no_test"))
 
-    sha = use_case.execute(plan, "register-1")
+    plan = use_case.plan(["IVA-001", "IVA-002"], "r")
 
-    assert sha == "nuevo"
-    vcs.commit_tree.assert_called_once_with(
-        "arbol",
-        "chore(lictor): registro manual de IVA-001, IVA-002",
-        {"Scenario": ["IVA-001", "IVA-002"], "Lictor-Asserted-By": "Ana <ana@example.com>"},
-        empty=True,
-    )
-    vcs.get_tree.assert_called_once_with("head")
-    vcs.advance_head.assert_called_once_with("nuevo", "head")
-    events = [call.args[0] for call in event_log.append.call_args_list]
-    assert [(e.type, e.scenarioid, e.runid) for e in events] == [
-        ("lictor.scenario.asserted.v1", "IVA-001", "register-1"),
-        ("lictor.scenario.asserted.v1", "IVA-002", "register-1"),
+    assert plan.probe is None, "all or none: IVA-001 isn't registered either"
+    assert [p.message for p in plan.problems] == [
+        "IVA-002 no tiene test en HEAD. Si el código ya lo cumple, lanza `lictor run`: su driver "
+        "escribirá el test y, si Lictor no puede probarlo, el run te preguntará al final"
     ]
-    assert events[1].data == {"commit": "nuevo", "class": "reopened", "by": "Ana <ana@example.com>"}
+    assert precondition_exit_code(plan.problems) == 10
+
+
+@pytest.mark.parametrize(
+    ("found", "told"),
+    [
+        (ProbedTest("IVA-001", "invalid", "interface_fixable:sobrevive", "t"), "corrígelo"),
+        (ProbedTest("IVA-001", "failing", "failing:failure", "t"), "su test no pasa en HEAD"),
+        (ProbedTest("IVA-001", "ambiguous", "ambiguous"), "no se puede atribuir"),
+    ],
+)
+def test_a_test_that_cant_be_asserted_registers_nothing(found: ProbedTest, told: str) -> None:
+    use_case, _, _, _ = _use_case(found, PROVED)
+
+    plan = use_case.plan(["IVA-001", "IVA-003"], "r")
+
+    assert plan.probe is None
+    assert told in plan.problems[0].message
+    assert precondition_exit_code(plan.problems) == 10
+
+
+@pytest.mark.parametrize(("environment", "code"), [(True, 40), (False, 10)])
+def test_a_probe_that_judged_nothing_registers_nothing(environment: bool, code: int) -> None:
+    use_case, _, _, _ = _use_case(error=ProbeError("suite_caida", "se cayó", environment))
+
+    plan = use_case.plan(["IVA-001"], "r")
+
+    assert plan.probe is None
+    assert plan.problems[0].message == "No se pudo juzgar el test en HEAD: se cayó"
+    assert precondition_exit_code(plan.problems) == code
+
+
+def test_what_is_proved_is_registered_apart_and_the_rest_is_asserted() -> None:
+    use_case, _, _, asserting = _use_case(UNPROVED, PROVED)
+    plan = use_case.plan(["IVA-001", "IVA-003"], "register-1")
+
+    assert use_case.register_proved(plan) == "probado"
+    assert use_case.execute(plan) == "afirmado"
+
+    asserting.commit_proved.assert_called_once_with(
+        plan.probe, ["IVA-003"], "register-1", "register"
+    )
+    asserting.commit_asserted.assert_called_once_with(
+        plan.probe, ["IVA-001"], "Ana <ana@example.com>", "register-1", "register"
+    )
+
+
+def test_nothing_to_commit_commits_nothing() -> None:
+    use_case, _, _, asserting = _use_case(UNPROVED)
+    plan = use_case.plan(["IVA-001"], "r")
+
+    assert use_case.register_proved(plan) is None
+    asserting.commit_proved.assert_not_called()
+    proved, _, _, only = _use_case(PROVED)
+    assert proved.execute(proved.plan(["IVA-003"], "r")) is None
+    only.commit_asserted.assert_not_called()

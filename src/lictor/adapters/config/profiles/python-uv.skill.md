@@ -17,8 +17,9 @@ Para proyectos Python gestionados con `uv` (`lictor init` lo detecta por `pyproj
   cambiar, código que nadie lee. Repásalo con la persona aviso por aviso (detalle, abajo).
 - **Código que ya cumple escenarios:** Lictor lo prueba alterando lo que devuelve la interfaz desde
   el Cuando y el Entonces: si una aserción del Entonces lo nota, el escenario sale en verde sin
-  llamar al agente. Lo que no puede alterar (un servicio, un `Flag` combinado) lo dice al
-  rechazarlo: para eso, `lictor register`. El nivel de prueba es «resultado probado».
+  llamar al agente. Lo que no puede alterar (un servicio, un `Flag` combinado) no lo reintenta:
+  el driver se sella sin él y el run lo pregunta a una persona al final. El nivel de prueba es
+  «resultado probado».
 - **Cuándo corre un control añadido:** una mutación o una auditoría de dependencias, con
   `"stage": "check"`; uno de secretos (`gitleaks`), en cada intento.
 
@@ -85,8 +86,8 @@ solo lo ve:
 - **Código que usa el proyecto y ningún control lee** (`examples/`, `scripts/`). Se añade su
   directorio al `run` de `lint` y `types`, o se acepta.
 - **Lo que la persona acepta** va en `lictor.json`: `"blind_spots": {"accepted":
-  ["tests/integration/"]}`. Deja de repetirse y solo se cuenta. Luego, `lictor register` de lo que el
-  código ya cumple, antes del primer run.
+  ["tests/integration/"]}`. Deja de repetirse y solo se cuenta. Lo que el código ya cumple lo
+  prueba el run, o se lo pregunta a la persona al final.
 
 **Controles del perfil:** `lint` (ruff), `format` (`ruff format --check`, todo el proyecto según la configuración de ruff), `types` (mypy) y
 `unit` (pytest de `tests/unit`), y la aceptación (pytest de `tests/acceptance`). Además, `coverage` mide la cobertura de `src` en modo

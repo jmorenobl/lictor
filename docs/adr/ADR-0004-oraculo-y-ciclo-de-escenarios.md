@@ -3,6 +3,7 @@
 ## Estado
 Aceptada. La ADR-0011 cambia el punto 3 para un escenario nuevo que pasa con un driver nuevo: se prueba con un impostor de la interfaz antes de rechazar el driver, y si queda probado se registra como verde colateral después del sello. La ADR-0012 cambia `impostors`: un pendiente nuevo tiene que fallar por una aserción del driver en un Entonces con alguna constante, entre las que hay dos dobles.
 The amendment for 0.32.0 (at the end) is Proposed — accepted by Fable review (two rounds), pending Jorge.
+The amendment for 0.33.0 of ADR-0011 changes point 3 (see the note at the end).
 
 ## Contexto
 El driver sellado decide qué escenario está en verde. La auditoría de la v0.1 mostró cuatro huecos en ese ciclo:
@@ -165,3 +166,15 @@ names is not safe.
 - Known limit: what the driver names in prose but not in `scenarios` is only in its text; the prompt
   asks it to name every affected pending scenario in `scenarios`, even when the clash is with a rule,
   and `--hold` takes any pending ID.
+
+## Note for 0.33.0 (2026-12-09): what the seal names as unproved
+
+The amendment for 0.33.0 of ADR-0011 (Proposed — accepted by Fable review (three rounds), pending
+Jorge) changes point 3. With the sealed driver, a pending scenario's test «was proved when it was
+sealed, except those the seal names as unproved»: `seal.json` names the tests the driver was sealed
+without (`unproved`), and one of those that passes is left for a person to assert at the end of the
+run, never registered as a collateral. With a fresh driver, a new scenario that passes no longer
+rejects the driver as `sin_prueba`, and a reopened one no longer stops the run with 10
+(`especificacion_cambiada`): each test is judged on its own, and what no retry can prove is sealed
+without and asserted by a person. The last consequence above (registering by hand) no longer holds:
+`lictor run` asks at its end, and `lictor register` judges the test first (ADR-0006).

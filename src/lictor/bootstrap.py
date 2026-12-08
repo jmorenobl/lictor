@@ -59,6 +59,7 @@ from lictor.application.skill import (
 from lictor.application.spec_history import SpecHistory
 from lictor.application.start_survey import StartSurvey, SurveyedCommandSpec
 from lictor.application.unexecuted import UnexecutedSurvey
+from lictor.application.usecases.assert_scenarios import AssertionAcceptance, AssertScenarios
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
 from lictor.application.usecases.check_working_tree import CheckWorkingTree
@@ -336,6 +337,33 @@ def _api_baseline(config: LictorConfig, readers: ReportReaders) -> ApiBaseline |
     )
 
 
+def _red_oracle(config: LictorConfig, defences: Defences) -> RedOracle:
+    """What makes a red valid, and where each kind of path is: the profile's and the project's."""
+    return RedOracle(
+        red_kinds=defences.red_kinds,
+        writable=config.paths.writable,
+        driver=config.paths.driver,
+        code=defences.code_paths,
+        code_exclude=defences.code_exclude,
+    )
+
+
+def _assertion_acceptance(
+    root: Path, config: LictorConfig, defences: Defences
+) -> AssertionAcceptance:
+    """The acceptance as the probe at the end runs it: the red check's own."""
+    return AssertionAcceptance(
+        project_root=root,
+        acceptance_run=config.acceptance.run,
+        acceptance_timeout_s=config.acceptance.timeout_s,
+        acceptance_failure_exit_codes=config.acceptance.failure_exit_codes,
+        oracle=_red_oracle(config, defences),
+        link=defences.map_link,
+        interface_impostor=defences.interface_impostor,
+        targets_variable=defences.targets_variable,
+    )
+
+
 def _generated(config: LictorConfig) -> Generated:
     """The paths a generator writes and the generators the agent may run (ADR-0024)."""
     return Generated(tuple(config.paths.generated), tuple(config.generators))
@@ -552,6 +580,15 @@ def bootstrap_runtime(
         executor=executor,
         event_log=active_event_log,
         clock=active_clock,
+        # The probe at the end of a run and `register` (0.33.0): the red check's acceptance, read
+        # the same way, and its impostor of the interface.
+        assert_scenarios=AssertScenarios(
+            environment,
+            vcs,
+            readers.junit,
+            audit_sink,
+            _assertion_acceptance(resolved_root, active_config, defences),
+        ),
         profile_name=active_config.profile,
         result_branch=vcs.current_branch() if vcs.is_linked_worktree() else "",
         build_report=report_uc,
@@ -559,13 +596,7 @@ def bootstrap_runtime(
         forbidden_paths=defences.forbidden_paths,
         driver_exempt_paths=defences.driver_exempt_paths,
         banned_patterns=defences.banned_patterns,
-        oracle=RedOracle(
-            red_kinds=defences.red_kinds,
-            writable=active_config.paths.writable,
-            driver=active_config.paths.driver,
-            code=defences.code_paths,
-            code_exclude=defences.code_exclude,
-        ),
+        oracle=_red_oracle(active_config, defences),
         map_link=defences.map_link,
         impostors=defences.impostors,
         declared_impostors=defences.declared_impostors,
@@ -608,7 +639,9 @@ def bootstrap_runtime(
         quarantine=quarantine_uc,
         preconditions=preconditions_uc,
         check_working_tree=check_working_tree_uc,
-        register_scenarios=RegisterScenarios(vcs, spec_history, audit_sink, resolved_root),
+        register_scenarios=RegisterScenarios(
+            vcs, spec_history, audit_sink, graph_context.assert_scenarios
+        ),
         spec_history=spec_history,
         verification=defences.verification,
         graph_context=graph_context,

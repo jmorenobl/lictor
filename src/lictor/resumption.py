@@ -17,10 +17,19 @@ from langchain_core.runnables import RunnableConfig
 
 from lictor.application.anchor import observe_anchor
 from lictor.application.run_index import RunEntry
+from lictor.application.spec_history import ASSERTED_TRAILER
+from lictor.application.usecases.assert_scenarios import PROOF_TRAILER
 from lictor.bootstrap import BootstrapResult, bootstrap_runtime
-from lictor.domain.conflict_pause import awaiting_decision
+from lictor.domain.assertion import AssertionDecision, awaited
 from lictor.domain.errors import LictorError
-from lictor.domain.rules import anchor_from_older_version, anchor_problems, baseline_head_accepted
+from lictor.domain.excluded import TO_ASSERT, excluded_for
+from lictor.domain.rules import (
+    CheckpointNames,
+    HeadCommit,
+    anchor_from_older_version,
+    anchor_problems,
+    baseline_head_accepted,
+)
 from lictor.domain.run_standing import (
     ResumeRefusal,
     Resumption,
@@ -88,7 +97,7 @@ def resumption(run: RunEntry, facts: WorktreeFacts) -> Resumption:
     return Resumption(
         standing,
         resume_refusal(runtime, worktree, snapshot.values, pending),
-        awaiting=awaiting_decision(snapshot.next, snapshot.values),
+        awaiting=awaited(snapshot.next, snapshot.values),
     )
 
 
@@ -139,16 +148,17 @@ def _anchor_problems(
     anchor = values.get("anchor") or {}
     observed = observe_anchor(runtime.vcs, resolved_cwd)
     accepted = {anchor.get("head")}
-    # A red check registers greens with an empty commit; repeating it tests them all again.
+    # A red check registers greens with an empty commit; repeating it tests them all again. The
+    # probe at the end and the assertion register theirs the same way (0.33.0).
     if (
         anchor.get("head")
         and observed["head"] != anchor["head"]
         and baseline_head_accepted(
             pending_node=pending_node,
-            head_parent=runtime.vcs.parent_of("HEAD"),
-            head_tree=runtime.vcs.get_tree("HEAD"),
+            head=_head_commit(runtime),
             anchored_head=anchor["head"],
             anchored_tree=runtime.vcs.get_tree(anchor["head"]),
+            names=_checkpoint_names(values),
         )
     ):
         accepted.add(observed["head"])
@@ -160,3 +170,24 @@ def _anchor_problems(
     if tree and not values.get("seal_ok") and runtime.vcs.get_tree("HEAD") == tree:
         accepted.add(observed["head"])
     return anchor_problems(anchor, observed, {sha for sha in accepted if sha})
+
+
+def _head_commit(runtime: BootstrapResult) -> HeadCommit:
+    """HEAD as the guard reads it: its parent, its tree and the trailers of a registration."""
+    vcs = runtime.vcs
+    return HeadCommit(
+        parent=vcs.parent_of("HEAD"),
+        tree=vcs.get_tree("HEAD"),
+        scenarios=vcs.get_trailers("Scenario", "HEAD"),
+        proof=vcs.get_trailers(PROOF_TRAILER, "HEAD"),
+        asserted_by=vcs.get_trailers(ASSERTED_TRAILER, "HEAD"),
+    )
+
+
+def _checkpoint_names(values: Any) -> CheckpointNames:
+    """What the checkpoint lets the pending node's empty commit name."""
+    decision = AssertionDecision.of(values.get("assertion_decision"))
+    return CheckpointNames(
+        to_assert=excluded_for(values.get("excluded"), TO_ASSERT),
+        asserted=decision.asserted if decision is not None else (),
+    )

@@ -4,12 +4,14 @@ import json
 import sqlite3
 import subprocess
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from langchain_core.runnables import RunnableConfig
@@ -26,6 +28,12 @@ from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.ports import AuditSink, SpecSource
 from lictor.application.spec_history import SpecHistory
+from lictor.application.usecases.assert_scenarios import (
+    AssertionAcceptance,
+    AssertionProbe,
+    AssertScenarios,
+    ProbeRequest,
+)
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
 from lictor.application.usecases.commit_green import CommitGreen
@@ -35,6 +43,7 @@ from lictor.application.usecases.prepare_driver import PrepareDriver
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.bootstrap import BootstrapResult
 from lictor.domain.budget import Budget
 from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
@@ -48,7 +57,8 @@ from lictor.domain.model import (
     Scenario,
     TurnLimits,
 )
-from lictor.domain.results import VerifyResult
+from lictor.domain.progress import node_text
+from lictor.domain.results import VERIFY_FINISHED, VerifyResult
 from lictor.orchestration.graph import (
     DURABILITY,
     GraphContext,
@@ -59,6 +69,7 @@ from lictor.orchestration.graph import (
     get_sqlite_saver,
     worst_driver_prompt,
 )
+from lictor.resumption import resume_refusal
 from tests.environments import PlainEnvironment
 from tests.readers import all_readers
 
@@ -265,7 +276,24 @@ Característica: IVA de facturas
         executor=executor,
         event_log=event_log,
         clock=clock,
+        assert_scenarios=AssertScenarios(
+            environment,
+            vcs,
+            reader,
+            AuditSink(event_log, clock),
+            AssertionAcceptance(tmp_path, "acceptance-runner --junitxml {out}"),
+        ),
     )
+
+
+def test_every_node_of_the_graph_has_a_text_for_status(tmp_path: Path) -> None:
+    """N11: `lictor status` names where a run stands in Spanish, never by the code's name."""
+    graph = create_graph(_setup_test_environment(tmp_path, FakeExecutor(mode="good")))
+
+    nodes = [node for node in graph.get_graph().nodes if not node.startswith("__")]
+
+    assert len(nodes) == 16
+    assert [node for node in nodes if node_text(node) == node] == []
 
 
 def test_graph_mode_good(tmp_path: Path) -> None:
@@ -1659,3 +1687,525 @@ def test_a_green_names_the_code_it_rewrote_before_the_run_and_whose_it_was(
     report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "## Código anterior reescrito por la implementación" in report
     assert "- **Código del conflicto reescrito**: IVA-001 reescribió código de CON-006" in report
+
+
+class _LeavesToAssert:
+    """The real red check, but a passing test the interface couldn't prove: IVA-002 (0.33.0).
+
+    The seal it writes says so, as the red check's own would.
+    """
+
+    def __init__(self, check_red: CheckRed) -> None:
+        self.check_red = check_red
+        self.environment = check_red.environment
+
+    def execute(self, request: Any) -> Any:
+        result = self.check_red.execute(request)
+        if not result.ok:
+            return result
+        seal = request.project_root / ".lictor" / "seal.json"
+        data = json.loads(seal.read_text(encoding="utf-8"))
+        seal.write_text(json.dumps({**data, "unproved": {"IVA-002": "respecified"}}), "utf-8")
+        status = {**result.scenario_status, "IVA-002": "pending"}
+        return dataclasses.replace(result, to_assert=("IVA-002",), scenario_status=status)
+
+
+_BOTH = {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"}
+_ASSERTER = "Ana <ana@example.com>"
+
+
+def _left_to_assert(
+    tmp_path: Path, probing: dict[str, tuple[str, str]] | None = None, *, wrap: bool = True
+) -> tuple[Any, RunnableConfig, GraphContext, FakeExecutor]:
+    """A run whose red check leaves IVA-002 to assert: IVA-001's code meets it too (0.33.0).
+
+    `probing` rewrites what the probe at the end finds of each ID, as an impostor would say it.
+    """
+    executor = FakeExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": _BOTH,
+            "IVA-002": _BOTH,
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    context = dataclasses.replace(
+        context,
+        check_red=cast(CheckRed, _LeavesToAssert(context.check_red)) if wrap else context.check_red,
+        build_report=BuildReport(context.event_log),
+        assert_scenarios=cast(AssertScenarios, _Probing(context.assert_scenarios, probing or {})),
+    )
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    return graph, {"configurable": {"thread_id": _ASSERT_RUN}}, context, executor
+
+
+_ASSERT_RUN = "20261030-150000-0081"
+
+
+class _Probing:
+    """The real probe, with what it finds of some IDs rewritten; or a kill after a commit.
+
+    `crash` names the commit a kill follows, `proved` or `asserted`; `before_events` puts the
+    kill between the commit and its events in the journal (N1).
+    """
+
+    def __init__(self, real: AssertScenarios, found: dict[str, tuple[str, str]]) -> None:
+        self.real = real
+        self.found = found
+        self.project_root = real.project_root
+        self.crash: str | None = None
+        self.before_events = False
+
+    def probe(self, request: ProbeRequest) -> AssertionProbe:
+        probe = self.real.probe(request)
+        tests = {
+            sid: dataclasses.replace(test, outcome=self.found[sid][0], kind=self.found[sid][1])
+            if sid in self.found
+            else test
+            for sid, test in probe.tests.items()
+        }
+        return dataclasses.replace(probe, tests=tests)
+
+    def commit_proved(self, *args: Any) -> str:
+        return self._commit("proved", self.real.commit_proved, args)
+
+    def commit_asserted(self, *args: Any) -> str:
+        return self._commit("asserted", self.real.commit_asserted, args)
+
+    def announce_proved(self, *args: Any) -> None:
+        self.real.announce_proved(*args)
+
+    def announce_asserted(self, *args: Any) -> None:
+        self.real.announce_asserted(*args)
+
+    def _commit(self, which: str, commit: Callable[..., str], args: tuple[Any, ...]) -> str:
+        if self.crash != which:
+            return commit(*args)
+        with patch.object(self.real, f"announce_{which}") if self.before_events else nullcontext():
+            commit(*args)
+        raise _KilledError
+
+
+class _KilledError(Exception):
+    """A kill between a node's commit and its checkpoint."""
+
+
+def _last_message(root: Path) -> str:
+    done = subprocess.run(
+        ["git", "log", "-1", "--format=%B"], cwd=root, check=True, capture_output=True, text=True
+    )
+    return done.stdout
+
+
+def _assertion_events(context: GraphContext, kind: str) -> list[Any]:
+    return [e for e in context.event_log.events(run_id=_ASSERT_RUN) if e.type == kind]
+
+
+def test_a_test_left_to_assert_pauses_at_the_end_and_a_person_asserts_it(tmp_path: Path) -> None:
+    """§7 of the design, i1: to_assert → seal → implement → pause 11 → assert → 0."""
+    graph, config, context, executor = _left_to_assert(tmp_path)
+
+    paused = _start(graph, config, _ASSERT_RUN)
+
+    assert executor.calls == ["driver", "IVA-001"], "IVA-002 is never implemented"
+    assert paused["status"] == {"IVA-001": "green", "IVA-002": "pending"}
+    assert "exit_code" not in paused
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    probe = paused["assertion_probe"]
+    assert probe["head"] == context.vcs.get_head_sha()
+    assert probe["ids"]["IVA-002"] == {
+        "test": "test_iva_002",
+        "outcome": "unproved",
+        "kind": "no_interface_impostor",
+    }
+    assert "IVA-002" not in context.vcs.get_trailers("Scenario"), "nothing green before a person"
+
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    message = _last_message(tmp_path)
+    assert "Scenario: IVA-002" in message
+    assert f"Lictor-Asserted-By: {_ASSERTER}" in message
+    assert f"Lictor-Run: {_ASSERT_RUN}" in message
+    assert "IVA-002: test `test_iva_002`; pasó en " in message
+    [decided] = _assertion_events(context, "lictor.assertion.decided.v1")
+    assert decided.data["asserted"] == ["IVA-002"]
+    assert decided.data["waiting"] == ["IVA-002"]
+    [asserted] = _assertion_events(context, "lictor.scenario.asserted.v1")
+    assert asserted.data["by"] == _ASSERTER
+
+
+def test_a_person_who_asserts_nothing_ends_the_run_with_10_naming_it(tmp_path: Path) -> None:
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+    head = context.vcs.get_head_sha()
+
+    final = graph.invoke(
+        Command(resume={"asserted": [], "declined": []}), config=config, durability=DURABILITY
+    )
+
+    assert final["exit_code"] == ExitCode.PRECONDITION
+    assert final["exit_reason"].startswith("Sin afirmar: IVA-002. Su test pasa")
+    assert "El run siguiente en este worktree te volverá a preguntar" in final["exit_reason"]
+    assert final["status"]["IVA-002"] == "pending"
+    assert context.vcs.get_head_sha() == head
+
+
+@pytest.mark.parametrize("answer", [True, {"asserted": ["IVA-009"], "by": _ASSERTER}])
+def test_an_answer_that_isnt_a_decision_pauses_again(tmp_path: Path, answer: object) -> None:
+    """M5: only a person's decision over what waits lets the run go on."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+
+    graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    assert _assertion_events(context, "lictor.assertion.decided.v1") == []
+
+
+def test_a_run_over_a_seal_with_a_test_it_was_sealed_without_asks_again(tmp_path: Path) -> None:
+    """§2 and M4: the next run's red check is the sealed driver's; IVA-002 passes, unproved,
+    and the run pauses again for a person, never registering it on its own."""
+    graph, config, context, executor = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+    graph.invoke(Command(resume={"asserted": []}), config=config, durability=DURABILITY)
+
+    final = _run_to_the_end(context, "20261030-150000-0083")
+
+    assert executor.calls == ["driver", "IVA-001"], "neither the driver nor IVA-002 again"
+    assert final["driver_fresh"] is False
+    assert final["status"]["IVA-002"] == "pending"
+    assert final["excluded"] == {"IVA-002": "to_assert"}
+    assert "exit_code" not in final, "it pauses again at the end"
+    assert final["assertion_probe"]["ids"]["IVA-002"]["outcome"] == "unproved"
+    assert "IVA-002" not in context.vcs.get_trailers("Scenario")
+    events = context.event_log.events(run_id="20261030-150000-0083")
+    [checked] = [e for e in events if e.type == "lictor.driver.checked.v1"]
+    assert checked.data["to_assert"] == ["IVA-002"]
+
+
+def test_a_test_the_interface_proves_at_the_end_is_registered_without_asking(
+    tmp_path: Path,
+) -> None:
+    graph, config, _, _ = _left_to_assert(tmp_path, {"IVA-002": ("proved", "proved")})
+
+    final = _start(graph, config, _ASSERT_RUN)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert _interrupts(graph, config) == []
+    message = _last_message(tmp_path)
+    assert "Lictor-Proof: interfaz" in message
+    assert f"Lictor-Run: {_ASSERT_RUN}" in message
+    assert "Lictor-Asserted-By" not in message
+
+
+@pytest.mark.parametrize(
+    ("found", "told"),
+    [
+        (("invalid", "interface_fixable:sobrevive"), "su test `test_iva_002` no comprueba"),
+        (("failing", "failing:failure"), "su test no pasa en HEAD"),
+    ],
+)
+def test_a_test_that_cant_be_asked_about_ends_the_run_with_10(
+    tmp_path: Path, found: tuple[str, str], told: str
+) -> None:
+    """M5 of the third review: nothing to ask a person; the cause, the IDs and the remedy."""
+    graph, config, _, _ = _left_to_assert(tmp_path, {"IVA-002": found})
+
+    final = _start(graph, config, _ASSERT_RUN)
+
+    assert final["exit_code"] == ExitCode.PRECONDITION
+    assert final["exit_reason"].startswith("No se puede preguntar a una persona por IVA-002")
+    assert told in final["exit_reason"]
+    assert "--replace" in final["exit_reason"]
+    assert final["status"]["IVA-002"] == "pending"
+
+
+def _resume_refusal(graph: Any, config: RunnableConfig, context: GraphContext) -> str | None:
+    """What `lictor run` would say against resuming, through the real guard over real git (N3)."""
+    snapshot = graph.get_state(config=config)
+    runtime = SimpleNamespace(
+        vcs=context.vcs,
+        config_hash=snapshot.values["config_hash"],
+        spec_source=context.spec_source,
+        graph_context=context,
+    )
+    pending = snapshot.next[0] if snapshot.next else None
+    refusal = resume_refusal(
+        cast(BootstrapResult, runtime), context.project_root, snapshot.values, pending
+    )
+    return None if refusal is None else refusal.reason
+
+
+def _greens_of(context: GraphContext, sid: str) -> list[str]:
+    return [e.data["commit"] for e in _assertion_events(context, GREEN) if e.scenarioid == sid]
+
+
+GREEN = "lictor.scenario.green.v1"
+ASSERTED = "lictor.scenario.asserted.v1"
+
+
+@pytest.mark.parametrize("before_events", [False, True])
+def test_a_kill_after_the_proved_commit_resumes_without_committing_it_again(
+    tmp_path: Path, before_events: bool
+) -> None:
+    """F1 of the third review: the guard of the resume accepts the commit, the repeated pass
+    probes it again, still proved, and the journal tells its green once (N1, N3)."""
+    graph, config, context, _ = _left_to_assert(tmp_path, {"IVA-002": ("proved", "proved")})
+    probing = cast(_Probing, context.assert_scenarios)
+    probing.crash, probing.before_events = "proved", before_events
+    with pytest.raises(_KilledError):
+        _start(graph, config, _ASSERT_RUN)
+    head = context.vcs.get_head_sha()
+    assert context.vcs.get_trailers("Scenario", head) == ["IVA-002"]
+    assert _greens_of(context, "IVA-002") == ([] if before_events else [head])
+    probing.crash = None
+
+    assert _resume_refusal(graph, config, context) is None
+    final = graph.invoke(None, config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert final["status"]["IVA-002"] == "green"
+    assert context.vcs.get_head_sha() == head, "not committed again"
+    assert _greens_of(context, "IVA-002") == [head]
+
+
+def test_a_kill_after_the_proved_commit_that_the_probe_no_longer_proves_ends_with_10(
+    tmp_path: Path,
+) -> None:
+    graph, config, context, _ = _left_to_assert(tmp_path, {"IVA-002": ("proved", "proved")})
+    probing = cast(_Probing, context.assert_scenarios)
+    probing.crash = "proved"
+    with pytest.raises(_KilledError):
+        _start(graph, config, _ASSERT_RUN)
+    probing.crash = None
+    probing.found = {}
+
+    final = graph.invoke(None, config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.PRECONDITION
+    assert final["exit_reason"].startswith("La ejecución registró IVA-002 como probado ")
+
+
+@pytest.mark.parametrize("before_events", [False, True])
+def test_a_kill_after_the_assertion_commit_resumes_without_committing_it_again(
+    tmp_path: Path, before_events: bool
+) -> None:
+    """M2: the guard accepts the assertion's commit, and the repeated pass only tells the
+    journal, once, what it registered (N1, N3)."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+    probing = cast(_Probing, context.assert_scenarios)
+    probing.crash, probing.before_events = "asserted", before_events
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    with pytest.raises(_KilledError):
+        graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+    head = context.vcs.get_head_sha()
+    probing.crash = None
+
+    assert _resume_refusal(graph, config, context) is None
+    final = graph.invoke(None, config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert context.vcs.get_head_sha() == head, "not committed again"
+    [asserted] = _assertion_events(context, ASSERTED)
+    assert (asserted.scenarioid, asserted.data["commit"]) == ("IVA-002", head)
+    assert asserted.data["by"] == _ASSERTER
+
+
+def _registered_by_a_person_then_reopened(root: Path) -> None:
+    """IVA-002 went green with `lictor register` for another total; then its spec changed."""
+    feature = root / "features" / "iva.feature"
+    current = feature.read_text(encoding="utf-8")
+    feature.write_text(current.replace("el total es 110", "el total es 109"), encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "spec: 109"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git", "commit", "-q", "--allow-empty", "-m", "registro",
+            "--trailer", "Scenario: IVA-002",
+            "--trailer", "Lictor-Asserted-By: Bea <bea@example.com>",
+            "--trailer", "Lictor-Run: register-20261001-120000-0001",
+        ],
+        cwd=root,
+        check=True,
+    )  # fmt: skip
+    feature.write_text(current, encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "spec: 110"], cwd=root, check=True)
+
+
+def test_a_reopened_scenario_a_person_registered_before_is_asserted_again(
+    tmp_path: Path,
+) -> None:
+    """I1: the old registration, with its `Lictor-Asserted-By`, is not this run's assertion:
+    asserting it at the pause makes a commit of this run, and `scenario.asserted`."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _registered_by_a_person_then_reopened(tmp_path)
+    old = context.vcs.get_head_sha()
+
+    paused = _start(graph, config, _ASSERT_RUN)
+
+    assert paused["assertion_probe"]["ids"]["IVA-002"]["kind"] == "respecified"
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    head = context.vcs.get_head_sha()
+    assert head != old
+    message = _last_message(tmp_path)
+    assert "Scenario: IVA-002" in message
+    assert f"Lictor-Asserted-By: {_ASSERTER}" in message
+    assert f"Lictor-Run: {_ASSERT_RUN}" in message
+    [asserted] = _assertion_events(context, ASSERTED)
+    assert asserted.data["commit"] == head
+
+
+def test_an_early_exit_names_what_is_left_to_assert_unasked(tmp_path: Path) -> None:
+    """M10: a run that stops before its end says the run will ask about them then."""
+    _, _, context, _ = _left_to_assert(tmp_path)
+    nodes = _GraphNodes(context)
+    state = cast(
+        GraphState,
+        {
+            "run_id": _ASSERT_RUN,
+            "status": {"IVA-001": "pending", "IVA-002": "pending"},
+            "excluded": {"IVA-002": "to_assert"},
+        },
+    )
+
+    ended = nodes._finish(state, 40, "Sin entorno.", report=False)
+    asked = nodes._finish(state, 10, "Otra cosa.", report=False, at="assertion")
+
+    assert ended["exit_reason"].startswith("Sin entorno. Sin preguntar todavía: IVA-002.")
+    assert "Sin preguntar" not in asked["exit_reason"]
+
+
+class _BlamesTheDriver(FakeExecutor):
+    """An implementer that says the sealed driver stops IVA-001, naming a path of it (S68)."""
+
+    def run(self, task: AgentTask) -> AgentResult:
+        result = super().run(task)
+        if task.role != "implement" or self._detect_scenario_id(task.prompt) != "IVA-001":
+            return result
+        declared = json.dumps(
+            {
+                "scenarios": ["IVA-001"],
+                "driver": ["tests/acceptance/test_iva.py"],
+                "reason": "el Entonces compara con 120",
+            }
+        )
+        return replace(result, conflict=read_declaration(declared))
+
+
+def _blamed_events(tmp_path: Path, kind: str) -> list[Any]:
+    log = JsonlEventLog(tmp_path / ".lictor" / "journal.jsonl")
+    return [e for e in log.events(run_id="20261030-150000-0091") if e.type == kind]
+
+
+def _blamed_run(tmp_path: Path, implemented: dict[str, dict[str, str]]) -> dict[str, Any]:
+    executor = _BlamesTheDriver(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            **implemented,
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    context = dataclasses.replace(context, build_report=BuildReport(context.event_log))
+    return _run_to_the_end(context, "20261030-150000-0091")
+
+
+def test_an_implementer_that_blames_the_sealed_driver_is_quarantined_and_ends_with_30(
+    tmp_path: Path,
+) -> None:
+    final = _blamed_run(
+        tmp_path,
+        {
+            "IVA-001": {"src/iva.py": "# todavía no\n"},
+            "IVA-002": {"src/iva.py": "# IVA-002: OK\n"},
+        },
+    )
+
+    assert final["reasons"]["IVA-001"] == "driver_declarado"
+    assert final["status"] == {"IVA-001": "quarantined", "IVA-002": "green"}
+    assert final["exit_code"] == ExitCode.QUARANTINED
+    assert "le impide cumplir IVA-001" in final["exit_reason"]
+    events = _blamed_events(tmp_path, "lictor.scenario.quarantined.v1")
+    [quarantined] = [e for e in events if e.scenarioid == "IVA-001"]
+    assert quarantined.data["reason"] == "driver_declarado"
+    assert "el agente dice que el driver sellado le impide cumplir IVA-001: " in str(
+        quarantined.data
+    )
+
+
+def test_an_implementer_that_blamed_the_driver_released_as_collateral_ends_with_0(
+    tmp_path: Path,
+) -> None:
+    """IVA-002's code also meets IVA-001: the driver didn't stop it after all (S70)."""
+    final = _blamed_run(
+        tmp_path,
+        {
+            "IVA-001": {"src/iva.py": "# todavía no\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["exit_code"] == ExitCode.OK
+    assert "El driver sellado no le impedía cumplir IVA-001" in final["exit_reason"]
+
+
+def test_a_candidate_that_breaks_a_test_left_to_assert_is_rejected_as_a_regression(
+    tmp_path: Path,
+) -> None:
+    """A1 (0.33.0): IVA-002's test passed when the driver was sealed without it; an IVA-001 that
+    stops it passing is rejected, and its quarantine names it first (M6)."""
+    executor = FakeExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    context = dataclasses.replace(
+        context, check_red=cast(CheckRed, _LeavesToAssert(context.check_red))
+    )
+
+    final = _run_to_the_end(context, "20261030-150000-0091")
+
+    assert executor.calls == ["driver", "IVA-001", "IVA-001"]
+    assert final["status"]["IVA-001"] == "quarantined"
+    events = context.event_log.events(run_id="20261030-150000-0091")
+    verified = [e for e in events if e.type == VERIFY_FINISHED]
+    assert all(not e.data["ok"] for e in verified)
+    assert (
+        "el test de IVA-002, que el código ya cumplía, deja de pasar" in verified[0].data["error"]
+    )
+    [quarantined] = [e for e in events if e.type == "lictor.scenario.quarantined.v1"]
+    assert quarantined.data["details"].startswith("El intento rompió el test de IVA-002")
+    assert "IVA-002" not in context.vcs.get_trailers("Scenario")
+
+
+@pytest.mark.parametrize("node", ["verify", "verify_refactor"])
+def test_both_verifications_guard_the_tests_left_to_assert(node: str) -> None:
+    """A1: the implementer's and the refactor's verification alike; a held one isn't guarded."""
+    verify_attempt = MagicMock()
+    verify_attempt.execute.return_value = VerifyResult(ok=True)
+    context = MagicMock(acceptance_failure_exit_codes=(1,), controls=())
+    context.verify_attempt = verify_attempt
+    state = {
+        "run_id": "R",
+        "current": "IVA-001",
+        "refactor_of": "verde",
+        "status": {"IVA-001": "green", "IVA-002": "pending", "IVA-003": "pending"},
+        "excluded": {"IVA-002": "to_assert", "IVA-003": "held"},
+    }
+
+    getattr(_GraphNodes(context), node)(cast(GraphState, state))
+
+    assert verify_attempt.execute.call_args.args[0].guarded_ids == ["IVA-002"]

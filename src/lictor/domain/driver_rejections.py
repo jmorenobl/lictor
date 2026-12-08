@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_text
+from lictor.domain.driver_verdict import SCENARIOS_KIND, kind_text
 from lictor.domain.head_controls import driver_controls_note
 
 
@@ -22,21 +23,24 @@ class DriverRejection:
     controls: tuple[str, ...] = ()
     # A conflict it declared that didn't stop it, as `rejection_note` tells it (N1).
     declared: str | None = None
+    # Each test that kept it from the seal, with its kind (0.33.0), and those it accepted: the
+    # next attempt tells what it no longer accepts first.
+    tests: tuple[tuple[str, str], ...] = ()
+    accepted: tuple[str, ...] = ()
 
 
 # What each kind of rejection says in one line; any other is named as it is.
 _KIND_TEXT: Mapping[str, str] = {
     "regla_del_rojo": "el rojo no es válido",
     "paso_sin_definir": "un paso del Gherkin no tiene definición",
-    "impostor": "un test no comprueba lo que devuelven los stubs",
-    "sin_prueba": "un escenario nuevo que ya pasa no tiene prueba",
+    "impostor": "el impostor no pudo juzgar los tests",
     "sin_escenario": "hay tests de ningún escenario",
     "mapeo": "un test no se pudo asociar a su escenario",
     "suite_caida": "la aceptación no terminó",
     "L0-entorno": "no se pudo preparar el entorno de verificación",
-    "especificacion_cambiada": "cambió la especificación de un escenario en verde",
     "L0-supresiones": "añadió supresiones",
     "L0-estado": "cambió lo que el agente no puede tocar",
+    SCENARIOS_KIND: "hay tests que el rojo no acepta",
 }
 
 
@@ -48,7 +52,9 @@ def _line(rejection: DriverRejection) -> str:
     else:
         cause = _KIND_TEXT.get(rejection.kind, rejection.kind)
     declared = f" ({rejection.declared})" if rejection.declared else ""
-    return f"- Intento {rejection.attempt}: {cause}{declared}."
+    tests = "; ".join(f"{sid}: {kind_text(kind)}" for sid, kind in rejection.tests)
+    each = f"\n  {tests}." if tests else ""
+    return f"- Intento {rejection.attempt}: {cause}{declared}.{each}"
 
 
 def driver_exhausted_reason(
@@ -92,6 +98,8 @@ def rejections_record(rejections: Sequence[DriverRejection]) -> list[dict[str, o
             "kind": r.kind,
             "controls": list(r.controls),
             **({"declared": r.declared} if r.declared else {}),
+            **({"tests": dict(r.tests)} if r.tests else {}),
+            **({"accepted": list(r.accepted)} if r.accepted else {}),
         }
         for r in rejections
     ]
@@ -114,4 +122,20 @@ def _rejection(item: object) -> DriverRejection | None:
         return None
     if declared is not None and not isinstance(declared, str):
         return None
-    return DriverRejection(attempt, kind, tuple(str(cid) for cid in controls), declared)
+    judged = _judged_tests(item)
+    if judged is None:
+        return None
+    return DriverRejection(attempt, kind, tuple(str(cid) for cid in controls), declared, *judged)
+
+
+def _judged_tests(
+    item: Mapping[str, object],
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]] | None:
+    """Each test that kept an attempt from the seal, with its kind, and those it accepted."""
+    tests, accepted = item.get("tests", {}), item.get("accepted", [])
+    if not isinstance(tests, Mapping) or not isinstance(accepted, list):
+        return None
+    return (
+        tuple((str(sid), str(why)) for sid, why in tests.items()),
+        tuple(str(sid) for sid in accepted),
+    )

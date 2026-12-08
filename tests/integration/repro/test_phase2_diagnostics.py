@@ -84,7 +84,10 @@ def test_e11_red_rule_names_the_offender_and_only_it(make_project: ProjectFactor
     block = error_block(agent.prompts["driver"][1])
     assert "test_iva_003" in block
     assert "test_iva_001" not in block, "lista un rojo legítimo"
-    assert events_of(root, "driver.rejected")[0]["data"]["reason"] == "sin_prueba"
+    [rejected, *_] = events_of(root, "driver.rejected")
+    # 0.33.0: judged test by test, the rejection names the test to fix and nothing else.
+    assert rejected["data"]["reason"] == "escenarios"
+    assert rejected["data"]["scenarios"]["IVA-003"]["verdict"] == "to_fix"
 
 
 def test_e12_current_scenario_survives_many_pending() -> None:

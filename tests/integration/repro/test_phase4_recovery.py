@@ -21,6 +21,7 @@ from lictor.application.run_files import _scratch_root
 from lictor.application.run_index import read_run_index
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
+    GOOD_1,
     GOOD_3,
     MODULE_PATH,
     events_of,
@@ -56,6 +57,8 @@ EXPECTED = {
     "pausa": (0, ALL_GREEN, []),
     "cuarentena": (30, ALL_GREEN[:2], ["IVA-003"]),
     "conflicto": (0, ALL_GREEN, []),
+    # Registered by hand before its specification changed, then asserted at the end (0.33.0).
+    "afirmar": (0, [*ALL_GREEN, "IVA-001"], []),
 }
 # A run that pauses for its driver's conflict (0.32.0), by point: the decision of the launch that
 # gets killed and of the relaunch, as `LICTOR_KILL_CONFLICT` gives them. Killed short of the
@@ -68,6 +71,18 @@ CONFLICT_POINTS: dict[str, tuple[str, str]] = {
     "pick_next:decidida": ("hold:IVA-001,IVA-003", "hold:IVA-003,IVA-001"),
 }
 DECISION_POINTS = tuple(CONFLICT_POINTS)
+# A run that pauses at its end for a person's assertion (0.33.0), by point: the assertion of the
+# launch that gets killed and of the relaunch, as `LICTOR_KILL_ASSERT` gives them. Killed before
+# the pause, the relaunch brings none (`--assert` there is 10: the run doesn't wait for it yet)
+# and pauses with 11, and the person's launch asserts; killed on the launch that brings it, the
+# relaunch brings the same one, which applies again or is a no-op. None leaves a commit twice.
+ASSERT_POINTS: dict[str, tuple[str, str]] = {
+    "red_check:sin_afirmar": ("", ""),
+    "assert_scenarios:despues": ("", ""),
+    "pause:afirmacion": ("IVA-001", "IVA-001"),
+    "commit_assertions:despues": ("IVA-001", "IVA-001"),
+}
+ASSERTED = "IVA-001"
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
 NOT_A_MOMENT = {"pick_next:durante", "pause:despues"}
 NODES = (
@@ -93,6 +108,7 @@ POINTS = [
         if (point := f"{node}:{moment}") not in NOT_A_MOMENT
     ),
     *DECISION_POINTS,
+    *ASSERT_POINTS,
 ]
 # Each class is one recovery mechanism: what the kill leaves and what the resume has to do with it.
 # The first point of each one runs in every PR; the rest only in the exhaustive matrix (nightly and
@@ -149,6 +165,15 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     "decisión sin registrar": ("pause:decision",),
     # The checkpoint has the decision: the same one again is a no-op, and the run goes on.
     "decisión registrada": ("pick_next:decidida",),
+    # Sealed without a test for a person, and the checkpoint doesn't know: the red check repeats
+    # and leaves it to assert again, never registered (0.33.0).
+    "sin afirmar sin registrar": ("red_check:sin_afirmar",),
+    # The probe at the end ran and the checkpoint doesn't know: it runs again over HEAD.
+    "prueba al final sin registrar": ("assert_scenarios:despues",),
+    # The assertion's event is written and the checkpoint still waits for it: applied again.
+    "afirmación sin registrar": ("pause:afirmacion",),
+    # The branch moved to the assertion's commit and the checkpoint doesn't know: read from git.
+    "afirmación commiteada sin registrar": ("commit_assertions:despues",),
     "informe": ("report:durante", "report:antes", "report:despues"),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
@@ -173,13 +198,16 @@ def _command(root: Path, tmp_path: Path, mode: str, *stall: str) -> list[str]:
     return [sys.executable, "-B", str(RUNNER), *args]
 
 
-def _environment(*, in_place: bool = False, branch: str = "", decision: str = "") -> dict[str, str]:
+def _environment(
+    *, in_place: bool = False, branch: str = "", decision: str = "", assertion: str = ""
+) -> dict[str, str]:
     paths = [str(REPO_ROOT / "src"), str(REPO_ROOT)]
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(paths),
         "LICTOR_KILL_BRANCH": branch,
         "LICTOR_KILL_CONFLICT": decision,
+        "LICTOR_KILL_ASSERT": assertion,
     }
     if in_place:
         env["LICTOR_KILL_IN_PLACE"] = "1"
@@ -205,7 +233,7 @@ def _stop_at(
 
 def _kill_at(root: Path, mode: str, point: str, marker: Path, **environment: Any) -> None:
     """Kill a run at `point`; the marker lives in the case's own directory, beside its flags.
-    `environment` is `_environment`'s: in place, or with a decision."""
+    `environment` is `_environment`'s: in place, or with a decision or an assertion."""
     command = _command(root, marker.parent, mode, point, str(marker))
     process = _stop_at(command, point, marker, _environment(**environment))
     os.kill(process.pid, signal.SIGKILL)
@@ -215,14 +243,13 @@ def _kill_at(root: Path, mode: str, point: str, marker: Path, **environment: Any
     )
 
 
-def _relaunch(
-    root: Path, tmp_path: Path, mode: str, *, in_place: bool = False, decision: str = ""
-) -> tuple[int, int]:
-    """Run until it stops for good; a pause for quota is a stop like any other."""
+def _relaunch(root: Path, tmp_path: Path, mode: str, **environment: Any) -> tuple[int, int]:
+    """Run until it stops for good; a pause for quota is a stop like any other. `environment`
+    is `_environment`'s: in place, or with a decision or an assertion."""
     for relaunches in range(1, MAX_RELAUNCHES + 1):
         finished = subprocess.run(
             _command(root, tmp_path, mode),
-            env=_environment(in_place=in_place, decision=decision),
+            env=_environment(**environment),
             capture_output=True,
             text=True,
             timeout=RESUME_TIMEOUT_S,
@@ -263,10 +290,11 @@ def _control_killed_midway(marker: Path) -> dict[str, str]:
     }
 
 
-def _paused_for_its_conflict(root: Path, tmp_path: Path) -> None:
-    """The launch before the kill: it seals the driver with its conflict and pauses with 11."""
+def _paused_for_its_conflict(root: Path, tmp_path: Path, mode: str = "conflicto") -> None:
+    """The launch before the kill: it seals the driver with its conflict and pauses with 11, or,
+    in the mode `afirmar`, pauses at its end for a person's assertion."""
     paused = subprocess.run(
-        _command(root, tmp_path, "conflicto"),
+        _command(root, tmp_path, mode),
         env=_environment(),
         capture_output=True,
         text=True,
@@ -284,6 +312,37 @@ def _expected(mode: str, decision: str) -> tuple[int, list[str], list[str]]:
     return SPEC_CONFLICT, [sid for sid in ALL_GREEN if sid not in held], []
 
 
+def _reopened_by_hand(root: Path) -> None:
+    """The code meets IVA-001, which a person asserted with `lictor register`; then its values
+    change, and the code meets them too: a fresh driver's test passes, and only a person knows
+    (0.33.0). The old registration carries `Lictor-Asserted-By`: it isn't this run's (I1)."""
+    write(root, MODULE_PATH, GOOD_1)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "feat: IVA general, antes de Lictor")
+    git(
+        root,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "registro",
+        "--trailer",
+        "Scenario: IVA-001",
+        "--trailer",
+        "Lictor-Asserted-By: Bea <bea@example.com>",
+        "--trailer",
+        "Lictor-Run: register-20261001-120000-0001",
+    )
+    feature = root / "features" / "iva.feature"
+    old = "importe 100\n    Cuando calculo el IVA general\n    Entonces el total es 121"
+    text = feature.read_text(encoding="utf-8")
+    require(old in text, "el escenario IVA-001 debía tener sus valores de siempre")
+    feature.write_text(
+        text.replace(old, old.replace("100", "200").replace("121", "242")), encoding="utf-8"
+    )
+    git(root, "commit", "-qam", "spec: IVA general sobre 200")
+
+
 def _matrix() -> list[Any]:
     return [
         pytest.param(point, marks=() if point in REPRESENTATIVES else pytest.mark.exhaustive)
@@ -297,6 +356,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
 ) -> None:
     node = point.split(":", maxsplit=1)[0]
     mode = "conflicto" if point in DECISION_POINTS else MODE_BY_NODE.get(node, "verde")
+    mode = "afirmar" if point in ASSERT_POINTS else mode
     marker = tmp_path / "alcanzado"
     in_a_command = point == "verify:durante"
     root = make_project(
@@ -305,18 +365,18 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
         config_changes={"refactor": {"enabled": True}} if mode == "refactor" else None,
     )
 
+    if mode == "afirmar":
+        _reopened_by_hand(root)
     head = git(root, "rev-parse", "HEAD")
 
-    killed_with, relaunched_with = CONFLICT_POINTS.get(point, ("", ""))
-    if killed_with:
-        _paused_for_its_conflict(root, tmp_path)
-    _kill_at(root, mode, "" if in_a_command else point, marker, decision=killed_with)
-    exit_code, relaunches = _relaunch(root, tmp_path, mode, decision=relaunched_with)
+    exit_code, relaunches = _kill_and_relaunch(root, tmp_path, mode, point, marker)
 
     runs = read_run_index(root)
     assert len(runs) == 1, "la reanudación debía encontrar la ejecución, no empezar otra"
     worktree = Path(runs[0].worktree)
-    expected_code, expected_greens, expected_quarantine = _expected(mode, relaunched_with)
+    expected_code, expected_greens, expected_quarantine = _expected(
+        mode, CONFLICT_POINTS.get(point, ("", ""))[1]
+    )
     assert exit_code == expected_code
     assert green_ids(worktree) == expected_greens, "ni commits dobles ni verdes perdidos"
     assert false_greens(worktree) == []
@@ -325,6 +385,10 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert _refactored(worktree) == expected_refactors, "un refactor por verde, ni doble ni perdido"
     assert not git(worktree, "status", "--short"), "no debe quedar nada a medias en el árbol"
     assert (worktree / ".lictor" / "report.md").is_file()
+    if mode == "afirmar":
+        message = git(worktree, "log", "-1", "--format=%B")
+        assert "Lictor-Asserted-By: " in message, "lo afirmó una persona, una vez"
+        assert f"Lictor-Run: {runs[0].run_id}" in message
     assert git(root, "rev-parse", "HEAD") == head, "el checkout de la persona no se toca"
     assert not git(root, "status", "--short")
     _record(
@@ -337,6 +401,32 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
             sorted(set(quarantined(worktree))),
         )
     )
+
+
+def _kill_and_relaunch(
+    root: Path, tmp_path: Path, mode: str, point: str, marker: Path
+) -> tuple[int, int]:
+    """Kill the run at `point`, with the answer its point brings, and relaunch it to its end.
+
+    A run killed before its assertion's pause pauses on the relaunch with 11; then the person's
+    launch asserts, and the run ends.
+    """
+    in_a_command = point == "verify:durante"
+    conflict = CONFLICT_POINTS.get(point, ("", ""))
+    asserting = ASSERT_POINTS.get(point, ("", ""))
+    if conflict[0]:
+        _paused_for_its_conflict(root, tmp_path)
+    if asserting[0]:
+        _paused_for_its_conflict(root, tmp_path, mode)
+    stall = "" if in_a_command else point
+    _kill_at(root, mode, stall, marker, decision=conflict[0], assertion=asserting[0])
+    exit_code, relaunches = _relaunch(
+        root, tmp_path, mode, decision=conflict[1], assertion=asserting[1]
+    )
+    if mode == "afirmar" and exit_code == SPEC_CONFLICT:
+        exit_code, more = _relaunch(root, tmp_path, mode, assertion=ASSERTED)
+        relaunches += more
+    return exit_code, relaunches
 
 
 def _launch(root: Path, tmp_path: Path, decision: str = "") -> subprocess.CompletedProcess[str]:

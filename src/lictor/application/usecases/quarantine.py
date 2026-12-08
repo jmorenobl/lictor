@@ -7,7 +7,9 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog
 from lictor.domain.model import ScenarioId
 
-QuarantineReason = Literal["intentos agotados", "spec_conflict", "driver_sospechoso"]
+QuarantineReason = Literal[
+    "intentos agotados", "spec_conflict", "driver_sospechoso", "driver_declarado"
+]
 
 
 @dataclass(frozen=True)

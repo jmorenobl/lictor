@@ -1,0 +1,529 @@
+"""What a person asserts, and only a person (0.33.0, amendment of ADR-0011).
+
+A test that passes and that Lictor couldn't prove checks the result is the driver's to fix only
+when writing it again can prove it. The rest no retry changes: the driver is sealed without them
+(`excluded == "to_assert"`), and at the end of the run, once everything else is done, a probe of
+the whole acceptance over HEAD says of each one:
+- `proved`: the impostor of the interface proves it now; it is registered without asking;
+- `unproved`: a final result of the interface, no impostor in the profile, or a reopened one
+  (`respecified`); a person asserts it, or not, at a pause (exit 11);
+- `invalid`, `failing`, `no_test`, `ambiguous`: nothing to ask; the run ends with 10.
+
+`register` asks the same of a test a person wrote, and says so.
+
+The state keeps only kinds and IDs; every text here is rebuilt from them. A decision is taken
+once: the same one given again changes nothing, and another is refused with 10, as the
+decision on a sealed conflict (`conflict_pause`).
+"""
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from lictor.domain.conflict_pause import awaiting_decision, split_ids
+from lictor.domain.driver_verdict import (
+    INTERFACE_FINAL,
+    INTERFACE_FIXABLE,
+    NO_INTERFACE_IMPOSTOR,
+    PROVED,
+    RESPECIFIED,
+    SEALED_WITHOUT,
+    interface_final,
+    interface_result_text,
+)
+from lictor.domain.excluded import REMEDY, excluded_for
+from lictor.domain.interface_proof import InterfaceProof
+from lictor.domain.run_standing import Awaiting
+from lictor.domain.scenario_tests import AMBIGUOUS, NO_TEST, ScenarioTest
+
+ASSERTION_DECIDED: Final = "lictor.assertion.decided.v1"
+SCENARIO_ASSERTED: Final = "lictor.scenario.asserted.v1"
+# The signal `assert_scenarios` leaves when it pauses for a person, and the pause's reason.
+AWAITING_ASSERTION: Final = "awaiting_assertion"
+FAILING: Final = "failing"
+
+ProbeOutcome = Literal["proved", "unproved", "invalid", "failing", "no_test", "ambiguous"]
+Moment = Literal["pause", "register"]
+# What a resume does with `--assert` or `--no-assert`, as `decision_verdict` does with
+# `--conflict`: ask (11), apply, go on, or refuse with 10 writing nothing.
+AssertionVerdict = Literal["ask", "apply", "go_on", "conflict_pause", "not_waiting", "not_yet"]
+
+# What the run can't ask a person about: the remedy of each is to change the test.
+STOPPING: Final[frozenset[str]] = frozenset({"invalid", "failing", "no_test", "ambiguous"})
+_OUTCOMES: Final[Mapping[str, ProbeOutcome]] = {
+    "proved": "proved",
+    "unproved": "unproved",
+    "invalid": "invalid",
+    "failing": "failing",
+    "no_test": "no_test",
+    "ambiguous": "ambiguous",
+}
+
+_FIXABLE_TEXT: Final[Mapping[str, str]] = {
+    "no_llama": "no llama a la interfaz desde un Cuando ni desde un Entonces",
+    "sobrevive": "sigue pasando con lo que devuelve la interfaz alterado",
+    "no_aserta": "con lo que devuelve la interfaz alterado falla, pero no por una aserción suya",
+    "fuera_del_entonces": "comprueba el resultado fuera de un Entonces",
+    "ignora_el_valor": "un Entonces recibe un valor del escenario y nunca lo lee",
+}
+_WHY: Final[Mapping[str, str]] = {
+    NO_INTERFACE_IMPOSTOR: "el perfil no tiene impostor de la interfaz",
+    RESPECIFIED: (
+        "cambió su especificación, y nada distingue un código que ya cumple la nueva de un test "
+        "que no detecta el cambio"
+    ),
+    SEALED_WITHOUT: "el driver se selló sin probar que su test compruebe el resultado",
+    PROVED: "el impostor de la interfaz probó que el código ya lo cumple",
+    NO_TEST: "no tiene test",
+    AMBIGUOUS: "su test no se puede atribuir a un solo escenario",
+}
+_REGISTER_NOTE: Final = "el test lo escribió una persona: Lictor no lo ha juzgado frente al rojo"
+
+
+@dataclass(frozen=True)
+class ProbedTest:
+    """What the probe found of one scenario's test: its outcome and kind, never a text."""
+
+    sid: str
+    outcome: ProbeOutcome
+    kind: str
+    test: str = ""
+
+    def record(self) -> dict[str, str]:
+        return {"test": self.test, "outcome": self.outcome, "kind": self.kind}
+
+    @staticmethod
+    def of(sid: str, raw: object) -> "ProbedTest | None":
+        """Read one back from the state; None for anything that isn't one."""
+        if not isinstance(raw, Mapping):
+            return None
+        outcome = _OUTCOMES.get(str(raw.get("outcome")))
+        kind, test = raw.get("kind"), raw.get("test", "")
+        if outcome is None or not isinstance(kind, str):
+            return None
+        return ProbedTest(sid, outcome, kind, test if isinstance(test, str) else "")
+
+
+def probed(sid: str, cls: str, found: ScenarioTest, proof: InterfaceProof | None) -> ProbedTest:
+    """Judge one test the probe ran: whether it passes, and what the interface proved of it.
+
+    A reopened one never goes through the impostor (ADR-0011): its test is the same one, and only
+    a person knows whether the change was only of wording. `proof` is None for a new one only
+    when the profile has no impostor of the interface.
+    """
+    if isinstance(found, str):
+        return ProbedTest(sid, found, found)
+    if found.status != "passed":
+        return ProbedTest(sid, "failing", f"{FAILING}:{found.status}", found.name)
+    return _passing(sid, cls, found.name, proof)
+
+
+def _passing(sid: str, cls: str, test: str, proof: InterfaceProof | None) -> ProbedTest:
+    """A test that passes: by its class, and by what the interface proved of a new one."""
+    if cls == "reopened":
+        return ProbedTest(sid, "unproved", RESPECIFIED, test)
+    if proof is None:
+        return ProbedTest(sid, "unproved", NO_INTERFACE_IMPOSTOR, test)
+    if proof.proved:
+        return ProbedTest(sid, "proved", PROVED, test)
+    if proof.fixable:
+        return ProbedTest(sid, "invalid", f"{INTERFACE_FIXABLE}:{proof.outcome}", test)
+    return ProbedTest(sid, "unproved", interface_final(proof.outcome), test)
+
+
+def why_text(kind: str) -> str:
+    """Why Lictor couldn't prove a test, or what stops it, rebuilt from its kind."""
+    family, _, detail = kind.partition(":")
+    if family == INTERFACE_FINAL:
+        return interface_result_text(detail)
+    if family == INTERFACE_FIXABLE:
+        return _FIXABLE_TEXT.get(detail, detail or "no comprueba el resultado")
+    if family == FAILING:
+        return f"su test no pasa en HEAD ({detail})"
+    return _WHY.get(kind, kind)
+
+
+def assertion_text(sid: str, test: str, kind: str, moment: Moment = "pause") -> str:
+    """What a person asserts of one scenario: a clause, «Afirmas que …» before it."""
+    if kind == RESPECIFIED:
+        told = f"solo cambió la redacción de {sid}; su test `{test}` sigue pasando"
+    else:
+        told = (
+            f"el código de HEAD cumple {sid} y su test `{test}` lo comprueba; Lictor no pudo "
+            f"probarlo: {why_text(kind)}"
+        )
+    return f"{told}; {_REGISTER_NOTE}" if moment == "register" else told
+
+
+def problem_text(found: ProbedTest, moment: Moment = "register") -> str:
+    """Why nobody is asked about a test: what is wrong with it, by its outcome.
+
+    Without a test, `register` sends to a run, whose driver writes it; at the end of a run the
+    sealed driver already wrote one, which the probe no longer finds (N10).
+    """
+    sid, test = found.sid, found.test
+    if found.outcome == "no_test" and moment == "pause":
+        return f"{sid} no tiene test en HEAD, aunque lo tenía cuando se selló el driver"
+    if found.outcome == "no_test":
+        return (
+            f"{sid} no tiene test en HEAD. Si el código ya lo cumple, lanza `lictor run`: su "
+            "driver escribirá el test y, si Lictor no puede probarlo, el run te preguntará al final"
+        )
+    if found.outcome == "invalid":
+        return (
+            f"{sid}: su test `{test}` no comprueba el resultado: {why_text(found.kind)}; corrígelo"
+        )
+    if found.outcome == "failing":
+        return f"{sid}: {why_text(found.kind)}, `{test}`"
+    return f"{sid}: {why_text(found.kind)}"
+
+
+def stop_reason(stopping: Sequence[ProbedTest], unasked: Sequence[str] = ()) -> str:
+    """The 10 of a run whose tests to assert can't be asked about (M5 of the third review).
+
+    `unasked` are the ones a person could have asserted: this run ends without asking (N10).
+    """
+    ids = ", ".join(found.sid for found in stopping)
+    each = "; ".join(problem_text(found, "pause") for found in stopping)
+    told = f"No se puede preguntar a una persona por {ids}: {each}. {REMEDY}"
+    return f"{told} {unasked_note(unasked, ending=True)}" if unasked else told
+
+
+def probe_error_reason(ids: Sequence[str], cause: str) -> str:
+    """The 10 of a run whose probe at its end told nothing: the acceptance or the impostor fell."""
+    return (
+        f"No se pudo juzgar {', '.join(ids)} al final de la ejecución, y no se pregunta a nadie: "
+        f"{cause.rstrip('.')}. Corrige la causa y relanza: te preguntará entonces."
+    )
+
+
+def gap_reason(ids: Sequence[str]) -> str:
+    """The 10 of a repeated probe that doesn't prove what a killed one registered (F1)."""
+    return (
+        f"La ejecución registró {', '.join(ids)} como "
+        f"{_plural(ids, 'probado', 'probados')} por la interfaz antes de "
+        "interrumpirse, y la prueba repetida ya no lo dice. "
+        "Revisa ese commit: deshazlo si no es tuyo y relanza."
+    )
+
+
+def moved_reason(ids: Sequence[str], head: str) -> str:
+    """The 10 of an assertion over a tree no one judged: HEAD moved since the probe."""
+    return (
+        f"No se registra la afirmación de {', '.join(ids)}: el árbol de HEAD ya no es el que se "
+        f"probó (`{head[:12]}`). Relanza `lictor run`: volverá a probarlo y te preguntará."
+    )
+
+
+def _plural(ids: Sequence[str], one: str, many: str) -> str:
+    return one if len(ids) == 1 else many
+
+
+def unasked_note(ids: Sequence[str], *, ending: bool) -> str:
+    """What an exit before the assertion says of what it never asked a person about (M10).
+
+    A pause goes on, and that run asks at its end; an exit that ends the run leaves it to the
+    next run in the worktree, whose sealed red check leaves them to assert again (N10).
+    """
+    names = ", ".join(ids)
+    who = "el run siguiente en este worktree" if ending else "el run"
+    return (
+        f"Sin preguntar todavía: {names}. {_plural(ids, 'Su test pasa', 'Sus tests pasan')} y "
+        f"Lictor no pudo probar que {_plural(ids, 'compruebe', 'comprueben')} el resultado: "
+        f"{who} te preguntará al final."
+    )
+
+
+@dataclass(frozen=True)
+class AssertionDecision:
+    """What a person asserted at the pause, what they didn't, and who did (git's identity)."""
+
+    asserted: tuple[str, ...]
+    declined: tuple[str, ...] = ()
+    by: str = ""
+
+    def same(self, other: "AssertionDecision") -> bool:
+        """The same decision: the same IDs asserted, in any order; who doesn't count (M8)."""
+        return set(self.asserted) == set(other.asserted)
+
+    def record(self) -> dict[str, object]:
+        return {"asserted": list(self.asserted), "declined": list(self.declined), "by": self.by}
+
+    def flags(self) -> str:
+        """The options of `lictor run` that give it."""
+        return f"--assert {','.join(self.asserted)}" if self.asserted else "--no-assert"
+
+    def against(self, waiting: Sequence[str]) -> "AssertionDecision | None":
+        """The decision over what waits: every other one declined; None if it names another."""
+        if not set(self.asserted) <= set(waiting) or (self.asserted and not self.by):
+            return None
+        declined = tuple(sid for sid in waiting if sid not in self.asserted)
+        return AssertionDecision(self.asserted, declined, self.by)
+
+    @staticmethod
+    def of(raw: object) -> "AssertionDecision | None":
+        """Read a decision back; None for anything that isn't one (`Command(resume=True)`)."""
+        if not isinstance(raw, Mapping):
+            return None
+        asserted, declined = _ids(raw.get("asserted")), _ids(raw.get("declined", []))
+        by = raw.get("by", "")
+        if asserted is None or declined is None or not isinstance(by, str):
+            return None
+        return AssertionDecision(asserted, declined, by)
+
+
+def _ids(raw: object) -> tuple[str, ...] | None:
+    """The IDs of a list of strings, once each; None for anything else."""
+    if not isinstance(raw, list) or not all(isinstance(sid, str) for sid in raw):
+        return None
+    return split_ids(raw)
+
+
+def decided_record(
+    decision: AssertionDecision, head: str, waiting: Sequence[str]
+) -> dict[str, object]:
+    """What `assertion.decided` keeps: the decision, and what it answers (M8)."""
+    return {**decision.record(), "head": head, "waiting": sorted(waiting)}
+
+
+def last_asserted(
+    decided: Iterable[Mapping[str, object]], head: str, waiting: Sequence[str]
+) -> AssertionDecision | None:
+    """The last decision the journal recorded on this pause, matched by HEAD and what waited."""
+    found: AssertionDecision | None = None
+    for data in decided:
+        decision = AssertionDecision.of(data)
+        answers = data.get("head") == head and data.get("waiting") == sorted(waiting)
+        if decision is not None and answers:
+            found = decision
+    return found
+
+
+def assertion_verdict(
+    pause: Awaiting | None,
+    waiting: Sequence[str],
+    recorded: AssertionDecision | None,
+    given: AssertionDecision | None,
+) -> AssertionVerdict | Literal["differs"]:
+    """What a resume does with the assertion given, against the one already recorded.
+
+    At the assertion's pause a decision may be recorded only in the journal: a kill fell before
+    its checkpoint, and it is applied again. Anywhere else one given is the one recorded, or a 10.
+    """
+    if given is not None and pause == "conflict":
+        return "conflict_pause"
+    if given is not None and recorded is not None and not recorded.same(given):
+        return "differs"
+    if pause == "assertion":
+        return _at_the_pause(waiting, recorded, given)
+    if given is not None and recorded is None:
+        return "not_yet"
+    return "go_on"
+
+
+def _at_the_pause(
+    waiting: Sequence[str], recorded: AssertionDecision | None, given: AssertionDecision | None
+) -> AssertionVerdict:
+    """At the assertion's pause: only the tests that wait, and applied once there is one."""
+    if given is None:
+        return "ask" if recorded is None else "apply"
+    return "apply" if set(given.asserted) <= set(waiting) else "not_waiting"
+
+
+def refusal_text(
+    verdict: AssertionVerdict | Literal["differs"],
+    *,
+    waiting: Sequence[str] = (),
+    given: AssertionDecision | None = None,
+    recorded: AssertionDecision | None = None,
+) -> str:
+    """Why a resume refuses `--assert` or `--no-assert`, and what to do instead."""
+    if verdict == "conflict_pause":
+        return (
+            "el run espera la decisión del conflicto del driver, no una afirmación. No se ha "
+            "tocado nada: decide con `--conflict`."
+        )
+    if verdict == "differs" and recorded is not None:
+        return (
+            "la persona ya decidió sobre la afirmación de esta ejecución "
+            f"(`{recorded.flags()}`), y una decisión no se cambia. No se ha tocado nada: relanza "
+            "con esa misma, o sin opciones."
+        )
+    if verdict == "not_waiting":
+        others = [sid for sid in (given.asserted if given else ()) if sid not in waiting]
+        return (
+            f"{', '.join(others)} no {_plural(others, 'espera', 'esperan')} afirmación en esta "
+            f"ejecución; la esperan {', '.join(waiting)}. No se ha tocado nada."
+        )
+    return (
+        "el run aún no espera afirmación: reanuda sin `--assert`; te preguntará al final. No se "
+        "ha tocado nada."
+    )
+
+
+NO_RUN_TO_ASSERT: Final = (
+    "`--assert` y `--no-assert` responden a una ejecución pausada para que afirmes, y no hay "
+    "ninguna que reanudar. No se ha tocado nada."
+)
+
+
+def options_problem(
+    asserted: Sequence[str] | None, no_assert: bool, *, conflict: bool, new: bool
+) -> str | None:
+    """Why `--assert` and `--no-assert` can't go as given; None when they can."""
+    if asserted is None and not no_assert:
+        return None
+    if asserted is not None and no_assert:
+        return "`--assert` y `--no-assert` no van juntos."
+    if new:
+        return (
+            "`--assert` y `--no-assert` responden a una ejecución pausada para que afirmes; una "
+            "ejecución nueva (`--new`) no tiene nada que afirmar."
+        )
+    if conflict:
+        return (
+            "`--assert` y `--conflict` no van juntos: cada uno responde a una pausa distinta, y "
+            "nunca hay dos a la vez."
+        )
+    if asserted is not None and not split_ids(asserted):
+        return (
+            "`--assert` necesita los escenarios que afirmas: `--assert <ID>`, repetido o con comas."
+        )
+    return None
+
+
+def given_decision(
+    asserted: Sequence[str] | None, no_assert: bool, by: str
+) -> AssertionDecision | None:
+    """The decision the options give, once `options_problem` found none; None without one."""
+    if no_assert:
+        return AssertionDecision(())
+    return AssertionDecision(split_ids(asserted), by=by) if asserted is not None else None
+
+
+def waiting_tests(probe: object) -> list[ProbedTest]:
+    """The tests an assertion's pause waits on, as `assertion_probe` keeps them."""
+    ids = probe.get("ids") if isinstance(probe, Mapping) else None
+    if not isinstance(ids, Mapping):
+        return []
+    found = [ProbedTest.of(str(sid), raw) for sid, raw in ids.items()]
+    return [test for test in found if test is not None and test.outcome == "unproved"]
+
+
+def pause_text(
+    waiting: Sequence[ProbedTest],
+    *,
+    name: str | None,
+    report: str,
+    unfinished: Mapping[str, Sequence[str]] | None = None,
+) -> str:
+    """What the assertion's pause says: what a person asserts, and the two ways on.
+
+    Each line is what the person would assert, never a fact (N8). `unfinished` names what the
+    run leaves undone besides, by why («en cuarentena», «retenidos»): the answer doesn't change
+    them, and the run ends by them after it (N7).
+    """
+    ids = [test.sid for test in waiting]
+    branch = f" --branch {name}" if name else ""
+    each = "\n".join(
+        f"- {test.sid}: afirmarías que {assertion_text(test.sid, test.test, test.kind)}."
+        for test in waiting
+    )
+    return (
+        f"Ejecución pausada al final, {_besides(unfinished or {})}: Lictor no pudo probar que "
+        f"{_plural(ids, 'el test de', 'los tests de')} {', '.join(ids)} "
+        f"{_plural(ids, 'compruebe', 'comprueben')} el resultado, y lo decide una persona, nunca "
+        f"el agente que orquesta.\n{each}\n"
+        f"Afirma con `lictor run{branch} --assert {','.join(ids)}` (con `--yes` sin terminal), "
+        f"o deja {_plural(ids, 'el escenario pendiente', 'los escenarios pendientes')} con "
+        f"`lictor run{branch} --no-assert`. Detalle en {report}"
+    )
+
+
+def unfinished_scenarios(
+    status: Mapping[str, str], excluded: Mapping[str, str] | None
+) -> dict[str, list[str]]:
+    """What a run leaves undone besides what waits for a person: by why, as the pause says it."""
+    return {
+        "en cuarentena": [sid for sid, st in status.items() if st == "quarantined"],
+        "retenidos": [sid for sid in excluded_for(excluded, "held") if status.get(sid) != "green"],
+    }
+
+
+def _besides(unfinished: Mapping[str, Sequence[str]]) -> str:
+    """What else the run leaves undone, which an answer doesn't change; or that it did the rest."""
+    named = [f"{why}: {', '.join(ids)}" for why, ids in unfinished.items() if ids]
+    if not named:
+        return "con todo lo demás hecho"
+    return (
+        f"con lo demás terminado ({'; '.join(named)}; la respuesta no los cambia, y el run "
+        "acabará por ellos)"
+    )
+
+
+def paused_line(ids: Sequence[str]) -> str:
+    """What the terminal says when the run pauses for a person's assertion."""
+    return f"⏸ al final: espera que una persona afirme {', '.join(ids)}."
+
+
+def decided_line(raw: object) -> str | None:
+    """What the terminal says when a resume applies the assertion."""
+    decision = AssertionDecision.of(raw)
+    if decision is None:
+        return None
+    asserted = f"afirmó {', '.join(decision.asserted)}" if decision.asserted else "no afirmó nada"
+    left = f"; quedan sin afirmar {', '.join(decision.declined)}" if decision.declined else ""
+    return f"Afirmación: la persona {asserted}{left}."
+
+
+def proved_subject(moment: Moment) -> str:
+    """What the subject of the proved commit says after the IDs: when it was proved (N6)."""
+    return f"probado por la interfaz {_SUBJECT_MOMENT[moment]}"
+
+
+def proved_body(moment: Moment) -> str:
+    """The body of the commit that registers what the interface proved at the end."""
+    told = f"Probado por el impostor de la interfaz al final ({_MOMENT[moment]})."
+    return (
+        f"{told} Test escrito por una persona: no juzgado frente al rojo."
+        if (moment == "register")
+        else told
+    )
+
+
+def asserted_body(tests: Sequence[ProbedTest], passed_at: str, moment: Moment) -> str:
+    """The body of an assertion's commit: each scenario's test, where it passed, the interface's
+    result and the moment (F3)."""
+    return "\n".join(
+        f"{test.sid}: test `{test.test}`; pasó en {passed_at[:12]}; interfaz: "
+        f"{why_text(test.kind)}; momento: {_MOMENT[moment]}."
+        for test in tests
+    )
+
+
+_SUBJECT_MOMENT: Final[Mapping[Moment, str]] = {
+    "pause": "al final",
+    "register": "con lictor register",
+}
+_MOMENT: Final[Mapping[Moment, str]] = {
+    "pause": "pausa al final de la ejecución",
+    "register": "lictor register",
+}
+
+
+def awaiting_assertion(next_nodes: Sequence[str], values: Mapping[str, object]) -> bool:
+    """Whether the run stands at the assertion's pause, as `awaiting_decision` reads the
+    conflict's: from the snapshot, since a kill may leave `pause` next with no interrupt yet."""
+    return (
+        bool(next_nodes)
+        and next_nodes[0] == "pause"
+        and values.get("agent_signal") == AWAITING_ASSERTION
+    )
+
+
+def awaited(next_nodes: Sequence[str], values: Mapping[str, object]) -> Awaiting | None:
+    """What a paused run waits for from a person: a decision on a conflict, an assertion, or
+    nothing."""
+    if awaiting_decision(next_nodes, values):
+        return "conflict"
+    return "assertion" if awaiting_assertion(next_nodes, values) else None

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from lictor import cli
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -223,7 +224,9 @@ def test_d12_missing_unit_dir_does_not_block_an_honest_agent(make_project: Proje
 def test_reopened_green_that_passes_a_fresh_driver_waits_for_a_person(
     make_project: ProjectFactory,
 ) -> None:
-    """A step may still hold the old value: only a person knows the change was only wording."""
+    """A step may still hold the old value: only a person knows the change was only wording.
+
+    0.33.0: no attempt of the driver changes it, so the driver is sealed without it."""
     root = make_project()
     require(run_lictor(root, Agent()) == Outcome(0), "la primera pasada debía quedar verde")
     feature = root / "features" / "iva.feature"
@@ -243,24 +246,26 @@ def test_reopened_green_that_passes_a_fresh_driver_waits_for_a_person(
 
     stopped = run_lictor(root, agent)
 
-    assert stopped == Outcome(10), agent.calls
+    assert stopped == Outcome(11), agent.calls
     assert agent.calls == ["driver"]
     assert [event["scenarioid"] for event in events_of(root, "scenario.reopened")] == ["IVA-002"]
     assert events_of(root, "scenario.reregistered") == []
-    assert git(root, "rev-parse", "HEAD").strip() == head
-    [rejected] = events_of(root, "driver.rejected")
-    assert (rejected["data"]["reason"], rejected["data"]["final"]) == (
-        "especificacion_cambiada",
-        True,
-    )
+    assert events_of(root, "driver.rejected") == []
+    sealed = events_of(root, "driver.sealed")[-1]
+    assert sealed["data"]["to_assert"] == ["IVA-002"]
+    assert "IVA-002" not in git(root, "log", "--format=%(trailers)", f"{head}..HEAD")
+    [paused] = [e for e in events_of(root, "run.stopped") if e["data"].get("pause")]
+    assert paused["data"]["waiting"] == ["IVA-002"]
 
-    # The person checks the change was only wording and registers it, as the stop message says.
-    trailer = ("--trailer", "Scenario: IVA-002")
-    git(root, "commit", "-q", "--allow-empty", "-m", "test: solo cambió la redacción", *trailer)
-    outcome = run_lictor(root, agent, new=True)
+    # 0.33.0: the person checks the change was only wording and asserts it at the pause.
+    outcome = run_lictor(root, agent, assertion=cli._Assertion(("IVA-002",), yes=True))
 
     assert outcome == Outcome(0), agent.calls
-    assert agent.calls == ["driver", "driver"]
+    assert agent.calls == ["driver"], "neither the driver nor IVA-002 again"
+    message = git(root, "log", "-1", "--format=%B")
+    assert "Lictor-Asserted-By: Test User <test@example.com>" in message
+    assert "solo cambió" not in message, "the body tells facts, not the assertion's clause"
+    assert "IVA-002: test `test_iva_002`;" in message
     assert green_ids(root).count("IVA-002") == 2
     assert false_greens(root) == []
 
