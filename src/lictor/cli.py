@@ -1863,7 +1863,10 @@ def _resumable_run(graph: Any, current_run_file: Path) -> tuple[str, Any] | None
 def register(
     scenarios: Annotated[
         list[str],
-        typer.Argument(help="IDs de los escenarios que el código ya cumple (p. ej. IVA-001)"),
+        typer.Argument(
+            help="IDs de los escenarios que el código ya cumple, repetidos o separados por comas "
+            "(p. ej. IVA-001,IVA-002)"
+        ),
     ],
     yes: Annotated[
         bool,

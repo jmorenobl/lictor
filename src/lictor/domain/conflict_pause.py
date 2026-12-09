@@ -83,7 +83,8 @@ class Decision:
 
 
 def split_ids(values: Sequence[str]) -> tuple[str, ...]:
-    """The IDs `--hold` gives, repeated or separated by commas: stripped, once each, in order."""
+    """The IDs `--hold`, `--assert` and `lictor register` take, repeated or separated by commas:
+    stripped, once each, in order."""
     found: list[str] = []
     for value in values:
         for part in value.split(","):
