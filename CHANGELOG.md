@@ -24,7 +24,10 @@ en su significado se anota en «Cambiado».
   Un plugin nuevo del perfil, `lictor_module_names`, añade a cada ejecución salvo la aceptación un
   test que falla con los dos ficheros y qué cambiar. Con `--import-mode=importlib` en la
   configuración del proyecto no hace nada. El perfil sigue en `python-uv@0.3`: solo falla lo que
-  `pytest` a secas ya fallaba.
+  `pytest` a secas ya fallaba. Un proyecto que ya tenga en HEAD dos tests con el mismo nombre de
+  módulo (su CI los ejecutaba por carpetas y no lo veía) verá fallar `unit` en el arranque, antes
+  del primer intento: renombra uno de los dos o pon `--import-mode=importlib` en su configuración
+  de `pytest`.
 - **Lo que una persona no afirma cuenta como pendiente en todas partes.** Tras `lictor run
   --assert` con un escenario sin afirmar, el total decía «1 sin probar, 0 pendientes» y la salida,
   que «queda pendiente». Como decide la ADR-0025, queda pendiente: el total de la terminal,
