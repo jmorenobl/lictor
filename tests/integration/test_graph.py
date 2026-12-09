@@ -1286,7 +1286,9 @@ def test_a_driver_rejected_by_l0_is_repaired_from_the_tree_it_left(tmp_path: Pat
     first_tree = started[1]["from"]
     assert [(d["repairs"], d["from"]) for d in started] == [(None, "HEAD"), (1, first_tree)]
     assert first_tree != initial
-    [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
+    # The attempt L0 cut is measured too, as a whole one (P-A4 of the 0.33.0 pass).
+    whole, measured = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
+    assert (whole["attempt"], whole["repair"]["from_tree"]) == (1, None)
     assert measured["repair"]["from_tree"] == first_tree
     assert measured["repair"]["files_changed"] == 1
     assert final.get("driver_base_tree") is None, "sealed: nothing is left to repair"

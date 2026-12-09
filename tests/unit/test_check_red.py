@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -284,6 +284,51 @@ def test_a_repair_after_an_l0_rejection_is_measured_against_the_last_judged_atte
 
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["repair"]["accepted_before"] == 2
+
+
+def test_a_repair_rejected_before_its_impostors_is_still_measured(tmp_path: Path) -> None:
+    """P-A4 of the 0.33.0 pass: a repair cut at the mapping measured nothing else, and what it
+    changed over its tree is still what deciding `max_driver_attempts` needs."""
+    before = DriverRejection(1, "escenarios", accepted=("IVA-002",))
+    use_case, req, vcs, _, event_log = _sealing_check(
+        tmp_path, repair_from="base-tree", earlier_rejections=(before,), driver_attempts=2
+    )
+    vcs.changed_paths.return_value = ["tests/acceptance/test_iva.py"]
+    cast(MagicMock, use_case.reader).read.return_value = JUnitReport(
+        (TestCaseResult(name="test_iva_002", status="failure", message="assert 1 == 2"),)
+    )
+
+    with pytest.raises(DriverError, match="tras 2 intentos"):
+        use_case.execute(req)
+
+    measured, rejected = (call.args[0] for call in event_log.append.call_args_list)
+    assert (measured.type, rejected.type) == (
+        "lictor.driver.measured.v1",
+        "lictor.driver.rejected.v1",
+    )
+    assert rejected.data["reason"] == "mapeo"
+    assert measured.data["step"] == rejected.data["evidence"]["path"]
+    assert "red" not in measured.data, "nothing else was measured"
+    assert measured.data["repair"] == {
+        "from_tree": "base-tree",
+        "files_changed": 1,
+        "accepted_before": 1,
+        "accepted_after": None,
+        "regressions": None,
+    }
+
+
+def test_a_sealed_driver_rejected_is_not_measured(tmp_path: Path) -> None:
+    """Only a fresh driver is an attempt: a sealed one that fails stops, with nothing to repair."""
+    use_case, req, _, _, event_log = _sealing_check(tmp_path, driver_fresh=False, driver_attempts=0)
+    cast(MagicMock, use_case.reader).read.return_value = JUnitReport(
+        (TestCaseResult(name="test_iva_002", status="failure", message="assert 1 == 2"),)
+    )
+
+    with pytest.raises(DriverError):
+        use_case.execute(req)
+
+    assert _events(event_log, "lictor.driver.measured.v1") == []
 
 
 def test_a_whole_attempt_already_committed_is_measured_against_its_parent(tmp_path: Path) -> None:

@@ -420,6 +420,8 @@ class CheckRed:
         self._runs: list[tuple[str, int]] = []
         self._started = self.clock.now()
         self._step_name = ""
+        # Whether this red check already recorded its measures (P-A4 of the 0.33.0 pass).
+        self._measures_recorded = False
         self.interface = InterfaceCheck(environment, vcs, self.reader, on_run=self._ran)
 
     def execute(self, request: CheckRedRequest) -> CheckRedResult:
@@ -431,6 +433,7 @@ class CheckRed:
         self._runs = []
         self._started = self.clock.now()
         self._step_name = step_dir.name
+        self._measures_recorded = False
 
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
@@ -924,6 +927,17 @@ class CheckRed:
         there, and hashes it then. It measures the attempt as a repair too (0.33.0): a blocking
         control that may still reject it judges the whole driver, never one test.
         """
+        self._record_measures(request, step_dir, measures_record(measures), judging.judgement())
+
+    def _record_measures(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        measures: Mapping[str, object],
+        judgement: DriverJudgement | None,
+    ) -> None:
+        """Append this red check's one `lictor.driver.measured.v1`."""
+        self._measures_recorded = True
         self.event_log.append(
             new_event(
                 self.clock,
@@ -932,14 +946,25 @@ class CheckRed:
                 data={
                     "attempt": request.driver_attempts,
                     "step": relative_to_project(step_dir, request.project_root),
-                    **measures_record(measures),
-                    "repair": self._repair(request, judging.judgement()),
+                    **measures,
+                    "repair": self._repair(request, judgement),
                     **self._timing(),
                 },
             )
         )
 
-    def _repair(self, request: CheckRedRequest, judgement: DriverJudgement) -> dict[str, object]:
+    def _measure_cut_attempt(
+        self, request: CheckRedRequest, step_dir: Path, judgement: DriverJudgement | None
+    ) -> None:
+        """Measure as a repair a fresh driver cut before its impostors measured anything else,
+        before its rejection as any other attempt (P-A4 of the 0.33.0 pass): without it a repair
+        rejected for `mapeo` would leave no trace of what it changed."""
+        if request.driver_fresh and not self._measures_recorded:
+            self._record_measures(request, step_dir, {}, judgement)
+
+    def _repair(
+        self, request: CheckRedRequest, judgement: DriverJudgement | None
+    ) -> dict[str, object]:
         """What the attempt changed over what it started from, and what the last judged attempt
         accepted (an L0 rejection in between judged nothing, N5)."""
         before = accepted_before(request.earlier_rejections)
@@ -1378,6 +1403,7 @@ class CheckRed:
         judgement: DriverJudgement | None = None,
     ) -> CheckRedResult:
         """Leave the reason for the next attempt, in the journal and in full in `runs/`."""
+        self._measure_cut_attempt(request, step_dir, judgement)
         all_cases = rejection.cases if rejection.all_cases is None else rejection.all_cases
         error_path = step_dir / "error.txt"
         write_text(

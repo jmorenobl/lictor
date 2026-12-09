@@ -211,19 +211,23 @@ def repair_measure(
     from_tree: str | None,
     files_changed: int | None,
     accepted_before: Sequence[str],
-    judgement: DriverJudgement,
+    judgement: DriverJudgement | None,
 ) -> dict[str, object]:
     """What `lictor.driver.measured.v1` says of the attempt as a repair (0.33.0).
 
-    `from_tree` is the tree it repaired (None: a whole attempt from HEAD), `files_changed` how
-    many paths it changed over that base (None without a tree), and the regressions the tests the
-    attempt before accepted and this one no longer does: what deciding `max_driver_attempts`
-    needs, against whole attempts.
+    `from_tree` is the tree it repaired (None: a whole attempt from HEAD). `files_changed` is how
+    many paths it changed over its base: that tree, or for a whole attempt HEAD's (its parent's
+    when HEAD is already this attempt's commit); None only without a tree. Then what the attempt
+    before accepted, what this one accepts, and the regressions, the tests the attempt before
+    accepted and this one no longer does: what deciding `max_driver_attempts` needs, against
+    whole attempts. An attempt rejected before its tests were judged (`mapeo`, `suite_caida`,
+    `sin_escenario`, `L0-*`) accepts nothing it can be counted on: `accepted_after` and
+    `regressions` are None.
     """
     return {
         "from_tree": from_tree,
         "files_changed": files_changed,
         "accepted_before": len(accepted_before),
-        "accepted_after": len(judgement.accepted),
-        "regressions": list(regressions(judgement, accepted_before)),
+        "accepted_after": None if judgement is None else len(judgement.accepted),
+        "regressions": None if judgement is None else list(regressions(judgement, accepted_before)),
     }
