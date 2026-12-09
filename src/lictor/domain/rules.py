@@ -737,21 +737,25 @@ def _condense_cases(cases: Sequence[TestCaseResult], limit: int) -> str:
 
 STATE_CHANGED_OUTSIDE_COPY = (
     "El intento se descartó sin verificarlo: el estado de la ejecución cambió fuera de tu copia "
-    "de trabajo, que no lo contiene. Implementa el escenario de nuevo."
+    "de trabajo, que no lo contiene."
 )
+# What the implementer's retry is told to do after it; the driver's block says it its own way.
+IMPLEMENT_AGAIN = "Implementa el escenario de nuevo."
 
 
 NO_COMMITS = "El repositorio no tiene commits: haz el primero."
 
 
-def error_for_agent(failed_at: str | None, error: str) -> str:
-    """What the next prompt says of a failed attempt.
+def error_for_agent(failed_at: str | None, error: str, then: str = IMPLEMENT_AGAIN) -> str:
+    """What the next prompt says of a failed attempt, and after it `then`, what to do.
 
     A failure at `L0-estado` names files the agent never sees, in `.lictor/` and `.git`: the list
     would accuse it of something it can't do, and anything that reads the checkpoint while it works
     can cause one. The journal (`state.tampered`) and the evidence keep the names.
     """
-    return STATE_CHANGED_OUTSIDE_COPY if failed_at == "L0-estado" else error
+    if failed_at != "L0-estado":
+        return error
+    return f"{STATE_CHANGED_OUTSIDE_COPY} {then}" if then else STATE_CHANGED_OUTSIDE_COPY
 
 
 def condense_error(

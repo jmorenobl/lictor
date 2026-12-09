@@ -142,7 +142,10 @@ def test_a_measure_that_failed_names_nothing(tmp_path: Path) -> None:
     assert sealed.data["public_names"] is None
 
 
-def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
+def _sealing_check(
+    tmp_path: Path, **overrides: Any
+) -> tuple[CheckRed, CheckRedRequest, MagicMock, MagicMock, MagicMock]:
+    """A fresh driver whose red is valid: IVA-001 green and passing, IVA-002 pending, failing."""
     runner = MagicMock(spec=CommandRunner)
     runner.run.return_value = CommandOutput(
         returncode=1, stdout="tests output", stderr="", duration_ms=500
@@ -156,8 +159,9 @@ def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
 
     vcs = MagicMock(spec=Vcs)
     vcs.get_trailers.return_value = ["IVA-001"]
-    vcs.get_trailers.return_value = ["IVA-001"]
     vcs.commit_tree.return_value = Candidate("driver_commit_sha", "tree", "parent")
+    vcs.get_tree.return_value = "head-tree"
+    vcs.changed_paths.return_value = ["src/iva.py", "tests/acceptance/test_iva.py"]
 
     spec_source = MagicMock(spec=SpecSource)
     spec_source.write_seal.return_value = {
@@ -190,6 +194,11 @@ def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
         driver_paths=["tests/acceptance/"],
         all_scenario_ids=[ScenarioId("IVA-001"), ScenarioId("IVA-002")],
     )
+    return use_case, replace(req, **overrides), vcs, spec_source, event_log
+
+
+def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
+    use_case, req, vcs, spec_source, event_log = _sealing_check(tmp_path)
 
     result = use_case.execute(req)
 
@@ -223,6 +232,76 @@ def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
     # How long the red check took, and each of its runs by phase (F52): here the red alone.
     assert sealed.data["phases"] == {"red": {"runs": 1, "duration_ms": 500}}
     assert isinstance(sealed.data["duration_ms"], int)
+    # A whole attempt from HEAD: what it changed over HEAD, and nothing accepted before.
+    assert measured.data["repair"] == {
+        "from_tree": None,
+        "files_changed": 2,
+        "accepted_before": 0,
+        "accepted_after": 1,
+        "regressions": [],
+    }
+    vcs.changed_paths.assert_called_once_with("head-tree", "driver-tree")
+
+
+def test_a_repair_is_measured_against_the_tree_it_started_from(tmp_path: Path) -> None:
+    """0.33.0, second part: what the repair changed over its base, what the attempt before
+    accepted, and what it no longer accepts, for deciding the attempts against whole ones."""
+    before = DriverRejection(1, "escenarios", accepted=("IVA-002", "IVA-003"))
+    use_case, req, vcs, _, event_log = _sealing_check(
+        tmp_path, repair_from="base-tree", earlier_rejections=(before,), driver_attempts=2
+    )
+    vcs.changed_paths.return_value = ["tests/acceptance/test_iva.py"]
+
+    assert use_case.execute(req).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["repair"] == {
+        "from_tree": "base-tree",
+        "files_changed": 1,
+        "accepted_before": 2,
+        "accepted_after": 1,
+        "regressions": [],
+    }
+    vcs.changed_paths.assert_called_once_with("base-tree", "driver-tree")
+
+
+def test_a_repair_after_an_l0_rejection_is_measured_against_the_last_judged_attempt(
+    tmp_path: Path,
+) -> None:
+    """N5 of the second review: an `L0-*` rejection in between judged nothing; what counts as
+    accepted before is what the last judged attempt accepted, not the L0's empty list."""
+    judged = DriverRejection(1, "escenarios", accepted=("IVA-002", "IVA-003"))
+    l0 = DriverRejection(2, "L0-supresiones")
+    use_case, req, _, _, event_log = _sealing_check(
+        tmp_path,
+        repair_from="base-tree",
+        earlier_rejections=(judged, l0),
+        driver_attempts=3,
+        max_driver_attempts=3,
+    )
+
+    assert use_case.execute(req).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["repair"]["accepted_before"] == 2
+
+
+def test_a_whole_attempt_already_committed_is_measured_against_its_parent(tmp_path: Path) -> None:
+    """N6 of the second review: a kill after the driver's commit leaves HEAD as that attempt; the
+    red check repeated measures what it changed over HEAD's parent, never 0 over itself."""
+    use_case, req, vcs, _, event_log = _sealing_check(tmp_path)
+    trees = {"HEAD": "driver-tree", "HEAD^": "parent-tree"}
+    vcs.get_tree.side_effect = lambda rev: trees.get(rev, "other-tree")
+    vcs.get_trailers.side_effect = lambda key, ref=None: (
+        [req.run_id] if key == "Lictor-Run" else ["IVA-001"]
+    )
+    vcs.changed_paths.side_effect = lambda base, head: [] if base == head else ["a.py", "b.py"]
+
+    use_case.execute(req)
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["repair"]["files_changed"] == 2
+    vcs.changed_paths.assert_any_call("parent-tree", "driver-tree")
 
 
 def test_a_new_test_passing_without_an_interface_impostor_is_sealed_for_a_person(
@@ -2913,7 +2992,7 @@ def test_what_the_attempt_before_accepted_and_this_one_rejects_goes_first(tmp_pa
 
     result = use_case.execute(request)
 
-    assert "- IVA-002 (el intento anterior lo aceptó): su test no falla" in (
+    assert "- IVA-002 (un intento anterior lo aceptó): su test no falla" in (
         result.last_error or ""
     )
     assert result.rejection is not None

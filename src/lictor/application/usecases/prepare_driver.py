@@ -9,7 +9,6 @@ from pathlib import Path
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
 from lictor.application.run_files import (
     DRIVER_OWNER,
-    agent_workspace,
     attempt_prefix,
     save_prompt,
     unused_path,
@@ -21,12 +20,14 @@ from lictor.application.usecases.agent_events import (
     started_call,
     tamper_event,
 )
-from lictor.application.usecases.verify_attempt import AgentCopyOutcome, IntegritySnapshot
+from lictor.application.usecases.agent_turn import AgentCopy
+from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.controls import AgentFix, agent_command_lines, agent_tools_with_files
 from lictor.domain.conventions import conventions_block
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.declared_stubs import declared_stubs_rule
-from lictor.domain.errors import CandidateError
+from lictor.domain.driver_rejections import DriverRejection
+from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
@@ -97,6 +98,11 @@ class PrepareDriverRequest:
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
+    # What the call starts from after a rejection: the attempt's tree, or HEAD and why (0.33.0).
+    base: RepairBase = FROM_HEAD
+    # The run's rejections, the last the one it follows: what the last judged one accepted and
+    # the tests it left to a person.
+    rejections: tuple[DriverRejection, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,13 @@ class PrepareDriverResult:
     error: str | None = None
     failed_at: str | None = None
     conflict: DeclaredConflict | None = None  # what the call declared, judged
+    # What the call started from: the tree it repaired, or HEAD and why (0.33.0).
+    base: RepairBase = FROM_HEAD
+
+
+# The loose commit a repair's copy is exported from. It moves no branch and not HEAD; the
+# export points its private ref (`refs/worktree/lictor/verified`) at it, as every export does.
+REPAIR_COMMIT_MESSAGE = "lictor: intento anterior del driver"
 
 
 def already_met_line(interface_impostor: bool) -> str:
@@ -242,10 +255,12 @@ class PrepareDriver:
         self.clock = clock
 
     def execute(self, request: PrepareDriverRequest) -> PrepareDriverResult:
-        """Run the agent on a copy of HEAD with integrity snapshot and keep what L0 allows."""
+        """Run the agent on a copy of HEAD, or of the attempt it repairs, with an integrity
+        snapshot, and keep what L0 allows."""
         raw_template = _template(request)
         prompt_sha = f"sha256:{hashlib.sha256(raw_template.encode('utf-8')).hexdigest()}"
-        prompt = self.prompt(request)
+        base, rev = self._start(request.base)
+        prompt = self.prompt(request, base)
 
         prefix = attempt_prefix(
             request.project_root, request.run_id, DRIVER_OWNER, request.driver_attempts + 1
@@ -269,8 +284,14 @@ class PrepareDriver:
         )
         prompt_file = save_prompt(raw_path, prompt, request.project_root)
         started = started_call(request, task, None, request.driver_attempts + 1, prompt_file)
-        self.event_log.append(agent_started_event(self.clock, started, request.max_driver_attempts))
-        outcome = self._run_in_copy(task, request)
+        repairs = {
+            "repairs": request.driver_attempts if base.tree is not None else None,
+            "from": base.tree or "HEAD",
+        }
+        self.event_log.append(
+            agent_started_event(self.clock, started, request.max_driver_attempts, repairs)
+        )
+        outcome = self._run_in_copy(task, request, rev)
         agent_result = outcome.agent_result
         reverted = list(outcome.reverted)
 
@@ -321,14 +342,31 @@ class PrepareDriver:
             error=outcome.error if agent_signal == "rejected" else None,
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
             conflict=conflict,
+            base=base,
         )
 
+    def _start(self, wanted: RepairBase) -> tuple[RepairBase, str]:
+        """What the call starts from, and the commit its copy is exported from.
+
+        The attempt's tree, through a loose commit that moves no branch and not HEAD; HEAD if
+        there is none, if git no longer has the whole of it (a `gc` may prune what only the state
+        names), or if it is HEAD's own (HEAD moved after the attempt).
+        """
+        if wanted.tree is None:
+            return wanted, "HEAD"
+        if not self.vcs.has_tree(wanted.tree):
+            return RepairBase(reason=GONE), "HEAD"
+        if self.vcs.get_tree("HEAD") == wanted.tree:
+            return RepairBase(reason=UNCHANGED), "HEAD"
+        return wanted, self.vcs.commit_tree(wanted.tree, REPAIR_COMMIT_MESSAGE).sha
+
     @staticmethod
-    def prompt(request: PrepareDriverRequest) -> str:
+    def prompt(request: PrepareDriverRequest, base: RepairBase | None = None) -> str:
         """The prompt the call gets, which `doctor` also measures at its worst.
 
         It holds every feature file of `features/` but the integrated ones, which it names in a
-        line each (S65), the rules, the hints, the greens and, after a rejection, the error.
+        line each (S65), the rules, the hints, the greens and, after a rejection, what the call
+        repairs (`base`, the request's unless the call had to start from HEAD) and the error.
         """
         raw_template = _template(request)
         all_features = _collect_features_text(request)
@@ -337,12 +375,12 @@ class PrepareDriver:
         driver_set = set(request.paths_driver)
         protected_without_driver = [p for p in request.paths_protected if p not in driver_set]
 
-        # error block if attempt > 0 and last_error exists
-        if request.driver_attempts > 0 and request.last_error:
-            error = error_for_agent(request.failed_at, request.last_error)
-            error_block = f"El intento anterior falló:\n{error}"
-        else:
-            error_block = ""
+        repair = ""
+        start = base or request.base
+        # A copy that holds the attempt says so even without an error to tell (N8).
+        if request.driver_attempts > 0 and (request.last_error or start.tree):
+            error = error_for_agent(request.failed_at, request.last_error or "", then="")
+            repair = repair_block(start, request.rejections, error)
 
         replacements = {
             "{repo}": request.project_root.name,
@@ -370,28 +408,21 @@ class PrepareDriver:
             "{reabiertos}": _changed_lines(request),
             "{driver_hints}": request.driver_hints,
             "{hints}": request.hints,
-            "{bloque_de_error}": error_block,
+            "{bloque_de_reparacion}": repair,
             # Last: the person's texts mustn't be read as placeholders.
             "{regla_generadas}": request.generated.rule,
             "{conventions}": conventions_block(request.conventions, "driver"),
         }
         return filled(raw_template, replacements)
 
-    def _run_in_copy(self, task: AgentTask, request: PrepareDriverRequest) -> AgentCopyOutcome:
-        lictor_dir = request.project_root / ".lictor"
-        snapshot = IntegritySnapshot(lictor_dir, request.project_root, self.vcs)
-        with agent_workspace(self.vcs, request.project_root) as workspace:
-            agent_result = self.executor.run(replace(task, cwd=workspace))
-            snapshot.verify_and_restore()
-            if snapshot.changes:
-                return AgentCopyOutcome(agent_result, tampered=tuple(snapshot.changes))
-            if agent_result.status == "rate_limited":
-                return AgentCopyOutcome(agent_result)
-            try:
-                tree = self.vcs.capture(workspace)
-                reverted = _discarded_paths(self.vcs.changes(tree), request)
-                if reverted:
-                    tree = self.vcs.capture(workspace, skip=reverted)
-            except CandidateError as exc:
-                return AgentCopyOutcome(agent_result, unreadable=str(exc))
-        return AgentCopyOutcome(agent_result, tree=tree, reverted=tuple(reverted))
+    def _run_in_copy(
+        self, task: AgentTask, request: PrepareDriverRequest, rev: str
+    ) -> AgentCopyOutcome:
+        """Run the call in a copy of `rev`; what it may not write is measured against HEAD, never
+        against its base."""
+        return AgentCopy(self.vcs, self.executor).run(
+            task,
+            request.project_root,
+            rev=rev,
+            discard=lambda tree: _discarded_paths(self.vcs.changes(tree), request),
+        )

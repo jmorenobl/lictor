@@ -139,3 +139,18 @@ def _judged_tests(
         tuple((str(sid), str(why)) for sid, why in tests.items()),
         tuple(str(sid) for sid in accepted),
     )
+
+
+def last_judged(rejections: Sequence[DriverRejection]) -> DriverRejection | None:
+    """The last rejection the red check judged test by test.
+
+    An `L0-*` gate or a rejected call judges no test: what a repair is measured and told against
+    is what the last judged attempt accepted, not the nothing an L0 rejection in between left.
+    """
+    return next((r for r in reversed(rejections) if r.tests or r.accepted), None)
+
+
+def accepted_before(rejections: Sequence[DriverRejection]) -> tuple[str, ...]:
+    """The tests the last judged attempt accepted: an attempt that no longer does regresses."""
+    judged = last_judged(rejections)
+    return judged.accepted if judged is not None else ()

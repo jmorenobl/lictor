@@ -8,6 +8,7 @@
 ├── src/lictor/
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
 │   │                           # driver_verdict.py: the fresh driver judged test by test
+│   │                           # driver_repair.py: what the driver's retry repairs, and its block
 │   │                           # excluded.py: what a run leaves out (held, to_assert)
 │   │                           # scenario_tests.py: each asked scenario's test, by its ID
 │   │                           # assertion.py: what a person asserts, and the pause's rules

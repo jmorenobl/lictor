@@ -480,9 +480,14 @@ condensed error: an attempt rejected for one `skip` mark rewrote 78 tests.
    scenario, launch `lictor run --new`.
 7. **(Second part of 0.33.0) A retry repairs its attempt.** The next call works on a copy of the
    rejected attempt's tree, not of HEAD, and hears which scenarios were accepted, which accepted
-   tests its change broke, and what to fix. A tampered attempt, one identical to HEAD or one git no
-   longer has starts from HEAD, and the prompt says so. The judgement of each attempt is whole and
-   from scratch; «accepted» in the prompt is information for the agent, never a kept verdict.
+   tests its change broke, and what to fix. An attempt during whose judgement the run's state or
+   the verification environment changed (`L0-estado`, `L0-entorno`), one identical to HEAD, one
+   whose copy couldn't be read or one git no longer has whole starts from HEAD, and the prompt
+   says so; it then asks for the tests left to a person to be written again, never kept. The L0
+   gates still cut: a tree L0 rejected gets no red check, and its repair hears only what L0 found;
+   what was accepted, and the regressions, are the last judged attempt's. The judgement of each
+   attempt is whole and from scratch; «accepted» in the prompt is information for the agent,
+   never a kept verdict.
 
 **Consequences.**
 

@@ -101,7 +101,7 @@ flowchart TD
     load_spec -->|Sello intacto| red_check["🩸 red_check<br/>Verifica Regla del Rojo y sella SHA-256"]:::red
     build_driver -->|Cuota agotada| pause["⏸️ pause<br/>Checkpoint SQLite (Exit 50)"]:::warn
     build_driver -->|OK| red_check
-    red_check -->|Fallo reintentable| build_driver
+    red_check -->|Fallo reintentable: repara su intento| build_driver
     red_check -->|Driver inválido| End
     red_check -->|Rojo verificado| pick_next["🎯 pick_next<br/>Selecciona siguiente escenario pendiente"]:::gate
     pick_next -->|Sin pendientes ni tests por afirmar| report["📊 report<br/>Genera .lictor/report.md"]:::green

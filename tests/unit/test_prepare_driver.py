@@ -7,12 +7,23 @@ import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
 from lictor.application.usecases.prepare_driver import (
+    REPAIR_COMMIT_MESSAGE,
     PrepareDriver,
     PrepareDriverRequest,
     PrepareDriverResult,
 )
 from lictor.domain.controls import AgentFix
 from lictor.domain.declared_conflict import conflict_record, read_declaration
+from lictor.domain.driver_rejections import DriverRejection
+from lictor.domain.driver_repair import (
+    FROM_HEAD,
+    GONE,
+    IDS_MAX_CHARS,
+    TAMPERED,
+    UNCHANGED,
+    RepairBase,
+)
+from lictor.domain.driver_verdict import RED_RULE, RESPECIFIED
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import Generated
 from lictor.domain.model import (
@@ -20,12 +31,14 @@ from lictor.domain.model import (
     AgentResult,
     AgentStatus,
     AgentTask,
+    Candidate,
     Event,
     Health,
     PermissionDenial,
     Tokens,
     TreeChange,
 )
+from lictor.domain.rules import STATE_CHANGED_OUTSIDE_COPY
 
 
 def _changed(path: str) -> TreeChange:
@@ -250,7 +263,7 @@ def test_prepare_driver_handles_curly_braces_in_hints_and_templates(tmp_path: Pa
         last_error="Crash in dict {'a': 1}",
         prompt_template=(
             "{repo} {features} {driver_paths} {writable} {protected_sin_driver} "
-            "{green_ids} {driver_hints} {hints} {bloque_de_error} literal {'x': 1}"
+            "{green_ids} {driver_hints} {hints} {bloque_de_reparacion} literal {'x': 1}"
         ),
     )
 
@@ -834,3 +847,161 @@ def test_the_reopened_and_the_retired_go_each_on_its_line(tmp_path: Path) -> Non
         "actualiza sus tests para que comprueben lo que piden ahora.\n- Los escenarios B-2 se"
         in (prompt)
     )
+
+
+_PREVIOUS = DriverRejection(
+    1, "escenarios", tests=(("IVA-002", RED_RULE), ("IVA-003", RESPECIFIED)), accepted=("IVA-001",)
+)
+
+
+def _repair(
+    tmp_path: Path, base: RepairBase, *, has_tree: bool = True, **overrides: Any
+) -> tuple[PrepareDriverResult, MagicMock, MagicMock, MagicMock]:
+    """A retry after a rejection, over a repository whose HEAD tree is `head-tree`."""
+    (tmp_path / "features").mkdir(exist_ok=True)
+    vcs = MagicMock(spec=Vcs)
+    vcs.changes.return_value = []
+    vcs.has_tree.return_value = has_tree
+    vcs.get_tree.return_value = "head-tree"
+    vcs.commit_tree.return_value = Candidate("loose", "attempt-tree", "head")
+    executor = MagicMock(spec=Executor)
+    executor.run.return_value = AgentResult(status="ok")
+    event_log = MagicMock(spec=EventLog)
+    use_case = PrepareDriver(vcs=vcs, executor=executor, event_log=event_log, clock=MagicMock())
+    request = replace(
+        _driver_request(tmp_path),
+        driver_attempts=1,
+        last_error="Falló escenarios\n- IVA-002: su test no falla por un rojo válido.",
+        failed_at="escenarios",
+        base=base,
+        rejections=(_PREVIOUS,),
+    )
+    result = use_case.execute(replace(request, **overrides))
+    return result, executor, event_log, vcs
+
+
+def _started(event_log: MagicMock) -> Event:
+    [started] = [
+        c.args[0]
+        for c in event_log.append.call_args_list
+        if c.args[0].type == "lictor.agent.started.v1"
+    ]
+    return started
+
+
+def test_a_retry_works_on_a_copy_of_its_attempts_tree(tmp_path: Path) -> None:
+    """F2 of the first review: the retry started from HEAD with the condensed error alone, and an
+    attempt rejected for one `skip` mark rewrote 78 tests."""
+    result, executor, event_log, vcs = _repair(tmp_path, RepairBase(tree="attempt-tree"))
+
+    vcs.commit_tree.assert_called_once_with("attempt-tree", REPAIR_COMMIT_MESSAGE)
+    vcs.advance_head.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "loose"
+    assert result.base == RepairBase(tree="attempt-tree")
+    started = _started(event_log)
+    assert (started.data["repairs"], started.data["from"]) == (1, "attempt-tree")
+    prompt = _prompt(executor)
+    assert "Tu copia tiene el driver del intento anterior tal como lo dejó: repáralo." in prompt
+    assert "En el intento 1 el rojo aceptó los tests de IVA-001." in prompt
+    assert "El intento anterior falló:\nFalló escenarios\n- IVA-002:" in prompt
+    assert "No cambies los tests de IVA-003: los decide una persona." in prompt
+    # What it may not write is still measured against HEAD, never against its base.
+    vcs.changes.assert_called_once_with(vcs.capture.return_value)
+
+
+def test_a_retry_whose_tree_git_no_longer_has_starts_from_head_and_says_so(
+    tmp_path: Path,
+) -> None:
+    result, executor, event_log, vcs = _repair(
+        tmp_path, RepairBase(tree="attempt-tree"), has_tree=False
+    )
+
+    vcs.commit_tree.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert result.base == RepairBase(reason=GONE)
+    assert (_started(event_log).data["repairs"], _started(event_log).data["from"]) == (None, "HEAD")
+    prompt = _prompt(executor)
+    assert "porque lo que dejó el intento anterior ya no se conserva" in prompt
+    # I1: its copy starts over, so it is never told to keep tests it may not have.
+    assert "No cambies" not in prompt
+    assert "Lictor no pudo probar los tests de IVA-003" in prompt
+
+
+def test_a_retry_whose_tree_is_heads_starts_from_head_and_says_so(tmp_path: Path) -> None:
+    """M16 of the second review: `commit_tree` refuses HEAD's own tree."""
+    result, executor, _, vcs = _repair(tmp_path, RepairBase(tree="head-tree"))
+
+    vcs.commit_tree.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert result.base == RepairBase(reason=UNCHANGED)
+    assert "porque el intento anterior no cambió nada" in _prompt(executor)
+
+
+def test_a_retry_after_tampering_starts_from_head_and_says_so(tmp_path: Path) -> None:
+    result, executor, _, vcs = _repair(tmp_path, RepairBase(reason=TAMPERED), failed_at="L0-estado")
+
+    vcs.has_tree.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert result.base == RepairBase(reason=TAMPERED)
+    prompt = _prompt(executor)
+    assert "porque el estado de la ejecución cambió fuera de tu copia: escribe el driver." in prompt
+    assert "repáralo" not in prompt
+    # I1: `_PREVIOUS` left IVA-003 to a person, and this copy starts over without its test.
+    assert "No cambies" not in prompt
+    assert "si tu copia no los tiene, escríbelos de nuevo" in prompt
+    # N9: the implementer's «Implementa el escenario de nuevo» isn't the driver's.
+    assert "Implementa el escenario" not in prompt
+    assert STATE_CHANGED_OUTSIDE_COPY in prompt
+
+
+def test_a_retry_hears_what_lictor_discarded_from_its_attempt(tmp_path: Path) -> None:
+    """N2 of the second review: its copy lacks a file the attempt wrote and the driver may not."""
+    _, executor, _, _ = _repair(
+        tmp_path, RepairBase(tree="attempt-tree", discarded=("conftest.py",))
+    )
+
+    assert (
+        "tal como lo dejó, sin lo que Lictor descartó porque no puedes escribirlo (conftest.py): "
+        "repáralo."
+    ) in _prompt(executor)
+
+
+def test_a_copy_with_the_attempt_is_told_even_without_an_error(tmp_path: Path) -> None:
+    """N8: the block follows the base, not only the error."""
+    _, executor, _, _ = _repair(tmp_path, RepairBase(tree="attempt-tree"), last_error=None)
+
+    prompt = _prompt(executor)
+    assert "Tu copia tiene el driver del intento anterior tal como lo dejó: repáralo." in prompt
+    assert "El intento anterior falló" not in prompt
+
+
+def test_the_first_call_has_no_repair_block(tmp_path: Path) -> None:
+    _, executor, event_log, vcs = _repair(tmp_path, FROM_HEAD, driver_attempts=0)
+
+    assert "Tu copia" not in _prompt(executor)
+    assert "El intento anterior" not in _prompt(executor)
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert (_started(event_log).data["repairs"], _started(event_log).data["from"]) == (None, "HEAD")
+
+
+def test_the_repair_block_is_bounded_per_list_and_by_the_error(tmp_path: Path) -> None:
+    """M6 of the first review: 24 tests to fix, a line each, went past `error_max_chars`."""
+    ids = tuple(f"S-{n:03}" for n in range(400))
+    previous = DriverRejection(
+        1, "mapeo", tests=tuple((sid, RESPECIFIED) for sid in ids), accepted=ids
+    )
+    request = replace(
+        _driver_request(tmp_path),
+        driver_attempts=1,
+        last_error="e" * 4000,
+        base=RepairBase(tree="t"),
+        rejections=(previous,),
+    )
+    (tmp_path / "features").mkdir()
+
+    prompt = PrepareDriver.prompt(request)
+    block = prompt[prompt.index("Tu copia") :]
+
+    assert len(block) < 4000 + 2 * IDS_MAX_CHARS + 800
+    assert "S-399" not in block
+    assert block.endswith("rehaz un fichero entero en vez de repararlo, sin cambiar esos tests.\n")

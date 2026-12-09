@@ -70,4 +70,4 @@ un escenario pendiente que sigue sin pasar, la ejecución espera la decisión de
 puede sellar, la ejecución se detiene con tu conflicto para que lo vea una persona. Una línea que no nombra ningún
 escenario pendiente, regla ni ruta del driver no detiene nada.
 
-{bloque_de_error}
+{bloque_de_reparacion}
