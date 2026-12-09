@@ -52,6 +52,16 @@ def matches(path: Path, pattern: str) -> bool:
     return fnmatch.fnmatch(str(path), pattern)
 
 
+def is_test_file(path: Path, python_files: Sequence[str]) -> bool:
+    """Whether `pytest` collects the file as a test module: Python, not a package's `__init__`,
+    and named as `python_files` says."""
+    return (
+        path.suffix == ".py"
+        and path.name != "__init__.py"
+        and any(matches(path, pattern) for pattern in python_files)
+    )
+
+
 def collected_files(
     roots: Sequence[Path], python_files: Sequence[str], skipped: Callable[[Path], bool]
 ) -> Iterator[Path]:
@@ -63,15 +73,8 @@ def collected_files(
         for directory, dirs, files in os.walk(root):
             here = Path(directory)
             dirs[:] = sorted(name for name in dirs if not skipped(here / name))
-            for name in sorted(files):
-                path = here / name
-                if (
-                    name.endswith(".py")
-                    and name != "__init__.py"
-                    and any(matches(path, pattern) for pattern in python_files)
-                    and not skipped(path)
-                ):
-                    yield path
+            paths = (here / name for name in sorted(files))
+            yield from (p for p in paths if is_test_file(p, python_files) and not skipped(p))
 
 
 def _roots(config: pytest.Config) -> list[Path]:
@@ -142,20 +145,30 @@ class ModuleNameClash(pytest.Item):
         return self.path, None, self.name
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if os.environ.get(ACCEPTANCE_VARIABLE) == "1" or config.getoption("importmode") == "importlib":
-        return
+def _modules(items: Sequence[pytest.Item]) -> dict[Path, pytest.Module]:
+    """The modules of this run's tests, by path."""
     modules: dict[Path, pytest.Module] = {}
     for item in items:
         module = item.getparent(pytest.Module)
         if module is not None:
             modules.setdefault(module.path, module)
-    if not modules:
-        return
+    return modules
+
+
+def _by_name(config: pytest.Config) -> dict[str, list[Path]]:
+    """Every test file `pytest` without arguments collects, by the name it imports it with."""
     by_name: dict[str, list[Path]] = {}
     for path in collected_files(_roots(config), config.getini("python_files"), _skipper(config)):
         by_name.setdefault(module_name(path), []).append(path)
+    return by_name
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if os.environ.get(ACCEPTANCE_VARIABLE) == "1" or config.getoption("importmode") == "importlib":
+        return
+    modules = _modules(items)
+    by_name = _by_name(config) if modules else {}
     for path, module in modules.items():
         name = module_name(path)
         others = [other for other in by_name.get(name, []) if other not in modules]

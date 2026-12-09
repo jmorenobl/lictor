@@ -1666,7 +1666,6 @@ class BuildReport:
         held = info["held"].section_lines(_greens(info))
         held_count = len(info["held"].waiting(_greens(info)))
         waiting = _to_assert_waiting(info)
-        declined = len([sid for sid in waiting if sid in info["declined"]])
         pending = len(info["scenarios"]) - greens - quarantined - held_count
         refactors = list(info["refactors"].values())
         owners = [
@@ -1690,8 +1689,7 @@ class BuildReport:
             f"- **Escenarios en cuarentena**: {quarantined}",
             *_held_summary(held_count),
             *_released_summary(info),
-            f"- **Escenarios pendientes**: {pending}"
-            f"{pending_detail(len(waiting) - declined, declined)}",
+            f"- **Escenarios pendientes**: {pending}{pending_detail(waiting, info['declined'])}",
             f"- **Código de salida**: {info['exit_code']}",
             *([f"- **Motivo**: {info['exit_reason']}"] if info["exit_reason"] else []),
             f"- **Llamadas al agente**: {totals['calls']}{split}{_not_started(info)}",

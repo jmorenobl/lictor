@@ -165,17 +165,19 @@ def _pending_text(count: int) -> str:
     return f"{count} pendiente" if count == 1 else f"{count} pendientes"
 
 
-def pending_detail(unproved: int, declined: int) -> str:
-    """Which of the pending scenarios wait for a person's assertion, after their count.
+def pending_detail(waiting: Sequence[str], declined: Collection[str]) -> str:
+    """Which of the pending scenarios wait for a person's assertion, after their count: of
+    `waiting`, those in `declined` and the rest.
 
     A scenario the driver was sealed without stays pending, as ADR-0025 says and the person is
     told: «sin probar» until the person answers, «sin afirmar» once they didn't assert it. The
     terminal, `status` and `report.md` count them among the pending, never apart (P-A5 of the
     0.33.0 pass: «1 sin probar, 0 pendientes» beside «queda pendiente»).
     """
+    refused = len(set(waiting) & set(declined))
     parts = [
         f"{count} {label}"
-        for count, label in ((unproved, "sin probar"), (declined, "sin afirmar"))
+        for count, label in ((len(waiting) - refused, "sin probar"), (refused, "sin afirmar"))
         if count
     ]
     return f" ({', '.join(parts)})" if parts else ""
@@ -634,10 +636,9 @@ class RunProgress:
         greens, quarantined = len(self.greens), len(self.quarantined)
         held = len([sid for sid in self.held if sid not in self.greens])
         waiting = [sid for sid in self.to_assert if sid not in self.greens and sid not in self.held]
-        declined = len([sid for sid in waiting if sid in self.declined])
         pending = len(self.scenario_ids) - greens - quarantined - held
         kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
-        detail = pending_detail(len(waiting) - declined, declined)
+        detail = pending_detail(waiting, self.declined)
         return [
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
             f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
@@ -792,12 +793,11 @@ def _greens_line(view: StatusView, status: Mapping[str, str]) -> str:
     detail = f" ({', '.join(parts)})" if parts else ""
     held = len(_left_out(view, status, "held"))
     waiting = _left_out(view, status, "to_assert")
-    declined = len([sid for sid in waiting if sid in view.progress.declined])
     pending = len(status) - len(greens) - quarantined - held
     return (
         f"Verdes: {len(greens)} de {len(status)}{detail}. En cuarentena: {quarantined}."
         f"{_held_text(held)} Pendientes: {pending}"
-        f"{pending_detail(len(waiting) - declined, declined)}."
+        f"{pending_detail(waiting, view.progress.declined)}."
     )
 
 
