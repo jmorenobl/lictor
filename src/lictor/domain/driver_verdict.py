@@ -1,4 +1,4 @@
-"""The fresh driver judged test by test (0.33.0, amendment of ADR-0011).
+"""The fresh driver judged test by test (0.33.0, ADR-0025).
 
 The red check no longer stops at its first phase that objects. Each test in play gets a verdict,
 and only a problem of the whole driver (`WholeProblem`: L0, a suite that crashed, a mapping, a test

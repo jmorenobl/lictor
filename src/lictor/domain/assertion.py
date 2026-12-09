@@ -1,4 +1,4 @@
-"""What a person asserts, and only a person (0.33.0, amendment of ADR-0011).
+"""What a person asserts, and only a person (0.33.0, ADR-0025).
 
 A test that passes and that Lictor couldn't prove checks the result is the driver's to fix only
 when writing it again can prove it. The rest no retry changes: the driver is sealed without them

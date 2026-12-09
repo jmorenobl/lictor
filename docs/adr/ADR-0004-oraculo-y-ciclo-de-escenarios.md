@@ -2,8 +2,8 @@
 
 ## Estado
 Aceptada. La ADR-0011 cambia el punto 3 para un escenario nuevo que pasa con un driver nuevo: se prueba con un impostor de la interfaz antes de rechazar el driver, y si queda probado se registra como verde colateral después del sello. La ADR-0012 cambia `impostors`: un pendiente nuevo tiene que fallar por una aserción del driver en un Entonces con alguna constante, entre las que hay dos dobles.
-The amendment for 0.32.0 (at the end) is Proposed — accepted by Fable review (two rounds), pending Jorge.
-The amendment for 0.33.0 of ADR-0011 changes point 3 (see the note at the end).
+The amendment for 0.32.0 (at the end) is Accepted (2026-12-09), after Fable review.
+ADR-0025 (0.33.0) changes point 3 (see the note at the end).
 
 ## Contexto
 El driver sellado decide qué escenario está en verde. La auditoría de la v0.1 mostró cuatro huecos en ese ciclo:
@@ -99,7 +99,7 @@ unjudged costs the attempts left, as any attempt the environment fails.
 
 ## Amendment for 0.32.0 (2026-12-09): a driver sealed with a conflict on pending scenarios pauses the run, and a person decides on resume
 
-**Status.** Proposed — accepted by Fable review (two rounds), pending Jorge.
+**Status.** Accepted (2026-12-09), after Fable review.
 
 **Context.** Since 0.27.0 the driver may declare a conflict, and since 0.31.0 the declaration has a
 shape (`scenarios`, `rules`, `driver`, `reason`) and a class judged against the run
@@ -133,9 +133,10 @@ names is not safe.
    interactive question: runs are unattended. There are two decisions:
    - `dismiss`: go on as 0.31.0 did; every later exit says the person decided to go on.
    - `hold --hold <ID>...` (at least one): those scenarios, any pending ones and not only the named,
-     are held. `held` is a state field of its own, not a value of `status`: a held scenario stays
-     pending, is never picked and never turns green as a collateral (unlike a quarantine, S70), and
-     a run that ends with any exits 11 saying that a new run would implement them as written.
+     are held. `held` is kept apart from `status` (since 0.33.0 as a reason of the state field
+     `excluded`, see ADR-0025): a held scenario stays pending, is never picked and never turns
+     green as a collateral (unlike a quarantine, S70), and a run that ends with any exits 11
+     saying that a new run would implement them as written.
 
    The decision is recorded in the checkpoint and is idempotent: the same one again is a no-op
    anywhere, and a different one is refused with 10 and leaves the state alone. A kill between its
@@ -144,10 +145,11 @@ names is not safe.
 3. The third way, fixing the specification, is the one that already exists: the person commits the
    fix of the `.feature` in the checkout, without integrating the run's branch, and starts again
    with `lictor run --new --branch <nombre> --replace`; the driver starts from scratch. An `amend`
-   decision that keeps the run and rebuilds the driver from a corrected HEAD goes with 0.33.0, which
-   rebuilds the driver by scenario.
-4. Exit 11 keeps its meaning, «the specification contradicts itself; a person decides», and gains a
-   resumable source. Whether an 11 can go on is told by its reason and by `lictor status`
+   decision that keeps the run and rebuilds the driver from a corrected HEAD is not decided (see
+   «Not decided here» in ADR-0025).
+4. Exit 11 means «a person has to decide before the run goes on or its result is trusted»: a
+   contradiction in the specification, or (0.33.0, ADR-0025) a test only a person can assert. It
+   gains a resumable source. Whether an 11 can go on is told by its reason and by `lictor status`
    (`awaiting_decision` in `--json`), as with 10 and 40.
 
 **Consequences.**
@@ -169,12 +171,13 @@ names is not safe.
 
 ## Note for 0.33.0 (2026-12-09): what the seal names as unproved
 
-The amendment for 0.33.0 of ADR-0011 (Proposed — accepted by Fable review (three rounds), pending
-Jorge) changes point 3. With the sealed driver, a pending scenario's test «was proved when it was
-sealed, except those the seal names as unproved»: `seal.json` names the tests the driver was sealed
-without (`unproved`), and one of those that passes is left for a person to assert at the end of the
-run, never registered as a collateral. With a fresh driver, a new scenario that passes no longer
-rejects the driver as `sin_prueba`, and a reopened one no longer stops the run with 10
+ADR-0025 (Accepted (2026-12-09), after Fable review) changes point 3 of the original decision (not
+of the amendment for 0.32.0). With the sealed driver, a pending scenario's test «was proved when it
+was sealed, except those the seal names as unproved»: `seal.json` names the tests the driver was
+sealed without (`unproved`), and one of those that passes is left for a person to assert at the end
+of the run, never registered as a collateral. With a fresh driver, a new scenario that passes no
+longer rejects the driver as `sin_prueba`, and a reopened one no longer stops the run with 10
 (`especificacion_cambiada`): each test is judged on its own, and what no retry can prove is sealed
-without and asserted by a person. The last consequence above (registering by hand) no longer holds:
-`lictor run` asks at its end, and `lictor register` judges the test first (ADR-0006).
+without and asserted by a person. The last consequence of the original ADR (registering by hand)
+no longer holds: `lictor run` asks at its end, and `lictor register` judges the test first
+(ADR-0006).

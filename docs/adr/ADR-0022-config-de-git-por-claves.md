@@ -3,7 +3,8 @@
 ## Estado
 Aceptada (2026-11-28), en la 0.25.0. Sale de la fricción S22 de un proyecto real
 (`.audits/qa/0-25-0/fricciones.md`), revisada por Fable (`revision-fable.md`, B1 e I1). Decisión F2
-de Jorge, en su opción (a′).
+de Jorge, en su opción (a′). La enmienda de la 0.31.0 (al final) cambia qué ficheros de control se
+vigilan.
 
 ## Contexto
 `IntegritySnapshot` y el ancla de reanudación comparaban `.git/config` entero, como bytes. Pero ese
@@ -55,7 +56,7 @@ una reanudación, y el mensaje solo decía «`.git/config`».
 
 ## Amendment for 0.31.0 (2026-12-08): `info/exclude` belongs to whoever writes it
 
-**Status.** Proposed — accepted by Fable review, pending Jorge.
+**Status.** Accepted (2026-12-09), after Fable review.
 
 **Context.** In a real project (N10) an agent of the person's created its worktree inside the
 repository, and the tool excluded it in `.git/info/exclude` while the controls ran on HEAD. The

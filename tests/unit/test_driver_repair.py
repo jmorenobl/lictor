@@ -1,4 +1,4 @@
-"""The driver's retry repairs its attempt (second part of 0.33.0, ADR-0011 point 7)."""
+"""The driver's retry repairs its attempt (second part of 0.33.0, ADR-0025, point 7)."""
 
 import pytest
 

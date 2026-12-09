@@ -1,4 +1,4 @@
-"""What passes at the end, judged again before a person asserts it (0.33.0, amendment of ADR-0011).
+"""What passes at the end, judged again before a person asserts it (0.33.0, ADR-0025).
 
 One use case for both moments: the node at the end of a run and `lictor register`. The probe runs
 the whole acceptance in a clean clone of a revision, inside `IntegritySnapshot`, as the red check

@@ -133,7 +133,7 @@ def already_met_line(interface_impostor: bool) -> str:
 
     Only a profile with the impostor of the interface proves it by altering what the code returns
     (ADR-0011); without one the driver is sealed without it, and a person asserts it at the end
-    of the run (ADR-0020, amendment of ADR-0011 for 0.33.0).
+    of the run (ADR-0020, ADR-0025).
     """
     if interface_impostor:
         return (

@@ -1,4 +1,4 @@
-"""The fresh driver judged test by test (0.33.0, amendment of ADR-0011)."""
+"""The fresh driver judged test by test (0.33.0, ADR-0025)."""
 
 import pytest
 

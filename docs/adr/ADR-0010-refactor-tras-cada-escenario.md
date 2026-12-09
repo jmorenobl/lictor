@@ -4,7 +4,7 @@
 Aceptada (2026-11-18). Sale del roadmap tras la 0.4.0 (fase 2) y de la pasada de referencia de la
 fase 1. Un revisor independiente comprobó el borrador contra el código, y esta versión recoge sus
 hallazgos (punto 12). Enmendada el 2026-11-22 por F71 y F72, y el 2026-11-26 por F84 (al final).
-The amendment for 0.31.0 (at the end) is Proposed — accepted by Fable review, pending Jorge.
+The amendment for 0.31.0 (at the end) is Accepted (2026-12-09), after Fable review.
 
 ## Contexto
 Lictor lleva cada escenario a verde con la llamada más corta que lo consigue. El agente implementa
@@ -348,7 +348,7 @@ for no single-use helper.
 
 ## Amendment for 0.31.0 (2026-12-08): no refactor without something to ask, and rewritten lines told by the run's base
 
-**Status.** Proposed — accepted by Fable review, pending Jorge.
+**Status.** Accepted (2026-12-09), after Fable review.
 
 **Context.** The source is the review of a real project's passes (its phases 7 to 10), not a finding of
 `lictor-fricciones.md` (its S40 is another thing: the refactor chasing a measure in measurement).

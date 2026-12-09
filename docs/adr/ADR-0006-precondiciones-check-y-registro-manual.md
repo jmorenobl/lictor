@@ -1,7 +1,7 @@
 # ADR-0006: Precondiciones comunes, un `lictor check` que significa lo mismo que `run` y el registro manual de escenarios
 
 ## Estado
-Aceptada. The amendment for 0.33.0 of ADR-0011 changes point 3 (see the note at the end).
+Aceptada. ADR-0025 (0.33.0) changes point 3 (see the note at the end).
 
 ## Contexto
 La auditoría de la v0.1 y el plan de corrección dejaron tres problemas en la frontera entre Lictor y quien lo usa:
@@ -57,9 +57,8 @@ dice `agent_commands`, se lee «las órdenes que la ADR-0018 deriva de los contr
 
 ## Note for 0.33.0 (2026-12-09): `register` needs a test and the verification environment
 
-The amendment for 0.33.0 of ADR-0011 (Proposed — accepted by Fable review (three rounds), pending
-Jorge) changes point 3. `lictor register` no longer records a person's word with nothing behind it:
-it runs the whole acceptance over HEAD in the verification environment (exit 40 without one) and
+ADR-0025 (Accepted (2026-12-09), after Fable review) changes point 3. `lictor register` no longer
+records a person's word with nothing behind it: it runs the whole acceptance over HEAD in the verification environment (exit 40 without one) and
 finds each asked scenario's test by its ID, as a run does at its end. What the interface's impostor
 proves is registered without asking; what it can't, the person asserts, naming the test and why
 Lictor couldn't judge it, with `Lictor-Asserted-By` and `Lictor-Run: register-<id>`. A scenario
