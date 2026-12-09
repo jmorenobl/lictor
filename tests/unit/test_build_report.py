@@ -2085,7 +2085,7 @@ def test_report_counts_what_a_person_asserted_at_the_pause_as_green(tmp_path: Pa
     report = _report(tmp_path, _asserted_run(decided, "A-001", "A-002"))
 
     assert "- **Escenarios en verde**: 2" in report
-    assert "Escenarios sin probar" not in report
+    assert "- **Escenarios pendientes**: 0\n" in report
     assert "| A-001 | A-001 | verde (afirmado) |" in report
     section = _section(report, "Verdes registrados a mano")
     assert (
@@ -2100,7 +2100,9 @@ def test_report_tells_what_the_person_did_not_assert(tmp_path: Path) -> None:
     report = _report(tmp_path, _asserted_run(decided, "A-001"))
 
     assert "- **Escenarios en verde**: 1" in report
-    assert "- **Escenarios sin probar**: 1" in report
+    # P-A5 of the 0.33.0 pass: what isn't asserted stays pending, as the exit says (ADR-0025).
+    assert "- **Escenarios pendientes**: 1 (1 sin afirmar)" in report
+    assert "Escenarios sin probar" not in report
     assert "| A-002 | A-002 | pendiente (sin afirmar) |" in report
 
 
@@ -2114,5 +2116,5 @@ def test_report_reads_what_a_sealed_drivers_red_check_leaves_to_assert(tmp_path:
 
     report = _report(tmp_path, events)
 
-    assert "- **Escenarios sin probar**: 1" in report
+    assert "- **Escenarios pendientes**: 1 (1 sin probar)" in report
     assert "| A-001 | A-001 | pendiente (sin probar) |" in report

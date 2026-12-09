@@ -1244,11 +1244,12 @@ def test_status_counts_and_names_the_held_scenarios() -> None:
 
 
 def test_status_counts_and_names_what_is_left_to_assert() -> None:
-    """0.33.0: a test that passes unproved is neither pending work nor green."""
+    """A test that passes unproved stays pending until a person asserts it (ADR-0025): counted
+    among the pending, and told which (P-A5 of the 0.33.0 pass)."""
     status = {"A": "green", "B": "pending", "C": "pending", "D": "pending"}
     lines = _status([], {"status": status, "excluded": {"B": "held", "C": "to_assert"}})
 
-    assert "Verdes: 1 de 4. En cuarentena: 0. Retenidos: 1. Sin probar: 1. Pendientes: 1." in lines
+    assert "Verdes: 1 de 4. En cuarentena: 0. Retenidos: 1. Pendientes: 2 (1 sin probar)." in lines
     assert "  - C: pendiente (sin probar: lo decide una persona)" in lines
 
 
@@ -1391,3 +1392,43 @@ def test_status_of_a_conflict_pause_it_cant_read_still_says_how_to_start_over() 
         "Para corregir los .feature, confírmalos en tu checkout y empieza de nuevo con "
         "`lictor run --new --branch <nombre> --replace`."
     ) in lines
+
+
+def test_the_end_counts_what_the_person_did_not_assert_as_pending() -> None:
+    """P-A5 of the 0.33.0 pass: the total said «1 sin probar, 0 pendientes» while the exit said
+    the scenario «queda pendiente». It stays pending (ADR-0025), and the total says which."""
+    progress = RunProgress()
+
+    lines = _lines(
+        progress,
+        _spec("A", "B", "C", "D"),
+        _event("driver.sealed", to_assert=["B", "C"]),
+        _event("scenario.green", "A", attempt=1),
+        _event("assertion.decided", asserted=["B"], declined=["C"], by="Ana"),
+        _event("scenario.asserted", "B", by="Ana", commit="c"),
+        _event("run.finished", exit_code=10),
+    )
+
+    assert lines[-1].endswith("2 en verde, 0 en cuarentena, 2 pendientes (1 sin afirmar).")
+    assert progress.declined == ["C"]
+
+
+def test_the_end_counts_what_waits_for_the_person_as_pending() -> None:
+    lines = _lines(
+        RunProgress(),
+        _spec("A", "B"),
+        _event("driver.sealed", to_assert=["B"]),
+        _event("scenario.green", "A", attempt=1),
+        _event("run.finished", exit_code=11),
+    )
+
+    assert lines[-1].endswith("1 en verde, 0 en cuarentena, 1 pendiente (1 sin probar).")
+
+
+def test_status_tells_what_the_person_did_not_assert() -> None:
+    progress = _folded(_event("assertion.decided", asserted=[], declined=["B"], by="Ana"))
+    values = {"status": {"A": "green", "B": "pending"}, "excluded": {"B": "to_assert"}}
+
+    lines = _status([], values, progress)
+
+    assert "Verdes: 1 de 2. En cuarentena: 0. Pendientes: 1 (1 sin afirmar)." in lines

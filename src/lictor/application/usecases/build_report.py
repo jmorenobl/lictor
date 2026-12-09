@@ -49,6 +49,7 @@ from lictor.domain.progress import (
     calls_text,
     cost_text,
     duration_text,
+    pending_detail,
     red_timing_text,
     released_how,
     status_text,
@@ -1664,8 +1665,9 @@ class BuildReport:
         quarantined = len(info["quarantines"])
         held = info["held"].section_lines(_greens(info))
         held_count = len(info["held"].waiting(_greens(info)))
-        unproved = len(_to_assert_waiting(info))
-        pending = len(info["scenarios"]) - greens - quarantined - held_count - unproved
+        waiting = _to_assert_waiting(info)
+        declined = len([sid for sid in waiting if sid in info["declined"]])
+        pending = len(info["scenarios"]) - greens - quarantined - held_count
         refactors = list(info["refactors"].values())
         owners = [
             *info["scenarios"].values(),
@@ -1687,9 +1689,9 @@ class BuildReport:
             f"- **Escenarios en verde**: {greens}",
             f"- **Escenarios en cuarentena**: {quarantined}",
             *_held_summary(held_count),
-            *_unproved_summary(unproved),
             *_released_summary(info),
-            f"- **Escenarios pendientes**: {pending}",
+            f"- **Escenarios pendientes**: {pending}"
+            f"{pending_detail(len(waiting) - declined, declined)}",
             f"- **Código de salida**: {info['exit_code']}",
             *([f"- **Motivo**: {info['exit_reason']}"] if info["exit_reason"] else []),
             f"- **Llamadas al agente**: {totals['calls']}{split}{_not_started(info)}",
@@ -1795,12 +1797,6 @@ class BuildReport:
 
         lines.append("")
         return "\n".join(lines)
-
-
-def _unproved_summary(unproved: int) -> list[str]:
-    """«Escenarios sin probar» in «Resumen», only when the driver was sealed without some
-    (0.33.0)."""
-    return [f"- **Escenarios sin probar**: {unproved}"] if unproved else []
 
 
 def _held_summary(held: int) -> list[str]:
