@@ -132,6 +132,7 @@ from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import (
+    MAPPING_UNJUDGED_NOTE,
     NOT_IMPLEMENTED,
     RETIRED_TRAILER,
     Impostors,
@@ -257,6 +258,20 @@ class _Rejection:
     controls: tuple[str, ...] = ()
     # The reason unbounded, for `runs/`, when `reason` was already bounded for the next prompt.
     full: str | None = None
+
+
+def _mapping_rejection(
+    request: CheckRedRequest, reason: str, cases: Sequence[TestCaseResult], output: str
+) -> _Rejection:
+    """The red check's `mapeo`. No test of a fresh driver was judged yet: its failures are mostly
+    the red it should have, and listing them as what failed pushes the repair to undo them (P-A3
+    of the 0.33.0 pass), so they go only to `runs/`. A sealed driver's goes to a person, who reads
+    them."""
+    if not request.driver_fresh:
+        return _Rejection("mapeo", reason, cases, output=output)
+    return _Rejection(
+        "mapeo", f"{reason}\n\n{MAPPING_UNJUDGED_NOTE}", all_cases=cases, output=output
+    )
 
 
 @dataclass
@@ -818,7 +833,8 @@ class CheckRed:
         except AmbiguousMappingError as exc:
             # One variant reaching a subtest the other doesn't would seal it (G1): never let it.
             reason = ambiguous_variant_reason(variant, str(exc))
-            return _Rejection("mapeo", reason, trusted.cases, output=raw_output)
+            # What failed under a constant is the impostor's work, not the problem (P-A3).
+            return _Rejection("mapeo", reason, all_cases=trusted.cases, output=raw_output)
         except DriverError as exc:
             present = present_scenarios(trusted.cases, ids, request.link)
             why = mapping_failure_reason(str(exc), ids, present, sealed=False, output=raw_output)
@@ -1102,7 +1118,7 @@ class CheckRed:
                 sealed=not request.driver_fresh,
                 output=raw_output,
             )
-            rejection = _Rejection("mapeo", reason, cases, output=raw_output)
+            rejection = _mapping_rejection(request, reason, cases, raw_output)
             return self._reject_or_raise(request, step_dir, rejection), None
 
         extra = unmapped_cases(cases, mapped)
