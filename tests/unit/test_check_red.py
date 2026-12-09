@@ -712,11 +712,7 @@ def test_a_fresh_drivers_mapping_failure_does_not_list_its_reds_as_failures(
     """P-A3 of the 0.33.0 pass: the repair after `mapeo` read the expected `NotImplementedError`
     of the other scenarios as what failed. No test was judged: the agent reads only the mapping,
     and the person finds every case in `runs/`."""
-    report = (
-        '<testsuite><testcase name="test_iva_001">'
-        '<failure message="NotImplementedError">src/iva.py:3: NotImplementedError</failure>'
-        "</testcase></testsuite>"
-    )
+    report = _suite(_case_xml("test_iva_001", "not_implemented", message="NotImplementedError"))
     use_case, request, event_log, _, _ = _real_check(tmp_path, report, 1)
 
     result = use_case.execute(request)
@@ -731,6 +727,23 @@ def test_a_fresh_drivers_mapping_failure_does_not_list_its_reds_as_failures(
     full = (tmp_path / str(event.data["error_path"])).read_text(encoding="utf-8")
     assert "- test_iva_001" in full
     assert "NotImplementedError" in full
+
+
+def test_a_fresh_drivers_mapping_failure_keeps_what_cut_the_run(tmp_path: Path) -> None:
+    """A Go panic or a compile error that cut the run is why nothing mapped: the next attempt
+    reads it (the repro of 0.23.0 for Go without its recover)."""
+    report = (
+        '<testsuite><testcase name="test_iva_001">'
+        '<failure message="panic: lictor: no implementado">goroutine 1</failure>'
+        "</testcase></testsuite>"
+    )
+    use_case, request, _, _, _ = _real_check(tmp_path, report, 1)
+
+    told = use_case.execute(request).last_error or ""
+
+    assert "test_iva_001" in told
+    assert "panic: lictor: no implementado" in told
+    assert "no juzgó todavía ningún test" in told
 
 
 def test_a_sealed_drivers_mapping_failure_keeps_its_failing_cases(tmp_path: Path) -> None:

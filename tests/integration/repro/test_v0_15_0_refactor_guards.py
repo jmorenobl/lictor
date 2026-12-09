@@ -178,7 +178,8 @@ def test_the_refactor_hears_what_its_green_left_without_coverage_and_measures_th
     def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
         extra = UNCOVERED if scenario_id == "IVA-001" else ""
         write(task.cwd, MODULE_PATH, planted_code(scenario_id) + extra)
-        write(task.cwd, "tests/unit/test_iva.py", UNIT_TEST)
+        # Not `test_iva.py`: the driver's has that name, and `pytest` alone would stop (P-A1).
+        write(task.cwd, "tests/unit/test_iva_unit.py", UNIT_TEST)
 
     def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
         if scenario_id != "IVA-001":

@@ -263,14 +263,16 @@ class _Rejection:
 def _mapping_rejection(
     request: CheckRedRequest, reason: str, cases: Sequence[TestCaseResult], output: str
 ) -> _Rejection:
-    """The red check's `mapeo`. No test of a fresh driver was judged yet: its failures are mostly
-    the red it should have, and listing them as what failed pushes the repair to undo them (P-A3
-    of the 0.33.0 pass), so they go only to `runs/`. A sealed driver's goes to a person, who reads
-    them."""
+    """The red check's `mapeo`. No test of a fresh driver was judged yet: a stub's
+    `not_implemented` is the red it should have, and listing it as what failed pushes the repair
+    to undo it (P-A3 of the 0.33.0 pass), so it goes only to `runs/`. Any other failure stays:
+    a panic or a compile error that cut the run is often why nothing mapped. A sealed driver's
+    goes to a person, who reads them all."""
     if not request.driver_fresh:
         return _Rejection("mapeo", reason, cases, output=output)
+    told = tuple(case for case in cases if case.failure_kind != NOT_IMPLEMENTED)
     return _Rejection(
-        "mapeo", f"{reason}\n\n{MAPPING_UNJUDGED_NOTE}", all_cases=cases, output=output
+        "mapeo", f"{reason}\n\n{MAPPING_UNJUDGED_NOTE}", told, all_cases=cases, output=output
     )
 
 

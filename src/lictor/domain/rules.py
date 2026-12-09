@@ -181,11 +181,12 @@ def present_scenarios(
     return frozenset(sid for case in test_cases for sid in _present_ids(case, scenario_ids, link))
 
 
-# Told with a fresh driver's mapping failure instead of its failing tests (P-A3 of the 0.33.0
-# pass): the red check stops before judging any of them, and most fail as the red asks.
+# Told with a fresh driver's mapping failure, which lists only its tests that don't fail as a
+# stub asks (P-A3 of the 0.33.0 pass): the red check stops before judging any of them.
 MAPPING_UNJUDGED_NOTE = (
     "Lictor no juzgó todavía ningún test: juzga el rojo de cada uno cuando cada escenario tiene "
-    "su test. Que un test falle ahora no es el problema; corrige solo lo que se dice arriba."
+    "su test. Los que fallan porque su stub no está implementado tienen el rojo que deben y no "
+    "se listan; corrige lo que se dice arriba."
 )
 
 
