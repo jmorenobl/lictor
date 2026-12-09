@@ -7,6 +7,38 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.33.1] - 2026-12-09
+
+### Corregido
+
+- **El reintento del driver tras un rechazo de `mapeo` ya no lee como fallos los rojos
+  esperados.** El prompt de reparación listaba bajo «El intento anterior falló» el
+  `NotImplementedError` de los demás escenarios, que es el rojo que deben tener, y empujaba al
+  agente a «arreglarlos». Antes de asociar cada test a su escenario no se juzga ninguno: el
+  agente lee solo el problema de la asociación y que ningún test se juzgó todavía, y los casos
+  que fallaron quedan en `error.txt`. Un driver sellado los sigue mostrando a la persona.
+- **`python-uv`: un test que `pytest` a secas importaría con el nombre de otro hace fallar
+  `unit`.** El implementador escribió `tests/unit/test_abonos.py` junto al
+  `tests/acceptance/test_abonos.py` del driver: cada carpeta pasaba por separado, como las
+  ejecuta Lictor, y `uv run pytest` sin argumentos se paraba al recoger («import file mismatch»).
+  Un plugin nuevo del perfil, `lictor_module_names`, añade a cada ejecución salvo la aceptación un
+  test que falla con los dos ficheros y qué cambiar. Con `--import-mode=importlib` en la
+  configuración del proyecto no hace nada. El perfil sigue en `python-uv@0.3`: solo falla lo que
+  `pytest` a secas ya fallaba.
+- **Lo que una persona no afirma cuenta como pendiente en todas partes.** Tras `lictor run
+  --assert` con un escenario sin afirmar, el total decía «1 sin probar, 0 pendientes» y la salida,
+  que «queda pendiente». Como decide la ADR-0025, queda pendiente: el total de la terminal,
+  `lictor status` y `report.md` lo cuentan entre los pendientes y dicen cuántos están «sin
+  probar» (la persona aún no ha respondido) o «sin afirmar» (no lo afirmó). `report.md` ya no
+  tiene la línea «Escenarios sin probar»: va en «Escenarios pendientes».
+- **`lictor register` acepta los IDs separados por comas**, como `lictor run --assert`:
+  `register PLZ-005,PLZ-006` buscaba un escenario llamado «PLZ-005,PLZ-006».
+
+### Cambiado
+
+- **La CI ejecuta los casos `repro` en cuatro partes.** Una parte de macOS de tres tardaba
+  22-25 min y a veces llegaba al corte del job.
+
 ### Documentación
 
 - Las enmiendas de ADR de la 0.31.0 a la 0.33.0 quedan aceptadas (ADR-0004, ADR-0006, ADR-0010,
@@ -1988,7 +2020,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.33.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.33.1...HEAD
+[0.33.1]: https://github.com/jmorenobl/lictor/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/jmorenobl/lictor/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/jmorenobl/lictor/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/jmorenobl/lictor/compare/v0.30.0...v0.31.0
