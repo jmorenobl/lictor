@@ -210,3 +210,16 @@ def test_a_repair_is_measured_against_what_the_attempt_before_accepted() -> None
         "accepted_after": 2,
         "regressions": ["B"],
     }
+
+
+def test_an_attempt_rejected_before_its_tests_were_judged_accepts_nothing_countable() -> None:
+    """P-A4 of the 0.33.0 pass: `mapeo` judged no test; neither 0 accepted nor no regression."""
+    measure = repair_measure("t1", 1, ("A",), None)
+
+    assert measure == {
+        "from_tree": "t1",
+        "files_changed": 1,
+        "accepted_before": 1,
+        "accepted_after": None,
+        "regressions": None,
+    }

@@ -425,7 +425,8 @@ def _repaired_twice_from_one_tree(worktree: Path) -> None:
     assert len({d["from"] for d in retries}) == 1
     assert [d["repairs"] for d in retries] == [1, 1]
     measured = [e["data"] for e in events_of(worktree, "driver.measured")]
-    assert [m["repair"]["from_tree"] for m in measured] == [retries[0]["from"]]
+    # The first attempt, cut by L0, is measured as a whole one (P-A4 of the 0.33.0 pass).
+    assert [m["repair"]["from_tree"] for m in measured] == [None, retries[0]["from"]]
 
 
 def _kill_and_relaunch(
