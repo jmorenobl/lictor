@@ -1,4 +1,4 @@
-"""0.33.0, second part (ADR-0011 point 7): the driver's retry repairs the attempt it rejected.
+"""0.33.0, second part (ADR-0025, point 7): the driver's retry repairs the attempt it rejected.
 
 In a real project the third run's first attempt was rejected for one `skip` mark and its retry,
 from HEAD, rewrote 78 tests. Now the retry works on a copy of the attempt, and the journal

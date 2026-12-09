@@ -1,4 +1,4 @@
-"""The driver's retry repairs its attempt (second part of 0.33.0, ADR-0011 point 7).
+"""The driver's retry repairs its attempt (second part of 0.33.0, ADR-0025, point 7).
 
 A rejected attempt leaves its tree for the next call, whose copy holds it, and the prompt tells
 what to repair. The next call starts from HEAD instead, and the prompt says why, when the state of

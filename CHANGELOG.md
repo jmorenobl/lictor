@@ -7,6 +7,13 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Documentación
+
+- Las enmiendas de ADR de la 0.31.0 a la 0.33.0 quedan aceptadas (ADR-0004, ADR-0006, ADR-0010,
+  ADR-0011 y ADR-0022). La enmienda de la 0.33.0 de la ADR-0011 pasa a una ADR propia, la ADR-0025:
+  el driver se juzga por test, y una persona afirma lo que Lictor no puede probar. Los textos de la
+  ADR-0004 que la 0.33.0 había dejado atrás quedan puestos al día.
+
 ## [0.33.0] - 2026-12-09
 
 ### Añadido

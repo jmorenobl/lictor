@@ -76,7 +76,7 @@ Lictor strictly enforces hexagonal architecture layers. Dependencies only point 
 
 ## How a Run Works
 
-`lictor run` drives a 16-node LangGraph graph (`orchestration/graph.py`), and each scenario moves through `pick_next → implement → verify → commit | quarantine`, and after `commit` through `refactor → verify_refactor → commit_refactor` (ADR-0010). When nothing is left to implement, what the driver was sealed without goes through `assert_scenarios → pause → commit_assertions`, where a person asserts what Lictor can't prove (amendment of ADR-0011 for 0.33.0). The pieces that interact:
+`lictor run` drives a 16-node LangGraph graph (`orchestration/graph.py`), and each scenario moves through `pick_next → implement → verify → commit | quarantine`, and after `commit` through `refactor → verify_refactor → commit_refactor` (ADR-0010). When nothing is left to implement, what the driver was sealed without goes through `assert_scenarios → pause → commit_assertions`, where a person asserts what Lictor can't prove (ADR-0025). The pieces that interact:
 
 - **Routing is split.** Most conditional edges are pure functions in `domain/routing.py`, tested without a graph. A few trivial ones are closures in `create_graph`. Graph state is a flat serializable `TypedDict`; nodes convert to and from domain types at the boundary (ADR-0003).
 

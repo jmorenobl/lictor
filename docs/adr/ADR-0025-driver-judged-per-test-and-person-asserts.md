@@ -1,0 +1,118 @@
+# ADR-0025: The driver is judged per test, and a person asserts what Lictor can't prove
+
+## Status
+Accepted (2026-12-09), after Fable review. Amends ADR-0011 (supersedes its decision 5), ADR-0004
+(point 3) and ADR-0006 (`lictor register`). It went in 0.33.0, first as an amendment of ADR-0011.
+Reopening a sealed driver inside a run is left to a later decision (see «Not decided here»).
+
+## Context
+Across ten milestones of a real project, driver calls that never sealed cost about 24 $, 23 % of
+all the spending. The red check was all or nothing: it stopped at the first phase that rejected,
+and one scenario the interface's impostor couldn't prove rejected the whole driver (ADR-0011,
+decision 5), finally when no retry could change it. In the ninth milestone the second attempt had
+33 of 34 tests accepted and one scenario the code already met (`solo_el_valor`); the run stopped
+with 10, the scenario was registered by hand, and two more runs (8.22 $ of driver) rewrote the same
+driver. A scenario registered before the run had no test, and the next driver could not write it,
+because it counted as green. Every retry also started from HEAD with only the condensed error: an
+attempt rejected for one `skip` mark rewrote 78 tests.
+
+## Decision
+1. **The red check judges each pending scenario's test** (`domain/driver_verdict.py`):
+   `accepted`, `unchecked`, `to_fix` (a problem of its red, a step with no definition, a stubs'
+   impostor's rejection, a kept stub, a fixable outcome of the interface) or `to_assert` (it passes
+   and no retry changes what Lictor can tell: a final outcome of the interface, no interface
+   impostor in the profile, a reopened scenario that passes with a fresh driver). The verdict
+   comes from the cause alone, never from the attempt. What concerns the whole driver (the L0
+   gates, a crashed or unmapped acceptance, tests of no scenario, a blocking control, a green that
+   no longer passes, an impostor run that told nothing) is judged as before and stops the phases;
+   otherwise they go on for the tests still in play. The rejection's text lists each test with its
+   cause, the regressions of what the previous attempt accepted first, and `driver.rejected` and
+   `driver.sealed` record each test's verdict and kind. The kinds `sin_prueba` and
+   `especificacion_cambiada` are gone.
+2. **What the judgement leads to.** A whole problem or a `to_fix`, with attempts left: another
+   attempt. With none left: 10, as before; nothing is sealed with a test Lictor found invalid.
+   Neither: the driver is sealed, and the `to_assert` scenarios are excluded from the run
+   (`excluded`, a state field that replaces 0.32.0's `held`, with `held` winning when an ID has
+   both reasons). A `to_assert` never costs an attempt.
+3. **What wasn't proved travels with the seal.** `seal.json` names the scenarios sealed without a
+   proof (`unproved: {sid: kind}`). A red check of a sealed driver registers a pending scenario that
+   passes only if the seal doesn't name it; one it names is `to_assert` again, and one it names
+   that fails is judged as any pending scenario. This replaces ADR-0011's decision 5, «nothing is
+   registered unless every one is proved»: what decision 5 protected, an unproved test sealed and
+   later turned green, is protected by the seal itself, in this run and in any later one that keeps
+   it, and the rest of the driver no longer pays for it. ADR-0004, point 3, reads «its test was
+   proved when it was sealed, except those the seal names as unproved».
+4. **A scenario Lictor can't prove waits for a person at the end of the run.** When nothing else is
+   pending, a node of its own (`assert_scenarios`) runs the whole acceptance on HEAD in a clean
+   clone and finds each of those scenarios' test by its ID. It registers any the interface now
+   proves (an empty commit with `Lictor-Proof: interfaz` and `Lictor-Run`), stops with 10 without
+   asking for one whose test fails, is missing, can't be told apart from another's or doesn't
+   check the result, and pauses with 11 for the rest (`awaiting_assertion`); a reopened scenario
+   never goes through the impostor and always asks. Until then each verification guards their
+   tests as it guards the greens: a candidate that breaks one is rejected. The person answers with
+   `lictor run --branch <name> --assert <ID>…` (with `--yes` without a terminal) or `--no-assert`;
+   the orchestrating agent never answers for them. The answer is recorded in the journal before
+   the checkpoint and is idempotent, as the conflict's decision of ADR-0004 (0.32.0). An asserted
+   scenario is committed by a node of its own (`commit_assertions`) with `Lictor-Asserted-By` and
+   `Lictor-Run`, and its body records the test, the commit it passed on and why the interface
+   couldn't prove it; one not asserted stays pending and the run ends with 10. The resume guard
+   accepts those two empty commits on the anchored head only with their node pending and only
+   naming what the checkpoint allows.
+
+   Exit 11 here means «a person decides», not a contradiction (ADR-0004, amendment for 0.32.0).
+   A run that ends with tests not asserted exits 10 only when nothing gives 11 or 30 first; those
+   exits name them. The two exits differ because their scenarios do: a held scenario (11) waits
+   because its specification is in doubt, and only a person can settle it; a scenario not asserted
+   (10) has a specification nobody doubts, and what's missing is a change in the project (a test
+   Lictor can prove) or a person who decides later, in another run or with `lictor register`.
+5. **`lictor register` asserts a test, not only a scenario.** It runs the same check on HEAD:
+   it registers what the interface proves, asks to assert what it can't, and refuses a test the
+   interface shows doesn't check the result, a scenario with no test (pointing to `lictor run`), a
+   failing one or an ambiguous one, all or nothing. As the pause does, it takes `--yes` to confirm
+   without asking. Its commits carry `Lictor-Run: register-<id>`. The pause and `register` share
+   one use case (`AssertScenarios`).
+6. **An implementer that declares the sealed driver defective** sends its scenario to a
+   quarantine of its own, `driver_declarado` (exit 30, not 11), with the paths it names and the
+   remedy: integrate the run's branch, fix the driver in the checkout without touching the
+   scenario, launch `lictor run --new`.
+7. **(Second part of 0.33.0) A retry repairs its attempt.** The next call works on a copy of the
+   rejected attempt's tree, not of HEAD, and hears which scenarios were accepted, which accepted
+   tests its change broke, and what to fix. An attempt during whose judgement the run's state or
+   the verification environment changed (`L0-estado`, `L0-entorno`), one identical to HEAD, one
+   whose copy couldn't be read or one git no longer has whole starts from HEAD, and the prompt
+   says so; it then asks for the tests left to a person to be written again, never kept. The L0
+   gates still cut: a tree L0 rejected gets no red check, and its repair hears only what L0 found;
+   what was accepted, and the regressions, are the last judged attempt's. The judgement of each
+   attempt is whole and from scratch; «accepted» in the prompt is information for the agent,
+   never a kept verdict.
+
+## Consequences
+- In the evidence, points 1–5 alone would have saved about 9.2 $ of driver calls: 6.98 $ of the
+  24 $ lost, plus the call that sealed in the ninth milestone's third run, which would not have
+  existed; the repair of point 7 may save 2.6–3.9 $ more, which its measurement in
+  `lictor.driver.measured.v1` will tell.
+- A rejected attempt's red check runs more: the impostors judge the tests the red accepted even
+  when it rejected others. It costs minutes of acceptance; it saves an attempt spent finding the
+  next problem.
+- A sealed driver may hold tests nothing proved. No node picks them and they are never a
+  collateral green, but every verification guards them as it guards the greens, and the
+  implementer's and the refactor's prompts name them: code that already met a scenario is not
+  broken in silence. The seal keeps naming them until a person asserts them or a fresh driver
+  judges them again.
+- A run may end paused for an assertion, after doing everything else. The graph has 16 nodes;
+  `status` and `status --json` tell the pause (`awaiting_assertion`) and what a person asserted
+  (`asserted_by_person`), and the report tells an asserted green from one registered by hand and
+  from Lictor's.
+- A held scenario and one not asserted end the run differently (point 4): 11 asks a person about
+  the specification, 10 says the specification stands and the project or a later decision has to
+  supply the proof.
+- `register` needs the verification environment (exit 40 without one) and runs the acceptance.
+  Adopting code that already meets its scenarios goes through `lictor run`.
+- The 0.32.0 state field `held` becomes a reason of `excluded`, and so does the key of
+  `status --json`; no checkpoint of an earlier version is resumed.
+
+## Not decided here
+Reopening a sealed driver inside a run when the implementer finds it defective (S68), with a second
+seal mid-run; letting a fresh driver change the greens' driver, with the greens it reaches proved
+again by the interface's impostor; a warning for a Then no implementation can meet (S69); and
+whether `--conflict amend` returns.
