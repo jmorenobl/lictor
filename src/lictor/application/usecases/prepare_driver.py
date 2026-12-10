@@ -417,7 +417,7 @@ class PrepareDriver:
             "{reabiertos}": _changed_lines(request),
             "{driver_hints}": request.driver_hints,
             "{bloque_de_reparacion}": repair,
-            # Last: the person's texts mustn't be read as placeholders.
+            # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             **guidance_placeholders(
                 request.guidance,

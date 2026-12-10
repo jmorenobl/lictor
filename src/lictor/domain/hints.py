@@ -73,8 +73,8 @@ def guidance_placeholders(
     guidance: Guidance, features: Collection[str], role: PromptRole
 ) -> dict[str, str]:
     """The person's guidance in a prompt: the project's rules, the common hints and the scoped
-    ones the role hears for these feature files. They go last, as the person's texts, so no text
-    of theirs is read as a placeholder."""
+    ones the role hears for these feature files. `filled` replaces every placeholder in one pass,
+    so no text of theirs is read as a placeholder."""
     conventions, scoped = guidance.conventions, guidance.scoped
     return {
         "{hints}": guidance.hints,

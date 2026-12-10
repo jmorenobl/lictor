@@ -18,6 +18,7 @@ from lictor.domain.hints import (
     scoped_too_long_message,
     unmatched_paths,
 )
+from lictor.domain.prompt_lists import filled
 
 PHASE_2 = ScopedHint(("features/fase2",), "Fase 2.")
 PHASES_2_AND_7 = ScopedHint(("features/fase2", "features/fase7"), "Fase 7, que cita la 2.")
@@ -156,3 +157,21 @@ def test_the_placeholders_carry_the_rules_the_common_hints_and_the_scoped_ones_o
     )
     bare = guidance_placeholders(Guidance("", "", ()), (), "driver")
     assert bare == {"{hints}": "", "{conventions}": "", "{contexto_con_alcance}": ""}
+
+
+@pytest.mark.parametrize("placeholder", ["{conventions}", "{contexto_con_alcance}", "{bucle}"])
+def test_a_persons_text_that_names_a_placeholder_gets_nothing_injected(placeholder: str) -> None:
+    """Review A of 0.34.0: `{hints}` was filled before the other two, which then filled it."""
+    template = "{bucle}\n{hints}\n{conventions}{contexto_con_alcance}"
+    guidance = Guidance("Inglés.", f"Escribe {placeholder} tal cual.", SCOPED)
+    replacements = {
+        "{bucle}": "Bucle.",
+        **guidance_placeholders(guidance, ("features/fase2/alta.feature",), "implement"),
+    }
+
+    prompt = filled(template, replacements)
+
+    assert f"Escribe {placeholder} tal cual." in prompt
+    assert prompt.count("Contexto de estos escenarios:") == 1
+    assert prompt.count("Reglas del proyecto:") == 1
+    assert prompt.count("Bucle.") == 1

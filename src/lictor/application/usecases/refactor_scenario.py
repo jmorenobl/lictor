@@ -279,7 +279,7 @@ class RefactorScenario:
             "{tests_unitarios}": unit_tests_rule(guards_tests(request.baseline)),
             "{descartes}": discards_text(guards_tests(request.baseline)),
             "{medidas_del_codigo}": _code_text(request, code, files, scope),
-            # Last: the person's texts mustn't be read as placeholders.
+            # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
             **guidance_placeholders(

@@ -6,6 +6,7 @@ its prompt, ending in a line break, or nothing when an empty list leaves nothing
 template has the placeholder at the start of the line that follows.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
@@ -154,8 +155,11 @@ def protected_rule(protected: Sequence[str]) -> str:
 
 
 def filled(template: str, replacements: Mapping[str, str]) -> str:
-    """The template with each placeholder replaced, in order: the person's texts go last, so no
-    text of theirs is read as a placeholder."""
-    for key, value in replacements.items():
-        template = template.replace(key, value)
-    return template
+    """The template with each placeholder replaced, in one pass over the template: what a
+    replacement brings is never read again, so no text of the person's is read as a placeholder,
+    whatever its order. The longest placeholder wins where one starts another."""
+    keys = sorted((key for key in replacements if key), key=len, reverse=True)
+    if not keys:
+        return template
+    pattern = re.compile("|".join(re.escape(key) for key in keys))
+    return pattern.sub(lambda found: replacements[found.group(0)], template)

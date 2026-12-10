@@ -245,7 +245,7 @@ class ImplementScenario:
             ),
             "{medidas}": _measures_text(measures, blocking, files, _measures_api(request)),
             "{bloque_de_error}": _error_block(request),
-            # Last: the person's texts mustn't be read as placeholders.
+            # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
             **guidance_placeholders(
