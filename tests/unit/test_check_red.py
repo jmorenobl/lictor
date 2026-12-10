@@ -3423,3 +3423,101 @@ def test_the_drivers_own_constants_count_the_tests_no_variant_moved(tmp_path: Pa
 
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["same_as_red"] == ["IVA-001"]
+
+
+class _TamperingPerson(_PersonRunner):
+    """A person's test of IVA-002 that, once IVA-002 is due, changes the run's seal."""
+
+    def __init__(self, reports: dict[str, tuple[str, int]], seal: Path) -> None:
+        super().__init__(reports, passes=True)
+        self.seal = seal
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if cmd[0] == "people" and "IVA-002" in (env or {}).get(DUE_VARIABLE, "").split():
+            self.seal.write_text('{"x": 1}', encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def _tampering(use_case: CheckRed, root: Path, reports: dict[str, tuple[str, int]]) -> Path:
+    seal = root / ".lictor" / "seal.json"
+    seal.parent.mkdir(parents=True, exist_ok=True)
+    seal.write_text("{}", encoding="utf-8")
+    use_case.environment.runner = _TamperingPerson(reports, seal)
+    return seal
+
+
+def test_check_red_a_second_run_that_changed_the_state_rejects_a_fresh_driver(
+    tmp_path: Path,
+) -> None:
+    """M16 of the review of 0.34.0 B: what its tests say never rejects; an L0 of it does."""
+    use_case, request, event_log, _, _ = _already_met_waited(tmp_path, passes=True)
+    seal = _tampering(use_case, tmp_path, _proved_reports())
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert result.failed_at == "L0-estado"
+    assert seal.read_text(encoding="utf-8") == "{}", "restored"
+    assert _events(event_log, "lictor.driver.sealed.v1") == []
+
+
+def test_check_red_a_second_run_that_changed_the_state_stops_a_sealed_driver_saying_why(
+    tmp_path: Path,
+) -> None:
+    """M6 and M16 of the review of 0.34.0 B: the headline names the person's tests, not the
+    driver, though nobody can fix a sealed one in this run."""
+    use_case, request, _, _ = _sealed_with_registration(
+        tmp_path, {"IVA-001": "new", "IVA-002": "new"}
+    )
+    request = replace(
+        request,
+        controls=[_PEOPLE],
+        waits=WaitRules.of([], ["IVA-001", "IVA-002"]),
+        person_waits=(_WAITING,),
+    )
+    reports = {"red": (_REPORT_OFFENDER, 1)}
+    _tampering(use_case, tmp_path, reports)
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(request)
+
+    told = str(raised.value)
+    assert told.startswith("La segunda pasada de los controles")
+    assert "El driver sellado no es válido" not in told
+
+
+def test_check_red_a_fresh_driver_rejected_for_its_tests_pays_no_second_run(
+    tmp_path: Path,
+) -> None:
+    """M5 of the review of 0.34.0 B: IVA-003's test is the driver's to fix, so this attempt
+    won't seal; the second run over IVA-002, already met, would be thrown away."""
+    wrong = (
+        '<testcase name="test_iva_003"><properties><property name="lictor.failure" '
+        'value="error"/></properties><failure message="TypeError"/></testcase>'
+    )
+    reports = {
+        mode: (report.replace("</testsuite>", f"{wrong}</testsuite>"), code)
+        for mode, (report, code) in _proved_reports().items()
+    }
+    use_case, request, event_log, _, _, _ = _interface_check(
+        tmp_path,
+        reports,
+        controls=[_PEOPLE],
+        waits=WaitRules.of([], ["IVA-001", "IVA-002", "IVA-003"]),
+        person_waits=(_WAITING,),
+        all_scenario_ids=[ScenarioId("IVA-001"), ScenarioId("IVA-002"), ScenarioId("IVA-003")],
+    )
+    runner = _PersonRunner(reports, passes=True)
+    use_case.environment.runner = runner
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert runner.due == [""], "the driver's controls only, no second run"
+    assert _events(event_log, "lictor.driver.sealed.v1") == []

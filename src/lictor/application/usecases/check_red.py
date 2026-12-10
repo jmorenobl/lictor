@@ -266,6 +266,20 @@ class _Rejection:
     controls: tuple[str, ...] = ()
     # The reason unbounded, for `runs/`, when `reason` was already bounded for the next prompt.
     full: str | None = None
+    # It came from the second run of a person's tests (ADR-0026), not from the driver's own.
+    second_run: bool = False
+
+
+def _sealed_headline(rejection: _Rejection) -> str:
+    """What stops a sealed driver's red check: the driver, or a person's test run again with
+    the candidates due, which changed what no command may (M6 of the review of 0.34.0 B)."""
+    if not rejection.second_run:
+        return "El driver sellado no es válido."
+    return (
+        "La segunda pasada de los controles, que vuelve a correr los tests de la persona antes "
+        "de dar un verde sin su implementador, cambió lo que ninguna orden puede cambiar; no es "
+        "el driver: mira esos tests."
+    )
 
 
 def _mapping_rejection(
@@ -510,13 +524,10 @@ class CheckRed:
             if not result.ok or registration is None:
                 return result
 
-            judged = self._judge_beyond_the_red(request, step_dir, rev, tree, registration)
+            judged = self._before_the_seal(request, step_dir, rev, tree, registration)
             if isinstance(judged, CheckRedResult):
                 return judged
-            registration = judged
-            judgement = registration.judging.judgement()
-            if _rejected_by_its_tests(request, judgement):
-                return self._reject_judged(request, step_dir, registration, None)
+            registration, judgement = judged
             commit_sha = (
                 self._seal(request, tree, candidate, step_dir, registration)
                 if request.driver_fresh
@@ -535,6 +546,27 @@ class CheckRed:
             to_assert=judgement.to_assert,
             held=held,
         )
+
+    def _before_the_seal(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        rev: str,
+        tree: Path,
+        registration: _Registration,
+    ) -> tuple[_Registration, DriverJudgement] | CheckRedResult:
+        """Judge the driver beyond its red, then run again what a person's test waits for: only
+        for a driver that will seal, since one rejected for its tests throws it away (M5)."""
+        judged = self._judge_beyond_the_red(request, step_dir, rev, tree, registration)
+        if isinstance(judged, CheckRedResult):
+            return judged
+        judgement = judged.judging.judgement()
+        if _rejected_by_its_tests(request, judgement):
+            return self._reject_judged(request, step_dir, judged, None)
+        stopped, registration = self._waited(request, step_dir, rev, judged)
+        if stopped is not None:
+            return self._reject_judged(request, step_dir, registration, stopped)
+        return registration, judgement
 
     def _judge_beyond_the_red(
         self,
@@ -567,8 +599,6 @@ class CheckRed:
         if rejection is None:
             # Every reason the agent can fix, in one rejection: two attempts may be all it has.
             rejection = self._driver_controls(request, step_dir, rev)
-        if rejection is None:
-            rejection, registration = self._waited(request, step_dir, rev, registration)
         if rejection is not None:
             return self._reject_judged(request, step_dir, registration, rejection)
         return registration
@@ -596,9 +626,9 @@ class CheckRed:
             )
         )
         if outcome.failed_at == "L0-estado":
-            return _Rejection("L0-estado", outcome.reason), registration
+            return _Rejection("L0-estado", outcome.reason, second_run=True), registration
         if outcome.failed_at is not None:
-            return _Rejection("L0-entorno", outcome.reason), registration
+            return _Rejection("L0-entorno", outcome.reason, second_run=True), registration
         proof = outcome.proof
         if not proof.passes:
             return None, registration
@@ -1498,7 +1528,7 @@ class CheckRed:
         final = not request.driver_fresh or exhausted
         result = self._reject(request, step_dir, rejection, final=final, judgement=judgement)
         if not request.driver_fresh:
-            raise DriverError(f"El driver sellado no es válido.\n{result.last_error}")
+            raise DriverError(f"{_sealed_headline(rejection)}\n{result.last_error}")
         if exhausted and result.rejection is not None:
             raise DriverExhaustedError(
                 driver_exhausted_reason(
