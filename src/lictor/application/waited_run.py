@@ -23,11 +23,14 @@ from lictor.application.verification_env import EnvironmentRunner
 from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
 from lictor.domain.results import ControlEntry
 from lictor.domain.waited_proof import (
+    SUITE_CRASHED,
     WaitedOutcome,
     WaitedRequest,
     all_waits,
     held_in_run,
     junit_blocking,
+    untold,
+    untold_reason,
     waited_candidates,
     waited_controls,
 )
@@ -64,6 +67,10 @@ class WaitedRun:
             found = self._pass(request, request.rules, junit_blocking(request.controls), "0")
             if isinstance(found, _Rejected):
                 return WaitedOutcome(WaitedProof(()), found.failed_at, found.reason)
+            crashed = untold(found)
+            if crashed:
+                # Fail closed: a test that waits in a control that fell wasn't seen.
+                return WaitedOutcome(WaitedProof(()), SUITE_CRASHED, untold_reason(crashed))
             waits = all_waits(found)
         return self._passes(request, waits)
 

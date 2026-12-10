@@ -28,11 +28,13 @@ from lictor.domain.person_tests import (
     WaitRules,
     waiting_in,
 )
-from lictor.domain.results import CommandEntry, ControlEntry, Executed, Judged
+from lictor.domain.results import CommandEntry, ControlEntry, Executed, Judged, Skipped
 from lictor.domain.stages import ATTEMPT
 from lictor.domain.verdicts import Failed
 
 _FAILING = frozenset({"failure", "error"})
+# Where a pass that finds the tests that wait couldn't tell who waits (`lictor register`).
+SUITE_CRASHED = "suite_caida"
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,11 @@ class WaitedRequest:
 @dataclass(frozen=True)
 class WaitedOutcome:
     """What the second run left: what it proved, or where it changed what no test result may,
-    the run's state (`L0-estado`) or its environment (`L0-entorno`), which still reject."""
+    the run's state (`L0-estado`) or its environment (`L0-entorno`), which still reject.
+
+    Without the tests that wait, a pass that finds them and can't tell who waits is
+    `suite_caida`: nothing is proved, and the caller judges nothing (fail closed).
+    """
 
     proof: WaitedProof
     failed_at: str | None = None
@@ -105,6 +111,41 @@ def waits_found(entries: Sequence[ControlEntry]) -> dict[str, tuple[WaitingTest,
 def all_waits(entries: Sequence[ControlEntry]) -> tuple[WaitingTest, ...]:
     """Every case that waits, in every blocking JUnit control that ran and was judged."""
     return tuple(test for tests in waits_found(entries).values() for test in tests)
+
+
+def untold(entries: Sequence[ControlEntry]) -> tuple[str, ...]:
+    """The blocking controls of a pass that had their turn and can't tell who waits: a crash,
+    a timeout, no report or one that can't be read, or a module that didn't load. A test that
+    waits there wasn't seen, so a pass that finds the tests that wait proves nothing with one
+    (a suite that crashed proves nothing). One skipped for its path or its plugin ran none."""
+    return tuple(
+        entry.control.id
+        for entry in entries
+        if entry.control.mode == "block"
+        and not isinstance(entry.outcome, Skipped)
+        and not _tells(entry)
+    )
+
+
+def untold_reason(controls: Sequence[str]) -> str:
+    """Why a pass that finds the tests that wait proves nothing."""
+    return (
+        f"No se pudo saber qué tests de la persona esperan a un escenario: {', '.join(controls)} "
+        "no dejó un informe JUnit que se pueda juzgar (la suite cayó, se cortó o un módulo no "
+        "cargó). Corrige la causa y relanza."
+    )
+
+
+def _tells(entry: ControlEntry) -> bool:
+    judged = _judged(entry)
+    if judged is None or judged.people is None or not isinstance(entry.outcome, Executed):
+        return False
+    if entry.outcome.ran.execution.timed_out:
+        return False
+    if any(case.status in _FAILING and not case.classname for case in judged.cases):
+        return False  # a whole module that didn't load: its tests weren't seen
+    failing = any(case.status in _FAILING for case in judged.cases)
+    return not isinstance(judged.verdict, Failed) or failing or bool(judged.people.overdue)
 
 
 def _judged(entry: ControlEntry | None) -> Judged | None:

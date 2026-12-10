@@ -27,6 +27,7 @@ from lictor.domain.waited_proof import (
     covers,
     held_in_run,
     junit_blocking,
+    untold,
     waited_candidates,
     waited_controls,
     waits_found,
@@ -229,3 +230,23 @@ def test_a_request_without_tests_finds_them_itself() -> None:
     request = WaitedRequest("r", "abc", ["MAX-002"], [UNIT], RULES, Path("e"))
 
     assert request.waits is None
+
+
+def test_a_control_that_tells_who_waits_ran_and_was_read_whole() -> None:
+    waiting = _case("t", "skipped", message="lictor: espera a MAX-002")
+    failing = _entry([waiting, _case("u", "failure")], Failed("Fallaron 1 casos de test"))
+
+    assert untold([_entry([waiting]), failing]) == ()
+    assert untold([CommandEntry(UNIT, Skipped("no está tests/"))]) == ()
+
+
+def test_a_control_that_fell_tells_no_one_waits_and_says_so() -> None:
+    crashed = _entry([], Failed("La suite falló con el código 2"), control=ARCH)
+    module = _entry([_case("tests.a", "error", classname="")], Failed("Fallaron 1 casos de test"))
+    unread = CommandEntry(UNIT, Executed(_RAN, Judged(None, Failed("sin informe"))))
+    cut = Ran(("t",), Execution(-9, 60, timed_out=True), "log")
+    people = judge_person_tests([_case("t")], RULES)
+    late = CommandEntry(UNIT, Executed(cut, Judged(JUnitReport((_case("t"),)), Passed(), people)))
+
+    assert untold([crashed, module, unread]) == ("arch", "unit", "unit")
+    assert untold([late]) == ("unit",)

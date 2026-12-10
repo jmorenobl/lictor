@@ -71,7 +71,10 @@ both ways.
    candidates are dropped; one no mark attributes drops them all. The run is repeated with the
    rest until one passes or none is left: at most one pass per candidate. At the seal it runs the
    blocking controls where those tests wait, also those with `"driver": false`, which the driver's
-   commit skips.
+   commit skips. `lictor register`, which has no run state, first runs those controls with the
+   list alone to find the tests that wait; one there that can't be judged (a crash, a timeout,
+   no report, a module that didn't load) refuses the registration, since a test that waits in it
+   wasn't seen.
    - What the tests say there never rejects the attempt or the seal; a change of the run's state
      (`L0-estado`) or of its environment (`L0-entorno`) does, as under any command that runs the
      project's code. Inside that run a case that skips again with the mark holds its candidate

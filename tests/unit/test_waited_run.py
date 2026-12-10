@@ -3,6 +3,7 @@
 import shutil
 import subprocess
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from lictor.application.waited_run import WaitedRun
 from lictor.domain.controls import CommandControl
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import DUE_VARIABLE, HELD_FAILED, WaitingTest, WaitRules
-from lictor.domain.waited_proof import WaitedRequest
+from lictor.domain.waited_proof import SUITE_CRASHED, WaitedRequest
 from tests.environments import PlainEnvironment
 from tests.readers import all_readers
 
@@ -174,3 +175,57 @@ def test_a_state_a_command_changed_rejects_and_is_restored(repo: Path) -> None:
 
     assert outcome.failed_at == "L0-estado"
     assert seal.read_text(encoding="utf-8") == "{}"
+
+
+class _Crashes(_People):
+    """The suite dies before it writes a report, or writes only a module that didn't load."""
+
+    def __init__(self, report: str | None) -> None:
+        super().__init__(failing=["A-002"])
+        self.report = report
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        self.due.append((env or {}).get(DUE_VARIABLE, ""))
+        if self.report is not None:
+            Path(cmd[-1]).write_text(self.report, encoding="utf-8")
+        return CommandOutput(returncode=2, stdout="", stderr="INTERNALERROR")
+
+
+_MODULE_ERROR = (
+    '<testsuite><testcase classname="" name="tests.people">'
+    '<error message="collection failure"/></testcase></testsuite>'
+)
+
+
+@pytest.mark.parametrize("report", [None, "<testsuite", _MODULE_ERROR])
+def test_a_pass_that_finds_who_waits_and_cant_be_judged_proves_nothing(
+    repo: Path, report: str | None
+) -> None:
+    """I1 of the review of 0.34.0 B: a suite that fell told no one waits, and it registered."""
+    runner = _Crashes(report)
+
+    outcome = WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(
+        _request(repo, None)
+    )
+
+    assert outcome.failed_at == SUITE_CRASHED
+    assert "people" in outcome.reason
+    assert runner.due == ["A-001"], "no second pass over what nothing found"
+
+
+def test_a_control_skipped_for_its_path_doesnt_stop_finding_who_waits(repo: Path) -> None:
+    absent = replace(PEOPLE, id="absent", when_exists="tests/none")
+    runner = _People()
+
+    outcome = WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(
+        replace(_request(repo, None), controls=[absent, PEOPLE])
+    )
+
+    assert outcome.failed_at is None
+    assert outcome.proof.proved == ("A-002", "A-003")
