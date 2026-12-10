@@ -60,6 +60,11 @@ en su significado se anota en «Cambiado».
   sin cambiar el código de salida; con todo en verde, todo test corre. En un clon superficial no
   ve los verdes: no fija `LICTOR_DUE`, lo dice, y corre todos los tests de la persona. Lo mismo
   si los escenarios no cargan.
+- **`lictor register` corre los controles JUnit que bloquean** siempre que hay algo que
+  registrar, aunque el proyecto no tenga tests de la persona: una primera pasada con la lista de
+  los verdes busca los tests que esperan. Si uno de esos controles no deja un informe que se
+  pueda juzgar (la suite cae, se corta o un módulo no carga), no registra nada y lo dice; si la
+  pasada cambia el estado o el entorno (`L0-estado`, `L0-entorno`), tampoco.
 - **Más ID de escenario de los que caben en una variable (128 KiB) paran el arranque** antes de
   gastar nada.
 - **Un run empezado con la 0.33.x no se reanuda con la 0.34.0**: el campo nuevo y el survey del

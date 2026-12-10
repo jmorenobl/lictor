@@ -133,6 +133,10 @@ pierde con él.
 - Átalo al escenario que trae la pieza, no a uno anterior: el driver lee esos tests para fijar
   los nombres de la interfaz, y un test que espera a un escenario que nadie implementa en el run
   para el final con exit 10.
+- Un test, una espera: cada test (o cada fichero, si salta entero) espera a un solo escenario.
+  Si un salto que cubre muchos tests espera a A y dentro hay tests que esperan a B, mientras A no
+  toca solo se ve que esperan a A: B puede pasar a verde sin agente sin que su test corra, y si A
+  no se implementa en el run, B se queda verde con su test sin correr. Lictor no puede verlo.
 - Cada decisión de un README o de la conversación necesita un escenario o, si no lo merece, un
   test así. Lo que solo está en prosa no lo verifica nadie.
 - Explica el patrón a la persona, no en `hints`: si `hints` describe cómo se salta un test, el

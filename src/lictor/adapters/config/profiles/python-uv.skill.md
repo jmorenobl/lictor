@@ -214,6 +214,11 @@ def test_la_tarifa_reducida_es_publica(iva: ModuleType) -> None:
     assert iva.TIPO_REDUCIDO == 0.10
 ```
 
+Esa fixture espera por todo el módulo: no llames a `espera` con otro escenario en un test que la
+pide, ni pongas en ese módulo tests que esperen a otro. El informe solo dice el primer salto, así
+que el segundo escenario no se ve esperando y puede pasar a verde sin que su test corra. Un
+escenario esperado por test o por módulo.
+
 Nunca `xfail` con la marca (es un fallo esperado, no un salto, y su control falla), ni
 `os.environ["LICTOR_DUE"]` sin mirar si existe: fuera de Lictor la variable no está y el test
 tiene que correr.

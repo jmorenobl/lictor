@@ -35,7 +35,7 @@ both ways.
    the backend sets or removes the variable, never inheriting the caller's. The fixes of
    `agent_fix` and the measure of the API base don't get it. More scenario IDs than one variable
    holds (128 KiB on Linux, about 12 000 scenarios) stop the start before anything is spent. Each
-   record of a control keeps the hash of the list it ran with.
+   record of a JUnit control keeps the hash of the list it ran with; other controls leave none.
 2. **The mark says what a test waits for.** A skipped case of a JUnit control whose reason
    carries `lictor: espera a <ID>` waits for that scenario; only free text may follow, after a
    colon. The reason is read from the skip's message or its text (a whole module's skip says
@@ -89,7 +89,8 @@ both ways.
      `lictor run`, whose implementer can make the test pass.
    - Each run leaves its reports in a folder of its own under the step; what no control executed
      reads them. `verify.finished`, `driver.sealed` and `driver.checked` keep its candidates, the
-     hash of its last list and what it held and why.
+     hash of its last list and what it held and why; so do the events of a green the probe at
+     the end or `lictor register` lets through, for the scenarios it proved.
 6. **A scenario held back from «already met» is implemented without a red**: what's missing is
    what the person's test says. This is an exception to ADR-0011 and ADR-0025, point 1, for that
    case only.
@@ -115,6 +116,13 @@ both ways.
   it; the `generic` one says it is not verified for its reporters.
 - Prose decisions are still not verified; the skill teaches to write them as a scenario or as
   such a test, tied to the scenario that brings the piece.
+- Waits don't chain. A skip that covers many cases (a whole module's, or a shared fixture's)
+  waiting for A hides any case inside that would wait for B: the report says only that they
+  wait for A. If B turns green without its implementer before A is due, no test is seen waiting
+  for B and it goes green with that test unrun; when A's turn comes the test runs and its
+  failure falls on A's implementer, and if A goes to quarantine or isn't in the run, B stays
+  green unchecked. Lictor can't see it from a JUnit report, so the skills ask for one awaited
+  scenario per test or per module.
 
 ## Not decided here
 A mark that waits for more than one scenario; a person's test that waits for the end of the run;
