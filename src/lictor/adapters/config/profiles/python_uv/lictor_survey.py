@@ -1012,6 +1012,15 @@ def collected_roots(tree: Tree) -> list[str]:
     return found or ["."]
 
 
+def _collected_folders(tree: Tree, tests: Sequence[str], driver: Sequence[str]) -> set[str]:
+    """The folders of `tests` and of each of `driver` that `pytest` without arguments at the root
+    collects."""
+    roots = collected_roots(tree)
+    folders = {str(PurePosixPath(rel).parent) for rel in tests if _under(rel, roots)}
+    folders.update(folder for folder in map(_folder, driver) if _under(folder, roots))
+    return folders
+
+
 def module_name_groups(tree: Tree, tests: Sequence[str], driver: Sequence[str]) -> list[list[str]]:
     """The folders of tests whose files `pytest` without arguments imports with one name when two
     are called alike: each group shares a module prefix. The folders are those of the files of
@@ -1025,9 +1034,7 @@ def module_name_groups(tree: Tree, tests: Sequence[str], driver: Sequence[str]) 
     mode = import_mode(tree)
     if mode is None or mode == "importlib":
         return []
-    roots = collected_roots(tree)
-    folders = {str(PurePosixPath(rel).parent) for rel in tests if _under(rel, roots)}
-    folders.update(folder for folder in (_folder(path) for path in driver) if _under(folder, roots))
+    folders = _collected_folders(tree, tests, driver)
     by_prefix: dict[str, set[str]] = {}
     for folder in folders:
         by_prefix.setdefault(module_prefix(tree, folder), set()).add(folder)
