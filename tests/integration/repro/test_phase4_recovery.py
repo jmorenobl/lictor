@@ -86,6 +86,10 @@ ASSERT_POINTS: dict[str, tuple[str, str]] = {
     "assert_scenarios:segunda_pasada": ("", ""),
 }
 ASSERTED = "IVA-001"
+# The points short of the probe's checkpoint: the resume repeats the probe, second run included.
+REPROBED = frozenset(
+    {"red_check:sin_afirmar", "assert_scenarios:despues", "assert_scenarios:segunda_pasada"}
+)
 # Inside the driver's retry, which works on a copy of the attempt L0 rejected (0.33.0).
 REPAIR_POINTS = ("build_driver:reparando",)
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
@@ -348,11 +352,28 @@ def _waiting_for_iva_001(root: Path) -> None:
     git(root, "commit", "-qm", "test: lo que la persona espera de IVA-001")
 
 
-def _second_run_proved_it(worktree: Path) -> None:
-    """The person's test waited for IVA-001 before the run, and ran with it due at the end."""
-    runs = worktree / ".lictor" / "runs"
-    # The kill leaves one under `assert/`; the probe that repeats it, under `assert-r1/`.
-    passes = list(runs.glob("*/assert*/waited/*/personas.xml"))
+def _second_passes(root: Path) -> frozenset[Path]:
+    """The reports of every second run of the probe at the end the run has left so far."""
+    runs = read_run_index(root)
+    if not runs:
+        return frozenset()
+    found = (Path(runs[0].worktree) / ".lictor" / "runs").glob("*/assert*/waited/*/personas.xml")
+    return frozenset(found)
+
+
+def _second_run_proved_it(root: Path, point: str, left_by_the_kill: frozenset[Path]) -> None:
+    """The person's test waited for IVA-001 before the run, and ran with it due at the end.
+
+    Where the kill falls before the probe's checkpoint, only a pass after the kill counts: the
+    killed process may have left one without a skip already (M2 of the review of 0.34.0 B), and
+    a resume that lost `person_waits` would run none. After it, the probe isn't repeated.
+    """
+    if point == "assert_scenarios:segunda_pasada":
+        assert left_by_the_kill, "the kill had to fall inside the second run"
+    passes = _second_passes(root)
+    if point in REPROBED:
+        passes -= left_by_the_kill
+        assert passes, "la reanudación debía repetir la segunda pasada"
     assert passes, "la segunda pasada debía dejar su informe"
     assert any("<skipped" not in path.read_text(encoding="utf-8") for path in passes)
 
@@ -418,7 +439,9 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
         _reopened_by_hand(root)
     head = git(root, "rev-parse", "HEAD")
 
-    exit_code, relaunches = _kill_and_relaunch(root, tmp_path, mode, point, marker)
+    exit_code, relaunches, left_by_the_kill = _kill_and_relaunch(
+        root, tmp_path, mode, point, marker
+    )
 
     runs = read_run_index(root)
     assert len(runs) == 1, "la reanudación debía encontrar la ejecución, no empezar otra"
@@ -437,7 +460,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     if mode == "reparar":
         _repaired_twice_from_one_tree(worktree)
     if mode == "afirmar":
-        _second_run_proved_it(worktree)
+        _second_run_proved_it(root, point, left_by_the_kill)
         message = git(worktree, "log", "-1", "--format=%B")
         assert "Lictor-Asserted-By: " in message, "lo afirmó una persona, una vez"
         assert f"Lictor-Run: {runs[0].run_id}" in message
@@ -472,11 +495,11 @@ def _repaired_twice_from_one_tree(worktree: Path) -> None:
 
 def _kill_and_relaunch(
     root: Path, tmp_path: Path, mode: str, point: str, marker: Path
-) -> tuple[int, int]:
+) -> tuple[int, int, frozenset[Path]]:
     """Kill the run at `point`, with the answer its point brings, and relaunch it to its end.
 
     A run killed before its assertion's pause pauses on the relaunch with 11; then the person's
-    launch asserts, and the run ends.
+    launch asserts, and the run ends. It also gives the second runs' reports the kill left.
     """
     in_a_command = point == "verify:durante"
     conflict = CONFLICT_POINTS.get(point, ("", ""))
@@ -487,13 +510,14 @@ def _kill_and_relaunch(
         _paused_for_its_conflict(root, tmp_path, mode)
     stall = "" if in_a_command else point
     _kill_at(root, mode, stall, marker, decision=conflict[0], assertion=asserting[0])
+    left_by_the_kill = _second_passes(root)
     exit_code, relaunches = _relaunch(
         root, tmp_path, mode, decision=conflict[1], assertion=asserting[1]
     )
     if mode == "afirmar" and exit_code == SPEC_CONFLICT:
         exit_code, more = _relaunch(root, tmp_path, mode, assertion=ASSERTED)
         relaunches += more
-    return exit_code, relaunches
+    return exit_code, relaunches, left_by_the_kill
 
 
 def _launch(root: Path, tmp_path: Path, decision: str = "") -> subprocess.CompletedProcess[str]:
