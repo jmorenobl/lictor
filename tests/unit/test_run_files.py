@@ -24,6 +24,7 @@ from lictor.application.run_files import (
     remove_tree,
     save_output,
     scratch_dir,
+    scratch_roots,
     sweep_scratch,
     tree_entries_on_disk,
     unused_path,
@@ -114,6 +115,13 @@ def _use_scratch(project: Path) -> None:
 
 
 SCRATCH_USERS: list[Callable[[Path], None]] = [_use_scratch, sweep_scratch]
+
+
+def test_scratch_roots_name_the_parent_of_every_per_command_directory(project: Path) -> None:
+    """S69 replaces what follows them, a command's home among them, in a failure's message."""
+    with scratch_dir(project, "home-") as home:
+        assert str(home.parent) in scratch_roots(project)
+        assert str(home.resolve().parent) in scratch_roots(project)
 
 
 def test_scratch_root_is_created_private(project: Path) -> None:

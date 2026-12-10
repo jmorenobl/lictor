@@ -26,11 +26,13 @@ from lictor.application.ports import AuditSink, ReportReader, ReportReaders, Spe
 from lictor.application.run_files import (
     DRIVER_OWNER,
     attempt_prefix,
+    clone_roots,
     describe_crash,
     format_output,
     new_step_dir,
     relative_to_project,
     save_output,
+    scratch_roots,
     step_evidence,
     verification_tree,
     write_text,
@@ -115,6 +117,7 @@ from lictor.domain.driver_verdict import (
     verdict_of,
 )
 from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
+from lictor.domain.failure_sign import failure_sign, same_under_every_constant
 from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
 from lictor.domain.head_controls import (
     driver_control_problem,
@@ -321,6 +324,7 @@ class _Registration:
     already_met: tuple[str, ...] = ()  # those it proved: the code already met them
     red_cases: tuple[TestCaseResult, ...] = ()  # every case of the red, for the full error
     red_output: str = ""
+    red_signs: Mapping[str, str] = field(default_factory=dict)  # by pending test (S69)
     stub_impostors: int | None = None  # stubs the impostors replaced; None if they didn't run
     # Accepted without a proof: the interface found nothing it could alter (ADR-0012), or the
     # driver's constants couldn't say whether a test reached a stub (ADR-0021).
@@ -349,6 +353,8 @@ class _DeclaredRuns:
     reported: list[Mapping[str, TestCaseResult] | None] = field(default_factory=list)
     unjudged: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
+    # The signature of each failed test in each variant that reported (S69).
+    signs: list[Mapping[str, str]] = field(default_factory=list)
 
     def facts(self, sid: str) -> list[VariantFact | None]:
         """What each variant said of one scenario's test."""
@@ -382,7 +388,8 @@ def _with_declared(
             sid: DeclaredMeasure(tuple(variant_word(f) for f in ran.facts(sid)), outcome)
             for sid, outcome in outcomes.items()
         }
-        measures = replace(measures, declared=declared)
+        same = same_under_every_constant(_new_red_signs(registration), ran.signs)
+        measures = replace(measures, declared=declared, same_as_red=same)
     unchecked = tuple(
         sid for sid, outcome in outcomes.items() if basic_verdict(outcome) == "sin_comprobar"
     )
@@ -398,6 +405,27 @@ def _with_declared(
 _StubRuns = list[tuple[str, Mapping[str, TestCaseResult]]]
 
 
+def _new_red_signs(registration: _Registration) -> dict[str, str]:
+    """The red's signature of each new pending test, which the constants ran over."""
+    new = set(registration.new_pending)
+    return {sid: sign for sid, sign in registration.red_signs.items() if sid in new}
+
+
+def _cases_of(
+    mapped: Mapping[str, TestCaseResult], ids: Sequence[str]
+) -> dict[str, TestCaseResult]:
+    """The cases of `ids` the report has."""
+    return {sid: mapped[sid] for sid in ids if sid in mapped}
+
+
+def _signs(results: Mapping[str, TestCaseResult], tree: Path, project_root: Path) -> dict[str, str]:
+    """The signature of each test that failed in a run over the clean clone `tree` (S69)."""
+    roots, scratch = clone_roots(tree), scratch_roots(project_root)
+    return {
+        sid: sign for sid, case in results.items() if (sign := failure_sign(case, roots, scratch))
+    }
+
+
 @dataclass(frozen=True)
 class CheckRedResult:
     """Result of CheckRed use case."""
@@ -411,6 +439,8 @@ class CheckRedResult:
     rejection: DriverRejection | None = None
     # Passing tests no retry can prove (0.33.0): sealed without them, for a person to decide.
     to_assert: tuple[str, ...] = ()
+    # The signature of each pending test's failure at the red (S69), where it has one.
+    red_signs: dict[str, str] = field(default_factory=dict)
 
 
 class CheckRed:
@@ -439,6 +469,8 @@ class CheckRed:
         self._step_name = ""
         # Whether this red check already recorded its measures (P-A4 of the 0.33.0 pass).
         self._measures_recorded = False
+        # The signature of each failed test in each run with the stubs at a constant (S69).
+        self._constant_signs: list[Mapping[str, str]] = []
         self.interface = InterfaceCheck(environment, vcs, self.reader, on_run=self._ran)
 
     def execute(self, request: CheckRedRequest) -> CheckRedResult:
@@ -451,6 +483,7 @@ class CheckRed:
         self._started = self.clock.now()
         self._step_name = step_dir.name
         self._measures_recorded = False
+        self._constant_signs = []
 
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
@@ -548,7 +581,8 @@ class CheckRed:
             found = stub_measures(
                 registration.new_pending, runs, request.oracle.driver, proofs, interface
             )
-            measures = replace(measures, stubs=found, apart=apart)
+            same = same_under_every_constant(_new_red_signs(registration), self._constant_signs)
+            measures = replace(measures, stubs=found, apart=apart, same_as_red=same)
         registration = replace(
             registration,
             stub_impostors=stubs,
@@ -727,8 +761,10 @@ class CheckRed:
             ran = self._declared_run(request, step_dir, rev, variant)
             if isinstance(ran, _Rejection):
                 return ran
-            mapped, problem, output = ran
+            mapped, problem, output, signs = ran
             runs.reported.append(mapped)
+            if mapped is not None:
+                runs.signs.append(signs)
             if problem is not None:
                 runs.unjudged.append(unjudged_reason(variant, problem))
                 runs.outputs.append(output)
@@ -794,11 +830,12 @@ class CheckRed:
 
     def _declared_run(
         self, request: CheckRedRequest, step_dir: Path, rev: str, variant: int
-    ) -> tuple[Mapping[str, TestCaseResult] | None, str | None, str] | _Rejection:
+    ) -> tuple[Mapping[str, TestCaseResult] | None, str | None, str, dict[str, str]] | _Rejection:
         """Run the acceptance with every stub at its constant `variant`, in a clean clone.
 
         Return what it reported of each scenario, or None and why it doesn't count, with its
-        output. A tampering, a changed environment or an ambiguous mapping rejects the driver.
+        output and the signature of each failed test (S69). A tampering, a changed environment or
+        an ambiguous mapping rejects the driver.
         """
         run_dir = step_dir / f"impostor-{variant + 1}"
         run_dir.mkdir()
@@ -826,7 +863,7 @@ class CheckRed:
         )
         if isinstance(trusted, Crashed):
             # What the compiler said of a constant reaches the retry, as at the red.
-            return None, describe_crash(trusted.reason, raw_output), raw_output
+            return None, describe_crash(trusted.reason, raw_output), raw_output, {}
         ids = request.scenario_ids
         try:
             mapped = map_test_cases_to_scenarios(
@@ -840,8 +877,8 @@ class CheckRed:
         except DriverError as exc:
             present = present_scenarios(trusted.cases, ids, request.link)
             why = mapping_failure_reason(str(exc), ids, present, sealed=False, output=raw_output)
-            return None, why, raw_output
-        return mapped, None, raw_output
+            return None, why, raw_output, {}
+        return mapped, None, raw_output, _signs(mapped, clone, request.project_root)
 
     def _judge_stubs(
         self,
@@ -1138,6 +1175,7 @@ class CheckRed:
             rejected = _Registration(red_cases=tuple(cases), red_output=raw_output, judging=judging)
             return self._reject_judged(request, step_dir, rejected, whole), None
         new_pending = tuple(sid for sid in verdict.pending if classes[sid] == "new")
+        red_signs = _signs(_cases_of(mapped, verdict.pending), tree, request.project_root)
         registration = _Registration(
             reopened=tuple(sid for sid in verdict.register if classes[sid] == "reopened"),
             collateral=tuple(sid for sid in verdict.register if classes[sid] == "new"),
@@ -1148,13 +1186,15 @@ class CheckRed:
             unproven={sid: mapped[sid] for sid in verdict.unproven},
             red_cases=tuple(cases),
             red_output=raw_output,
+            red_signs=red_signs,
             measures=DriverMeasures(red_measures(verdict.pending, mapped, request.oracle.driver))
             if request.driver_fresh
             else None,
             judging=judging,
         )
         scenario_status = {sid: "pending" if sid in verdict.pending else "green" for sid in ids}
-        return CheckRedResult(ok=True, scenario_status=scenario_status), registration
+        result = CheckRedResult(ok=True, scenario_status=scenario_status, red_signs=red_signs)
+        return result, registration
 
     def _judge_red(
         self,
@@ -1226,11 +1266,12 @@ class CheckRed:
             )
             if isinstance(ran, _Rejection):
                 return ran, runs, apart
-            results, problem = ran
+            results, problem, signs = ran
             if problem is not None:
                 problems.append(f"con {constant.name}: {problem}")
             else:
                 runs.append((constant.name, results))
+                self._constant_signs.append(signs)
             if index == 1 and problem is None:
                 # A first run that told nothing has nothing to compare: the rest run whole.
                 witness = self._witness(request, step_dir, rev, new_pending, results)
@@ -1274,7 +1315,7 @@ class CheckRed:
         )
         if isinstance(ran, _Rejection):
             return ran
-        alone, problem = ran
+        alone, problem, _ = ran
         if problem is not None:
             return None, None  # the witness told nothing: the rest run whole, nothing compared
         apart = apart_from_the_suite(whole, alone, new_pending, request.oracle.driver)
@@ -1287,9 +1328,10 @@ class CheckRed:
         rev: str,
         constant: tuple[Impostors, StubConstant],
         targets: Sequence[str] | None,
-    ) -> tuple[Mapping[str, TestCaseResult], str | None] | _Rejection:
+    ) -> tuple[Mapping[str, TestCaseResult], str | None, dict[str, str]] | _Rejection:
         """One run with the stubs at a constant, in a clean clone: over `targets` alone, or the
-        whole acceptance. It gives what it reported of them, or why it tells nothing."""
+        whole acceptance. It gives what it reported of them, or why it tells nothing, and the
+        signature of each failed test (S69)."""
         impostors, replacement = constant
         run_dir.mkdir()
         with verification_tree(self.vcs, rev, request.project_root) as clone:
@@ -1309,7 +1351,7 @@ class CheckRed:
         if kept is not None:
             reason = f"No se pudo construir el impostor {replacement.name!r}: {kept}"
             return _Rejection("impostor", reason, output=format_output(output))
-        return results, problem
+        return results, problem, _signs(results, clone, request.project_root)
 
     def _after_run(
         self, request: CheckRedRequest, run_dir: Path, ran: SuiteRun

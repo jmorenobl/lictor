@@ -1,10 +1,11 @@
 """Whether the driver's prompt still leaves the agent room to work (punto 3 of 0.26.0).
 
-The driver's prompt holds every scenario of `features/`, integrated milestones included, and the
-hints: it grows with the project, which can't make it smaller. In 0.25.0 it went in an argument of
-the backend's command and the first sign of its size was E2BIG; it now goes by the backend's
-input, where what bounds it is the model's context. `doctor` and a new run measure it at its
-worst, before any call, and warn while there is still time to act.
+The driver's prompt holds every scenario of `features/`, integrated milestones included, the
+common hints and the scoped ones of what is pending: it grows with the project, which can't make
+it smaller. In 0.25.0 it went in an argument of the backend's command and the first sign of its
+size was E2BIG; it now goes by the backend's input, where what bounds it is the model's context.
+`doctor` and a new run measure it at its worst, before any call, and warn while there is still
+time to act.
 """
 
 import math
@@ -53,6 +54,7 @@ def prompt_warning(size_bytes: int, budget: PromptBudget) -> str | None:
         f"`limits.error_max_chars` caracteres), {size_bytes} bytes: unos {tokens} tokens, más "
         f"de la mitad de los {budget.context_tokens} de contexto de {budget.model}. Al agente le "
         "queda poco sitio para trabajar. Lo integrado va en una línea por fichero: pesan los "
-        "escenarios nuevos y `hints`. Confirma los .feature del hito en varias tandas, lleva el "
-        "detalle de `hints` a un fichero que el agente lea, o usa un modelo de más contexto."
+        "escenarios nuevos, `hints` y las `scoped_hints` de lo pendiente. Confirma los .feature "
+        "del hito en varias tandas, reparte `hints` en `scoped_hints` con las rutas a las que "
+        "vale cada texto, o usa un modelo de más contexto."
     )

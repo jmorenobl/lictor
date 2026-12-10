@@ -8,15 +8,17 @@ and writes facts. Which of them is a problem is Lictor's to judge, not this modu
     python -I -B -m lictor_survey src --in commands.json --out report.json
 
 `src` is where the project's code lives. `commands.json` holds `{"commands": [{"id", "run"}],
-"detect": [...]}`: every command a verification runs, and the files that make a directory a
-project of its own. The report says, for each command, whether it is understood (and then the
-paths it runs or reads, and whether it selects among its tests), not known, and the program it
-launches through `uv run`, with where the environment finds it; each file of tests and who runs
-it; each file the tests load (a `conftest.py`, or a module of the repository they import) with
-what of the project it imports; each other file that imports the project, with who reads it; and
-what it skipped; and the project's own distribution as `lictor_project_path` registers it, or why
-it doesn't (`lictor_metadata`, F82). When in doubt a command is "unknown": a false warning teaches
-not to read them.
+"detect": [...], "driver": [...]}`: every command a verification runs, the files that make a
+directory a project of its own, and the paths where the driver writes its tests. The report says,
+for each command, whether it is understood (and then the paths it runs or reads, and whether it
+selects among its tests), not known, and the program it launches through `uv run`, with where the
+environment finds it; each file of tests and who runs it; each file the tests load (a
+`conftest.py`, or a module of the repository they import) with what of the project it imports;
+each other file that imports the project, with who reads it; and what it skipped; the project's
+own distribution as `lictor_project_path` registers it, or why it doesn't (`lictor_metadata`,
+F82); and the folders of tests whose files `pytest` without arguments, at the root, would import
+with one name (`module_names`). When in doubt a command is "unknown": a false warning teaches not
+to read them.
 
 It runs in the project's interpreter, which may be older than Lictor's: valid back to Python 3.9.
 """
@@ -26,6 +28,7 @@ from __future__ import annotations
 import ast
 import configparser
 import fnmatch
+import glob
 import importlib
 import json
 import os
@@ -926,9 +929,12 @@ def survey(
     commands: Sequence[dict[str, str]],
     detect: Sequence[str],
     ci: Sequence[dict[str, Any]] = (),
+    *,
+    driver: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Every fact of the report: the commands, the tests, what they load and the code's users,
-    and what each step of the project's CI checks."""
+    what each step of the project's CI checks, and the folders of tests that share a module
+    name with the driver's or with each other."""
     tree = Tree(root, detect)
     modules = _code_modules(tree, code)
     parsed = [Command(c["id"], c["run"], tree) for c in commands]
@@ -946,8 +952,93 @@ def survey(
         "code_users": _code_users(tree, code, modules, parsed, set(tests) | set(loaded)),
         "ci": [step.record() for step in steps],
         "metadata": lictor_metadata.record(root),
+        "module_names": module_name_groups(tree, sorted(tests), driver),
         "skipped": {"projects": tree.projects, "unreadable": sorted(set(tree.unreadable))},
     }
+
+
+def import_mode(tree: Tree) -> str | None:
+    """The import mode of `pytest` without arguments at the root: the last `--import-mode` of its
+    configuration's `addopts`, `prepend` without one; None when that can't be read.
+
+    Not a control's own `--import-mode`: one that only a control gives silences the plugin and
+    leaves `pytest` without arguments as it was (F11 of the 0.34.0's review).
+    """
+    try:
+        options = PytestConfig(tree, ".").addopts
+    except UnknownError:
+        return None
+    mode = "prepend"
+    for index, token in enumerate(options):
+        option, equals, value = token.partition("=")
+        if option != "--import-mode":
+            continue
+        if equals:
+            mode = value
+        elif index + 1 < len(options):
+            mode = options[index + 1]
+    return mode
+
+
+def module_prefix(tree: Tree, directory: str) -> str:
+    """The name pytest's default import mode puts before a test file of `directory`: each package
+    above it, as `lictor_module_names.module_name` does, `""` when it isn't one."""
+    parts: list[str] = []
+    current = PurePosixPath(directory)
+    while tree.exists(_joined(current.as_posix(), "__init__.py")):
+        parts.insert(0, current.name or tree.root.name)
+        if current.as_posix() == ".":
+            break
+        current = current.parent
+    return ".".join(parts)
+
+
+def _folder(path: str) -> str:
+    """The folder of a path of `paths.driver`: itself, or the one that holds a file."""
+    clean = _norm(path)
+    return str(PurePosixPath(clean).parent) if clean.endswith(".py") else clean
+
+
+def collected_roots(tree: Tree) -> list[str]:
+    """Where `pytest` without arguments at the root starts collecting, as
+    `lictor_module_names._roots` reads it: what the root's `testpaths` match, or the root itself
+    when it has none or they match nothing. Raises UnknownError when the configuration can't be
+    read."""
+    found = [
+        Path(os.path.relpath(match, tree.root)).as_posix()
+        for pattern in PytestConfig(tree, ".").testpaths
+        for match in sorted(glob.glob(str(tree.root / pattern), recursive=True))
+    ]
+    return found or ["."]
+
+
+def _collected_folders(tree: Tree, tests: Sequence[str], driver: Sequence[str]) -> set[str]:
+    """The folders of `tests` and of each of `driver` that `pytest` without arguments at the root
+    collects."""
+    roots = collected_roots(tree)
+    folders = {str(PurePosixPath(rel).parent) for rel in tests if _under(rel, roots)}
+    folders.update(folder for folder in map(_folder, driver) if _under(folder, roots))
+    return folders
+
+
+def module_name_groups(tree: Tree, tests: Sequence[str], driver: Sequence[str]) -> list[list[str]]:
+    """The folders of tests whose files `pytest` without arguments imports with one name when two
+    are called alike: each group shares a module prefix. The folders are those of the files of
+    tests in the tree and each of `paths.driver`, which may not exist yet, that it collects: under
+    the root's `testpaths` when it has them.
+
+    With `importlib` each file is imported by its path, and there is none. What the root's
+    configuration doesn't let be read gives none: when in doubt, nothing. `norecursedirs` and
+    `--ignore` aren't read: a folder pytest wouldn't collect may be named.
+    """
+    mode = import_mode(tree)
+    if mode is None or mode == "importlib":
+        return []
+    folders = _collected_folders(tree, tests, driver)
+    by_prefix: dict[str, set[str]] = {}
+    for folder in folders:
+        by_prefix.setdefault(module_prefix(tree, folder), set()).add(folder)
+    return sorted(sorted(group) for group in by_prefix.values() if len(group) > 1)
 
 
 def _test_files(
@@ -1099,6 +1190,7 @@ def main(argv: Sequence[str]) -> int:
         given.get("commands", []),
         given.get("detect", []),
         given.get("ci", []),
+        driver=given.get("driver", []),
     )
     out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return 0

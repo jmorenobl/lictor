@@ -56,6 +56,7 @@ from lictor.domain.driver_repair import (
     RepairBase,
 )
 from lictor.domain.errors import ExitCode
+from lictor.domain.hints import ScopedHint
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
@@ -1442,6 +1443,30 @@ def test_the_worst_drivers_prompt_names_a_feature_whose_scenarios_are_all_green(
     assert "escenarios de los ficheros integrados ya funcionan" in prompt
 
 
+def test_the_worst_drivers_prompt_counts_the_scoped_hints_of_what_is_pending(
+    tmp_path: Path,
+) -> None:
+    """0.34.0: the driver hears the entries of the files it writes for, and only those."""
+    context = replace(
+        _setup_test_environment(tmp_path, FakeExecutor(mode="good")),
+        scoped_hints=(
+            ScopedHint(("features/iva.feature",), "Notas del IVA.", ("driver",)),
+            ScopedHint(("features/nif",), "Notas del NIF."),
+            ScopedHint(("features",), "Solo del implementador.", ("implement",)),
+        ),
+    )
+
+    prompt = worst_driver_prompt(context)
+
+    assert "Contexto de estos escenarios:\nNotas del IVA.\n" in prompt
+    assert "Notas del NIF." not in prompt
+    assert "Solo del implementador." not in prompt
+    history = MagicMock(wraps=context.spec_history)
+    history.classify.side_effect = lambda hashes: dict.fromkeys(hashes, "green")
+    integrated = worst_driver_prompt(replace(context, spec_history=history))
+    assert "Notas del IVA." not in integrated
+
+
 def test_a_driver_whose_process_couldnt_start_pauses_without_a_retry(tmp_path: Path) -> None:
     """0.25.0 retried it (`001-driver-r1`), and the retry failed the same way: E2BIG."""
 
@@ -2396,3 +2421,124 @@ def test_both_verifications_guard_the_tests_left_to_assert(node: str) -> None:
     getattr(_GraphNodes(context), node)(cast(GraphState, state))
 
     assert verify_attempt.execute.call_args.args[0].guarded_ids == ["IVA-002"]
+
+
+class _MovingThenRunner(DynamicTestRunner):
+    """IVA-001's Then fails otherwise once the code says `CASI`: an attempt that moved it."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        output = super().run(cmd, cwd, timeout_s, env)
+        code = cwd / "src" / "iva.py"
+        reports = [Path(arg) for arg in cmd if str(arg).endswith(".xml")]
+        if reports and code.is_file() and "CASI" in code.read_text(encoding="utf-8"):
+            report = reports[0]
+            moved = report.read_text(encoding="utf-8").replace(
+                '<testcase name="test_iva_001" classname="test_iva">'
+                '<failure message="Not implemented">',
+                '<testcase name="test_iva_001" classname="test_iva"><failure message="Casi">',
+            )
+            report.write_text(moved, encoding="utf-8")
+        return output
+
+
+class _HeardExecutor(FakeExecutor):
+    """Keeps every prompt it was given."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self.prompts: list[str] = []
+
+    def run(self, task: AgentTask) -> AgentResult:
+        self.prompts.append(task.prompt)
+        return super().run(task)
+
+
+def test_a_then_that_failed_every_time_as_at_the_red_tells_the_person_only(
+    tmp_path: Path,
+) -> None:
+    """S69: IVA-002's Then fails as at the red in every attempt; IVA-001's moved. Only the
+    person reads it (quarantine, report, last line), and the journal records the fact."""
+    executor = _HeardExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: CASI\n"},
+            "IVA-002": {"src/iva.py": "# todavía no\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    verify = VerifyAttempt(
+        vcs=context.vcs,
+        environment=PlainEnvironment(_MovingThenRunner(tmp_path)),
+        readers=all_readers(),
+        project_root=tmp_path,
+    )
+    context = dataclasses.replace(
+        context, verify_attempt=verify, build_report=BuildReport(context.event_log)
+    )
+
+    final = _run_to_the_end(context, "20261030-150000-0069")
+
+    assert final["status"] == {"IVA-001": "quarantined", "IVA-002": "quarantined"}
+    assert final["reasons"] == {"IVA-001": "intentos agotados", "IVA-002": "intentos agotados"}
+    assert final["same_as_red"] == ["IVA-002"]
+    # The state keeps hashes, never the failure's text.
+    assert set(final["red_signs"]) == {"IVA-001", "IVA-002"}
+    assert all(len(sign) == 16 for sign in final["red_signs"].values())
+    assert final["attempt_signs"] == [final["red_signs"]["IVA-002"]] * 2
+    told = "El Entonces de IVA-002 falló siempre igual que en el rojo, antes de tocar el código"
+    assert told in final["exit_reason"]
+    assert "IVA-001 falló siempre" not in final["exit_reason"]
+    log = JsonlEventLog(tmp_path / ".lictor" / "journal.jsonl")
+    quarantined = {
+        e.scenarioid: e.data
+        for e in log.events(run_id="20261030-150000-0069")
+        if e.type == "lictor.scenario.quarantined.v1"
+    }
+    assert quarantined["IVA-002"]["same_as_red"] is True
+    assert quarantined["IVA-002"]["details"].startswith(told)
+    assert "lictor run --new" in quarantined["IVA-002"]["details"]
+    assert quarantined["IVA-001"]["same_as_red"] is False
+    assert "rojo" not in quarantined["IVA-001"]["details"]
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert told in report
+    # Nothing reaches the agent: no prompt names it.
+    assert executor.prompts
+    assert all("igual que en el rojo" not in prompt for prompt in executor.prompts)
+
+
+def test_the_reds_signatures_survive_a_resume(tmp_path: Path) -> None:
+    """S69: the red check doesn't run again on a resume; its signatures come from the
+    checkpoint, and a quarantine after it still compares with them."""
+    executor = FakeExecutor(
+        mode="good",
+        crash_on_scenario="IVA-001",
+        files_to_write={"driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE}},
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "20261030-150000-0070"}}
+    initial = {"run_id": "20261030-150000-0070", "config_hash": "h", "status": {}}
+
+    with pytest.raises(RuntimeError, match="Simulated FakeExecutor crash"):
+        graph.invoke(initial, config=config, durability=DURABILITY)
+    signs = graph.get_state(config).values["red_signs"]
+    executor.crash_on_scenario = None
+    executor.files_to_write = {
+        "IVA-001": {"src/iva.py": "# todavía no\n"},
+        "IVA-002": {"src/iva.py": "# IVA-002: OK\n"},
+    }
+    resumed = graph.invoke(None, config=config, durability=DURABILITY)
+
+    assert set(signs) == {"IVA-001", "IVA-002"}
+    assert resumed["red_signs"] == signs
+    assert resumed["status"] == {"IVA-001": "quarantined", "IVA-002": "green"}
+    assert resumed["same_as_red"] == ["IVA-001"]

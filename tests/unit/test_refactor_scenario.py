@@ -18,6 +18,7 @@ from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CODE_REPORTS, GREEN_COVERAGE, CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
+from lictor.domain.hints import ScopedHint
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import AgentResult, AgentTask, Event, Scenario, ScenarioId, TreeChange
 from lictor.domain.refactor import Measure, Outside
@@ -509,3 +510,23 @@ def test_the_refactor_hears_the_guarded_tests_that_arent_greens(tmp_path: Path) 
     assert "- El código ya cumple IVA-003, que espera que una persona lo afirme" in (
         _task(executor).prompt
     )
+
+
+def test_the_refactor_hears_the_scoped_hints_of_its_scenario_for_its_role(tmp_path: Path) -> None:
+    """0.34.0: those of its feature file that are for the refactor."""
+    scoped = (
+        ScopedHint(("features/iva.feature",), "Para el refactor.", ("refactor",)),
+        ScopedHint(("features/iva.feature",), "Para el implementador.", ("implement",)),
+        ScopedHint(("features/nif.feature",), "De otro fichero."),
+    )
+
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"), scoped_hints=scoped)
+
+    prompt = _task(executor).prompt
+    assert (
+        "Contexto del proyecto: Contexto.\nContexto de estos escenarios:\nPara el refactor.\n"
+        in (prompt)
+    )
+    assert "Para el implementador." not in prompt
+    assert "De otro fichero." not in prompt
+    assert "{contexto_con_alcance}" not in prompt

@@ -26,12 +26,14 @@ from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
 from lictor.application.refactor_scope import green_scope
 from lictor.application.run_files import (
     attempt_prefix,
+    clone_roots,
     describe_crash,
     fill_report_paths,
     format_output,
     new_step_dir,
     relative_to_project,
     save_output,
+    scratch_roots,
     step_evidence,
     verification_tree,
     write_text,
@@ -53,6 +55,7 @@ from lictor.domain.errors import (
     InternalLictorError,
     SpecError,
 )
+from lictor.domain.failure_sign import reached_sign
 from lictor.domain.generated import changed_generated
 from lictor.domain.model import (
     AgentResult,
@@ -188,6 +191,7 @@ class _Failure:
     scenario_results: dict[str, str] = field(default_factory=dict)
     reverted_files: tuple[str, ...] = ()
     failure: tuple[str, str] | None = None
+    failure_sign: str | None = None  # see `VerifyResult.failure_sign`
 
 
 @dataclass(frozen=True)
@@ -628,6 +632,7 @@ class VerifyAttempt:
             reverted_files=failure.reverted_files,
             error_path=relative_to_project(error_path, self.project_root),
             failure=failure.failure,
+            failure_sign=failure.failure_sign,
             ambiguous=failure.ambiguous,
         )
 
@@ -890,6 +895,7 @@ class VerifyAttempt:
                     acceptance=acceptance,
                     scenario_results=scenario_results,
                     failure=(current.failure_kind, current.origin) if failed and current else None,
+                    failure_sign=_reached(current, self._tree_dir(req), self.project_root),
                 ),
             )
 
@@ -899,6 +905,13 @@ class VerifyAttempt:
             acceptance=acceptance,
             scenario_results=scenario_results,
         )
+
+
+def _reached(case: TestCaseResult | None, tree: Path, project_root: Path) -> str | None:
+    """What an attempt keeps of its scenario's test, once the acceptance judged it (S69)."""
+    if case is None:
+        return None
+    return reached_sign(case, clone_roots(tree), scratch_roots(project_root))
 
 
 def _unmapped_reason(

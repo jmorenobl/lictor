@@ -17,6 +17,7 @@ from lictor.domain.rules import (
     AGENT_FAILURE_LIMIT,
     ANCHOR_FORMAT,
     DECLARED_DRIVER,
+    DRIVER_DECLARED_REMEDY,
     PERSON_ONLY_STREAK,
     STATE_CHANGED_OUTSIDE_COPY,
     SUSPICIOUS_DRIVER,
@@ -83,6 +84,7 @@ from lictor.domain.rules import (
     routes_rejected,
     run_outcome,
     runs_to_prune,
+    same_as_red_text,
     same_error_groups,
     score_meets,
     sealed_driver_cases,
@@ -1331,6 +1333,40 @@ def test_run_outcome_names_a_suspicious_driver_without_claiming_it() -> None:
 def test_run_outcome_without_suspicion_says_nothing_of_the_driver() -> None:
     _, reason = run_outcome({"IVA-001": "quarantined"}, {"IVA-001": "intentos agotados"})
     assert "driver" not in reason
+
+
+def test_a_then_that_never_moved_tells_the_person_to_look_at_the_driver() -> None:
+    """S69: only the person reads it, with the remedy of a driver the agent blames."""
+    text = same_as_red_text(["IVA-001"])
+
+    assert text.startswith(
+        "El Entonces de IVA-001 falló siempre igual que en el rojo, antes de tocar el código: "
+        "puede que lea algo que ningún paso escribe (o que el código no llegue a lo que lee). "
+        "Revisa el driver antes de reintentar.\n"
+    )
+    assert text.endswith(DRIVER_DECLARED_REMEDY)
+    assert same_as_red_text(["IVA-001", "IVA-002"]).startswith(
+        "Los Entonces de IVA-001, IVA-002 fallaron siempre igual que en el rojo, antes de tocar el "
+        "código: puede que lean algo que ningún paso escribe (o que el código no llegue a lo que "
+        "leen). "
+    )
+
+
+def test_run_outcome_names_the_standing_quarantines_whose_then_never_moved() -> None:
+    code, reason = run_outcome(
+        {"IVA-001": "quarantined", "IVA-002": "green", "IVA-003": "quarantined"},
+        {"IVA-001": "intentos agotados", "IVA-002": "intentos agotados", "IVA-003": "x"},
+        same_as_red=["IVA-002", "IVA-001"],
+    )
+
+    assert code == ExitCode.QUARANTINED
+    # IVA-002 left its quarantine: only what still stands is told, on one line.
+    assert " El Entonces de IVA-001 falló siempre igual que en el rojo" in reason
+    assert "IVA-002 falló" not in reason
+    assert f"reintentar. {DRIVER_DECLARED_REMEDY}" in reason
+    assert "\n" not in reason
+    _, without = run_outcome({"IVA-001": "quarantined"}, {"IVA-001": "intentos agotados"})
+    assert "rojo" not in without
 
 
 def _baseline(

@@ -390,7 +390,13 @@ def test_the_command_writes_the_report(tmp_path: Path) -> None:
     root = _tree(tmp_path / "p", {**PKG, **UNIT, **OTHER})
     given = tmp_path / "in.json"
     given.write_text(
-        json.dumps({"commands": [{"id": "unit", "run": "uv run pytest tests/unit"}], "detect": []}),
+        json.dumps(
+            {
+                "commands": [{"id": "unit", "run": "uv run pytest tests/unit"}],
+                "detect": [],
+                "driver": ["tests/acceptance/"],
+            }
+        ),
         encoding="utf-8",
     )
     out = tmp_path / "out.json"
@@ -420,6 +426,7 @@ def test_the_command_writes_the_report(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     report = json.loads(out.read_text(encoding="utf-8"))
     assert _unrun(report) == ["tests/integration/test_i.py"]
+    assert report["module_names"] == [["tests/acceptance", "tests/integration", "tests/unit"]]
 
 
 @pytest.mark.parametrize("args", [[], ["src"], ["src", "--in", "nada.json", "--out", "r.json"]])
@@ -727,3 +734,95 @@ def test_the_survey_says_why_there_is_no_metadata(tmp_path: Path) -> None:
     assert _survey(root)["metadata"]["not_installed"].startswith(
         "pyproject.toml no tiene [build-system]"
     )
+
+
+# F11 of the 0.34.0's review: two folders clash if and only if they give the same module prefix.
+ACCEPTANCE_TEST = {"tests/acceptance/test_b.py": "def test_b():\n    assert True\n"}
+IMPORTLIB = '[tool.pytest.ini_options]\naddopts = "-q --import-mode=importlib"\n'
+IMPORTLIB_LIST = '[tool.pytest.ini_options]\naddopts = ["--import-mode", "importlib"]\n'
+LAST_WINS = "[pytest]\naddopts = --import-mode=importlib --import-mode=append\n"
+
+
+def _module_names(root: Path, driver: list[str], **runs: str) -> list[list[str]]:
+    commands = [{"id": cid, "run": run} for cid, run in runs.items()]
+    report = lictor_survey.survey(root, "src", commands, ["pyproject.toml"], driver=driver)
+    groups: list[list[str]] = report["module_names"]
+    return groups
+
+
+@pytest.mark.parametrize(
+    ("files", "groups"),
+    [
+        ({}, [["tests/acceptance", "tests/unit"]]),
+        ({"tests/unit/__init__.py": ""}, []),
+        ({"tests/acceptance/__init__.py": "", **ACCEPTANCE_TEST}, []),
+        ({"tests/__init__.py": "", "tests/unit/__init__.py": "", **ACCEPTANCE_TEST}, []),
+        ({"tests/__init__.py": ""}, [["tests/acceptance", "tests/unit"]]),
+        ({"pyproject.toml": IMPORTLIB}, []),
+        ({"pyproject.toml": IMPORTLIB_LIST}, []),
+        ({"pytest.ini": LAST_WINS}, [["tests/acceptance", "tests/unit"]]),
+        (
+            {"pytest.ini": "[pytest]\naddopts = --import-mode\n"},
+            [["tests/acceptance", "tests/unit"]],
+        ),
+        ({"pyproject.toml": "[tool.pytest\nesto no es TOML"}, []),
+    ],
+)
+def test_test_folders_clash_when_they_give_one_module_prefix(
+    tmp_path: Path, files: dict[str, str], groups: list[list[str]]
+) -> None:
+    """The driver's folder counts before it exists: the first run writes there."""
+    root = _tree(tmp_path, {**PKG, **UNIT, **files})
+
+    assert _module_names(root, ["tests/acceptance/"], unit="uv run pytest tests/unit") == groups
+
+
+TESTPATHS_GLOB = '[tool.pytest.ini_options]\ntestpaths = ["tests/*"]\n'
+TESTPATHS_NONE = '[tool.pytest.ini_options]\ntestpaths = ["nada"]\n'
+
+
+@pytest.mark.parametrize(
+    ("config", "groups"),
+    [
+        (TESTPATHS, []),
+        (TESTPATHS_GLOB, [["tests/acceptance", "tests/unit"]]),
+        (TESTPATHS_NONE, [["tests/acceptance", "tests/unit"]]),
+    ],
+    ids=["fuera", "glob", "sin coincidencias"],
+)
+def test_only_the_folders_under_the_roots_testpaths_count(
+    tmp_path: Path, config: str, groups: list[list[str]]
+) -> None:
+    """As the plugin: `pytest` without arguments never collects a driver outside `testpaths`,
+    and `testpaths` that match nothing leave the root."""
+    root = _tree(tmp_path, {**PKG, **UNIT, **ACCEPTANCE_TEST, "pyproject.toml": config})
+
+    assert _module_names(root, ["tests/acceptance/"]) == groups
+
+
+def test_two_packages_of_one_name_clash(tmp_path: Path) -> None:
+    test = "def test_x():\n    assert True\n"
+    root = _tree(
+        tmp_path,
+        {
+            **PKG,
+            "a/tests/__init__.py": "",
+            "a/tests/test_x.py": test,
+            "b/tests/__init__.py": "",
+            "b/tests/test_y.py": test,
+            "test_root.py": test,
+        },
+    )
+
+    assert _module_names(root, []) == [["a/tests", "b/tests"]]
+
+
+def test_an_import_mode_only_a_control_gives_doesnt_count(tmp_path: Path) -> None:
+    """It silences the plugin in that control, and leaves `pytest` without arguments as it was."""
+    root = _tree(tmp_path, {**PKG, **UNIT})
+
+    groups = _module_names(
+        root, ["tests/acceptance/test_b.py"], unit="uv run pytest --import-mode=importlib tests"
+    )
+
+    assert groups == [["tests/acceptance", "tests/unit"]]

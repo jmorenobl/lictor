@@ -31,6 +31,7 @@ def _survey() -> StartSurvey:
         commands=[SurveyedCommandSpec("unit", "make test")],
         detect=["pyproject.toml"],
         reader=SurveyReader(),
+        driver=["tests/acceptance/"],
     )
 
 
@@ -73,6 +74,7 @@ def test_the_survey_reads_a_clone_of_head_with_the_commands_it_is_asked_about(
     assert environment.seen["given"] == {
         "commands": [{"id": "unit", "run": "make test"}],
         "detect": ["pyproject.toml"],
+        "driver": ["tests/acceptance/"],
     }
     assert environment.seen["cmd"][:3] == ["tool", "-m", "lictor_survey"]
     assert {p.name for p in evidence.iterdir()} == {"survey-in.json", "survey.json", "survey.log"}

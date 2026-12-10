@@ -46,3 +46,18 @@ def test_quarantine_event_without_details_and_from_a_scenario_id() -> None:
     event = event_log.append.call_args[0][0]
     assert (event.runid, event.scenarioid) == ("R7", "IVA-002")
     assert (event.data["details"], event.data["last_error"]) == ("", "")
+
+
+def test_the_quarantine_event_records_whether_the_then_never_moved_from_the_red() -> None:
+    """S69: a fact for the passes, the same whatever the reason."""
+    event_log = MagicMock(spec=EventLog)
+    clock = MagicMock(spec=Clock)
+    clock.now_iso.return_value = "2026-10-30T14:10:00Z"
+    use_case = Quarantine(event_log=event_log, clock=clock)
+
+    use_case.execute(QuarantineRequest("IVA-001", "R7", "intentos agotados", "x", same_as_red=True))
+    use_case.execute(QuarantineRequest("IVA-002", "R7", "intentos agotados", "x"))
+
+    [same, moved] = [call.args[0] for call in event_log.append.call_args_list]
+    assert same.data["same_as_red"] is True
+    assert moved.data["same_as_red"] is False

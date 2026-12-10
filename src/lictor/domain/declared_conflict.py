@@ -27,7 +27,7 @@ from typing import Literal
 
 from lictor.domain.errors import ExitCode
 from lictor.domain.model import AgentRole, ConflictDeclaration
-from lictor.domain.rules import path_within
+from lictor.domain.rules import DRIVER_DECLARED_REMEDY, path_within
 
 CONFLICT_MARK = "LICTOR: SPEC_CONFLICT"
 SPEC_CONFLICT_EXIT = int(ExitCode.SPEC_CONFLICT)
@@ -248,13 +248,6 @@ def driver_declared_text(sid: str, conflict: DeclaredConflict) -> str:
         f"el agente dice que el driver sellado le impide cumplir {sid}: {paths}"
         f"{also if outside else ''}{reason}.\n{DRIVER_DECLARED_REMEDY}"
     )
-
-
-# What a person does when the implementer blames the sealed driver: nobody else may change it.
-DRIVER_DECLARED_REMEDY = (
-    "Para seguir: 1. integra la rama del run; 2. corrige el driver en el checkout sin tocar el "
-    "escenario; 3. lanza `lictor run --new`."
-)
 
 
 def conflict_subject(conflict: DeclaredConflict) -> str:

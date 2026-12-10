@@ -7,6 +7,42 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.34.0] - 2026-12-10
+
+### Añadido
+
+- **`scoped_hints`: indicaciones con alcance por carpeta o fichero de `features/`.** Una lista de
+  `{paths, text, roles}`: cada texto llega solo al agente que trabaja en un escenario de esas
+  rutas (el implementador y el refactor de ese escenario; el driver, si escribe alguno de ellos) y,
+  con `roles: ["driver"]`, solo al driver. Lo integrado ya no llega al driver. `hints` sigue siendo
+  el texto común, y la indicación con alcance gana a la común cuando chocan. `doctor` dice el
+  tamaño de cada texto y avisa de una ruta que no contiene ningún `.feature`. En un proyecto real,
+  `hints` había llegado a 52 183 caracteres, con las pistas de diez fases en cada prompt.
+- **La cuarentena dice cuándo el Entonces nunca se movió del rojo (S69).** Si todos los intentos
+  que llegaron a la aceptación fallaron en el Entonces igual que en el rojo del driver (mismo paso,
+  misma línea, mismo mensaje), la cuarentena, `report.md` y la última línea del run lo dicen y dan
+  el remedio de `driver_declarado`: puede que el Entonces lea algo que ningún paso escribe. Solo lo
+  lee la persona; al agente no se le dice nada. Al sellar, `lictor.driver.measured.v1` cuenta los
+  tests que fallan con la firma de su rojo con cada constante de los stubs (sin firma en el rojo,
+  no cuentan), sin avisar todavía. Un fallo en el stub, en cualquier paso, o fuera de todo paso no
+  tiene firma.
+- **`doctor` avisa de dos carpetas de tests que darían el mismo nombre de módulo** (`python-uv`).
+  Con el modo de importación por defecto de `pytest`, `tests/unit/test_x.py` y
+  `tests/acceptance/test_x.py` paran `pytest` a secas. Solo cuentan las carpetas que `pytest` a
+  secas recoge en la raíz (bajo su `testpaths`, si lo tiene). El aviso nombra las carpetas y las dos
+  salidas: `--import-mode=importlib` en la configuración de `pytest`, o un `__init__.py` en las
+  carpetas de tests que no sean del driver. No cambia el código de salida y Lictor no toca el
+  `pyproject.toml` del proyecto. El ejemplo `prestamos-biblioteca` y la skill del perfil usan
+  `importlib`; un caso de repro prueba el oráculo entero en ese modo.
+
+### Cambiado
+
+- **`hints` y cada texto de `scoped_hints` tienen un tope de 10 000 caracteres**, rechazado al
+  cargar `lictor.json`, con lo que hay que hacer: repartir el texto en `scoped_hints`.
+- **Un run empezado con la 0.33.x no se reanuda con la 0.34.0**: el campo nuevo y el survey del
+  perfil cambian la huella de la configuración. Integra la rama del run y lanza `lictor run --new`.
+  El perfil sigue en `python-uv@0.3`.
+
 ## [0.33.1] - 2026-12-09
 
 ### Corregido
@@ -2023,7 +2059,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.33.1...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/jmorenobl/lictor/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/jmorenobl/lictor/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/jmorenobl/lictor/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/jmorenobl/lictor/compare/v0.31.0...v0.32.0

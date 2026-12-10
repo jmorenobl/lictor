@@ -16,6 +16,7 @@ from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.controls import AgentFix, CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
+from lictor.domain.hints import ScopedHint
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
@@ -977,3 +978,40 @@ def test_the_implementer_hears_the_guarded_tests_that_arent_greens(tmp_path: Pat
 
     prompt = executor.run.call_args.args[0].prompt
     assert "- El código ya cumple IVA-003, que espera que una persona lo afirme" in prompt
+
+
+def test_the_implementer_hears_the_scoped_hints_of_its_file_after_the_common_one(
+    tmp_path: Path,
+) -> None:
+    """0.34.0: the entries that hold its feature file, for its role, in written order."""
+    scoped = (
+        ScopedHint(("features/fase2",), "Fase 2."),
+        ScopedHint(("features/fase2",), "Notas del driver.", ("driver",)),
+        ScopedHint(("features/fase3",), "Fase 3."),
+        ScopedHint(("features/fase2/alta.feature", "features/fase7"), "Fase 7."),
+    )
+    scenario = Scenario(
+        id=ScenarioId("IVA-001"), name="N", file="features/fase2/alta.feature", line=1
+    )
+
+    _, executor, _ = _execute(
+        tmp_path, AgentResult(status="ok"), hints="Común.", scoped_hints=scoped, scenario=scenario
+    )
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert (
+        "Contexto del proyecto: Común.\nContexto de estos escenarios:\nFase 2.\n\nFase 7.\n"
+        "Si el contexto de estos escenarios choca con el del proyecto, gana el de\n"
+        "estos escenarios." in prompt
+    )
+    assert "Notas del driver." not in prompt
+    assert "Fase 3." not in prompt
+
+
+def test_without_scoped_hints_the_prompt_has_only_the_common_context(tmp_path: Path) -> None:
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), hints="Común.")
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert "Contexto de estos escenarios" not in prompt
+    assert "{contexto_con_alcance}" not in prompt
+    assert "Contexto del proyecto: Común.\nSi el contexto de estos escenarios choca" in prompt

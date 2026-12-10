@@ -31,11 +31,11 @@ from lictor.domain.controls import (
     code_controls,
     runnable_command,
 )
-from lictor.domain.conventions import conventions_block
 from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
 from lictor.domain.prompt_lists import (
     filled,
@@ -72,6 +72,8 @@ class ImplementScenarioRequest:
     green_ids: Sequence[str]
     check_commands: Sequence[str]  # what checks its work, from the controls (F83)
     hints: str
+    # What `lictor.json` scopes to some feature files: the scenario's file picks what it hears.
+    scoped_hints: Sequence[ScopedHint] = ()
     fixes: Sequence[AgentFix] = ()  # what it runs after its last change, before the checks
     # The tests a person still has to assert: guarded as greens, and told (0.33.0, A1).
     guarded_ids: Sequence[str] = ()
@@ -96,6 +98,11 @@ class ImplementScenarioRequest:
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
     scenario_check: str | None = None
+
+    @property
+    def guidance(self) -> Guidance:
+        """What the person tells the agent: the project's rules and the hints."""
+        return Guidance(self.conventions, self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)
@@ -237,12 +244,15 @@ class ImplementScenario:
                 [*(m.command for m in measures), *own],
             ),
             "{medidas}": _measures_text(measures, blocking, files, _measures_api(request)),
-            "{hints}": request.hints,
             "{bloque_de_error}": _error_block(request),
-            # Last: the person's texts mustn't be read as placeholders.
+            # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
-            "{conventions}": conventions_block(request.conventions, "implement"),
+            **guidance_placeholders(
+                request.guidance,
+                (request.scenario.file,),
+                "implement",
+            ),
         }
         return filled(template, replacements)
 
