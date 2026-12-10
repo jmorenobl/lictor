@@ -777,6 +777,29 @@ def test_test_folders_clash_when_they_give_one_module_prefix(
     assert _module_names(root, ["tests/acceptance/"], unit="uv run pytest tests/unit") == groups
 
 
+TESTPATHS_GLOB = '[tool.pytest.ini_options]\ntestpaths = ["tests/*"]\n'
+TESTPATHS_NONE = '[tool.pytest.ini_options]\ntestpaths = ["nada"]\n'
+
+
+@pytest.mark.parametrize(
+    ("config", "groups"),
+    [
+        (TESTPATHS, []),
+        (TESTPATHS_GLOB, [["tests/acceptance", "tests/unit"]]),
+        (TESTPATHS_NONE, [["tests/acceptance", "tests/unit"]]),
+    ],
+    ids=["fuera", "glob", "sin coincidencias"],
+)
+def test_only_the_folders_under_the_roots_testpaths_count(
+    tmp_path: Path, config: str, groups: list[list[str]]
+) -> None:
+    """As the plugin: `pytest` without arguments never collects a driver outside `testpaths`,
+    and `testpaths` that match nothing leave the root."""
+    root = _tree(tmp_path, {**PKG, **UNIT, **ACCEPTANCE_TEST, "pyproject.toml": config})
+
+    assert _module_names(root, ["tests/acceptance/"]) == groups
+
+
 def test_two_packages_of_one_name_clash(tmp_path: Path) -> None:
     test = "def test_x():\n    assert True\n"
     root = _tree(

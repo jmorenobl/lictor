@@ -28,6 +28,7 @@ from __future__ import annotations
 import ast
 import configparser
 import fnmatch
+import glob
 import importlib
 import json
 import os
@@ -998,10 +999,24 @@ def _folder(path: str) -> str:
     return str(PurePosixPath(clean).parent) if clean.endswith(".py") else clean
 
 
+def collected_roots(tree: Tree) -> list[str]:
+    """Where `pytest` without arguments at the root starts collecting, as
+    `lictor_module_names._roots` reads it: what the root's `testpaths` match, or the root itself
+    when it has none or they match nothing. Raises UnknownError when the configuration can't be
+    read."""
+    found = [
+        Path(os.path.relpath(match, tree.root)).as_posix()
+        for pattern in PytestConfig(tree, ".").testpaths
+        for match in sorted(glob.glob(str(tree.root / pattern), recursive=True))
+    ]
+    return found or ["."]
+
+
 def module_name_groups(tree: Tree, tests: Sequence[str], driver: Sequence[str]) -> list[list[str]]:
     """The folders of tests whose files `pytest` without arguments imports with one name when two
     are called alike: each group shares a module prefix. The folders are those of the files of
-    tests in the tree and each of `paths.driver`, which may not exist yet.
+    tests in the tree and each of `paths.driver`, which may not exist yet, that it collects: under
+    the root's `testpaths` when it has them.
 
     With `importlib` each file is imported by its path, and there is none. What the root's
     configuration doesn't let be read gives none: when in doubt, nothing. `norecursedirs` and
@@ -1010,8 +1025,9 @@ def module_name_groups(tree: Tree, tests: Sequence[str], driver: Sequence[str]) 
     mode = import_mode(tree)
     if mode is None or mode == "importlib":
         return []
-    folders = {str(PurePosixPath(rel).parent) for rel in tests}
-    folders.update(_folder(path) for path in driver)
+    roots = collected_roots(tree)
+    folders = {str(PurePosixPath(rel).parent) for rel in tests if _under(rel, roots)}
+    folders.update(folder for folder in (_folder(path) for path in driver) if _under(folder, roots))
     by_prefix: dict[str, set[str]] = {}
     for folder in folders:
         by_prefix.setdefault(module_prefix(tree, folder), set()).add(folder)
