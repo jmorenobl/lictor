@@ -82,7 +82,8 @@ def test_each_module_imports_on_python_3_9_where_one_is_installed(module: Path) 
     python = _python_3_9()
     if python is None:
         pytest.skip("no hay un Python 3.9 instalado")
-    # pytest isn't in that interpreter: what a plugin reads of it at import is stood in for.
+    # pytest isn't in that interpreter: what a plugin reads of it at import is stood in for, a
+    # base class included.
     stand_in = (
         "import sys, types\n"
         "class _Any:\n"
@@ -90,6 +91,7 @@ def test_each_module_imports_on_python_3_9_where_one_is_installed(module: Path) 
         "    def __call__(self, *a, **k):\n"
         "        return a[0] if len(a) == 1 and callable(a[0]) and not k else _Any()\n"
         "    def __getitem__(self, key): return _Any()\n"
+        "    def __mro_entries__(self, bases): return (object,)\n"
         "sys.modules['pytest'] = _Any()\n"
         f"sys.path.insert(0, {str(module.parent)!r})\n"
         f"__import__({module.stem!r})\n"

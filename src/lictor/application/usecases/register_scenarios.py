@@ -20,6 +20,7 @@ from lictor.application.usecases.assert_scenarios import (
     ProbeRequest,
 )
 from lictor.domain.assertion import STOPPING, assertion_text, problem_text
+from lictor.domain.conflict_pause import split_ids
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
 from lictor.domain.model import PreconditionProblem, Scenario
 from lictor.domain.rules import registration_problems
@@ -74,8 +75,12 @@ class RegisterScenarios:
         self.project_root = asserting.project_root
 
     def plan(self, requested: Sequence[str], run_id: str) -> RegistrationPlan:
-        """Say what registering `requested` does; all of them or none."""
-        asked = self._asked(requested)
+        """Say what registering `requested` does; all of them or none.
+
+        The IDs go repeated or separated by commas, as `lictor run --assert` takes them (P-A6 of
+        the 0.33.0 pass: `register A,B` looked for a scenario named «A,B»).
+        """
+        asked = self._asked(split_ids(requested))
         if isinstance(asked, tuple):
             return RegistrationPlan(problems=asked, run_id=run_id)
         probe = self.asserting.probe(

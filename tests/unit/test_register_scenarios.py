@@ -68,6 +68,26 @@ def test_the_plan_judges_the_tests_in_head_and_says_what_each_asserts() -> None:
     history.classify.assert_called_once_with({"IVA-001": "h1", "IVA-002": "h2", "IVA-003": "h3"})
 
 
+def test_the_ids_go_separated_by_commas_as_run_assert_takes_them() -> None:
+    """P-A6 of the 0.33.0 pass: `register PLZ-005,PLZ-006` looked for «PLZ-005,PLZ-006»."""
+    use_case, _, _, asserting = _use_case(UNPROVED, REOPENED)
+
+    plan = use_case.plan(["IVA-002, IVA-001", "IVA-002,"], "register-1")
+
+    assert plan.problems == ()
+    request = asserting.probe.call_args.args[0]
+    assert request.classes == {"IVA-002": "reopened", "IVA-001": "new"}
+
+
+def test_only_commas_ask_for_a_scenario() -> None:
+    use_case, _, _, asserting = _use_case()
+
+    (problem,) = use_case.plan([","], "r").problems
+
+    assert problem.message == "Indica al menos un escenario que registrar."
+    asserting.probe.assert_not_called()
+
+
 def test_a_dirty_tree_is_the_repositorys_problem() -> None:
     use_case, vcs, _, asserting = _use_case()
     vcs.status.return_value = ["src/a.py"]

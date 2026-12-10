@@ -13,6 +13,7 @@ from lictor.domain.assertion import (
     ASSERTION_DECIDED,
     AWAITING_ASSERTION,
     SCENARIO_ASSERTED,
+    AssertionDecision,
     waiting_tests,
 )
 from lictor.domain.assertion import decided_line as assertion_decided_line
@@ -164,6 +165,24 @@ def _pending_text(count: int) -> str:
     return f"{count} pendiente" if count == 1 else f"{count} pendientes"
 
 
+def pending_detail(waiting: Sequence[str], declined: Collection[str]) -> str:
+    """Which of the pending scenarios wait for a person's assertion, after their count: of
+    `waiting`, those in `declined` and the rest.
+
+    A scenario the driver was sealed without stays pending, as ADR-0025 says and the person is
+    told: «sin probar» until the person answers, «sin afirmar» once they didn't assert it. The
+    terminal, `status` and `report.md` count them among the pending, never apart (P-A5 of the
+    0.33.0 pass: «1 sin probar, 0 pendientes» beside «queda pendiente»).
+    """
+    refused = len(set(waiting) & set(declined))
+    parts = [
+        f"{count} {label}"
+        for count, label in ((len(waiting) - refused, "sin probar"), (refused, "sin afirmar"))
+        if count
+    ]
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _skipped_text(sid: str, event: Event) -> str:
     """A refactor never called: nothing found on its green's lines, or nothing measuring them."""
     if skip_reason_of(event.data.get("skipped")) == "no_measures":
@@ -299,6 +318,8 @@ class RunProgress:
     to_assert: list[str] = field(default_factory=list)
     # Those a person asserted at the end of the run (0.33.0).
     asserted: list[str] = field(default_factory=list)
+    # Those a person answered without asserting: still pending, «sin afirmar».
+    declined: list[str] = field(default_factory=list)
     # How each refactor ended (ADR-0010), by scenario: applied, discarded, unchanged or skipped.
     refactors: dict[str, str] = field(default_factory=dict)
     # What a green of the run can be trusted for, as `run.started` kept it (ADR-0020).
@@ -400,7 +421,7 @@ class RunProgress:
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
-            ASSERTION_DECIDED: lambda event: _line(assertion_decided_line(event.data)),
+            ASSERTION_DECIDED: self._assertion_decided,
             SCENARIO_ASSERTED: self._asserted,
         }
 
@@ -603,20 +624,24 @@ class RunProgress:
         where = f" en {failed_at}" if failed_at else ""
         return [f"{sid}: refactor descartado (falló{where}); el verde se queda, {took}."]
 
+    def _assertion_decided(self, event: Event) -> list[str]:
+        decision = AssertionDecision.of(event.data)
+        if decision is not None:
+            self.declined = list(decision.declined)
+        return _line(assertion_decided_line(event.data))
+
     def _run_finished(self, _: Event) -> list[str]:
         if not self.scenario_ids:
             return []
         greens, quarantined = len(self.greens), len(self.quarantined)
         held = len([sid for sid in self.held if sid not in self.greens])
-        unproved = len(
-            [sid for sid in self.to_assert if sid not in self.greens and sid not in self.held]
-        )
-        pending = len(self.scenario_ids) - greens - quarantined - held - unproved
+        waiting = [sid for sid in self.to_assert if sid not in self.greens and sid not in self.held]
+        pending = len(self.scenario_ids) - greens - quarantined - held
         kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
-        kept += f", {unproved} sin probar" if unproved else ""
+        detail = pending_detail(waiting, self.declined)
         return [
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
-            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}."
+            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
         ]
 
 
@@ -766,23 +791,20 @@ def _greens_line(view: StatusView, status: Mapping[str, str]) -> str:
         if counts[kind]
     ]
     detail = f" ({', '.join(parts)})" if parts else ""
-    held = _left_out(view, status, "held")
-    unproved = _left_out(view, status, "to_assert")
-    pending = len(status) - len(greens) - quarantined - held - unproved
+    held = len(_left_out(view, status, "held"))
+    waiting = _left_out(view, status, "to_assert")
+    pending = len(status) - len(greens) - quarantined - held
     return (
         f"Verdes: {len(greens)} de {len(status)}{detail}. En cuarentena: {quarantined}."
-        f"{_held_text(held)}{_unproved_text(unproved)} Pendientes: {pending}."
+        f"{_held_text(held)} Pendientes: {pending}"
+        f"{pending_detail(waiting, view.progress.declined)}."
     )
 
 
-def _left_out(view: StatusView, status: Mapping[str, str], reason: ExclusionReason) -> int:
+def _left_out(view: StatusView, status: Mapping[str, str], reason: ExclusionReason) -> list[str]:
     """The scenarios left out for a reason and still pending: a field of their own, never a
     status (N6)."""
-    return len([sid for sid in _excluded(view, reason) if status.get(sid) == "pending"])
-
-
-def _unproved_text(unproved: int) -> str:
-    return f" Sin probar: {unproved}." if unproved else ""
+    return [sid for sid in _excluded(view, reason) if status.get(sid) == "pending"]
 
 
 def _held_text(held: int) -> str:

@@ -61,6 +61,7 @@ from lictor.adapters.config.profiles.python_uv import (
     lictor_gherkin,
     lictor_impostor,
     lictor_metadata,
+    lictor_module_names,
     lictor_outcome,
     lictor_project_path,
     lictor_survey,
@@ -749,6 +750,7 @@ def test_profile_reaches_the_sources_only_after_the_tool_has_started() -> None:
         "lictor_api.py",
         "lictor_with_src.py",
         "lictor_deprecations.py",
+        "lictor_module_names.py",
     ]
     assert all(path.is_file() for path in spec.files)
     assert spec.files_dir_command.startswith("{env_dir}/bin/python -I -B -c")
@@ -1190,6 +1192,7 @@ def test_a_new_defence_reaches_a_project_initialized_before_it(tmp_path: Path) -
         lictor_api.__file__,
         lictor_with_src.__file__,
         lictor_deprecations.__file__,
+        lictor_module_names.__file__,
     ):
         (profiles / "python_uv" / Path(plugin).name).write_text("", encoding="utf-8")
 
@@ -1236,6 +1239,7 @@ def test_profile_no_longer_assumes_a_project_dependency() -> None:
         "lictor_targets",
         "lictor_doubles",
         "lictor_deprecations",
+        "lictor_module_names",
     ]
     assert "PYTEST_PLUGINS" not in verification.env
 

@@ -43,7 +43,7 @@ jobs:
   # A pull request runs in layers. Everything small and medium runs on Linux with every Python and
   # on macOS with one: Python 3.12 on macOS is what a maintainer runs locally. The audit
   # reproduction cases (`repro`, each one a real project built with uv) run once on Linux and once
-  # on macOS, split in three by duration. The cells of a matrix beyond one per class (`exhaustive`)
+  # on macOS, split in four by duration. The cells of a matrix beyond one per class (`exhaustive`)
   # and `repro` on every platform run in suite-completa.yml: every night, and before every release.
   gates:
     name: Puertas (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -81,18 +81,20 @@ jobs:
         run: uv run python scripts/ci_budget.py slow-tests "$RUNNER_TEMP/gates.xml"
 
   repro:
-    name: Repro (${{ matrix.os }}, Python ${{ matrix.python }}, parte ${{ matrix.group }} de 3)
+    name: Repro (${{ matrix.os }}, Python ${{ matrix.python }}, parte ${{ matrix.group }} de 4)
     needs: changes
     if: needs.changes.outputs.suite != 'false'
     runs-on: ${{ matrix.os }}
-    # A part took 6-12 min on macOS. Three parts keep a Linux one (about 7 min) under a macOS one,
-    # which sets the critical path; four would shorten nothing.
+    # macOS sets the critical path. In three parts a macOS one took 22-25 min on 2026-12-09 (Linux
+    # 10-15), at the 25 min cut, and some were cut; four bring it to about 17-19 min. The cut stays
+    # at 25, under the 2.5 times of the rule above: a part that nears it again asks for another
+    # part, not a longer cut. `CI passed` reads the matrix's one result, whatever its parts.
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
-        group: [1, 2, 3]
+        group: [1, 2, 3, 4]
         include:
           # Python 3.13 on Linux: the self-verification runs 3.12, and so does a maintainer.
           - {os: ubuntu-24.04, python: "3.13"}
@@ -110,7 +112,7 @@ jobs:
       # The parts come from .test_durations, measured; a case missing there counts as the average.
       - run: >-
           uv run pytest tests -n auto -q -m "repro and not toolchain and not exhaustive"
-          --splits 3 --group ${{ matrix.group }} --splitting-algorithm least_duration
+          --splits 4 --group ${{ matrix.group }} --splitting-algorithm least_duration
 
   # The cases on Go and Node with the generic profile (ADR-0020): only here are the toolchains, so
   # every other job leaves them out by their mark. A runner without one fails instead of skipping

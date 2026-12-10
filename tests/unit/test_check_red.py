@@ -706,6 +706,61 @@ def test_check_red_mapping_failure_is_recorded(tmp_path: Path) -> None:
     assert "No se encontró" in error_path.read_text(encoding="utf-8")
 
 
+def test_a_fresh_drivers_mapping_failure_does_not_list_its_reds_as_failures(
+    tmp_path: Path,
+) -> None:
+    """P-A3 of the 0.33.0 pass: the repair after `mapeo` read the expected `NotImplementedError`
+    of the other scenarios as what failed. No test was judged: the agent reads only the mapping,
+    and the person finds every case in `runs/`."""
+    report = _suite(_case_xml("test_iva_001", "not_implemented", message="NotImplementedError"))
+    use_case, request, event_log, _, _ = _real_check(tmp_path, report, 1)
+
+    result = use_case.execute(request)
+
+    told = result.last_error or ""
+    assert "IVA-002" in told
+    assert "NotImplementedError" not in told
+    assert "test_iva_001" not in told
+    assert "no juzgó todavía ningún test" in told
+    event = _rejection(event_log)
+    assert event.data["error"] == told
+    full = (tmp_path / str(event.data["error_path"])).read_text(encoding="utf-8")
+    assert "- test_iva_001" in full
+    assert "NotImplementedError" in full
+
+
+def test_a_fresh_drivers_mapping_failure_keeps_what_cut_the_run(tmp_path: Path) -> None:
+    """A Go panic or a compile error that cut the run is why nothing mapped: the next attempt
+    reads it (the repro of 0.23.0 for Go without its recover)."""
+    report = (
+        '<testsuite><testcase name="test_iva_001">'
+        '<failure message="panic: lictor: no implementado">goroutine 1</failure>'
+        "</testcase></testsuite>"
+    )
+    use_case, request, _, _, _ = _real_check(tmp_path, report, 1)
+
+    told = use_case.execute(request).last_error or ""
+
+    assert "test_iva_001" in told
+    assert "panic: lictor: no implementado" in told
+    assert "no juzgó todavía ningún test" in told
+
+
+def test_a_sealed_drivers_mapping_failure_keeps_its_failing_cases(tmp_path: Path) -> None:
+    """A sealed driver's mapping failure goes to a person, who reads what failed with it."""
+    report = (
+        '<testsuite><testcase name="test_iva_001">'
+        '<failure message="boom">panic</failure></testcase></testsuite>'
+    )
+    use_case, request, _, _, _ = _real_check(tmp_path, report, 1, driver_fresh=False)
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(request)
+
+    assert "test_iva_001" in str(raised.value)
+    assert "no juzgó todavía" not in str(raised.value)
+
+
 @pytest.mark.parametrize(
     ("setup", "reason"),
     [(_WRONG_RED, "escenarios"), (_BROKEN_GREEN, "regla_del_rojo")],
