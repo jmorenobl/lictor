@@ -194,23 +194,29 @@ def test_la_tarifa_reducida_es_publica() -> None:
     assert TIPO_REDUCIDO == 0.10
 ```
 
-Si el módulo entero importa la pieza, salta el módulo antes de importarla:
+Si todos los tests del módulo usan la pieza, impórtala en una fixture que salte antes: cada test
+que la pide se salta con la marca, y el módulo se puede importar aunque la pieza aún no exista.
 
 ```python
-import os
+import importlib
+from types import ModuleType
 
 import pytest
 
-_due = os.environ.get("LICTOR_DUE")
-if _due is not None and "IVA-002" not in _due.split():
-    pytest.skip("lictor: espera a IVA-002", allow_module_level=True)
 
-from iva import TIPO_REDUCIDO  # noqa: E402
+@pytest.fixture(scope="module")
+def iva() -> ModuleType:
+    espera("IVA-002")
+    return importlib.import_module("iva")
+
+
+def test_la_tarifa_reducida_es_publica(iva: ModuleType) -> None:
+    assert iva.TIPO_REDUCIDO == 0.10
 ```
 
-El `# noqa` es de la persona, en su ruta: el agente no lo escribe. Nunca `xfail` con la marca (es
-un fallo esperado, no un salto, y su control falla), ni `os.environ["LICTOR_DUE"]` sin mirar si
-existe: fuera de Lictor la variable no está y el test tiene que correr.
+Nunca `xfail` con la marca (es un fallo esperado, no un salto, y su control falla), ni
+`os.environ["LICTOR_DUE"]` sin mirar si existe: fuera de Lictor la variable no está y el test
+tiene que correr.
 
 **Un fichero de la persona entre los del agente** (una migración que solo hace algo en otro motor
 de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque esté dentro de
