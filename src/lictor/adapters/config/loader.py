@@ -927,30 +927,14 @@ def _profile_files(profile: ProfileVerification, profiles_dir: Path | None) -> l
 def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> Defences:
     """Combine the project's needs with its profile: the profile wins, the project only adds."""
     profile = load_profile(config.profile, profiles_dir)
-    project = config.verification
-    _reject_reserved_names(project, profile.verification, profile.oracle)
-    if not profile.verification.plugins_command:
-        for control in config.controls:
-            if control.when_plugin is not None:
-                raise ConfigError(plugin_without_list_message(control.id))
+    _reject_reserved_names(config.verification, profile.verification, profile.oracle)
+    _reject_plugin_conditions(config, profile.verification)
     code_paths = _union(profile.code_paths, config.code_paths)
     problem = code_paths_problem(code_paths, config.paths.writable)
     if problem is not None:
         raise ConfigError(problem)
     return Defences(
-        verification=VerificationEnvSpec(
-            prepare=profile.verification.prepare or project.prepare,
-            prepare_inherit=[*profile.verification.prepare_inherit, *project.prepare_inherit],
-            prepare_ask=profile.verification.prepare_ask,
-            prepare_home_files=profile.verification.prepare_home_files,
-            inherit=[*profile.verification.inherit, *project.inherit],
-            env={**project.env, **profile.verification.env},
-            files_dir_command=profile.verification.files_dir_command,
-            files=_profile_files(profile.verification, profiles_dir),
-            plugin_variable=profile.verification.plugin_variable,
-            plugins=profile.verification.plugins,
-            plugins_command=profile.verification.plugins_command,
-        ),
+        verification=_verification_spec(profile.verification, config.verification, profiles_dir),
         suppressions=_union(profile.suppressions, config.suppressions),
         banned_patterns=_union(profile.banned_patterns, config.banned_patterns),
         forbidden_paths=_union(profile.forbidden_paths, config.forbidden_paths),
@@ -971,6 +955,34 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
         ci_hooks=dict(profile.survey.ci_hooks) if profile.survey is not None else {},
         module_names_advice=profile.survey.advice.module_names if profile.survey else None,
         detect=tuple(profile.detect),
+    )
+
+
+def _reject_plugin_conditions(config: LictorConfig, profile: ProfileVerification) -> None:
+    """A control that runs only with a plugin needs the profile's command that lists them."""
+    if profile.plugins_command:
+        return
+    for control in config.controls:
+        if control.when_plugin is not None:
+            raise ConfigError(plugin_without_list_message(control.id))
+
+
+def _verification_spec(
+    profile: ProfileVerification, project: ProjectVerification, profiles_dir: Path | None
+) -> VerificationEnvSpec:
+    """The verification environment: the profile's, with what the project adds to it."""
+    return VerificationEnvSpec(
+        prepare=profile.prepare or project.prepare,
+        prepare_inherit=[*profile.prepare_inherit, *project.prepare_inherit],
+        prepare_ask=profile.prepare_ask,
+        prepare_home_files=profile.prepare_home_files,
+        inherit=[*profile.inherit, *project.inherit],
+        env={**project.env, **profile.env},
+        files_dir_command=profile.files_dir_command,
+        files=_profile_files(profile, profiles_dir),
+        plugin_variable=profile.plugin_variable,
+        plugins=profile.plugins,
+        plugins_command=profile.plugins_command,
     )
 
 
