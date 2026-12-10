@@ -487,22 +487,25 @@ class WaitedProof:
 def waited_from_record(raw: object) -> WaitedProof | None:
     """`WaitedProof.record` read back, as the probe at the end keeps it in the run's state; None
     for one out of its shape."""
-    if not isinstance(raw, Mapping):
+    if not isinstance(raw, Mapping) or not _proof_shaped(raw):
         return None
-    candidates, held = raw.get("candidates"), raw.get("held")
-    due, passes, evidence = raw.get("due_hash"), raw.get("passes"), raw.get("evidence")
-    if not isinstance(candidates, list) or not isinstance(held, Mapping):
-        return None
-    if not isinstance(passes, int) or not all(
-        value is None or isinstance(value, str) for value in (due, evidence)
-    ):
-        return None
+    due, evidence = raw.get("due_hash"), raw.get("evidence")
     return WaitedProof(
-        tuple(str(sid) for sid in candidates),
-        {str(sid): str(why) for sid, why in held.items()},
+        tuple(str(sid) for sid in raw["candidates"]),
+        {str(sid): str(why) for sid, why in raw["held"].items()},
         due if isinstance(due, str) else None,
-        passes,
+        int(raw["passes"]),
         evidence if isinstance(evidence, str) else None,
+    )
+
+
+def _proof_shaped(raw: Mapping[str, object]) -> bool:
+    texts = (raw.get("due_hash"), raw.get("evidence"))
+    return (
+        isinstance(raw.get("candidates"), list)
+        and isinstance(raw.get("held"), Mapping)
+        and isinstance(raw.get("passes"), int)
+        and all(text is None or isinstance(text, str) for text in texts)
     )
 
 

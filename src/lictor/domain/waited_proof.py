@@ -23,6 +23,7 @@ from lictor.domain.person_tests import (
     HELD_AGAIN,
     HELD_FAILED,
     HELD_UNATTRIBUTED,
+    PersonTests,
     WaitedProof,
     WaitingTest,
     WaitRules,
@@ -140,12 +141,16 @@ def _tells(entry: ControlEntry) -> bool:
     judged = _judged(entry)
     if judged is None or judged.people is None or not isinstance(entry.outcome, Executed):
         return False
-    if entry.outcome.ran.execution.timed_out:
-        return False
-    if any(case.status in _FAILING and not case.classname for case in judged.cases):
+    return not entry.outcome.ran.execution.timed_out and _read_whole(judged, judged.people)
+
+
+def _read_whole(judged: Judged, people: PersonTests) -> bool:
+    """Whether a judged report saw every module: none failed to load, and a failure is told by
+    a failing case or an overdue mark, not by the exit code alone."""
+    failing = [case for case in judged.cases if case.status in _FAILING]
+    if any(not case.classname for case in failing):
         return False  # a whole module that didn't load: its tests weren't seen
-    failing = any(case.status in _FAILING for case in judged.cases)
-    return not isinstance(judged.verdict, Failed) or failing or bool(judged.people.overdue)
+    return not isinstance(judged.verdict, Failed) or bool(failing) or bool(people.overdue)
 
 
 def _judged(entry: ControlEntry | None) -> Judged | None:
