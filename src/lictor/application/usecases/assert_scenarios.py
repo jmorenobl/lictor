@@ -6,6 +6,10 @@ does, and finds each asked scenario's test by its ID. A new test that passes goe
 of the interface, the same code the red check proves with; a reopened one never does: its test is
 the same one, and only a person knows whether the specification changed only in its wording.
 
+Before a test some person's test waits for is registered as proved or asked about, the blocking
+controls of the attempt run again with it due (ADR-0026, point 3): what that second run can't
+prove is `waited`, which nobody is asked about either.
+
 The probe judges; it commits nothing. What the interface proved is registered with one empty
 commit (`commit_proved`), and what a person asserts with another (`commit_asserted`), each with
 the facts the person read, in its body and in its events.
@@ -17,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.events import new_event
+from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
     AcceptanceSetup,
     InterfaceCheck,
@@ -24,7 +29,7 @@ from lictor.application.interface_check import (
     RunBroken,
     ToProve,
 )
-from lictor.application.ports import AuditSink, ReportReader, Vcs
+from lictor.application.ports import AuditSink, ReportReaders, Vcs
 from lictor.application.run_files import (
     describe_crash,
     format_output,
@@ -33,8 +38,8 @@ from lictor.application.run_files import (
     verification_tree,
 )
 from lictor.application.spec_history import ASSERTED_TRAILER, RUN_TRAILER
-from lictor.application.usecases.verify_attempt import describe_tampering
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.application.waited_run import WaitedRun
 from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
     Moment,
@@ -43,11 +48,18 @@ from lictor.domain.assertion import (
     probed,
     proved_body,
     proved_subject,
+    waited_test,
     why_text,
 )
+from lictor.domain.controls import Control
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, TestCaseResult
-from lictor.domain.reports import JUnitReport
+from lictor.domain.person_tests import (
+    WaitedProof,
+    WaitingTest,
+    WaitRules,
+    waited_from_record,
+)
 from lictor.domain.rules import (
     INTERFACE_PROOF_VALUE,
     MapLink,
@@ -56,6 +68,7 @@ from lictor.domain.rules import (
 )
 from lictor.domain.scenario_tests import ScenarioTest, map_scenario_tests
 from lictor.domain.verdicts import Crashed, Execution, trust
+from lictor.domain.waited_proof import WaitedRequest
 
 ProbeClass = Literal["new", "reopened"]
 SCENARIO_GREEN = "lictor.scenario.green.v1"
@@ -75,17 +88,26 @@ class AssertionAcceptance:
     link: MapLink = "name"
     interface_impostor: InterfaceImpostor | None = None
     targets_variable: str | None = None
+    # The `attempt` controls: the blocking JUnit ones run again for what a person's test waits
+    # for (ADR-0026, point 3).
+    controls: Sequence[Control] = ()
 
 
 @dataclass(frozen=True)
 class ProbeRequest:
-    """What to judge: these scenarios, by class, over a revision, for a run's evidence."""
+    """What to judge: these scenarios, by class, over a revision, for a run's evidence.
+
+    `waits` is what is due over that revision; without it, no second run. `person_waits` are the
+    tests that wait, as the run's state has them; None finds them with a run of their own.
+    """
 
     run_id: str
     classes: Mapping[str, ProbeClass]
     scenario_ids: Sequence[str]  # the whole specification: a test of another one is no one's
     scenario_files: Mapping[str, str] = field(default_factory=dict)  # relative to the project
     rev: str = "HEAD"
+    waits: WaitRules | None = None
+    person_waits: Sequence[WaitingTest] | None = None
 
 
 @dataclass(frozen=True)
@@ -108,13 +130,26 @@ class AssertionProbe:
     rev: str
     tests: Mapping[str, ProbedTest] = field(default_factory=dict)
     error: ProbeError | None = None
+    waited: WaitedProof | None = None  # the second run, if one ran (ADR-0026)
 
     def having(self, *outcomes: str) -> list[ProbedTest]:
         return [test for test in self.tests.values() if test.outcome in outcomes]
 
     def record(self) -> dict[str, object]:
-        """What the state keeps: the revision, and each test's outcome and kind (M3)."""
-        return {"head": self.rev, "ids": {sid: t.record() for sid, t in self.tests.items()}}
+        """What the state keeps: the revision, each test's outcome and kind (M3), and the
+        second run, if one ran (ADR-0026)."""
+        kept: dict[str, object] = {
+            "head": self.rev,
+            "ids": {sid: t.record() for sid, t in self.tests.items()},
+        }
+        if self.waited is not None:
+            kept["waited"] = self.waited.record()
+        return kept
+
+    @classmethod
+    def of(cls, raw: Mapping[str, object], tests: Mapping[str, ProbedTest]) -> "AssertionProbe":
+        """The probe the state kept, with these of its tests."""
+        return cls(str(raw.get("head", "")), tests, waited=waited_from_record(raw.get("waited")))
 
 
 @dataclass(frozen=True)
@@ -133,17 +168,18 @@ class AssertScenarios:
         self,
         environment: VerificationEnvironment,
         vcs: Vcs,
-        reader: ReportReader[JUnitReport],
+        readers: ReportReaders,
         audit: AuditSink,
         acceptance: AssertionAcceptance,
     ) -> None:
         self.environment = environment
         self.vcs = vcs
-        self.reader = reader
+        self.reader = readers.junit
         self.audit = audit
         self.project_root = acceptance.project_root
         self.acceptance = acceptance
-        self.interface = InterfaceCheck(environment, vcs, reader)
+        self.interface = InterfaceCheck(environment, vcs, readers.junit)
+        self.waited = WaitedRun(environment, readers, vcs, acceptance.project_root)
 
     def probe(self, request: ProbeRequest) -> AssertionProbe:
         """Run the whole acceptance over the revision and judge each scenario asked."""
@@ -163,7 +199,32 @@ class AssertScenarios:
             sid: probed(sid, request.classes[sid], found[sid], proofs.get(sid))
             for sid in request.classes
         }
-        return AssertionProbe(rev, tests)
+        return self._waited(request, step_dir, rev, tests)
+
+    def _waited(
+        self, request: ProbeRequest, step_dir: Path, rev: str, tests: Mapping[str, ProbedTest]
+    ) -> AssertionProbe:
+        """Run the blocking controls again for what would be registered or asked about and a
+        person's test waits for: what that run holds is `waited` (ADR-0026, point 3)."""
+        candidates = [t.sid for t in tests.values() if t.outcome in ("proved", "unproved")]
+        if request.waits is None or not candidates:
+            return AssertionProbe(rev, tests)
+        outcome = self.waited.prove(
+            WaitedRequest(
+                run_id=request.run_id,
+                rev=rev,
+                candidates=candidates,
+                controls=self.acceptance.controls,
+                rules=request.waits,
+                evidence_dir=step_dir / "waited",
+                waits=request.person_waits,
+            )
+        )
+        if outcome.failed_at is not None:
+            return AssertionProbe(rev, error=ProbeError(outcome.failed_at, outcome.reason))
+        held = outcome.proof.held
+        judged = {sid: waited_test(t, held[sid]) if sid in held else t for sid, t in tests.items()}
+        return AssertionProbe(rev, judged, waited=outcome.proof if outcome.proof.passes else None)
 
     def _setup(self, request: ProbeRequest) -> AcceptanceSetup:
         accepting = self.acceptance
@@ -246,11 +307,14 @@ class AssertScenarios:
         }
         subject = registration_subject(names, proved_subject(moment))
         sha = self._commit(probe.rev, f"{subject}\n\n{proved_body(moment)}", trailers)
-        self.announce_proved(Registered(sha, run_id, moment), names)
+        self.announce_proved(Registered(sha, run_id, moment), names, probe.waited)
         return sha
 
-    def announce_proved(self, registered: Registered, ids: Sequence[str]) -> None:
-        """Tell the journal what the commit `sha` registered as proved, once per scenario.
+    def announce_proved(
+        self, registered: Registered, ids: Sequence[str], waited: WaitedProof | None = None
+    ) -> None:
+        """Tell the journal what the commit `sha` registered as proved, once per scenario, with
+        the second run that proved it, if a person's test waited for it (ADR-0026).
 
         `commit_proved` calls it right after its commit; a pass repeated after a kill between
         both calls it again, for what it finds already registered (N1).
@@ -261,6 +325,7 @@ class AssertScenarios:
                 "collateral": True,
                 "proof": "interface",
                 "moment": registered.moment,
+                **_waited_of(sid, waited),
             }
             self._event(SCENARIO_GREEN, registered.run_id, sid, data)
 
@@ -302,6 +367,7 @@ class AssertScenarios:
                 "kind": test.kind,
                 "interface": why_text(test.kind),
                 "moment": registered.moment,
+                **_waited_of(test.sid, probe.waited),
             }
             self._event(SCENARIO_ASSERTED, registered.run_id, test.sid, data)
 
@@ -326,6 +392,13 @@ class AssertScenarios:
             journal.append(
                 new_event(self.audit.clock, kind, run_id, scenario_id=sid, data=dict(data))
             )
+
+
+def _waited_of(sid: str, waited: WaitedProof | None) -> dict[str, object]:
+    """The second run a registration's event keeps: the one that proved that scenario."""
+    if waited is None or sid not in waited.proved:
+        return {}
+    return {"waited": waited.record()}
 
 
 def _passes(test: ScenarioTest) -> bool:

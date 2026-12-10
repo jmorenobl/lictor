@@ -5,10 +5,12 @@ nothing, so Lictor never marks it green on its own. This is how a person does, a
 0.33.0 the scenario needs a test in HEAD, judged first as the run judges one at its end
 (`AssertScenarios`): what the interface proves is registered as proved, without asking; what it
 can't prove the person asserts, with what they read in the commit; and a scenario without a test,
-whose test fails, or doesn't check the result, isn't registered at all, nor are the others.
+whose test fails, or doesn't check the result, isn't registered at all, nor are the others. Nor
+is one a person's test waits for that the second run of the blocking controls, with git's greens
+and it due, couldn't prove (ADR-0026, point 3).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from lictor.application.ports import AuditSink, Vcs
@@ -23,7 +25,8 @@ from lictor.domain.assertion import STOPPING, assertion_text, problem_text
 from lictor.domain.conflict_pause import split_ids
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
 from lictor.domain.model import PreconditionProblem, Scenario
-from lictor.domain.rules import registration_problems
+from lictor.domain.person_tests import WaitRules
+from lictor.domain.rules import ScenarioClass, registration_problems
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,8 @@ class _Asked:
     identity: str
     classes: dict[str, ProbeClass] = field(default_factory=dict)
     scenarios: tuple[Scenario, ...] = ()
+    # What is due by git's greens for HEAD's specification (ADR-0026).
+    waits: WaitRules | None = None
 
 
 class RegisterScenarios:
@@ -89,6 +94,7 @@ class RegisterScenarios:
                 classes=asked.classes,
                 scenario_ids=[s.id.value for s in asked.scenarios],
                 scenario_files={s.id.value: s.file for s in asked.scenarios},
+                waits=asked.waits,
             )
         )
         if probe.error is not None:
@@ -130,7 +136,12 @@ class RegisterScenarios:
             sid: "reopened" if classes[sid] == "reopened" else "new"
             for sid in dict.fromkeys(requested)
         }
-        return _Asked(identity, chosen, tuple(scenarios))
+        return _Asked(identity, chosen, tuple(scenarios), self._waits(classes))
+
+    def _waits(self, classes: Mapping[str, ScenarioClass]) -> WaitRules:
+        """What is due by git for HEAD's specification: its greens (ADR-0026)."""
+        greens = [sid for sid, found in classes.items() if found == "green"]
+        return WaitRules.of(greens, classes, self.history.retired(classes.keys()))
 
     def register_proved(self, plan: RegistrationPlan) -> str | None:
         """Register what the interface proved, without asking: the commit, or None."""

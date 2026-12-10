@@ -14,6 +14,7 @@ from lictor.domain.assertion import (
     decided_record,
     gap_reason,
     given_decision,
+    held_at_end,
     last_asserted,
     moved_reason,
     options_problem,
@@ -28,10 +29,12 @@ from lictor.domain.assertion import (
     stop_reason,
     unasked_note,
     unfinished_scenarios,
+    waited_test,
     waiting_tests,
     why_text,
 )
 from lictor.domain.conflict_pause import SEALED_CONFLICT
+from lictor.domain.excluded import REMEDY
 from lictor.domain.interface_proof import InterfaceProof
 from lictor.domain.model import TestCaseResult
 from lictor.domain.run_standing import Awaiting
@@ -497,3 +500,41 @@ def test_the_terminal_names_every_id_decided() -> None:
 
 def test_a_run_at_the_conflict_pause_waits_for_its_decision() -> None:
     assert awaited(["pause"], {"agent_signal": SEALED_CONFLICT}) == "conflict"
+
+
+def test_a_test_the_second_run_held_is_waited_and_nobody_is_asked_about_it() -> None:
+    """ADR-0026, point 3: at the end nobody will implement it; at `register`, a run can."""
+    held = waited_test(ProbedTest("A", "unproved", "respecified", "test_a"), "falla")
+
+    assert held == ProbedTest("A", "waited", "waited:falla", "test_a")
+    assert ProbedTest.of("A", held.record()) == held
+    told = (
+        "un test de la persona lo espera y la segunda pasada no lo probó: un test que lo espera "
+        "falla"
+    )
+    assert why_text("waited:falla") == told
+    at_end = problem_text(held, "pause")
+    assert at_end.startswith(f"A: {told}. ")
+    assert "átalo a otro, o rehaz el driver con `--new`" in at_end
+    assert problem_text(held).endswith("lanza `lictor run` para que su implementador lo haga pasar")
+    assert stop_reason([held]).startswith("No se puede preguntar a una persona por A: A: un test")
+    # M9 of the review of 0.34.0 B: the driver's remedy only where a driver's test is to blame.
+    assert REMEDY not in stop_reason([held])
+    failing = ProbedTest("B", "failing", "failing:failure", "test_b")
+    assert stop_reason([held, failing]).endswith(REMEDY)
+
+
+def test_the_end_of_a_run_keeps_why_the_probes_second_run_held_each_test() -> None:
+    """ADR-0026: `run.finished` and its report tell the probe's `waited` tests, nothing else."""
+    probe = {
+        "head": "h1",
+        "ids": {
+            "A": {"test": "test_a", "outcome": "waited", "kind": "waited:ausente"},
+            "B": {"test": "test_b", "outcome": "unproved", "kind": "respecified"},
+            "C": "roto",
+        },
+    }
+
+    assert held_at_end(probe) == {"A": "ausente"}
+    assert held_at_end({"ids": "roto"}) == {}
+    assert held_at_end(None) == {}

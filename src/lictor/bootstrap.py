@@ -351,9 +351,10 @@ def _red_oracle(config: LictorConfig, defences: Defences) -> RedOracle:
 
 
 def _assertion_acceptance(
-    root: Path, config: LictorConfig, defences: Defences
+    root: Path, config: LictorConfig, defences: Defences, controls: Sequence[Control]
 ) -> AssertionAcceptance:
-    """The acceptance as the probe at the end runs it: the red check's own."""
+    """The acceptance as the probe at the end runs it: the red check's own, with the controls of
+    the attempt for what a person's test waits for (ADR-0026)."""
     return AssertionAcceptance(
         project_root=root,
         acceptance_run=config.acceptance.run,
@@ -363,6 +364,7 @@ def _assertion_acceptance(
         link=defences.map_link,
         interface_impostor=defences.interface_impostor,
         targets_variable=defences.targets_variable,
+        controls=tuple(controls),
     )
 
 
@@ -491,6 +493,7 @@ def bootstrap_runtime(
         project_root=resolved_root,
         api=_api_baseline(active_config, readers),
         unexecuted=unexecuted,
+        spec_source=spec_source,
     )
 
     # A run never runs the `check` controls (ADR-0007): it gets them apart, only to name them.
@@ -593,9 +596,9 @@ def bootstrap_runtime(
         assert_scenarios=AssertScenarios(
             environment,
             vcs,
-            readers.junit,
+            readers,
             audit_sink,
-            _assertion_acceptance(resolved_root, active_config, defences),
+            _assertion_acceptance(resolved_root, active_config, defences, attempt_controls),
         ),
         profile_name=active_config.profile,
         result_branch=vcs.current_branch() if vcs.is_linked_worktree() else "",

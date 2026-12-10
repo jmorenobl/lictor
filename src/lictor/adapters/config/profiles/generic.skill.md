@@ -162,6 +162,13 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
 - Stubs: `raise NotImplementedError("lictor: no implementado")  # lictor-impostor: return 1 | return 2`.
 - `banned_patterns`: `#\s*noqa`, `#\s*type:\s*ignore`, `pytest\.(skip|xfail)\(`.
 
+**Tests de la persona que esperan a un escenario** (el patrón de la skill de Lictor): valen si el
+JUnit de la orden de la persona conserva el motivo del salto (`lictor: espera a <ID>`) en el
+`message` o el texto de su `<skipped>`. No está comprobado con los reporteros de este perfil
+(`gotestsum`, `node --test`): antes de ofrecerlo, que la persona corra uno con `LICTOR_DUE=""` y
+mire que el informe lleva el motivo. Si no lo lleva, ese test se lee como un salto cualquiera, y
+lo único que lo vigila es `max_skipped` en `lictor check`.
+
 **Lo que este perfil aún no hace:** probar un escenario que el código ya cumple, saber qué ve cada
 control y comprobar que un test compara con el valor del escenario (no solo que mira el
 resultado). La lectura del driver sellado sigue siendo de la persona.

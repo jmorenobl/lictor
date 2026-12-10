@@ -328,3 +328,18 @@ def test_the_list_of_skipped_cases_is_bounded() -> None:
     assert verdict.reason.splitlines()[0] == "Se saltaron 12 casos y el control admite 1:"
     assert verdict.reason.splitlines()[-1] == "  - y 2 más"
     assert len(verdict.reason.splitlines()) == 12
+
+
+def test_a_case_that_waits_for_a_scenario_is_no_skip() -> None:
+    """ADR-0026: a case that waits isn't counted; one without the mark still is (S33)."""
+    report = JUnitReport(
+        (
+            TestCaseResult("test_espera", classname="m", status="skipped", message="espera"),
+            TestCaseResult("test_espera", classname="otro", status="skipped", message="otro"),
+        )
+    )
+
+    assert enforce_max_skipped(Passed(), report, 0, {("m", "test_espera")}) == Failed(
+        "Se saltaron 1 casos y el control admite 0:\n  - test_espera: otro"
+    )
+    assert enforce_max_skipped(Passed(), report, 1, {("m", "test_espera")}) == Passed()

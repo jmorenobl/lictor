@@ -57,6 +57,25 @@ def test_junit_reads_every_case_with_its_status(tmp_path: Path) -> None:
     assert (four.status, four.message, four.details) == ("passed", None, None)
 
 
+def test_junit_keeps_the_type_of_a_skip(tmp_path: Path) -> None:
+    """An expected failure is reported as a skip too: only its type tells them apart (ADR-0026)."""
+    xml = """<testsuite>
+      <testcase name="a" classname="m"><skipped type="pytest.skip" message="r">m:1: r</skipped>
+      </testcase>
+      <testcase name="b" classname="m"><skipped type="pytest.xfail" message="x" /></testcase>
+      <testcase name="c" classname="m"><skipped message="collection skipped">('m', 1)</skipped>
+      </testcase>
+      <testcase name="d" classname="m"><failure type="AssertionError" message="f" /></testcase>
+    </testsuite>
+    """
+    a, b, c, d = _junit(tmp_path, xml).cases
+
+    assert (a.skip_type, a.message, a.details) == ("pytest.skip", "r", "m:1: r")
+    assert b.skip_type == "pytest.xfail"
+    assert (c.skip_type, c.message, c.details) == (None, "collection skipped", "('m', 1)")
+    assert d.skip_type is None
+
+
 def test_junit_reads_the_cases_of_every_suite(tmp_path: Path) -> None:
     xml = (
         "<testsuites><testsuite><testcase name='a'/></testsuite>"

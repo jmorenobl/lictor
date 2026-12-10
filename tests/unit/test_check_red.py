@@ -43,6 +43,7 @@ from lictor.domain.model import (
     ScenarioId,
     TestCaseResult,
 )
+from lictor.domain.person_tests import DUE_VARIABLE, WaitingTest, WaitRules
 from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
@@ -2113,6 +2114,97 @@ def test_check_red_a_new_scenario_the_code_already_met_is_a_proved_collateral(
         assert log.startswith("Comando: ")
 
 
+_PEOPLE = CommandControl(id="people", level="L2", run="people {out}", report="junit")
+_WAITING = WaitingTest("IVA-002", "people", "tests.people", "test_p")
+
+
+class _PersonRunner(_InterfaceRunner):
+    """The interface's reports, and a person's test of IVA-002 in its own control: it skips with
+    its mark until IVA-002 is due, then passes or fails as `passes` says (ADR-0026)."""
+
+    def __init__(self, reports: dict[str, tuple[str, int]], *, passes: bool) -> None:
+        super().__init__(reports)
+        self.passes = passes
+        self.due: list[str] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if cmd[0] != "people":
+            return super().run(cmd, cwd, timeout_s, env)
+        due = (env or {}).get(DUE_VARIABLE, "")
+        self.due.append(due)
+        if "IVA-002" not in due.split():
+            body = '<skipped type="pytest.skip" message="lictor: espera a IVA-002"/>'
+        else:
+            body = "" if self.passes else '<failure message="no"/>'
+        case = f'<testcase classname="tests.people" name="test_p">{body}</testcase>'
+        Path(cmd[-1]).write_text(_suite(case), encoding="utf-8")
+        failed = "IVA-002" in due.split() and not self.passes
+        return CommandOutput(returncode=1 if failed else 0, stdout="", stderr="")
+
+
+def _already_met_waited(
+    tmp_path: Path, *, passes: bool
+) -> tuple[CheckRed, CheckRedRequest, MagicMock, _PersonRunner, MagicMock]:
+    use_case, request, event_log, _, _, vcs = _interface_check(
+        tmp_path,
+        _proved_reports(),
+        controls=[_PEOPLE],
+        waits=WaitRules.of([], ["IVA-001", "IVA-002"]),
+        person_waits=(_WAITING,),
+    )
+    runner = _PersonRunner(_proved_reports(), passes=passes)
+    use_case.environment.runner = runner
+    return use_case, request, event_log, runner, vcs
+
+
+def test_check_red_an_already_met_scenario_a_persons_test_fails_with_stays_pending(
+    tmp_path: Path,
+) -> None:
+    """ADR-0026, point 3: its test ran before nobody implemented it; it holds, without a
+    rejection of the driver, and its implementer gets it."""
+    use_case, request, event_log, runner, vcs = _already_met_waited(tmp_path, passes=False)
+
+    result = use_case.execute(request)
+
+    assert result.ok is True
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "pending"}
+    assert result.held == {"IVA-002": "falla"}
+    assert runner.due == ["", "IVA-002"], "the driver's controls, then the second run"
+    vcs.commit_tree.assert_called_once()
+    assert _events(event_log, "lictor.scenario.green.v1") == []
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["already_met"] == []
+    assert sealed.data["waited"]["held"] == {"IVA-002": "falla"}
+    assert sealed.data["waited"]["candidates"] == ["IVA-002"]
+
+
+def test_check_red_an_already_met_scenario_a_persons_test_passes_with_is_green(
+    tmp_path: Path,
+) -> None:
+    use_case, request, event_log, runner, _ = _already_met_waited(tmp_path, passes=True)
+
+    result = use_case.execute(request)
+
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "green"}
+    assert result.held == {}
+    assert runner.due == ["", "IVA-002"]
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["already_met"] == ["IVA-002"]
+    assert sealed.data["waited"] == {
+        "candidates": ["IVA-002"],
+        "due_hash": WaitRules.of([], ["IVA-001", "IVA-002"]).proving_with(["IVA-002"]).hash,
+        "held": {},
+        "passes": 1,
+        "evidence": sealed.data["waited"]["evidence"],
+    }
+
+
 def test_check_red_tells_the_impostor_where_the_boundary_lies_in_each_clone(
     tmp_path: Path,
 ) -> None:
@@ -3124,6 +3216,35 @@ def test_a_control_and_the_tests_to_fix_go_in_one_rejection(tmp_path: Path) -> N
     spec_source.write_seal.assert_not_called()
 
 
+def test_the_drivers_commit_tells_its_controls_what_is_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0026: the controls on the driver's commit get the greens; the acceptance, nothing."""
+    reports = {"raise NotImplementedError": (_suite(_RED), 1), "return": _PASSES}
+    lint = CommandControl(id="lint", level="L1", run="lint {out}", report="exit-code", mode="block")
+    waits = WaitRules.of(["IVA-001"], ["IVA-001", "IVA-002"])
+    use_case, request, _, _, runner = _impostor_check(
+        tmp_path, reports, controls=[lint], waits=waits
+    )
+    seen: list[tuple[str, dict[str, str]]] = []
+    run = runner.run
+
+    def spy(
+        cmd: Sequence[str], cwd: Path, timeout_s: int | None = None, env: Any = None
+    ) -> CommandOutput:
+        seen.append((cmd[0], dict(env or {})))
+        return run(cmd, cwd, timeout_s, env)
+
+    monkeypatch.setattr(runner, "run", spy)
+
+    use_case.execute(request)
+
+    told = {name: env.get(DUE_VARIABLE) for name, env in seen}
+    assert told.pop("lint") == "IVA-001"
+    assert told
+    assert set(told.values()) == {None}
+
+
 def test_what_the_attempt_before_accepted_and_this_one_rejects_goes_first(tmp_path: Path) -> None:
     use_case, request, _, _, _ = _real_check(
         tmp_path,
@@ -3302,3 +3423,101 @@ def test_the_drivers_own_constants_count_the_tests_no_variant_moved(tmp_path: Pa
 
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["same_as_red"] == ["IVA-001"]
+
+
+class _TamperingPerson(_PersonRunner):
+    """A person's test of IVA-002 that, once IVA-002 is due, changes the run's seal."""
+
+    def __init__(self, reports: dict[str, tuple[str, int]], seal: Path) -> None:
+        super().__init__(reports, passes=True)
+        self.seal = seal
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if cmd[0] == "people" and "IVA-002" in (env or {}).get(DUE_VARIABLE, "").split():
+            self.seal.write_text('{"x": 1}', encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def _tampering(use_case: CheckRed, root: Path, reports: dict[str, tuple[str, int]]) -> Path:
+    seal = root / ".lictor" / "seal.json"
+    seal.parent.mkdir(parents=True, exist_ok=True)
+    seal.write_text("{}", encoding="utf-8")
+    use_case.environment.runner = _TamperingPerson(reports, seal)
+    return seal
+
+
+def test_check_red_a_second_run_that_changed_the_state_rejects_a_fresh_driver(
+    tmp_path: Path,
+) -> None:
+    """M16 of the review of 0.34.0 B: what its tests say never rejects; an L0 of it does."""
+    use_case, request, event_log, _, _ = _already_met_waited(tmp_path, passes=True)
+    seal = _tampering(use_case, tmp_path, _proved_reports())
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert result.failed_at == "L0-estado"
+    assert seal.read_text(encoding="utf-8") == "{}", "restored"
+    assert _events(event_log, "lictor.driver.sealed.v1") == []
+
+
+def test_check_red_a_second_run_that_changed_the_state_stops_a_sealed_driver_saying_why(
+    tmp_path: Path,
+) -> None:
+    """M6 and M16 of the review of 0.34.0 B: the headline names the person's tests, not the
+    driver, though nobody can fix a sealed one in this run."""
+    use_case, request, _, _ = _sealed_with_registration(
+        tmp_path, {"IVA-001": "new", "IVA-002": "new"}
+    )
+    request = replace(
+        request,
+        controls=[_PEOPLE],
+        waits=WaitRules.of([], ["IVA-001", "IVA-002"]),
+        person_waits=(_WAITING,),
+    )
+    reports = {"red": (_REPORT_OFFENDER, 1)}
+    _tampering(use_case, tmp_path, reports)
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(request)
+
+    told = str(raised.value)
+    assert told.startswith("La segunda pasada de los controles")
+    assert "El driver sellado no es válido" not in told
+
+
+def test_check_red_a_fresh_driver_rejected_for_its_tests_pays_no_second_run(
+    tmp_path: Path,
+) -> None:
+    """M5 of the review of 0.34.0 B: IVA-003's test is the driver's to fix, so this attempt
+    won't seal; the second run over IVA-002, already met, would be thrown away."""
+    wrong = (
+        '<testcase name="test_iva_003"><properties><property name="lictor.failure" '
+        'value="error"/></properties><failure message="TypeError"/></testcase>'
+    )
+    reports = {
+        mode: (report.replace("</testsuite>", f"{wrong}</testsuite>"), code)
+        for mode, (report, code) in _proved_reports().items()
+    }
+    use_case, request, event_log, _, _, _ = _interface_check(
+        tmp_path,
+        reports,
+        controls=[_PEOPLE],
+        waits=WaitRules.of([], ["IVA-001", "IVA-002", "IVA-003"]),
+        person_waits=(_WAITING,),
+        all_scenario_ids=[ScenarioId("IVA-001"), ScenarioId("IVA-002"), ScenarioId("IVA-003")],
+    )
+    runner = _PersonRunner(reports, passes=True)
+    use_case.environment.runner = runner
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert runner.due == [""], "the driver's controls only, no second run"
+    assert _events(event_log, "lictor.driver.sealed.v1") == []

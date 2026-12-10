@@ -11,9 +11,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
-from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
+from lictor.application.ports import ReportReaders, SpecSource, Vcs, VerificationCommands
 from lictor.application.run_files import CHECK_DIR, aside_dir, verification_tree
-from lictor.application.spec_history import specified
+from lictor.application.spec_history import (
+    SpecHistory,
+    history_waits,
+    specified,
+    tree_scenarios,
+)
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.check_project import (
     CheckAcceptanceSpec,
@@ -24,8 +29,9 @@ from lictor.application.usecases.check_project import (
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
 from lictor.domain.api import ApiBase, UnresolvedBase
 from lictor.domain.controls import Control, check_selection
-from lictor.domain.errors import PreconditionError
+from lictor.domain.errors import PreconditionError, SpecError
 from lictor.domain.model import CommandOutput
+from lictor.domain.person_tests import SHALLOW_DUE, UNLOADED_DUE, WaitRules
 from lictor.domain.rules import (
     NO_COMMITS,
     NO_DRIVER_YET,
@@ -74,6 +80,8 @@ class CheckWorkingTreeResult:
     acceptance_pending: str | None = None
     # Why a missing driver can't be told from a project that hasn't started: a shallow clone.
     acceptance_note: str | None = None
+    # Why the controls ran without `LICTOR_DUE`, every test with them (ADR-0026).
+    due_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,9 @@ class CheckWorkingTree:
     project_root: Path
     api: ApiBaseline | None = None
     unexecuted: UnexecutedSurvey | None = None
+    # What reads the specification of the verified tree, and with git its greens (ADR-0026):
+    # without it, nothing says what is due.
+    spec_source: SpecSource | None = None
     evidence_dir: Path = field(init=False)
 
     def __post_init__(self) -> None:
@@ -118,6 +129,7 @@ class CheckWorkingTree:
             api_base = self._api_base(base, environment)
             with verification_tree(self.vcs, subject.rev, self.project_root) as tree:
                 pending, note = self._acceptance_state(req, tree)
+                waits, due_note = self._waits(tree, subject.rev)
                 result = check.execute(
                     CheckProjectRequest(
                         project_root=self.project_root,
@@ -134,6 +146,7 @@ class CheckWorkingTree:
                         api_base=api_base,
                         unstarted=self._unstarted(tree),
                         closed_work=True,
+                        waits=waits,
                     )
                 )
             unexecuted = self._unexecuted(environment, base, subject.rev)
@@ -147,7 +160,29 @@ class CheckWorkingTree:
             api_uncompared=uncompared,
             acceptance_pending=NO_DRIVER_YET if pending else None,
             acceptance_note=note,
+            due_note=due_note,
         )
+
+    def _waits(self, tree: Path, rev: str) -> tuple[WaitRules | None, str | None]:
+        """What is due in the verified tree: the greens of `rev`'s history for its specification.
+
+        With work open, a case that waits for a scenario not yet green is told and fails nothing;
+        with it closed every scenario is due, and none can wait. A shallow clone doesn't see the
+        greens: no variable, so every test runs, and it says why; the same when the scenarios
+        don't load.
+        """
+        if self.spec_source is None:
+            return None, None
+        try:
+            scenarios = tree_scenarios(self.spec_source, tree)
+        except SpecError:
+            # As in a shallow clone: nothing says what is due, so a test that skips with the mark
+            # fails its control instead of passing as a common skip.
+            return WaitRules.of(None, ()), UNLOADED_DUE
+        shallow = self.vcs.is_shallow()
+        history = SpecHistory(self.vcs, self.spec_source, rev=rev)
+        waits = history_waits(history, scenarios, shallow=shallow)
+        return waits, SHALLOW_DUE if shallow else None
 
     def _unstarted(self, tree: Path) -> bool:
         return project_unstarted(

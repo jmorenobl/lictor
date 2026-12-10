@@ -2,13 +2,17 @@
 
 import pytest
 
+from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
+    PERSON_TESTS_SHOWN,
     Role,
     driver_greens_rule,
+    driver_person_tests_rule,
     forbidden_rule,
     greens_rule,
     guarded_rule,
     loop_rule,
+    person_tests_rule,
     protected_rule,
     suppressions_rule,
 )
@@ -146,3 +150,31 @@ def test_the_guarded_tests_are_told_apart_from_the_greens() -> None:
         "- El código ya cumple A, B, que esperan que una persona los afirme: no rompas sus "
         "tests; la verificación los comprueba como verdes.\n"
     )
+
+
+def test_the_implementer_hears_the_tests_that_wait_for_its_scenario_by_control() -> None:
+    waits = [
+        WaitingTest("MAX-002", "unit", "tests.a", "t1"),
+        WaitingTest("MAX-002", "unit", "tests.a", "t2"),
+        WaitingTest("MAX-002", "unit", "", "tests.b"),
+        WaitingTest("MAX-002", "arch", "tests.c", "t"),
+    ]
+
+    assert person_tests_rule(waits) == (
+        "- Estos tests de la persona esperan a este escenario y ahora tienen que pasar; no "
+        "puedes cambiarlos, y un salto de ellos es un fallo:\n"
+        "  - control arch: tests.c (1 caso).\n"
+        "  - control unit: tests.a (2 casos), tests.b (1 caso).\n"
+    )
+    assert person_tests_rule([]) == ""
+
+
+def test_the_driver_hears_the_class_names_that_wait_bounded() -> None:
+    modules = [f"tests.m{i:02d}" for i in range(PERSON_TESTS_SHOWN + 3)]
+
+    told = driver_person_tests_rule(modules)
+
+    assert told.startswith("- Tests de la persona esperan a escenarios que escribes: tests.m00")
+    assert f"tests.m{PERSON_TESTS_SHOWN - 1:02d} y 3 más." in told
+    assert f"tests.m{PERSON_TESTS_SHOWN:02d}" not in told
+    assert driver_person_tests_rule([]) == ""

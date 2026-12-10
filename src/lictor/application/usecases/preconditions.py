@@ -14,6 +14,7 @@ from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
 from lictor.application.conventions import rule_files_warnings
+from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
     prepare_scratch,
@@ -21,10 +22,14 @@ from lictor.application.run_files import (
     verification_tree,
 )
 from lictor.application.skill import skill_stub_warning
-from lictor.application.spec_history import SpecHistory, specified
+from lictor.application.spec_history import (
+    SpecHistory,
+    history_waits,
+    specified,
+    tree_scenarios,
+)
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
-from lictor.application.usecases.verify_attempt import IntegritySnapshot
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
 from lictor.domain.api import UnresolvedBase, compare_api
 from lictor.domain.blind_spots import (
@@ -57,6 +62,7 @@ from lictor.domain.head_controls import (
 )
 from lictor.domain.hints import FEATURES_ROOT, ScopedHint, hints_detail, unmatched_paths
 from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
+from lictor.domain.person_tests import WaitingTest, WaitRules, due_size_problem
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
     PromptBudget,
@@ -87,6 +93,7 @@ from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
+from lictor.domain.waited_proof import all_waits
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
 KEPT = (
@@ -134,6 +141,9 @@ class PreconditionCheck:
     warnings: tuple[str, ...] = ()
     # What a check that passed has to tell: `✓ <name>: <detail>`.
     detail: str | None = None
+    # The controls on HEAD: the cases of their blocking JUnit ones that wait for a scenario
+    # (ADR-0026), which a new run keeps in its state.
+    waiting: tuple[WaitingTest, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -193,6 +203,11 @@ class PreconditionsReport:
     def dependency_warnings(self) -> tuple[str, ...]:
         """What «Dependencias de la verificación» warned of, which a new run tells too."""
         return tuple(w for c in self.checks if c.name == DEPENDENCIES for w in c.warnings)
+
+    @property
+    def person_waits(self) -> tuple[WaitingTest, ...]:
+        """The person's tests that wait for a scenario on HEAD, as its controls found them."""
+        return tuple(test for check in self.checks for test in check.waiting)
 
     @property
     def prompt_warnings(self) -> tuple[str, ...]:
@@ -724,6 +739,9 @@ class CheckPreconditions:
         evidence.mkdir(parents=True)
         snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
         with verification_tree(self.vcs, "HEAD", self.project_root) as tree:
+            waits = self._head_waits(tree)
+            if isinstance(waits, PreconditionCheck):
+                return waits
             result = CheckProject(EnvironmentRunner(environment), self.readers).execute(
                 CheckProjectRequest(
                     project_root=self.project_root,
@@ -738,6 +756,7 @@ class CheckPreconditions:
                         any_green=bool(self.vcs.trailer_commits("Scenario")),
                         shallow=self.vcs.is_shallow(),
                     ),
+                    waits=waits,
                 )
             )
         snapshot.verify_and_restore()
@@ -754,7 +773,24 @@ class CheckPreconditions:
             problems.append(PreconditionProblem("config", head_tampered(snapshot.changes)))
         if tampered := environment.ensure(_env_id(req)):
             problems.append(PreconditionProblem("environment", tampered))
-        return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes)
+        waiting = all_waits(result.controls)
+        return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
+
+    def _head_waits(self, tree: Path) -> WaitRules | PreconditionCheck | None:
+        """What is due on HEAD (ADR-0026): its greens in git, as `load_spec` classifies them;
+        None without a `SpecSource`. Scenarios that don't load leave the controls unchecked:
+        `load_spec` stops the run with why. More IDs than one variable holds stop it here."""
+        if self.spec_source is None:
+            return None
+        try:
+            scenarios = tree_scenarios(self.spec_source, tree)
+        except SpecError:
+            return PreconditionCheck(HEAD_CONTROLS, skipped=SCENARIOS_UNLOADED)
+        too_large = due_size_problem(scenario.id.value for scenario in scenarios)
+        if too_large is not None:
+            return PreconditionCheck(HEAD_CONTROLS, (PreconditionProblem("config", too_large),))
+        # The same greens `load_spec` reads, the run's attempts after it too, whatever the depth.
+        return history_waits(SpecHistory(self.vcs, self.spec_source), scenarios)
 
     def _start_contract(
         self, environment: VerificationEnvironment, req: PreconditionsRequest

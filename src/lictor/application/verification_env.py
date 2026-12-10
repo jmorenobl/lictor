@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from lictor.application.events import new_event
-from lictor.application.ports import AuditSink, CommandRunner, Vcs
+from lictor.application.ports import AuditSink, CommandRunner, Vcs, VerificationCommands
 from lictor.application.run_files import (
     VERIFY_ENV_DIR,
     remove_tree,
@@ -79,7 +79,7 @@ class EnvironmentRunner:
     The environment decides the variables: whatever a caller passes as `env` is not used.
     """
 
-    environment: "VerificationEnvironment"
+    environment: VerificationCommands
 
     def run(
         self,

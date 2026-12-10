@@ -706,14 +706,18 @@ class GitCli(Vcs, Worktrees, TextSearch):
                 values.append(stripped)
         return values
 
-    def trailer_commits(self, key: str) -> list[tuple[str, list[str]]]:
-        """Read every commit with the trailer in one call: NUL ends a record, LF a value.
+    def trailer_commits(self, key: str, rev: str = "HEAD") -> list[tuple[str, list[str]]]:
+        """Read every commit of `rev`'s history with the trailer in one call: NUL ends a record,
+        LF a value.
 
         A repository without commits has none, rather than an error.
         """
-        if self._run_git(["rev-parse", "--verify", "-q", "HEAD"], check=False).returncode != 0:
+        commit = f"{rev}^{{commit}}"
+        if self._run_git(["rev-parse", "--verify", "-q", commit], check=False).returncode != 0:
             return []
-        log = self._run_git(["log", f"--format=%H%n%(trailers:key={key},valueonly)%x00"]).stdout
+        log = self._run_git(
+            ["log", f"--format=%H%n%(trailers:key={key},valueonly)%x00", commit, "--"]
+        ).stdout
         found: list[tuple[str, list[str]]] = []
         for record in log.split("\0"):
             sha, _, values = record.strip().partition("\n")

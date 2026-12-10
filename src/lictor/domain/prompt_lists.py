@@ -10,6 +10,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
+from lictor.domain.person_tests import WaitingTest
+
 Role = Literal["driver", "implement", "refactor"]
 
 _KEEP_MOVED: Final = (
@@ -152,6 +154,51 @@ def protected_rule(protected: Sequence[str]) -> str:
     """What the driver doesn't touch besides its own paths."""
     named = f" No toques {_listed(protected)}." if protected else ""
     return f"- No implementes la funcionalidad.{named}\n"
+
+
+# How many class names of a person's tests a prompt names: the rest are counted (ADR-0026).
+PERSON_TESTS_SHOWN: Final = 20
+
+
+def _bounded(names: Sequence[str]) -> str:
+    shown = _listed(names[:PERSON_TESTS_SHOWN])
+    rest = len(names) - PERSON_TESTS_SHOWN
+    return f"{shown} y {rest} más" if rest > 0 else shown
+
+
+def person_tests_rule(waits: Sequence[WaitingTest]) -> str:
+    """The person's tests that wait for the implementer's scenario, by class name with their
+    control (ADR-0026, point 5): due now, they run in its verification."""
+    if not waits:
+        return ""
+    by_control: dict[str, dict[str, int]] = {}
+    for test in waits:
+        counts = by_control.setdefault(test.control, {})
+        counts[test.module] = counts.get(test.module, 0) + 1
+    lines = [
+        "- Estos tests de la persona esperan a este escenario y ahora tienen que pasar; no puedes "
+        "cambiarlos, y un salto de ellos es un fallo:\n"
+    ]
+    for control, counts in sorted(by_control.items()):
+        named = [f"{module} ({_cases(count)})" for module, count in sorted(counts.items())]
+        lines.append(f"  - control {control}: {_bounded(named)}.\n")
+    return "".join(lines)
+
+
+def _cases(count: int) -> str:
+    return "1 caso" if count == 1 else f"{count} casos"
+
+
+def driver_person_tests_rule(modules: Sequence[str]) -> str:
+    """The class names of the person's tests that wait for the scenarios the driver writes: it
+    fixes the interface's names, and the seal doesn't let them change (ADR-0026, point 5)."""
+    if not modules:
+        return ""
+    return (
+        f"- Tests de la persona esperan a escenarios que escribes: {_bounded(modules)}. Léelos "
+        "antes de fijar los nombres de la interfaz: el sello no deja cambiarlos, y esos tests "
+        "no los toca nadie más que la persona.\n"
+    )
 
 
 def filled(template: str, replacements: Mapping[str, str]) -> str:

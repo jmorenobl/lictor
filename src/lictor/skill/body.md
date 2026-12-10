@@ -102,15 +102,49 @@ cargar.
 tests en una ruta protegida, con su control:
 
 - La capa que no se prueba con escenarios (vistas, formularios, permisos en la vista): tests de la
-  persona en `paths.protected` que el agente tiene que hacer pasar. Si no existen aún las piezas,
-  esos tests se saltan; con `"max_skipped": 0` en su control, `lictor check` no admite que sigan
-  saltados al cerrar el hito.
+  persona en `paths.protected` que el agente tiene que hacer pasar, cada uno atado al escenario
+  que trae su pieza (abajo). Con `"max_skipped": 0` en su control, `lictor check` no admite al
+  cerrar el hito un salto que no espera a ningún escenario.
 - Una transacción: solo se prueba haciendo fallar lo que va después dentro de ella, y cada test ya
   corre dentro de una. Si un servicio escribe más de una fila, que lo diga `hints`, y que lo pruebe
   un test de la persona que haga fallar la segunda escritura.
 - Un id que coincide con el de otra tabla: con bases de datos vacías, la primera fila de cada
   tabla suele tener el mismo id, y guardar uno en lugar del otro pasa todos los tests. Que algún
   test cree antes otras filas, para que los ids no coincidan.
+
+**Lo obligatorio que no es un Entonces** (un unitario que pides, una regla de arquitectura, lo
+que decide un README): un test de la persona, fuera de lo que escribe el agente
+(`paths.protected`), en un control JUnit que bloquea en cada intento (`"mode": "block"`,
+`"stage": "attempt"`), atado al escenario que trae su pieza. Pedirlo solo en `hints` no basta: un
+run puede acabar en verde sin escribirlo, y lo que se escribe en un intento que va a cuarentena se
+pierde con él.
+
+- Lictor pasa a cada orden de los controles la variable `LICTOR_DUE`, con los ID de los
+  escenarios que ya deben cumplirse, separados por espacios. El test salta con el motivo
+  `lictor: espera a <ID>` mientras su ID no esté en la variable **y la variable exista**. Vacía no
+  es ausente: en el primer run existe y está vacía, y todo test que espera salta; sin ella (la CI
+  del proyecto, fuera de Lictor) todo test corre. Tras los dos puntos puedes seguir con texto
+  libre: `lictor: espera a MAX-001: la tabla de tarifas`.
+- Cuando su escenario ya toca, corre: el implementador de ese escenario lo oye, y su intento no se
+  acepta hasta que pase. Un test que salta cuando ya le tocaba, que espera a un escenario que no
+  está en `features/` o con la marca mal escrita, hace fallar su control. Antes de dar por verde
+  sin agente un escenario al que espera (un colateral, uno que ya se cumplía), Lictor vuelve a
+  correr esos controles con él en la lista, y si el test no pasa lo deja pendiente.
+- Átalo al escenario que trae la pieza, no a uno anterior: el driver lee esos tests para fijar
+  los nombres de la interfaz, y un test que espera a un escenario que nadie implementa en el run
+  para el final con exit 10.
+- Un test, una espera: cada test (o cada fichero, si salta entero) espera a un solo escenario.
+  Si un salto que cubre muchos tests espera a A y dentro hay tests que esperan a B, mientras A no
+  toca solo se ve que esperan a A: B puede pasar a verde sin agente sin que su test corra, y si A
+  no se implementa en el run, B se queda verde con su test sin correr. Lictor no puede verlo.
+- Cada decisión de un README o de la conversación necesita un escenario o, si no lo merece, un
+  test así. Lo que solo está en prosa no lo verifica nadie.
+- Explica el patrón a la persona, no en `hints`: si `hints` describe cómo se salta un test, el
+  aviso de `doctor` sobre lo que el perfil prohíbe al agente puede saltar, aunque el salto sea de
+  la persona.
+- `lictor check` con trabajo abierto dice cuántos casos esperan a cada escenario sin fallar; con
+  todo en verde, todo test corre. En un clon superficial no ve los verdes, no fija la variable y
+  corre todos.
 
 **Lo que no es un escenario:** si algo solo se cumple cambiando una ruta que solo puede tocar una
 persona (una pipeline, una dependencia, la configuración de una herramienta), díselo:

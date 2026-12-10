@@ -24,6 +24,7 @@ def _parse_test_case(tc_elem: ET.Element) -> TestCaseResult:
     status: Literal["passed", "failure", "error", "skipped"] = "passed"
     message: str | None = None
     details: str | None = None
+    skip_type: str | None = None
 
     if failure is not None:
         status = "failure"
@@ -37,6 +38,7 @@ def _parse_test_case(tc_elem: ET.Element) -> TestCaseResult:
         status = "skipped"
         message = skipped.attrib.get("message")
         details = skipped.text
+        skip_type = skipped.attrib.get("type")
 
     return TestCaseResult(
         name=name,
@@ -45,6 +47,7 @@ def _parse_test_case(tc_elem: ET.Element) -> TestCaseResult:
         message=message,
         details=details,
         properties=_properties(tc_elem),
+        skip_type=skip_type,
     )
 
 

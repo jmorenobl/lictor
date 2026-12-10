@@ -8,6 +8,7 @@ import pytest
 
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.model import TestCaseResult
+from lictor.domain.person_tests import WaitRules, judge_person_tests
 from lictor.domain.reports import (
     CoverageReport,
     InvalidReport,
@@ -272,6 +273,27 @@ def test_a_record_from_before_the_skipped_cases_reads_with_none() -> None:
     assert isinstance(recorded, RecordedExecuted)
     assert isinstance(recorded.judgement, RecordedJudged)
     assert recorded.judgement.skipped == ()
+
+
+# ADR-0026: what a control's cases that wait for a scenario were, and what was due there. The
+# journal keeps them; the report tells their overdue ones through the control's reason.
+def test_a_record_keeps_the_cases_that_wait_and_the_hash_of_what_was_due() -> None:
+    rules = WaitRules.of(["A-1"], ["A-1", "B-1"])
+    report = JUnitReport(
+        (
+            TestCaseResult("t1", classname="m", status="skipped", message="lictor: espera a B-1"),
+            TestCaseResult("t2", classname="m", status="skipped", message="lictor: espera a A-1"),
+        )
+    )
+    people = judge_person_tests(report.cases, rules)
+    record = control_record(_entry(Executed(_RAN, Judged(report, Passed(), people))))
+
+    kept = json.loads(json.dumps(record))["person_tests"]
+
+    assert (kept["due_hash"], kept["waiting"], kept["overdue"]) == (rules.hash, 1, 1)
+    assert kept["by_scenario"] == {"B-1": 1}
+    assert [case["name"] for case in kept["cases"]] == ["t2", "t1"]
+    assert isinstance(control_from_record(record), RecordedExecuted)
 
 
 def test_a_record_names_what_happened_to_the_control() -> None:

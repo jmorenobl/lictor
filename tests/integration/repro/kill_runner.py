@@ -22,11 +22,14 @@ seals without it, and the run pauses at its end for a person's assertion; `LICTO
 the assertion it is launched with, as `--assert <ID> --yes` gives it (`none` for `--no-assert`).
 Its points: `red_check:sin_afirmar`, the seal that left it to assert not yet in the checkpoint;
 `assert_scenarios:despues`, the probe at the end done; `pause:afirmacion`, the assertion applied
-and its event written, not yet in the checkpoint; and `commit_assertions:despues`, the branch
-moved to the assertion's commit. In the mode `reparar` (0.33.0) the driver's first attempt adds a
-suppression, which L0 rejects, and its retry, finding that attempt in its copy, takes it out: the
-point `build_driver:reparando` is inside that retry. Its resume repeats the call from the same
-attempt; one from HEAD would add the suppression again and run out of attempts.
+and its event written, not yet in the checkpoint; `commit_assertions:despues`, the branch
+moved to the assertion's commit; and `assert_scenarios:segunda_pasada`, inside the second run of
+the blocking controls before IVA-001 is asked about, a person's test waiting for it (ADR-0026):
+a command of it has run in its clean clone, which is still there. In the mode `reparar` (0.33.0)
+the driver's first attempt adds a suppression, which L0 rejects, and its retry, finding that
+attempt in its copy, takes it out: the point `build_driver:reparando` is inside that retry. Its
+resume repeats the call from the same attempt; one from HEAD would add the suppression again and
+run out of attempts.
 """
 
 import os
@@ -44,6 +47,7 @@ from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.application.waited_run import WaitedRun
 from lictor.bootstrap import BootstrapResult, bootstrap_runtime
 from lictor.domain.conflict_pause import Decision, split_ids
 from lictor.domain.errors import LictorError
@@ -92,6 +96,7 @@ class _Stall:
         self.release = release
         self.done = False
         self.node = ""
+        self.waiting = False
 
     def enter(self, node: str) -> None:
         self.node = node
@@ -103,6 +108,14 @@ class _Stall:
             self.at("red_check:registro")
         elif self.node in ("commit", "commit_refactor"):
             self.at(f"{self.node}:durante")
+
+    def second_run(self, running: bool) -> None:
+        """Inside the second run of the probe at the end (ADR-0026), or out of it."""
+        self.waiting = running
+
+    def ran_in_second_run(self) -> None:
+        if self.waiting and self.node == "assert_scenarios":
+            self.at("assert_scenarios:segunda_pasada")
 
     def inside(self, node: str) -> None:
         """Stop at `<node>:durante` only while that node runs: the same call happens elsewhere."""
@@ -170,6 +183,9 @@ def _install(stall: _Stall) -> None:
     _around(GitCli, "advance_head", _nothing, stall.advanced)
     # A command of the refactor's verification ran in its clean clone, which is still there.
     _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_refactor"))
+    # A command of the second run at the end ran in its clean clone, which is still there.
+    _around(WaitedRun, "_pass", partial(stall.second_run, True), partial(stall.second_run, False))
+    _around(VerificationEnvironment, "run", _nothing, stall.ran_in_second_run)
 
 
 def _driver(mode: str, stall: _Stall) -> Callable[[AgentTask, int], None]:

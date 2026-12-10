@@ -169,6 +169,60 @@ hace falta copiar `writable` ni `driver`), con su control en cada intento (`"sta
 `"mode": "block"`), y el aviso de «Lo que los controles no ven» aceptado en
 `blind_spots.accepted`: el agente no puede relajarlos.
 
+**Un test de la persona que espera a un escenario** (el patrón de la skill de Lictor): en
+`tests/personas/`, protegida (`"paths": {"protected": ["tests/personas/"]}`), con su control en
+cada intento: `{"id": "personas", "level": "L2", "run": "uv run pytest tests/personas -q
+--junitxml {out}", "report": "junit", "mode": "block", "stage": "attempt", "empty_exit_codes":
+[5]}`. Un caso que espera:
+
+```python
+import os
+
+import pytest
+
+
+def espera(escenario: str) -> None:
+    due = os.environ.get("LICTOR_DUE")
+    if due is not None and escenario not in due.split():
+        pytest.skip(f"lictor: espera a {escenario}")
+
+
+def test_la_tarifa_reducida_es_publica() -> None:
+    espera("IVA-002")
+    from iva import TIPO_REDUCIDO
+
+    assert TIPO_REDUCIDO == 0.10
+```
+
+Si todos los tests del módulo usan la pieza, impórtala en una fixture que salte antes: cada test
+que la pide se salta con la marca, y el módulo se puede importar aunque la pieza aún no exista.
+
+```python
+import importlib
+from types import ModuleType
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def iva() -> ModuleType:
+    espera("IVA-002")
+    return importlib.import_module("iva")
+
+
+def test_la_tarifa_reducida_es_publica(iva: ModuleType) -> None:
+    assert iva.TIPO_REDUCIDO == 0.10
+```
+
+Esa fixture espera por todo el módulo: no llames a `espera` con otro escenario en un test que la
+pide, ni pongas en ese módulo tests que esperen a otro. El informe solo dice el primer salto, así
+que el segundo escenario no se ve esperando y puede pasar a verde sin que su test corra. Un
+escenario esperado por test o por módulo.
+
+Nunca `xfail` con la marca (es un fallo esperado, no un salto, y su control falla), ni
+`os.environ["LICTOR_DUE"]` sin mirar si existe: fuera de Lictor la variable no está y el test
+tiene que correr.
+
 **Un fichero de la persona entre los del agente** (una migración que solo hace algo en otro motor
 de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque esté dentro de
 `src/`. Ningún papel puede cambiarla: el intento que la toca se rechaza.

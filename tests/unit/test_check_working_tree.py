@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.ports import AuditSink, Clock, EventLog
@@ -21,15 +22,24 @@ from lictor.application.usecases.check_project import (
 from lictor.application.usecases.check_working_tree import (
     CheckWorkingTree,
     CheckWorkingTreeRequest,
+    CheckWorkingTreeResult,
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.api import ApiBase
 from lictor.domain.controls import CommandControl
 from lictor.domain.errors import EnvironmentUnavailableError, PreconditionError
 from lictor.domain.model import CommandOutput
+from lictor.domain.person_tests import (
+    DUE_VARIABLE,
+    SHALLOW_DUE,
+    UNLOADED_DUE,
+    PersonTests,
+    waiting_lines,
+)
 from lictor.domain.reports import ApiReport
+from lictor.domain.results import Executed, Judged
 from tests import results
-from tests.readers import all_readers
+from tests.readers import ReportingRunner, all_readers
 
 GIT = shutil.which("git") or "git"
 LINT = CommandControl("lint", "L1", "lint src", report="exit-code")
@@ -273,3 +283,164 @@ def test_check_closes_the_work_it_verifies(project: Path, monkeypatch: pytest.Mo
     _use_case(project, FakeRunner()).execute(_request())
 
     assert [request.closed_work for request in seen] == [True]
+
+
+# ADR-0026: what is due in `lictor check` is what git says is green, for the verified tree.
+_FEATURE = """# language: es
+Característica: Préstamos
+  @A-1
+  Escenario: Uno
+    Dado algo
+    Entonces otra cosa
+
+  @B-1
+  Escenario: Dos
+    Dado algo más
+    Entonces nada
+"""
+_WAITS_FOR_B = (
+    '<testsuite><testcase classname="m" name="test_ok"/>'
+    '<testcase classname="m" name="test_b"><skipped type="pytest.skip" '
+    'message="lictor: espera a B-1: falta el comando"/></testcase></testsuite>'
+)
+PERSON = CommandControl("person", "L2", "person {out}", report="junit", max_skipped=0)
+
+
+def _green(project: Path, *scenarios: str) -> str:
+    """Commit what there is as the green of those scenarios, as a run would."""
+    _git(project, "add", "-A")
+    trailers = [arg for sid in scenarios for arg in ("--trailer", f"Scenario: {sid}")]
+    _git(project, "commit", "-q", "--allow-empty", "-m", "verde", *trailers)
+    return _git(project, "rev-parse", "HEAD")
+
+
+def _specified(project: Path) -> None:
+    (project / "features").mkdir()
+    (project / "features" / "prestamos.feature").write_text(_FEATURE, encoding="utf-8")
+
+
+def _waiting_check(project: Path, **changes: object) -> tuple[CheckWorkingTree, ReportingRunner]:
+    runner = ReportingRunner()
+    runner.set_report("person", CommandOutput(0, "", ""), _WAITS_FOR_B)
+    use_case = _use_case(project, runner)
+    use_case.spec_source = GherkinSource()
+    for name, value in changes.items():
+        setattr(use_case, name, value)
+    return use_case, runner
+
+
+def _person_tests(result: CheckWorkingTreeResult) -> PersonTests:
+    outcome = result.check.controls[0].outcome
+    assert isinstance(outcome, Executed)
+    assert isinstance(outcome.judgement, Judged)
+    assert outcome.judgement.people is not None
+    return outcome.judgement.people
+
+
+def test_with_work_open_a_case_that_waits_is_told_and_fails_nothing(project: Path) -> None:
+    _specified(project)
+    _green(project, "A-1")
+    use_case, runner = _waiting_check(project)
+
+    result = use_case.execute(_request(controls=[PERSON]))
+
+    assert result.check.ok is True
+    env = runner.calls[0]["env"]
+    assert isinstance(env, dict)
+    assert env[DUE_VARIABLE] == "A-1"
+    assert waiting_lines(_person_tests(result)) == ["1 esperan a B-1; B-1 no está en verde"]
+    assert result.due_note is None
+
+
+def test_with_work_closed_no_case_can_wait(project: Path) -> None:
+    _specified(project)
+    _green(project, "A-1", "B-1")
+    use_case, runner = _waiting_check(project)
+
+    result = use_case.execute(_request(controls=[PERSON]))
+
+    env = runner.calls[0]["env"]
+    assert isinstance(env, dict)
+    assert env[DUE_VARIABLE] == "A-1 B-1"
+    assert result.check.ok is False
+    assert "m::test_b saltó cuando ya le tocaba" in (result.check.condensed_error or "")
+
+
+def test_a_reopened_scenario_is_not_due(project: Path) -> None:
+    _specified(project)
+    _green(project, "A-1", "B-1")
+    feature = project / "features" / "prestamos.feature"
+    feature.write_text(_FEATURE.replace("Entonces nada", "Entonces algo"), encoding="utf-8")
+    _git(project, "commit", "-qam", "reabre B-1")
+    use_case, runner = _waiting_check(project)
+
+    result = use_case.execute(_request(controls=[PERSON]))
+
+    env = runner.calls[0]["env"]
+    assert isinstance(env, dict)
+    assert env[DUE_VARIABLE] == "A-1"
+    assert result.check.ok is True
+
+
+def test_a_shallow_clone_sets_no_variable_and_says_why(project: Path) -> None:
+    _specified(project)
+    _green(project, "A-1")
+    use_case, runner = _waiting_check(project)
+    shallow = MagicMock(wraps=use_case.vcs)
+    shallow.is_shallow.return_value = True
+    use_case.vcs = shallow
+
+    result = use_case.execute(_request(controls=[PERSON]))
+
+    assert DUE_VARIABLE not in (runner.calls[0]["env"] or {})
+    assert result.due_note == SHALLOW_DUE
+    assert result.check.ok is False  # every test has to run: closed, not open
+
+
+def test_a_given_commit_is_due_with_its_own_greens(project: Path) -> None:
+    _specified(project)
+    first = _green(project, "A-1")
+    _green(project, "B-1")
+    use_case, runner = _waiting_check(project)
+
+    result = use_case.execute(_request(controls=[PERSON], rev=first))
+
+    env = runner.calls[0]["env"]
+    assert isinstance(env, dict)
+    assert env[DUE_VARIABLE] == "A-1"
+    assert result.check.ok is True
+
+
+def test_scenarios_that_dont_load_leave_the_variable_unset(project: Path) -> None:
+    (project / "features").mkdir()
+    (project / "features" / "roto.feature").write_text("esto no es gherkin\n", encoding="utf-8")
+    _green(project)
+    use_case, runner = _waiting_check(project)
+
+    result = use_case.execute(_request(controls=[PERSON]))
+
+    assert DUE_VARIABLE not in (runner.calls[0]["env"] or {})
+    assert result.due_note == UNLOADED_DUE
+    # As in a shallow clone (M3 of the review of 0.34.0 B): a skip with the mark fails.
+    assert result.check.ok is False
+    assert "sin LICTOR_DUE todo test tiene que correr" in (result.check.condensed_error or "")
+
+
+def test_without_a_spec_source_nothing_is_due(project: Path) -> None:
+    runner = ReportingRunner()
+    runner.set_report("person", CommandOutput(0, "", ""), _WAITS_FOR_B)
+
+    result = _use_case(project, runner).execute(_request(controls=[PERSON]))
+
+    assert DUE_VARIABLE not in (runner.calls[0]["env"] or {})
+    assert result.due_note is None
+
+
+def test_a_project_without_scenarios_has_nothing_due_and_says_nothing(project: Path) -> None:
+    use_case, runner = _waiting_check(project)
+
+    result = use_case.execute(_request(controls=[PERSON]))
+
+    assert runner.calls[0]["env"] == {DUE_VARIABLE: ""}
+    assert result.due_note is None
+    assert "que no es un escenario de features/" in (result.check.condensed_error or "")

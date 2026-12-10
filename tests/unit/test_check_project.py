@@ -14,8 +14,9 @@ from lictor.application.usecases.check_project import (
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.errors import ConfigError
 from lictor.domain.model import CommandOutput
+from lictor.domain.person_tests import DUE_VARIABLE, PersonTests, WaitRules
 from lictor.domain.reports import CoverageReport
-from lictor.domain.results import Read, from_failed_run
+from lictor.domain.results import Executed, Judged, Read, from_failed_run
 from lictor.domain.stages import CHECK
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
@@ -163,6 +164,88 @@ def test_the_skipped_cases_dont_block_work_still_open(tmp_path: Path) -> None:
     request = CheckProjectRequest(project_root=tmp_path, controls=[control], installed_plugins=())
 
     assert CheckProject(runner=runner, readers=all_readers()).execute(request).ok is True
+
+
+# ADR-0026: every control command is told what is due; a case that waits is judged with it.
+_WAITING = (
+    '<testsuites><testsuite name="s"><testcase name="test_1"/>'
+    '<testcase classname="m" name="test_espera">'
+    '<skipped type="pytest.skip" message="lictor: espera a B-1: falta"/></testcase>'
+    "</testsuite></testsuites>"
+)
+
+
+def _waiting(
+    tmp_path: Path, waits: WaitRules | None, **control: object
+) -> tuple[CheckProjectResult, ReportingRunner]:
+    runner = ReportingRunner()
+    ended = CommandOutput(returncode=0, stdout="", stderr="")
+    runner.set_report("suite", ended, _WAITING)
+    runner.set_report("acc", ended, '<testsuite><testcase name="a"/></testsuite>')
+    junit = CommandControl(id="person", level="L2", run="suite {out}", report="junit", **control)
+    request = CheckProjectRequest(
+        project_root=tmp_path,
+        controls=[junit],
+        acceptance=CheckAcceptanceSpec(run="acc {out}"),
+        installed_plugins=(),
+        closed_work=True,
+        waits=waits,
+    )
+    return CheckProject(runner=runner, readers=all_readers()).execute(request), runner
+
+
+def test_every_control_is_told_what_is_due_and_the_acceptance_never(tmp_path: Path) -> None:
+    result, runner = _waiting(tmp_path, WaitRules.of(["C-1", "A-1"], ["A-1", "B-1", "C-1"]))
+
+    control, acceptance = runner.calls
+    assert control["env"] == {DUE_VARIABLE: "A-1 C-1"}
+    assert DUE_VARIABLE not in (acceptance["env"] or {})
+    people = _people(result)
+    assert [case.name for case in people.waiting] == ["test_espera"]
+
+
+def test_without_rules_nothing_is_told_nor_judged(tmp_path: Path) -> None:
+    result, runner = _waiting(tmp_path, None, max_skipped=0)
+
+    assert runner.calls[0]["env"] is None
+    assert result.ok is False  # a plain skip, as before
+
+
+def test_without_the_variable_nothing_reaches_the_command(tmp_path: Path) -> None:
+    result, runner = _waiting(tmp_path, WaitRules.of(None, ["B-1"]))
+
+    assert runner.calls[0]["env"] is None
+    assert result.ok is False
+    assert "sin LICTOR_DUE todo test tiene que correr" in (result.condensed_error or "")
+
+
+def test_a_case_that_waits_is_no_skip_for_the_closed_work(tmp_path: Path) -> None:
+    result, _ = _waiting(tmp_path, WaitRules.of([], ["B-1"]), max_skipped=0)
+
+    assert result.ok is True
+
+
+def test_a_case_whose_scenario_is_due_fails_its_control(tmp_path: Path) -> None:
+    result, _ = _waiting(tmp_path, WaitRules.of(["B-1"], ["B-1"]))
+
+    assert result.ok is False
+    assert result.failed_at == "person"
+    assert "m::test_espera saltó cuando ya le tocaba" in (result.condensed_error or "")
+
+
+def test_an_overdue_case_of_a_measure_control_doesnt_block(tmp_path: Path) -> None:
+    result, _ = _waiting(tmp_path, WaitRules.of(["B-1"], ["B-1"]), mode="measure")
+
+    assert result.ok is True
+    assert [failure.id for failure in result.failures] == ["person"]
+
+
+def _people(result: CheckProjectResult) -> PersonTests:
+    outcome = result.controls[0].outcome
+    assert isinstance(outcome, Executed)
+    assert isinstance(outcome.judgement, Judged)
+    assert outcome.judgement.people is not None
+    return outcome.judgement.people
 
 
 def _project(tmp_path: Path, stdout: str, code: int) -> tuple[CheckProject, CheckProjectRequest]:

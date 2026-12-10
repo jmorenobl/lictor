@@ -3,7 +3,14 @@
 from unittest.mock import MagicMock
 
 from lictor.application.ports import SpecSource, Vcs
-from lictor.application.spec_history import GreenRecord, SpecHistory, by_register
+from lictor.application.spec_history import (
+    GreenRecord,
+    SpecHistory,
+    by_register,
+    history_waits,
+)
+from lictor.domain.model import Scenario, ScenarioId
+from lictor.domain.person_tests import WaitRules
 
 FILES = {
     ("c2", "features/iva.feature"): "v2",
@@ -130,3 +137,35 @@ def test_a_green_the_specification_no_longer_has_is_retired_until_a_driver_says_
     # Fable's I1 of the PR: once retired it has no green, so coming back it is a new one.
     assert set(history.records()) == {"A-1", "B-1"}
     assert history.classify({"A-2": "h2"}) == {"A-2": "new"}
+
+
+def test_a_history_of_another_revision_reads_its_trailers() -> None:
+    """`lictor check --rev` asks git for the history of the commit it verifies (ADR-0026)."""
+    vcs = MagicMock(spec=Vcs)
+    vcs.trailer_commits.return_value = []
+
+    assert SpecHistory(vcs, MagicMock(spec=SpecSource), rev="abc").records() == {}
+    assert {call.kwargs["rev"] for call in vcs.trailer_commits.call_args_list} == {"abc"}
+
+
+def _scenario(sid: str, spec_hash: str) -> Scenario:
+    return Scenario(ScenarioId(sid), sid, "features/iva.feature", 1, spec_hash)
+
+
+def test_what_is_due_are_the_greens_of_this_specification() -> None:
+    history, _, _ = _history([("c2", ["A-1"]), ("c1", ["A-2", "B-1"])])
+    current = [_scenario("A-1", "h1b"), _scenario("A-2", "otro"), _scenario("C-1", "hc")]
+
+    waits = history_waits(history, current)
+
+    # A-2 was green for another specification: reopened, not due. B-1 is retired.
+    assert waits == WaitRules.of(["A-1"], ["A-1", "A-2", "C-1"], ["B-1"])
+
+
+def test_a_shallow_clone_says_nothing_is_due() -> None:
+    history, _, _ = _history([("c2", ["A-1"])])
+
+    waits = history_waits(history, [_scenario("A-1", "h1b")], shallow=True)
+
+    assert waits.due is None
+    assert waits.scenarios == frozenset({"A-1"})

@@ -18,6 +18,7 @@ from lictor.application.control_reports import (
     run_control,
     take_turn,
 )
+from lictor.application.integrity import describe_tampering
 from lictor.application.ports import CommandRunner, ReportReaders
 from lictor.application.run_files import (
     CHECK_DIR,
@@ -26,7 +27,6 @@ from lictor.application.run_files import (
     relative_to_project,
     save_output,
 )
-from lictor.application.usecases.verify_attempt import describe_tampering
 from lictor.domain.api import ApiBase, broken_reason
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
@@ -39,6 +39,7 @@ from lictor.domain.controls import (
     verification_steps,
 )
 from lictor.domain.model import CommandOutput, TestCaseResult
+from lictor.domain.person_tests import WaitRules
 from lictor.domain.reports import ApiComparison
 from lictor.domain.results import (
     AcceptanceRun,
@@ -133,6 +134,9 @@ class CheckProjectRequest:
     # The work is closed, as `lictor check` judges it: `max_skipped` applies (S33). HEAD before
     # an attempt and the driver's commit still have work open, so they leave it False.
     closed_work: bool = False
+    # What is due where the controls run (ADR-0026): every control command gets it in its
+    # environment, the acceptance never; without it nothing says what is due, nor is judged.
+    waits: WaitRules | None = None
 
 
 @dataclass(frozen=True)
@@ -267,10 +271,11 @@ class CheckProject:
             command: Sequence[str], timeout_s: int
         ) -> tuple[CommandOutput, tuple[str, ...]]:
             # `check` keeps no snapshot: nothing it runs is trusted to leave the state alone.
-            return self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s), ()
+            env = (req.waits.env if req.waits is not None else {}) or None
+            return self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s, env=env), ()
 
         evidence = partial(self._evidence, req)
-        judging = Judging(self.readers, req.api_base, closed_work=req.closed_work)
+        judging = Judging(self.readers, req.api_base, closed_work=req.closed_work, waits=req.waits)
         return run_control(step, judging, evidence, execute, readings)
 
     def _judge_turn(

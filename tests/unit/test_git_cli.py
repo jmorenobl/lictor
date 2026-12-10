@@ -934,6 +934,19 @@ def test_trailer_commits_list_every_value_newest_first(git_repo: Path, tmp_path:
     assert cli.parent_of(both.sha) == plain.sha
 
 
+def test_trailer_commits_read_the_history_of_a_given_revision(git_repo: Path) -> None:
+    """`lictor check --rev` reads what was green there, not at HEAD (ADR-0026)."""
+    cli = GitCli(repo_dir=git_repo)
+    first = cli.commit_tree(cli.get_tree("HEAD"), "a", {"Scenario": "A-1"}, empty=True)
+    cli.advance_head(first.sha, expected=first.parent)
+    later = cli.commit_tree(cli.get_tree("HEAD"), "b", {"Scenario": "B-1"}, empty=True)
+    cli.advance_head(later.sha, expected=later.parent)
+
+    assert cli.trailer_commits("Scenario", rev=first.sha) == [(first.sha, ["A-1"])]
+    assert cli.trailer_commits("Scenario") == [(later.sha, ["B-1"]), (first.sha, ["A-1"])]
+    assert cli.trailer_commits("Scenario", rev="no-existe") == []
+
+
 def test_list_and_read_files_of_an_older_commit(git_repo: Path, tmp_path: Path) -> None:
     cli = GitCli(repo_dir=git_repo)
     workdir = _copy(cli, tmp_path)

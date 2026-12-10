@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from lictor.application.integrity import IntegritySnapshot
 from lictor.application.run_files import (
     _scratch_root,
     archive_run_evidence,
@@ -29,7 +30,6 @@ from lictor.application.run_files import (
     tree_entries_on_disk,
     unused_path,
 )
-from lictor.application.usecases.verify_attempt import IntegritySnapshot
 from lictor.domain.errors import (
     CleanupError,
     EnvironmentUnavailableError,

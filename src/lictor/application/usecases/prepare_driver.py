@@ -32,6 +32,7 @@ from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
     driver_greens_rule,
+    driver_person_tests_rule,
     filled,
     forbidden_rule,
     protected_rule,
@@ -107,6 +108,11 @@ class PrepareDriverRequest:
     # The run's rejections, the last the one it follows: what the last judged one accepted and
     # the tests it left to a person.
     rejections: tuple[DriverRejection, ...] = ()
+    # What its commit's controls have due, which its process gets too: the greens (ADR-0026).
+    due: Sequence[str] | None = None
+    # The class names of the person's tests that wait for the scenarios it writes (ADR-0026,
+    # point 5). Bounded in the prompt; out of `prompt_budget`'s measure of its worst case.
+    person_tests: Sequence[str] = ()
 
     @property
     def guidance(self) -> Guidance:
@@ -290,6 +296,7 @@ class PrepareDriver:
             max_turns=request.max_turns,
             timeout_s=request.timeout_s,
             raw_path=raw_path,
+            due=request.due,
         )
         prompt_file = save_prompt(raw_path, prompt, request.project_root)
         started = started_call(request, task, None, request.driver_attempts + 1, prompt_file)
@@ -410,6 +417,7 @@ class PrepareDriver:
                 gated=bool(request.suppressions or request.banned_patterns),
             ),
             "{regla_stubs}": declared_stubs_rule(request.declared_impostors),
+            "{regla_tests_persona}": driver_person_tests_rule(request.person_tests),
             # The driver's call has no copy of the profile's files: what names them can't run.
             **_command_lines(request),
             "{regla_verdes}": _greens(request),

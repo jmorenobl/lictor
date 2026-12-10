@@ -22,6 +22,11 @@ from lictor.application.control_reports import (
     run_control,
     take_turn,
 )
+from lictor.application.integrity import (
+    STATE_TAMPERED,
+    IntegritySnapshot,
+    describe_tampering,
+)
 from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
 from lictor.application.refactor_scope import green_scope
 from lictor.application.run_files import (
@@ -39,6 +44,7 @@ from lictor.application.run_files import (
     write_text,
 )
 from lictor.application.seal import collect_monitored_files
+from lictor.application.waited_run import WaitedRun
 from lictor.domain.api import ApiBase
 from lictor.domain.controls import (
     AgentFix,
@@ -61,9 +67,15 @@ from lictor.domain.model import (
     AgentResult,
     Candidate,
     CommandOutput,
-    RepoPin,
     ScenarioId,
     TestCaseResult,
+)
+from lictor.domain.person_tests import (
+    WaitedProof,
+    WaitingTest,
+    WaitRules,
+    merged_waits,
+    without_scenarios,
 )
 from lictor.domain.refactor import (
     REFACTOR_REGRESSION,
@@ -127,10 +139,9 @@ from lictor.domain.verdicts import (
     report_cases,
     trust,
 )
+from lictor.domain.waited_proof import WaitedRequest, waits_found
 
 RoleKind = Literal["implement", "driver", "refactor"]
-
-STATE_TAMPERED = "El estado de la ejecución fue modificado indebidamente"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -170,6 +181,12 @@ class VerifyAttemptRequest:
     # The commit the run started from, against which the public API is compared (ADR-0017).
     api_base: str | None = None
     api: ApiBase | None = None  # filled in by VerifyAttempt.execute
+    # What is due in this verification, for its controls and their cases that wait (ADR-0026):
+    # in an attempt the greens and its scenario, in a refactor the greens. None tells nothing.
+    waits: WaitRules | None = None
+    # What the run's state says waits for a scenario, by the earlier verifications (ADR-0026):
+    # this one's controls tell theirs again, and its collaterals some test waits for run again.
+    person_waits: Sequence[WaitingTest] = ()
     fixed: FixRecord | None = None  # set by VerifyAttempt for the tree its one fix left (S71)
     step_dir: Path | None = None  # filled in by VerifyAttempt.execute
     tree_dir: Path | None = None  # filled in by VerifyAttempt.execute
@@ -236,71 +253,6 @@ def isolated_run_in(environment: VerificationCommands, vcs: Vcs, project_root: P
     return run_in
 
 
-class IntegritySnapshot:
-    """ADR-0001: state files and repository, held in memory while untrusted code runs.
-
-    What changed is restored and listed in `changes`. SQLite keeps recent writes in `-wal`, so the
-    checkpoint is both files. `-shm` is only an index over them, moved by anyone who merely reads
-    the database, so it doesn't count as a change and only returns along with the data.
-    """
-
-    MONITORED_LICTOR_FILES = (
-        "seal.json",
-        "checkpoints.sqlite",
-        "checkpoints.sqlite-wal",
-        "journal.jsonl",
-        "verify_env.json",
-        "current_run",
-        "fake_executor.json",
-    )
-    WAL_INDEX = "checkpoints.sqlite-shm"
-
-    def __init__(
-        self, lictor_dir: Path, project_root: Path | None = None, vcs: Vcs | None = None
-    ) -> None:
-        self.lictor_dir = lictor_dir
-        self.project_root = project_root if project_root is not None else lictor_dir.parent
-        self.vcs = vcs
-        self.snapshots: dict[Path, bytes | None] = {}
-        self.pin: RepoPin | None = None
-        self.changes: list[str] = []
-        self.take()
-
-    def _monitored_paths(self) -> list[Path]:
-        paths = [self.lictor_dir / name for name in self.MONITORED_LICTOR_FILES]
-        paths.append(self.project_root / "lictor.json")
-        paths.append(self.lictor_dir / "lictor.json")
-        return paths
-
-    def take(self) -> None:
-        for target in [*self._monitored_paths(), self.lictor_dir / self.WAL_INDEX]:
-            self.snapshots[target] = target.read_bytes() if target.is_file() else None
-        self.pin = self.vcs.pin() if self.vcs is not None else None
-
-    def _restore_file(self, target: Path) -> bool:
-        """Bring a file back to what it held and tell whether it had changed."""
-        initial_bytes = self.snapshots[target]
-        if initial_bytes is None:
-            if not target.exists():
-                return False
-            target.unlink(missing_ok=True)
-            return True
-        if target.is_file() and target.read_bytes() == initial_bytes:
-            return False
-        target.write_bytes(initial_bytes)
-        return True
-
-    def verify_and_restore(self) -> bool:
-        """Check if anything monitored changed. If so, restore it and return False."""
-        changed = [path for path in self._monitored_paths() if self._restore_file(path)]
-        if changed:
-            self._restore_file(self.lictor_dir / self.WAL_INDEX)
-        self.changes = [relative_to_project(path, self.project_root) for path in changed]
-        if self.vcs is not None and self.pin is not None:
-            self.changes.extend(self.vcs.restore(self.pin))
-        return not self.changes
-
-
 @dataclass(frozen=True)
 class AgentCopyOutcome:
     """What an agent call left: its result and what could be read from its copy."""
@@ -318,11 +270,6 @@ class AgentCopyOutcome:
     @property
     def error(self) -> str | None:
         return describe_tampering(self.tampered) if self.tampered else self.unreadable
-
-
-def describe_tampering(changes: Sequence[str]) -> str:
-    """Name what was restored: the agent reads it, and so does whoever audits the run."""
-    return f"{STATE_TAMPERED}: {', '.join(changes)}. Se ha restaurado."
 
 
 def _scenario_str(scenario_id: str | ScenarioId) -> str:
@@ -345,6 +292,8 @@ class VerifyAttempt:
         self.readers = readers
         self.project_root = project_root
         self.api = api
+        # The second run before a collateral some person's test waits for (ADR-0026).
+        self.waited = WaitedRun(environment, readers, vcs, project_root)
 
     def execute(self, req: VerifyAttemptRequest) -> VerifyResult:
         """Run verification steps L0 to Acceptance sequentially."""
@@ -387,9 +336,49 @@ class VerifyAttempt:
                 ),
             )
         collateral = collateral_greens(result.scenario_results, req.collateral_candidates, scenario)
+        waits = merged_waits(req.person_waits, waits_found(result.controls))
+        proved = self._prove_waited(req, candidate, collateral, waits)
+        if isinstance(proved, VerifyResult):
+            return replace(proved, controls=result.controls, acceptance=result.acceptance)
+        if proved is not None:
+            collateral = list(proved.proved) + [c for c in collateral if c not in proved.candidates]
+            waits = without_scenarios(waits, proved.proved)
         if collateral:
             candidate = self._chain_collateral(req, candidate, collateral)
-        return replace(result, candidate=candidate, collateral=tuple(collateral))
+        return replace(
+            result,
+            candidate=candidate,
+            collateral=tuple(collateral),
+            person_waits=waits,
+            waited=proved,
+        )
+
+    def _prove_waited(
+        self,
+        req: VerifyAttemptRequest,
+        candidate: Candidate,
+        collateral: Sequence[str],
+        waits: Sequence[WaitingTest],
+    ) -> WaitedProof | VerifyResult | None:
+        """Run the blocking controls again for the collaterals a person's test waits for
+        (ADR-0026, point 3): what it holds stays pending. What its tests say never fails the
+        attempt; a change of the state or of the environment does. None: nothing ran again."""
+        if req.waits is None or not collateral:
+            return None
+        outcome = self.waited.prove(
+            WaitedRequest(
+                run_id=req.run_id,
+                rev=candidate.sha,
+                candidates=collateral,
+                controls=req.controls,
+                rules=req.waits,
+                evidence_dir=self._step_dir(req) / "waited-verify",
+                waits=waits,
+            )
+        )
+        if outcome.failed_at is not None:
+            return self._fail(req, _Failure(outcome.failed_at, outcome.reason))
+        return outcome.proof if outcome.proof.passes else None
 
     def _fix(
         self, req: VerifyAttemptRequest, scenario: str, candidate: Candidate, failed: VerifyResult
@@ -547,7 +536,9 @@ class VerifyAttempt:
     def _run_project_command(
         self, cmd: Sequence[str], req: VerifyAttemptRequest, timeout_s: int
     ) -> CommandOutput:
-        return self.environment.run(cmd, self._tree_dir(req), timeout_s)
+        """A control's command, told what is due (ADR-0026); the acceptance never is."""
+        due = req.waits.env if req.waits is not None else None
+        return self.environment.run(cmd, self._tree_dir(req), timeout_s, due or None)
 
     def _create_candidate(self, req: VerifyAttemptRequest, scenario: str) -> Candidate:
         # Git tells which greens aren't literally the agent's: Lictor applied a fix (S71).
@@ -809,7 +800,8 @@ class VerifyAttempt:
             snapshot.verify_and_restore()
             return output, tuple(snapshot.changes)
 
-        return run_control(step, Judging(self.readers, req.api), evidence_of, execute, readings)
+        judging = Judging(self.readers, req.api, waits=req.waits)
+        return run_control(step, judging, evidence_of, execute, readings)
 
     def _run_acceptance(
         self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...]
