@@ -23,10 +23,13 @@ en su significado se anota en «Cambiado».
   misma línea, mismo mensaje), la cuarentena, `report.md` y la última línea del run lo dicen y dan
   el remedio de `driver_declarado`: puede que el Entonces lea algo que ningún paso escribe. Solo lo
   lee la persona; al agente no se le dice nada. Al sellar, `lictor.driver.measured.v1` cuenta los
-  tests que fallan igual con todas las constantes de los stubs, sin avisar todavía.
+  tests que fallan con la firma de su rojo con cada constante de los stubs (sin firma en el rojo,
+  no cuentan), sin avisar todavía. Un fallo en el stub, en cualquier paso, o fuera de todo paso no
+  tiene firma.
 - **`doctor` avisa de dos carpetas de tests que darían el mismo nombre de módulo** (`python-uv`).
   Con el modo de importación por defecto de `pytest`, `tests/unit/test_x.py` y
-  `tests/acceptance/test_x.py` paran `pytest` a secas. El aviso nombra las carpetas y las dos
+  `tests/acceptance/test_x.py` paran `pytest` a secas. Solo cuentan las carpetas que `pytest` a
+  secas recoge en la raíz (bajo su `testpaths`, si lo tiene). El aviso nombra las carpetas y las dos
   salidas: `--import-mode=importlib` en la configuración de `pytest`, o un `__init__.py` en las
   carpetas de tests que no sean del driver. No cambia el código de salida y Lictor no toca el
   `pyproject.toml` del proyecto. El ejemplo `prestamos-biblioteca` y la skill del perfil usan
