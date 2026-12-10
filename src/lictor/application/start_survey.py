@@ -50,7 +50,8 @@ class StartSurvey:
     """The profile's survey command, what it is asked about and how its report is read.
 
     With `ci`, the steps of the project's CI are read from the same clone and handed to the
-    survey too, which recognises them with the rules it uses for the controls (F76).
+    survey too, which recognises them with the rules it uses for the controls (F76). `driver` is
+    `paths.driver`, where the driver's tests go before any exists (F11 of the 0.34.0's review).
     """
 
     run: str
@@ -58,6 +59,7 @@ class StartSurvey:
     detect: Sequence[str]
     reader: ReportReader[SurveyReport]
     ci: CiReader | None = None
+    driver: Sequence[str] = ()
 
     def execute(
         self,
@@ -85,6 +87,7 @@ class StartSurvey:
             payload: dict[str, object] = {
                 "commands": [{"id": c.id, "run": c.run} for c in self.commands],
                 "detect": list(self.detect),
+                "driver": list(self.driver),
             }
             if self.ci is not None:
                 payload["ci"] = [_step_payload(step) for step in ci.steps]

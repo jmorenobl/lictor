@@ -84,6 +84,7 @@ from lictor.domain.rules import (
 from lictor.domain.run_branches import uncommitted_left_out
 from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
+from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
@@ -111,6 +112,7 @@ CODE_PATHS = "Rutas de código"
 GENERATED_PATHS = "Rutas generadas"
 STUB_CHECKED = "Controles sobre el commit del driver"
 GUIDANCE = "Indicaciones"
+MODULE_NAMES = "Nombres de módulo de los tests"
 NO_CODE_YET = (
     "no comprobado: aún no hay código en code_paths; lo juzga L0-alcance en el primer refactor"
 )
@@ -232,6 +234,8 @@ class CheckPreconditions:
     plugins_noted: Mapping[str, str] = field(default_factory=dict)
     survey: StartSurvey | None = None
     start_rules: StartRules | None = None
+    # What `doctor` says, in the profile's words, of test folders that share a module name (F11).
+    module_names_advice: str | None = None
     # The controls a run verifies with, and how to read them: those that block must pass on HEAD
     # before any agent works, or the first attempt pays for what it can't fix.
     head_controls: Sequence[Control] = ()
@@ -768,13 +772,26 @@ class CheckPreconditions:
             detail=detail,
         )
         spots = blind_spots(surveyed, self.start_rules)
+        names = self._module_names(surveyed, req)
         if spots.skipped is not None:
             return [
                 *checks,
                 dependencies,
                 PreconditionCheck(BLIND_SPOTS, skipped=spots.skipped),
+                *names,
             ], spots
-        return [*checks, dependencies, *_seen_checks(spots)], spots
+        return [*checks, dependencies, *_seen_checks(spots), *names], spots
+
+    def _module_names(
+        self, surveyed: SurveyReport, req: PreconditionsRequest
+    ) -> list[PreconditionCheck]:
+        """For `doctor` only, a warning: test folders whose files the project's own run of its
+        tests would import with one name (F11 of the 0.34.0's review). A run doesn't tell it:
+        `verification.plugins` fails the clash a run makes."""
+        if not req.config_advice or self.module_names_advice is None:
+            return []
+        warning = module_names_warning(surveyed, self.module_names_advice)
+        return [] if warning is None else [PreconditionCheck(MODULE_NAMES, warnings=(warning,))]
 
 
 def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:

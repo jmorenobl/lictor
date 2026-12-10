@@ -80,7 +80,10 @@
   },
   "survey": {
     "run": "uv run python -I -B -m lictor_survey src --in {in} --out {out}",
-    "ci_hooks": {"ruff": "ruff check", "ruff-check": "ruff check", "ruff-format": "ruff format", "mypy": "mypy"}
+    "ci_hooks": {"ruff": "ruff check", "ruff-check": "ruff check", "ruff-format": "ruff format", "mypy": "mypy"},
+    "advice": {
+      "module_names": "con la configuración de pytest de la raíz, {grupos} dan el mismo nombre de módulo a dos ficheros de tests que se llamen igual, y `pytest` a secas se para al recogerlos («import file mismatch»). Antes del run, pon `--import-mode=importlib` en `addopts` de `[tool.pytest.ini_options]` de pyproject.toml; con él, un test no importa un módulo auxiliar de su carpeta sin `pythonpath`. Si prefieres paquetes, añade un `__init__.py` a las carpetas de tests que no sean de `paths.driver`, para que den nombres distintos (uno en `paths.driver` cuenta como fichero del driver); cambia también qué carpeta entra en el camino de importación. Lictor no cambia tu pyproject.toml."
+    }
   },
   "oracle": {
     "link": "scenario",

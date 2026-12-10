@@ -261,6 +261,7 @@ def _start_survey(config: LictorConfig, defences: Defences) -> StartSurvey | Non
         detect=defences.detect,
         reader=SurveyReader(),
         ci=YamlCiReader(defences.ci_hooks),
+        driver=tuple(config.paths.driver),
     )
 
 
@@ -517,6 +518,7 @@ def bootstrap_runtime(
         plugins_noted=defences.plugins_noted,
         survey=unexecuted.survey if unexecuted is not None else None,
         start_rules=_start_rules(active_config, defences),
+        module_names_advice=defences.module_names_advice,
         head_controls=attempt_controls,
         readers=readers,
         api=_api_baseline(active_config, readers),
