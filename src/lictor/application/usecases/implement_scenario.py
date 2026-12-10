@@ -36,6 +36,7 @@ from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.hints import ScopedHint, hints_for, scoped_hints_block
 from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
 from lictor.domain.prompt_lists import (
     filled,
@@ -72,6 +73,8 @@ class ImplementScenarioRequest:
     green_ids: Sequence[str]
     check_commands: Sequence[str]  # what checks its work, from the controls (F83)
     hints: str
+    # What `lictor.json` scopes to some feature files: the scenario's file picks what it hears.
+    scoped_hints: Sequence[ScopedHint] = ()
     fixes: Sequence[AgentFix] = ()  # what it runs after its last change, before the checks
     # The tests a person still has to assert: guarded as greens, and told (0.33.0, A1).
     guarded_ids: Sequence[str] = ()
@@ -243,6 +246,9 @@ class ImplementScenario:
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
             "{conventions}": conventions_block(request.conventions, "implement"),
+            "{contexto_con_alcance}": scoped_hints_block(
+                hints_for((request.scenario.file,), "implement", request.scoped_hints)
+            ),
         }
         return filled(template, replacements)
 

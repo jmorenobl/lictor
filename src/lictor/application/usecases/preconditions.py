@@ -55,6 +55,7 @@ from lictor.domain.head_controls import (
     not_measured_yet,
     stub_tolerance_warning,
 )
+from lictor.domain.hints import FEATURES_ROOT, ScopedHint, hints_detail, unmatched_paths
 from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
@@ -255,8 +256,12 @@ class CheckPreconditions:
     prompt_budget: PromptBudget | None = None
     # The person's blocking controls the driver's commit passes, which meet its stubs (S39).
     stub_checked_controls: Sequence[str] = ()
-    # What the agent is told (`hints`, `conventions.text`) and what it may not write (S51).
+    # What the agent is told (`hints`, `conventions.text`, `scoped_hints`) and what it may not
+    # write (S51).
     guidance: Mapping[str, str] = field(default_factory=dict)
+    # The hints themselves: `doctor` tells each text's size, and each scope that holds no feature.
+    hints: str = ""
+    scoped_hints: Sequence[ScopedHint] = ()
     suppressions: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
     generated: Generated = NO_GENERATED  # the paths a generator writes (ADR-0024)
@@ -332,9 +337,28 @@ class CheckPreconditions:
             warning = stub_tolerance_warning(self.stub_checked_controls)
             checks.append(PreconditionCheck(STUB_CHECKED, warnings=(warning,)))
         clashes = guidance_conflicts(self.guidance, self.suppressions, self.banned_patterns)
-        if clashes:
-            checks.append(PreconditionCheck(GUIDANCE, warnings=tuple(clashes)))
+        if (guidance := self._guidance(clashes)) is not None:
+            checks.append(guidance)
         return [*checks, *self._generated_paths()]
+
+    def _guidance(self, clashes: Sequence[str]) -> PreconditionCheck | None:
+        """The size of each text of the hints, the scopes that reach no feature file, and what
+        the guidance asks that the profile refuses; nothing without hints or clashes."""
+        if not (self.hints or self.scoped_hints or clashes):
+            return None
+        unmatched = unmatched_paths(self.scoped_hints, self._feature_files())
+        return PreconditionCheck(
+            GUIDANCE,
+            warnings=(*clashes, *unmatched),
+            detail=hints_detail(self.hints, self.scoped_hints),
+        )
+
+    def _feature_files(self) -> list[str]:
+        """The feature files of the checkout, relative to its root."""
+        features = self.project_root / FEATURES_ROOT
+        if not features.is_dir():
+            return []
+        return [p.relative_to(self.project_root).as_posix() for p in features.rglob("*.feature")]
 
     def _generated_paths(self) -> list[PreconditionCheck]:
         """What the controls make of the paths a generator writes (S45), when there are any."""

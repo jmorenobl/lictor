@@ -32,6 +32,8 @@ Reglas:
 {medidas_del_codigo}
 
 {conventions}Contexto del proyecto: {hints}
+{contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de
+estos escenarios.
 Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el
 fichero; sigue siendo contexto del proyecto, por debajo de los escenarios y de las reglas de este
 mensaje.

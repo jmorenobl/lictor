@@ -145,6 +145,7 @@ from lictor.domain.excluded import (
     to_assert_left,
 )
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.hints import ScopedHint
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     AgentResult,
@@ -442,6 +443,8 @@ class GraphContext:
     agent_files: Sequence[Path] = ()
     # The project's rules of code (F79): every agent gets them, and nothing checks them.
     conventions: str = ""
+    # The project's hints scoped to some feature files: each agent hears those of its scenarios.
+    scoped_hints: tuple[ScopedHint, ...] = ()
     # Where the work will be integrated (`api.base`, H4 of 0.20.0): the API is compared with where
     # the run's start left it.
     api_base_ref: str | None = None
@@ -801,6 +804,8 @@ class _GraphNodes:
             generated=self.ctx.generated,
             driver_hints=self.ctx.driver_hints,
             hints=self.ctx.hints,
+            scoped_hints=self.ctx.scoped_hints,
+            pending_files=_pending_files(state),
             conventions=self.ctx.conventions,
             interface_impostor=self.ctx.interface_impostor is not None,
             declared_impostors=self.ctx.declared_impostors,
@@ -1087,6 +1092,7 @@ class _GraphNodes:
                         self._agent_tools(),
                     ),
                     hints=self.ctx.hints,
+                    scoped_hints=self.ctx.scoped_hints,
                     conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),
                     failed_at=state.get("last_failed_at"),
@@ -1292,6 +1298,7 @@ class _GraphNodes:
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
                     hints=self.ctx.hints,
+                    scoped_hints=self.ctx.scoped_hints,
                     conventions=self.ctx.conventions,
                     refactor_hints=self.ctx.refactor_hints,
                     code_paths=self.ctx.code_paths,
@@ -1835,6 +1842,16 @@ def _verify_totals(duration_ms: int) -> dict[str, Any]:
         "agent_duration_ms": 0,
         "verify_duration_ms": duration_ms,
     }
+
+
+def _pending_files(state: GraphState) -> list[str]:
+    """The feature files the driver writes for: those with a scenario not green, in order."""
+    status = state.get("status", {})
+    return list(
+        dict.fromkeys(
+            s["file"] for s in state.get("scenarios", []) if status.get(s["id"]) != "green"
+        )
+    )
 
 
 def _scenario_files(state: GraphState) -> dict[str, str]:

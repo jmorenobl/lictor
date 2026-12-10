@@ -29,6 +29,7 @@ from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
+from lictor.domain.hints import ScopedHint, hints_for, scoped_hints_block
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
     driver_greens_rule,
@@ -66,6 +67,10 @@ class PrepareDriverRequest:
     hints: str
     green_ids: Sequence[str]
     driver_attempts: int
+    # What `lictor.json` scopes to some feature files, and the files the driver writes for: those
+    # with a scenario new or reopened. An integrated file picks nothing.
+    scoped_hints: Sequence[ScopedHint] = ()
+    pending_files: Sequence[str] = ()
     reopened_ids: Sequence[str] = ()
     # The scenarios not green, new and reopened: the IDs a conflict it declares may name (N1).
     pending_ids: Sequence[str] = ()
@@ -412,6 +417,9 @@ class PrepareDriver:
             # Last: the person's texts mustn't be read as placeholders.
             "{regla_generadas}": request.generated.rule,
             "{conventions}": conventions_block(request.conventions, "driver"),
+            "{contexto_con_alcance}": scoped_hints_block(
+                hints_for(request.pending_files, "driver", request.scoped_hints)
+            ),
         }
         return filled(raw_template, replacements)
 

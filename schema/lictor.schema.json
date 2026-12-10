@@ -548,6 +548,52 @@
       "title": "RetentionConfig",
       "type": "object"
     },
+    "ScopedHintConfig": {
+      "additionalProperties": false,
+      "description": "A text of `hints` for the scenarios of some feature files, and the roles that hear it.",
+      "properties": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Paths",
+          "type": "array"
+        },
+        "text": {
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        },
+        "roles": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "driver",
+                  "implement",
+                  "refactor"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Roles"
+        }
+      },
+      "required": [
+        "paths",
+        "text"
+      ],
+      "title": "ScopedHintConfig",
+      "type": "object"
+    },
     "TurnLimitsConfig": {
       "additionalProperties": false,
       "description": "Turnos que puede usar cada llamada al agente, por papel.",
@@ -712,7 +758,16 @@
         }
       ],
       "default": null,
+      "description": "Contexto del proyecto que llega a cada agente de cada escenario. Como mucho 10000 caracteres: lo que vale solo para unos escenarios va en scoped_hints.",
       "title": "Hints"
+    },
+    "scoped_hints": {
+      "description": "Contexto que solo llega a los escenarios de unas carpetas o unos ficheros de features/ (paths, por prefijo, sin comodines), después de hints y por encima de él si chocan. roles lo limita a driver, implement o refactor; sin roles, lo oyen los tres. Cada texto, como mucho 10000 caracteres.",
+      "items": {
+        "$ref": "#/$defs/ScopedHintConfig"
+      },
+      "title": "Scoped Hints",
+      "type": "array"
     },
     "gitignore": {
       "anyOf": [

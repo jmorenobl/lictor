@@ -26,8 +26,15 @@ from lictor.domain.controls import (
     complexity_limit_message,
     reader_problems,
 )
-from lictor.domain.conventions import MAX_CONVENTIONS_CHARS, too_long_message
+from lictor.domain.conventions import MAX_CONVENTIONS_CHARS, PromptRole, too_long_message
 from lictor.domain.generated import generated_problem
+from lictor.domain.hints import (
+    MAX_HINTS_CHARS,
+    ScopedHint,
+    hints_too_long_message,
+    scoped_path_problem,
+    scoped_too_long_message,
+)
 from lictor.domain.model import TurnLimits
 from lictor.domain.rules import carved_out
 from lictor.domain.stages import ATTEMPT, Stage
@@ -122,6 +129,55 @@ GENERATORS_DESCRIPTION: Final = (
     "Órdenes que escriben los ficheros de paths.generated. El agente puede ejecutarlas, con lo "
     "que les añada detrás."
 )
+
+
+HINTS_DESCRIPTION: Final = (
+    "Contexto del proyecto que llega a cada agente de cada escenario. Como mucho "
+    f"{MAX_HINTS_CHARS} caracteres: lo que vale solo para unos escenarios va en scoped_hints."
+)
+SCOPED_HINTS_DESCRIPTION: Final = (
+    "Contexto que solo llega a los escenarios de unas carpetas o unos ficheros de features/ "
+    "(paths, por prefijo, sin comodines), después de hints y por encima de él si chocan. roles "
+    "lo limita a driver, implement o refactor; sin roles, lo oyen los tres. Cada texto, como "
+    f"mucho {MAX_HINTS_CHARS} caracteres."
+)
+
+
+def _check_hints_length(hints: str) -> str:
+    if len(hints) > MAX_HINTS_CHARS:
+        raise ValueError(hints_too_long_message(len(hints)))
+    return hints
+
+
+class ScopedHintConfig(BaseModel):
+    """A text of `hints` for the scenarios of some feature files, and the roles that hear it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    paths: list[str] = Field(min_length=1)
+    text: str = Field(pattern=r"\S")
+    roles: list[PromptRole] | None = Field(default=None, min_length=1)
+
+    @field_validator("paths")
+    @classmethod
+    def _check_paths(cls, paths: list[str]) -> list[str]:
+        for path in paths:
+            if (problem := scoped_path_problem(path)) is not None:
+                raise ValueError(problem)
+        return paths
+
+    @field_validator("text")
+    @classmethod
+    def _check_length(cls, text: str) -> str:
+        if len(text) > MAX_HINTS_CHARS:
+            raise ValueError(scoped_too_long_message(len(text)))
+        return text
+
+    def domain(self) -> ScopedHint:
+        """The entry as the domain sees it; without `roles`, every role hears it."""
+        if self.roles is None:
+            return ScopedHint(tuple(self.paths), self.text)
+        return ScopedHint(tuple(self.paths), self.text, tuple(dict.fromkeys(self.roles)))
 
 
 class PathsConfig(BaseModel):
@@ -1225,7 +1281,13 @@ class LictorConfig(ProjectDefences):
     agent_tools: list[str] = Field(default_factory=list)
     generators: list[Generator] = Field(default_factory=list, description=GENERATORS_DESCRIPTION)
     hints: str = ""
+    scoped_hints: list[ScopedHintConfig] = Field(default_factory=list)
     gitignore: list[str] = Field(default_factory=list)
+
+    @field_validator("hints")
+    @classmethod
+    def _check_hints(cls, hints: str) -> str:
+        return _check_hints_length(hints)
 
     @field_validator("controls")
     @classmethod
@@ -1262,6 +1324,11 @@ def domain_controls(config: LictorConfig) -> tuple[Control, ...]:
     )
 
 
+def domain_scoped_hints(config: LictorConfig) -> tuple[ScopedHint, ...]:
+    """The hints `lictor.json` scopes to some feature files, as the domain sees them."""
+    return tuple(hint.domain() for hint in config.scoped_hints)
+
+
 class LictorFile(ProjectDefences):
     """lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.
 
@@ -1287,8 +1354,16 @@ class LictorFile(ProjectDefences):
     verification: ProjectVerification = Field(default_factory=ProjectVerification)
     agent_tools: list[str] | None = None
     generators: list[Generator] = Field(default_factory=list, description=GENERATORS_DESCRIPTION)
-    hints: str | None = None
+    hints: str | None = Field(default=None, description=HINTS_DESCRIPTION)
+    scoped_hints: list[ScopedHintConfig] = Field(
+        default_factory=list, description=SCOPED_HINTS_DESCRIPTION
+    )
     gitignore: list[str] | None = None
+
+    @field_validator("hints")
+    @classmethod
+    def _check_hints(cls, hints: str | None) -> str | None:
+        return None if hints is None else _check_hints_length(hints)
 
     @model_validator(mode="before")
     @classmethod
