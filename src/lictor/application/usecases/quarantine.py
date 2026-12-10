@@ -20,6 +20,8 @@ class QuarantineRequest:
     run_id: str
     reason: QuarantineReason
     details: str | None = None
+    # Every attempt that reached the acceptance failed as the red did (S69): a fact for the passes.
+    same_as_red: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class Quarantine:
                 "reason": request.reason,
                 "details": request.details or "",
                 "last_error": request.details or "",
+                "same_as_red": request.same_as_red,
             },
         )
         self.event_log.append(event)

@@ -1466,6 +1466,49 @@ def test_without_a_variable_for_the_targets_every_constant_runs_the_whole_accept
     assert measured.data["apart"] is None
 
 
+def test_the_red_signs_each_pending_then_and_the_seal_counts_those_no_constant_moved(
+    tmp_path: Path,
+) -> None:
+    """S69: IVA-001's Then fails as at the red under every constant; IVA-002's moves with
+    `True`. The fact is recorded at the seal, never judged: the driver is sealed."""
+    same = _case_xml("test_iva_001", "assertion", message="assert 0 == 121")
+    red = _suite(same, _case_xml("test_iva_002", "assertion"))
+    reports = {
+        "raise NotImplementedError": (red, 1),
+        "return None": (_suite(same, _case_xml("test_iva_002", "assertion")), 1),
+        "return True": (_suite(same, _case_xml("test_iva_002", "assertion", message="otro")), 1),
+    }
+    use_case, request, event_log, spec_source, _ = _impostor_check(tmp_path, reports)
+
+    result = use_case.execute(request)
+
+    assert result.ok is True
+    spec_source.write_seal.assert_called_once()
+    assert sorted(result.red_signs) == ["IVA-001", "IVA-002"]
+    assert result.red_signs["IVA-001"] != result.red_signs["IVA-002"]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["same_as_red"] == ["IVA-001"]
+
+
+def test_a_red_at_a_stub_in_the_when_signs_nothing(tmp_path: Path) -> None:
+    """A When that reaches a stub says the code isn't written: no Then to compare."""
+    in_the_when = [
+        _case_xml(name, "not_implemented", step="when") for name in ("test_iva_001", "test_iva_002")
+    ]
+    reports = {
+        **_caught_by_a_constant_each(),
+        "raise NotImplementedError": (_suite(*in_the_when), 1),
+    }
+    use_case, request, event_log, _, _ = _impostor_check(tmp_path, reports)
+
+    result = use_case.execute(request)
+
+    assert result.ok is True
+    assert result.red_signs == {}
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["same_as_red"] == []
+
+
 _PASSES = (_suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002")), 1)
 
 
@@ -3225,3 +3268,37 @@ def test_a_sealed_driver_implements_a_test_it_was_sealed_without_once_it_fails(
     vcs.commit_tree.assert_called_once()
     [checked] = _events(event_log, "lictor.driver.checked.v1")
     assert checked.data["to_assert"] == []
+
+
+def test_the_drivers_own_constants_count_the_tests_no_variant_moved(tmp_path: Path) -> None:
+    """S69 without the plugin's constants (ADR-0021): IVA-001's Then fails as at the red with
+    both variants; IVA-002's red reached the stub and a variant moved it."""
+    stub = 'def general():\n    raise RuntimeError("lictor: no implementado")  # lictor-impostor: '
+    same = _case_xml("test_iva_001", "assertion", message="assert 0 == 121")
+    reports = {
+        "no implementado": (
+            _suite(same, _case_xml("test_iva_002", "assertion", message="lictor: no implementado")),
+            1,
+        ),
+        "return 1": (_suite(same, _case_xml("test_iva_002", "assertion")), 1),
+        "return 2": (_suite(same, _case_xml("test_iva_002")), 1),
+    }
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, reports, impostors=None, declared_impostors=True
+    )
+
+    def export(_rev: str, dest: Path) -> None:
+        (dest / "src").mkdir(parents=True)
+        (dest / "src" / "iva.py").write_text(f"{stub}return 1 | return 2\n", encoding="utf-8")
+        (dest / "tests" / "acceptance").mkdir(parents=True)
+        (dest / "tests" / "acceptance" / "test_iva.py").write_text(
+            "def stub():\n    raise NotImplementedError\n", encoding="utf-8"
+        )
+
+    assert isinstance(use_case.vcs, MagicMock)
+    use_case.vcs.export_tree.side_effect = export
+
+    assert use_case.execute(request).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["same_as_red"] == ["IVA-001"]

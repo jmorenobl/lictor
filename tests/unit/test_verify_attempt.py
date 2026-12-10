@@ -25,8 +25,9 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import InternalLictorError
+from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
-from lictor.domain.model import Candidate, CommandOutput, RepoPin, TreeChange
+from lictor.domain.model import Candidate, CommandOutput, RepoPin, TestCaseResult, TreeChange
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport
@@ -1536,6 +1537,61 @@ def test_verify_records_no_failure_when_the_scenario_passed(tmp_path: Path) -> N
 
     assert result.failed_at == "acceptance"
     assert result.failure is None
+    assert result.failure_sign == ""  # it reached the acceptance, without a failure of its own
+
+
+class _CloneRunner(_PlantingRunner):
+    """Writes the clone it ran in into the report, as a message with a path would."""
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        self.reports = {
+            name: (report.replace("{cwd}", str(cwd)), code)
+            for name, (report, code) in self.reports.items()
+        }
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def test_verify_signs_the_scenarios_failure_without_the_clones_root(tmp_path: Path) -> None:
+    """S69: the same Then failure in another clone has the same signature."""
+    report = (
+        '<testsuite><testcase name="test_iva_001"><properties>'
+        '<property name="lictor.step" value="then"/>'
+        '<property name="lictor.frame" value="tests/acceptance/test_iva.py"/>'
+        '<property name="lictor.line" value="12"/></properties>'
+        '<failure message="assert 0 == 121 en {cwd}/src/iva.py"/></testcase>'
+        '<testcase name="test_iva_002"/></testsuite>'
+    )
+    verifier, req = _verify(tmp_path, _CloneRunner({"suite": (report, 1)}))
+
+    result = verifier.execute(req)
+
+    elsewhere = TestCaseResult(
+        name="test_iva_001",
+        status="failure",
+        message="assert 0 == 121 en /otro/clon/src/iva.py",
+        properties={
+            "lictor.step": "then",
+            "lictor.frame": "tests/acceptance/test_iva.py",
+            "lictor.line": "12",
+        },
+    )
+    assert result.failure_sign == failure_sign(elsewhere, ["/otro/clon"])
+    assert result.failure_sign
+
+
+def test_verify_that_stops_before_the_acceptance_signs_nothing(tmp_path: Path) -> None:
+    verifier, req = _verify(tmp_path, _PlantingRunner({"suite": ("", 2)}))
+
+    result = verifier.execute(req)
+
+    assert result.ok is False
+    assert result.failure_sign is None
 
 
 def test_verify_maps_by_the_scenario_each_test_executed(tmp_path: Path) -> None:

@@ -144,6 +144,7 @@ from lictor.domain.excluded import (
     merge_excluded,
     to_assert_left,
 )
+from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
@@ -206,6 +207,7 @@ from lictor.domain.rules import (
     precondition_exit_code,
     released_from_quarantine,
     run_outcome,
+    same_as_red_text,
     suspicious_driver,
     with_mapping,
 )
@@ -304,6 +306,13 @@ class GraphState(TypedDict, total=False):
     # Green when the spec loaded: their commits aren't this run's.
     green_at_load: list[str]
     failures: list[list[str] | None]
+    # S69: the hash of each pending test's failure at the last red check, and of the current
+    # scenario's in each attempt ("" reached the acceptance without one; None never reached it).
+    # Hashes only, never the text. `same_as_red`: the quarantines whose attempts all failed as
+    # their red did, which the run's last line tells.
+    red_signs: dict[str, str]
+    attempt_signs: list[str | None]
+    same_as_red: list[str]
     rejected_paths: list[list[str] | None]
     # Per verification of the implementer in the whole run, never per scenario (G1 of 0.23.2).
     ambiguous_scenarios: list[str | None]
@@ -918,6 +927,7 @@ class _GraphNodes:
                 "excluded": dict.fromkeys(res.to_assert, TO_ASSERT),
                 "last_verify": {"ok": True},
                 "status": res.scenario_status,
+                "red_signs": res.red_signs,
                 "last_error": None,
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
@@ -1031,6 +1041,7 @@ class _GraphNodes:
                     "current": sid,
                     "attempt": 0,
                     "failures": [],
+                    "attempt_signs": [],
                     "rejected_paths": [],
                     "last_error": None,
                     "last_failed_at": None,
@@ -1153,6 +1164,7 @@ class _GraphNodes:
             "last_error": error,
             "last_failed_at": failed_at,
             "failures": [*state.get("failures", []), None],
+            "attempt_signs": [*state.get("attempt_signs", []), None],
             "rejected_paths": [*state.get("rejected_paths", []), None],
         }
 
@@ -1220,6 +1232,7 @@ class _GraphNodes:
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
+            "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
             **_baseline_of(res),
             **_verified_step(res),
             "totals": _verify_totals(verify_duration),
@@ -1497,14 +1510,17 @@ class _GraphNodes:
             return {}
 
         failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
+        same = _never_moved(state, current_id)
+        conflict = conflict_stands(state)
         reason: QuarantineReason = "intentos agotados"
         details = state.get("last_error") or ""
-        if conflict_stands(state):
+        if conflict:
             reason, details = _conflict_quarantine(state, current_id)
         elif suspicious_driver(failures, self.ctx.paths_driver):
             reason = "driver_sospechoso"
             origin = next(f[1] for f in reversed(failures) if f is not None)
             details = f"{_SUSPICIOUS_DRIVER.format(sid=current_id, origin=origin)}\n{details}"
+        details, told = _told_same_as_red(state, current_id, same, conflict, details)
         broken = (state.get("last_verify") or {}).get("guarded_broken") or []
         if broken:
             # What to look at first: an assertion a person still owes (M6 of the third review).
@@ -1516,11 +1532,13 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 reason=reason,
                 details=details,
+                same_as_red=same,
             )
         )
         return {
             "status": {current_id: "quarantined"},
             "reasons": {current_id: reason},
+            **told,
         }
 
     def pause(self, state: GraphState) -> dict[str, Any]:
@@ -1742,7 +1760,10 @@ class _GraphNodes:
         if exit_val is not None:
             return self._finish(state, exit_val, state.get("exit_reason", ""))
         code, reason = run_outcome(
-            state.get("status", {}), state.get("reasons", {}), state.get("excluded", {})
+            state.get("status", {}),
+            state.get("reasons", {}),
+            state.get("excluded", {}),
+            state.get("same_as_red", []),
         )
         return self._finish(state, code, reason, at="end")
 
@@ -1772,6 +1793,24 @@ def _conflict_quarantine(state: GraphState, sid: str) -> tuple[QuarantineReason,
             state["last_failed_at"]
         )
     return reason, details
+
+
+def _never_moved(state: GraphState, sid: str) -> bool:
+    """Whether every attempt at `sid` that reached the acceptance failed as its red (S69)."""
+    return always_as_red(state.get("red_signs", {}).get(sid), state.get("attempt_signs", []))
+
+
+def _told_same_as_red(
+    state: GraphState, sid: str, same: bool, conflict: bool, details: str
+) -> tuple[str, dict[str, Any]]:
+    """The quarantine's text with the note of a Then that never moved, and what the state keeps
+    of it for the run's last line. A declared conflict keeps its own text. Only the person reads
+    it: the agent is never told (S69)."""
+    if conflict or not same:
+        return details, {}
+    return f"{same_as_red_text([sid])}\n{details}", {
+        "same_as_red": [*state.get("same_as_red", []), sid]
+    }
 
 
 def _probe_class(state: GraphState, sid: str) -> ProbeClass:
