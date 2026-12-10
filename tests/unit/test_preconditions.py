@@ -28,6 +28,7 @@ from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
+from lictor.domain.hints import ScopedHint, guidance_texts
 from lictor.domain.model import CommandOutput, Health, PreconditionProblem, TurnLimits
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
@@ -527,6 +528,53 @@ def test_doctor_says_nothing_when_controls_and_guidance_agree(
     names = [check.name for check in report.checks]
     assert "Controles sobre el commit del driver" not in names
     assert "Indicaciones" not in names
+
+
+def test_doctor_tells_the_size_of_each_hint_and_each_scope_that_holds_no_feature(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """0.34.0: a retired milestone or a misspelt path reaches nobody, and only `doctor` says so."""
+    parts = _parts(tmp_path, bin_dir)
+    (tmp_path / "features" / "fase2").mkdir(parents=True)
+    (tmp_path / "features" / "fase2" / "alta.feature").write_text("Feature: A\n", encoding="utf-8")
+    scoped = (ScopedHint(("features/fase2", "features/fase9"), "Fase 2."),)
+    parts.use_case = replace(
+        parts.use_case,
+        hints="Común.",
+        scoped_hints=scoped,
+        guidance=guidance_texts("Común.", "", scoped),
+    )
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    guidance = next(check for check in report.checks if check.name == "Indicaciones")
+    assert guidance.detail == (
+        "caracteres de cada texto (máximo 10000): hints, 6; "
+        "scoped_hints[0] (features/fase2, features/fase9), 7"
+    )
+    assert len(guidance.warnings) == 1
+    assert guidance.warnings[0].startswith("scoped_hints[0] nombra 'features/fase9'")
+    assert guidance.problems == ()
+    assert report.problems == []
+
+
+def test_doctor_tells_what_a_scoped_hint_asks_that_the_profile_refuses(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S51 reads the entries too, by their index."""
+    parts = _parts(tmp_path, bin_dir)
+    scoped = (ScopedHint(("features",), "Usa pytest.mark.skipif en ese test."),)
+    parts.use_case = replace(
+        parts.use_case,
+        scoped_hints=scoped,
+        guidance=guidance_texts("", "", scoped),
+        banned_patterns=(r"pytest\.mark\.(skip|skipif|xfail)\b",),
+    )
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    guidance = next(check for check in report.checks if check.name == "Indicaciones")
+    assert guidance.warnings[0].startswith("scoped_hints[0] pide algo que el perfil prohíbe")
 
 
 def test_doctor_tells_each_roles_turn_limit_and_never_warns(tmp_path: Path, bin_dir: Path) -> None:

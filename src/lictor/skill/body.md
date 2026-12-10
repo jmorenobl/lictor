@@ -152,6 +152,16 @@ ejecutar, y el run lo salta.
    - `backend.model`: el modelo que usará el agente.
    - `hints`: ajústalo al proyecto. Dónde vive el código, la interfaz y cómo se prueba. Lo que la
      persona quiera decirle al agente para esta tarea va aquí; caduca con la tarea.
+   - `hints` llega entero a cada prompt y tiene un máximo de 10 000 caracteres. Lo que vale solo
+     para unos escenarios (un bloque por hito, la plantilla de un `.feature`) va en
+     `scoped_hints`: una lista de `{"paths": [...], "text": "...", "roles": [...]}`. `paths` son
+     carpetas o ficheros de `features/`, por prefijo y sin comodines; un texto que vale para
+     varios hitos lleva todas sus rutas, en vez de remitir de uno a otro. `roles` (`driver`,
+     `implement`, `refactor`) lo limita: `["driver"]` para las notas del driver; sin `roles`, lo
+     oyen los tres. Cada texto, como mucho 10 000 caracteres. El implementador y el refactor oyen
+     el común y las entradas de su `.feature`; el driver, las de los ficheros que escribe; si
+     chocan, gana la entrada. `lictor doctor` dice en «Indicaciones» cuánto ocupa cada texto y
+     avisa de una ruta que no contiene ningún `.feature`.
    - **Reglas del proyecto** (`conventions.text`), que duran. Al adoptar, o cuando `lictor doctor`
      avisa en «Reglas del proyecto», lee con la persona cada fichero que nombra (`AGENTS.md`,
      `CLAUDE.md`, `CONTRIBUTING.md`…) y propón solo las reglas de código: el idioma de

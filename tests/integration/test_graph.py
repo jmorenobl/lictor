@@ -56,6 +56,7 @@ from lictor.domain.driver_repair import (
     RepairBase,
 )
 from lictor.domain.errors import ExitCode
+from lictor.domain.hints import ScopedHint
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
@@ -1440,6 +1441,30 @@ def test_the_worst_drivers_prompt_names_a_feature_whose_scenarios_are_all_green(
     # Its greens are counted, not named: the line already says its driver is sealed.
     assert "IVA-001" not in prompt
     assert "escenarios de los ficheros integrados ya funcionan" in prompt
+
+
+def test_the_worst_drivers_prompt_counts_the_scoped_hints_of_what_is_pending(
+    tmp_path: Path,
+) -> None:
+    """0.34.0: the driver hears the entries of the files it writes for, and only those."""
+    context = replace(
+        _setup_test_environment(tmp_path, FakeExecutor(mode="good")),
+        scoped_hints=(
+            ScopedHint(("features/iva.feature",), "Notas del IVA.", ("driver",)),
+            ScopedHint(("features/nif",), "Notas del NIF."),
+            ScopedHint(("features",), "Solo del implementador.", ("implement",)),
+        ),
+    )
+
+    prompt = worst_driver_prompt(context)
+
+    assert "Contexto de estos escenarios:\nNotas del IVA.\n" in prompt
+    assert "Notas del NIF." not in prompt
+    assert "Solo del implementador." not in prompt
+    history = MagicMock(wraps=context.spec_history)
+    history.classify.side_effect = lambda hashes: dict.fromkeys(hashes, "green")
+    integrated = worst_driver_prompt(replace(context, spec_history=history))
+    assert "Notas del IVA." not in integrated
 
 
 def test_a_driver_whose_process_couldnt_start_pauses_without_a_retry(tmp_path: Path) -> None:

@@ -214,4 +214,5 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_conventions.py",
     "tests/unit/test_ci.py",
     "tests/unit/test_git_config.py",
+    "tests/unit/test_hints.py",
 ]

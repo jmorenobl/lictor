@@ -26,6 +26,7 @@ from lictor.domain.driver_repair import (
 from lictor.domain.driver_verdict import RED_RULE, RESPECIFIED
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import Generated
+from lictor.domain.hints import ScopedHint
 from lictor.domain.model import (
     DELETED_MODE,
     AgentResult,
@@ -1005,3 +1006,30 @@ def test_the_repair_block_is_bounded_per_list_and_by_the_error(tmp_path: Path) -
     assert len(block) < 4000 + 2 * IDS_MAX_CHARS + 800
     assert "S-399" not in block
     assert block.endswith("rehaz un fichero entero en vez de repararlo, sin cambiar esos tests.\n")
+
+
+def test_the_driver_hears_the_scoped_hints_of_the_files_it_writes_for(tmp_path: Path) -> None:
+    """0.34.0: each entry once, those that hold a pending file; an integrated one picks none."""
+    scoped = (
+        ScopedHint(("features/fase2",), "Notas del driver de la fase 2.", ("driver",)),
+        ScopedHint(("features/fase2", "features/fase3"), "Fases 2 y 3."),
+        ScopedHint(("features/fase1",), "Fase 1, integrada."),
+        ScopedHint(("features/fase3",), "Solo del implementador.", ("implement",)),
+    )
+
+    _, executor, _ = _execute_driver(
+        tmp_path,
+        AgentResult(status="ok"),
+        hints="Común.",
+        scoped_hints=scoped,
+        pending_files=["features/fase2/a.feature", "features/fase3/b.feature"],
+    )
+
+    prompt = _prompt(executor)
+    assert (
+        "Contexto del proyecto: Común.\nContexto de estos escenarios:\n"
+        "Notas del driver de la fase 2.\n\nFases 2 y 3.\nSi el contexto de estos escenarios "
+        "choca con el del proyecto, gana el de\nestos escenarios." in prompt
+    )
+    assert "Fase 1, integrada." not in prompt
+    assert "Solo del implementador." not in prompt

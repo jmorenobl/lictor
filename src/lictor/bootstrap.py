@@ -22,7 +22,12 @@ from lictor.adapters.config.loader import (
     rule_files,
     write_reviewed_conventions,
 )
-from lictor.adapters.config.models import LictorConfig, RetentionConfig, domain_controls
+from lictor.adapters.config.models import (
+    LictorConfig,
+    RetentionConfig,
+    domain_controls,
+    domain_scoped_hints,
+)
 from lictor.adapters.readers.api import ApiReader
 from lictor.adapters.readers.complexity import ComplexityReader
 from lictor.adapters.readers.coverage import CoverageReader
@@ -86,6 +91,7 @@ from lictor.domain.conventions import (
 from lictor.domain.errors import ConfigError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
+from lictor.domain.hints import guidance_texts
 from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
@@ -284,11 +290,6 @@ def proof_defences(defences: Defences, controls: Sequence[Control]) -> ProofDefe
         survey=defences.survey_run is not None,
         plugin_controls=tuple((c.id, c.when_plugin) for c in controls if c.when_plugin is not None),
     )
-
-
-def _guidance(config: LictorConfig) -> dict[str, str]:
-    """What every agent is told, by the field it comes from (S51)."""
-    return {"hints": config.hints or "", "conventions.text": config.conventions.text or ""}
 
 
 def _added_driver_controls(config: LictorConfig, controls: Sequence[Control]) -> tuple[str, ...]:
@@ -536,7 +537,11 @@ def bootstrap_runtime(
             context_tokens(active_config.backend.model), active_config.backend.model
         ),
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
-        guidance=_guidance(active_config),
+        hints=active_config.hints,
+        scoped_hints=domain_scoped_hints(active_config),
+        guidance=guidance_texts(
+            active_config.hints, active_config.conventions.text, domain_scoped_hints(active_config)
+        ),
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
         generated=_generated(active_config),
@@ -551,6 +556,7 @@ def bootstrap_runtime(
         suppressions=defences.suppressions,
         driver_hints=defences.driver_hints,
         hints=active_config.hints,
+        scoped_hints=domain_scoped_hints(active_config),
         conventions=active_config.conventions.text,
         api_base_ref=active_config.api.base,
         unexecuted=unexecuted,
