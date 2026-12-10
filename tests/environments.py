@@ -31,4 +31,7 @@ class PlainEnvironment:
         timeout_s: int | None,
         extra_env: Mapping[str, str] | None = None,
     ) -> CommandOutput:
+        # What only Lictor sets, as the variable of what is due, reaches the command (ADR-0026).
+        if extra_env:
+            return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=dict(extra_env))
         return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s)

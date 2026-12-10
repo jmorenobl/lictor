@@ -1,0 +1,176 @@
+"""Unit tests for the second run of the blocking controls (ADR-0026, point 3)."""
+
+import shutil
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.vcs.git_cli import GitCli
+from lictor.application.waited_run import WaitedRun
+from lictor.domain.controls import CommandControl
+from lictor.domain.model import CommandOutput
+from lictor.domain.person_tests import DUE_VARIABLE, HELD_FAILED, WaitingTest, WaitRules
+from lictor.domain.waited_proof import WaitedRequest
+from tests.environments import PlainEnvironment
+from tests.readers import all_readers
+
+GIT = shutil.which("git") or "git"
+PEOPLE = CommandControl(id="people", level="L2", run="people {out}", report="junit")
+RULES = WaitRules.of(["A-001"], ["A-001", "A-002", "A-003"])
+
+
+class _People(FakeRunner):
+    """A person's test of A-002 and one of A-003: each skips with its mark until due, then
+    passes or fails as `failing` says."""
+
+    def __init__(self, failing: Sequence[str] = ()) -> None:
+        super().__init__()
+        self.failing = set(failing)
+        self.due: list[str] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        due = (env or {}).get(DUE_VARIABLE, "")
+        self.due.append(due)
+        cases = "".join(self._case(sid, due.split()) for sid in ("A-002", "A-003"))
+        Path(cmd[-1]).write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+        failed = any(sid in due.split() for sid in self.failing)
+        return CommandOutput(returncode=1 if failed else 0, stdout="", stderr="")
+
+    def _case(self, sid: str, due: Sequence[str]) -> str:
+        if sid not in due:
+            body = f'<skipped type="pytest.skip" message="lictor: espera a {sid}"/>'
+        elif sid in self.failing:
+            body = '<failure message="no"/>'
+        else:
+            body = ""
+        return f'<testcase classname="tests.people" name="test_{sid[-1]}">{body}</testcase>'
+
+
+class _Broken(PlainEnvironment):
+    def ensure(self, run_id: str) -> str | None:
+        return "el entorno cambió"
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    for args in (
+        ["init", "-q"],
+        ["config", "user.name", "T"],
+        ["config", "user.email", "t@x"],
+        ["config", "commit.gpgsign", "false"],
+    ):
+        subprocess.run([GIT, *args], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text(".lictor/\n", encoding="utf-8")
+    subprocess.run([GIT, "add", "."], cwd=tmp_path, check=True)
+    subprocess.run([GIT, "commit", "-qm", "init"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def _request(repo: Path, waits: Sequence[WaitingTest] | None) -> WaitedRequest:
+    return WaitedRequest(
+        run_id="R",
+        rev="HEAD",
+        candidates=["A-002", "A-003", "A-009"],
+        controls=[PEOPLE],
+        rules=RULES,
+        evidence_dir=repo / ".lictor" / "step" / "waited",
+        waits=waits,
+    )
+
+
+_WAITS = (
+    WaitingTest("A-002", "people", "tests.people", "test_2"),
+    WaitingTest("A-003", "people", "tests.people", "test_3"),
+)
+
+
+def test_a_pass_with_the_candidates_due_proves_those_a_test_waited_for(repo: Path) -> None:
+    runner = _People()
+
+    outcome = WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(
+        _request(repo, _WAITS)
+    )
+
+    assert outcome.failed_at is None
+    assert outcome.proof.candidates == ("A-002", "A-003"), "no test waits for A-009"
+    assert outcome.proof.proved == ("A-002", "A-003")
+    assert outcome.proof.passes == 1
+    assert runner.due == ["A-001 A-002 A-003"]
+    assert outcome.proof.evidence == ".lictor/step/waited/1"
+    assert (repo / ".lictor" / "step" / "waited" / "1" / "people.xml").is_file()
+
+
+def test_a_pass_that_holds_one_is_repeated_without_it(repo: Path) -> None:
+    runner = _People(failing=["A-002"])
+
+    outcome = WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(
+        _request(repo, _WAITS)
+    )
+
+    assert outcome.proof.held == {"A-002": HELD_FAILED}
+    assert outcome.proof.proved == ("A-003",)
+    assert runner.due == ["A-001 A-002 A-003", "A-001 A-003"]
+    assert outcome.proof.due_hash == RULES.proving_with(["A-003"]).hash
+
+
+def test_without_the_tests_that_wait_a_pass_with_the_list_alone_finds_them(repo: Path) -> None:
+    runner = _People()
+
+    outcome = WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(
+        _request(repo, None)
+    )
+
+    assert runner.due == ["A-001", "A-001 A-002 A-003"]
+    assert outcome.proof.proved == ("A-002", "A-003")
+
+
+def test_an_environment_that_changed_rejects_whatever_the_tests_said(repo: Path) -> None:
+    runner = _People()
+
+    outcome = WaitedRun(_Broken(runner), all_readers(), GitCli(repo), repo).prove(
+        _request(repo, _WAITS)
+    )
+
+    assert (outcome.failed_at, outcome.reason) == ("L0-entorno", "el entorno cambió")
+    assert outcome.proof.passes == 1
+
+
+class _Tampering(_People):
+    """Changes the run's state while it runs, as project code could."""
+
+    def __init__(self, seal: Path) -> None:
+        super().__init__()
+        self.seal = seal
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        self.seal.write_text('{"x": 1}', encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def test_a_state_a_command_changed_rejects_and_is_restored(repo: Path) -> None:
+    seal = repo / ".lictor" / "seal.json"
+    seal.parent.mkdir(parents=True)
+    seal.write_text("{}", encoding="utf-8")
+    runner = _Tampering(seal)
+
+    outcome = WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(
+        _request(repo, _WAITS)
+    )
+
+    assert outcome.failed_at == "L0-estado"
+    assert seal.read_text(encoding="utf-8") == "{}"

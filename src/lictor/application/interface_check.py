@@ -13,13 +13,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.ports import ReportReader, Vcs
 from lictor.application.run_files import (
     fill_report_paths,
     save_output,
     verification_tree,
 )
-from lictor.application.usecases.verify_attempt import IntegritySnapshot, describe_tampering
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.errors import DriverError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change

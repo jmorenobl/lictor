@@ -28,6 +28,7 @@ from lictor.domain.assertion import (
     stop_reason,
     unasked_note,
     unfinished_scenarios,
+    waited_test,
     waiting_tests,
     why_text,
 )
@@ -497,3 +498,21 @@ def test_the_terminal_names_every_id_decided() -> None:
 
 def test_a_run_at_the_conflict_pause_waits_for_its_decision() -> None:
     assert awaited(["pause"], {"agent_signal": SEALED_CONFLICT}) == "conflict"
+
+
+def test_a_test_the_second_run_held_is_waited_and_nobody_is_asked_about_it() -> None:
+    """ADR-0026, point 3: at the end nobody will implement it; at `register`, a run can."""
+    held = waited_test(ProbedTest("A", "unproved", "respecified", "test_a"), "falla")
+
+    assert held == ProbedTest("A", "waited", "waited:falla", "test_a")
+    assert ProbedTest.of("A", held.record()) == held
+    told = (
+        "un test de la persona lo espera y la segunda pasada no lo probó: un test que lo espera "
+        "falla"
+    )
+    assert why_text("waited:falla") == told
+    at_end = problem_text(held, "pause")
+    assert at_end.startswith(f"A: {told}. ")
+    assert "átalo a otro, o rehaz el driver con `--new`" in at_end
+    assert problem_text(held).endswith("lanza `lictor run` para que su implementador lo haga pasar")
+    assert stop_reason([held]).startswith("No se puede preguntar a una persona por A: A: un test")

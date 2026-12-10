@@ -120,6 +120,8 @@ class RefactorScenarioRequest:
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # Where the code is: the refactor may change only what its scenario changed there (F84).
     code_paths: CodePaths = NO_CODE
+    # What its verification has due, which its process gets too: the greens (ADR-0026).
+    due: Sequence[str] | None = None
 
     @property
     def guidance(self) -> Guidance:
@@ -210,6 +212,7 @@ class RefactorScenario:
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
+                due=request.due,
             )
             started = started_call(
                 request,

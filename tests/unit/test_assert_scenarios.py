@@ -4,6 +4,7 @@ Against doubles of the environment, the repository and the impostor's runs: the 
 report is real JUnit, read by the real reader. The graph's tests and the repro cases run it whole.
 """
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -24,6 +25,7 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.assertion import ProbedTest
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, CommandOutput
+from tests.readers import all_readers
 
 IDS = ["IVA-001", "IVA-002", "IVA-003"]
 PASSED = '<testcase name="test_{n}" classname="t" />'
@@ -57,7 +59,7 @@ def _use_case(
     use_case = AssertScenarios(
         environment,
         vcs,
-        JUnitReader(),
+        replace(all_readers(), junit=JUnitReader()),
         AuditSink(event_log, clock),
         AssertionAcceptance(
             project_root=tmp_path,

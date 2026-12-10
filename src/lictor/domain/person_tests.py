@@ -19,7 +19,7 @@ import hashlib
 import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Final, TypeGuard
 
 from lictor.domain.errors import SpecError
@@ -88,11 +88,16 @@ def attempt_due(greens: Iterable[str], scenario: str | None = None) -> tuple[str
 @dataclass(frozen=True)
 class WaitRules:
     """What a verification knows to judge the cases that wait: what is due (None: the variable
-    isn't set, so everything is), the scenarios of `features/`, and the retired ones."""
+    isn't set, so everything is), the scenarios of `features/`, and the retired ones.
+
+    `proving` are the candidates of a second run (ADR-0026, point 3): due as well, and a case
+    that waits for one and skips again holds it instead of failing its control.
+    """
 
     due: frozenset[str] | None
     scenarios: frozenset[str]
     retired: frozenset[str] = frozenset()
+    proving: frozenset[str] = frozenset()
 
     @classmethod
     def of(
@@ -113,6 +118,12 @@ class WaitRules:
     @property
     def hash(self) -> str | None:
         return due_hash(self.due)
+
+    def proving_with(self, candidates: Iterable[str]) -> "WaitRules":
+        """The rules of a second run over these candidates: due, and held by a skip again."""
+        found = frozenset(candidates)
+        due = None if self.due is None else self.due | found
+        return replace(self, due=due, proving=found)
 
 
 @dataclass(frozen=True)
@@ -199,6 +210,8 @@ class PersonCase:
     scenario: str | None  # None when the mark is invalid
     reason: str
     overdue: str | None = None  # the sentence that follows its name when it fails its control
+    # In a second run, it skipped again waiting for a candidate: it holds it, failing nothing.
+    holds: bool = False
 
     @property
     def key(self) -> str:
@@ -218,7 +231,12 @@ class PersonTests:
 
     @property
     def waiting(self) -> tuple[PersonCase, ...]:
-        return tuple(case for case in self.cases if case.overdue is None)
+        return tuple(case for case in self.cases if case.overdue is None and not case.holds)
+
+    @property
+    def held(self) -> tuple[PersonCase, ...]:
+        """The cases of a second run that skipped again, each holding its candidate."""
+        return tuple(case for case in self.cases if case.holds)
 
     @property
     def overdue(self) -> tuple[PersonCase, ...]:
@@ -244,6 +262,8 @@ def overdue_why(scenario: str, rules: WaitRules) -> str | None:
                 "quítale el salto"
             )
         return f"espera a {scenario}, que no es un escenario de features/"
+    if scenario in rules.proving:
+        return None
     if rules.due is None:
         return (
             f"saltó cuando ya le tocaba: espera a {scenario}, y sin {DUE_VARIABLE} todo test "
@@ -270,7 +290,8 @@ def judge_person_tests(cases: Sequence[TestCaseResult], rules: WaitRules) -> Per
             found.append(PersonCase(case.classname, case.name, None, reason, mark.why))
             continue
         why = overdue_why(mark.scenario, rules)
-        found.append(PersonCase(case.classname, case.name, mark.scenario, reason, why))
+        holds = why is None and mark.scenario in rules.proving
+        found.append(PersonCase(case.classname, case.name, mark.scenario, reason, why, holds))
     return PersonTests(rules.hash, tuple(found))
 
 
@@ -302,6 +323,168 @@ def waiting_lines(tests: PersonTests) -> list[str]:
         f"{count} esperan a {scenario}; {scenario} no está en verde"
         for scenario, count in tests.by_scenario().items()
     ]
+
+
+# What a run keeps of the cases that wait (`person_waits`, ADR-0026, point 5): only the blocking
+# controls of an attempt feed it; a measuring one blocks nothing, and a `check` one doesn't run.
+
+
+@dataclass(frozen=True, order=True)
+class WaitingTest:
+    """A case of a blocking control of the attempt that waits for a scenario not yet due."""
+
+    scenario: str
+    control: str
+    classname: str
+    name: str
+
+    @property
+    def module(self) -> str:
+        """What names it to a person and groups it: its class name, or the module a whole
+        module's skip names, which has none."""
+        return self.classname or self.name
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return (self.classname, self.name)
+
+
+def waiting_in(control: str, tests: PersonTests) -> tuple[WaitingTest, ...]:
+    """The cases of one control that wait for a scenario and aren't overdue."""
+    return tuple(
+        WaitingTest(case.scenario, control, case.classname, case.name)
+        for case in tests.waiting
+        if case.scenario is not None
+    )
+
+
+def merged_waits(
+    earlier: Iterable[WaitingTest], found: Mapping[str, Sequence[WaitingTest]]
+) -> tuple[WaitingTest, ...]:
+    """What waits after a verification: what each control it ran found now, and what the
+    controls it didn't run found before."""
+    kept = [test for test in earlier if test.control not in found]
+    return tuple(sorted({*kept, *(test for tests in found.values() for test in tests)}))
+
+
+def without_scenarios(
+    waits: Iterable[WaitingTest], scenarios: Collection[str]
+) -> tuple[WaitingTest, ...]:
+    """What still waits once these scenarios are green: their tests ran."""
+    return tuple(test for test in waits if test.scenario not in scenarios)
+
+
+def waits_for(waits: Iterable[WaitingTest], scenario: str) -> tuple[WaitingTest, ...]:
+    return tuple(test for test in waits if test.scenario == scenario)
+
+
+def waiting_modules(waits: Iterable[WaitingTest], scenarios: Collection[str]) -> list[str]:
+    """The class names whose cases wait for any of these scenarios, each once, in order."""
+    return sorted({test.module for test in waits if test.scenario in scenarios})
+
+
+def waits_record(waits: Iterable[WaitingTest]) -> dict[str, list[dict[str, str]]]:
+    """What the state keeps: by scenario, each case with its control (`person_waits`)."""
+    record: dict[str, list[dict[str, str]]] = {}
+    for test in sorted(waits):
+        case = {"control": test.control, "classname": test.classname, "name": test.name}
+        record.setdefault(test.scenario, []).append(case)
+    return record
+
+
+def waits_from_record(raw: object) -> tuple[WaitingTest, ...]:
+    """That record read back; what doesn't follow its shape is left out."""
+    if not isinstance(raw, Mapping):
+        return ()
+    found: list[WaitingTest] = []
+    for scenario, cases in raw.items():
+        if not isinstance(scenario, str) or not isinstance(cases, list):
+            continue
+        found.extend(
+            WaitingTest(scenario, case["control"], case["classname"], case["name"])
+            for case in cases
+            if isinstance(case, Mapping)
+            and all(isinstance(case.get(key), str) for key in ("control", "classname", "name"))
+        )
+    return tuple(sorted(found))
+
+
+def waiting_at_end(status: Mapping[str, str], waits: Iterable[WaitingTest]) -> list[str]:
+    """What the end of a run tells under each scenario not green: the tests that wait for it."""
+    lines = []
+    tests = tuple(waits)
+    for scenario in sorted({test.scenario for test in tests}):
+        if status.get(scenario) == "green":
+            continue
+        modules = ", ".join(waiting_modules(tests, (scenario,)))
+        lines.append(f"{scenario} no está en verde, y lo esperan {modules}.")
+    return lines
+
+
+# What a second run proved (ADR-0026, point 3), as the journal and the state keep it.
+
+# Why a second run held a candidate: a case that waited for it skipped again, failed, or didn't
+# run; or a failure no mark tells whose it is, which holds them all.
+HELD_AGAIN: Final = "salta"
+HELD_FAILED: Final = "falla"
+HELD_ABSENT: Final = "ausente"
+HELD_UNATTRIBUTED: Final = "sin_atribuir"
+_HELD_TEXT: Final[Mapping[str, str]] = {
+    HELD_AGAIN: "un test que lo espera volvió a saltar",
+    HELD_FAILED: "un test que lo espera falla",
+    HELD_ABSENT: "un test que lo esperaba no corrió, y ausente no es probado",
+    HELD_UNATTRIBUTED: "la pasada falló por algo que no se puede atribuir a un escenario",
+}
+
+
+def held_text(why: str) -> str:
+    """Why a second run held a candidate, in a clause."""
+    return _HELD_TEXT.get(why, why)
+
+
+@dataclass(frozen=True)
+class WaitedProof:
+    """What the second run proved of the candidates some test waited for, and why it held the
+    rest: none of them is green without its implementer until a run with exactly them due
+    passed whole, with a passed case of each test that waited."""
+
+    candidates: tuple[str, ...]
+    held: Mapping[str, str] = field(default_factory=dict)
+    due_hash: str | None = None  # of the list the last pass ran with
+    passes: int = 0
+    evidence: str | None = None  # where the last pass left its reports, relative to the project
+
+    @property
+    def proved(self) -> tuple[str, ...]:
+        return tuple(sid for sid in self.candidates if sid not in self.held)
+
+    def record(self) -> dict[str, object]:
+        """What `verify.finished` and the red check's events keep of it."""
+        return {
+            "candidates": list(self.candidates),
+            "due_hash": self.due_hash,
+            "held": dict(self.held),
+            "passes": self.passes,
+            "evidence": self.evidence,
+        }
+
+
+def unproved_note(scenario: str, why: str) -> str:
+    """What the quarantine of a scenario the second run held says when its implementer had
+    nothing to write: the tree already met it, and the second run couldn't prove it."""
+    return (
+        f"El árbol ya cumplía la aceptación de {scenario}, pero la segunda pasada de los "
+        f"controles no pudo probarlo ({held_text(why)}), así que no se dio por verde sin su "
+        "implementador; su intento no cambió nada. Mira los tests de la persona que lo esperan."
+    )
+
+
+def never_ran_note(scenario: str, modules: Sequence[str]) -> str:
+    """What the quarantine of a scenario a person's test waited for says of that test."""
+    return (
+        f"Los tests de la persona {', '.join(modules)} esperaban a {scenario} y nunca habían "
+        "corrido antes de este escenario: pueden estar rotos por algo que no es la pieza."
+    )
 
 
 # What `lictor check` says when it can't tell what is due.

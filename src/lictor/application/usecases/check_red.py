@@ -8,6 +8,7 @@ from typing import Final, Literal, get_args
 
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.events import new_event
+from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.interface_check import (
     AcceptanceSetup,
     Changes,
@@ -39,12 +40,9 @@ from lictor.application.run_files import (
 )
 from lictor.application.spec_history import SpecHistory
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
-from lictor.application.usecases.verify_attempt import (
-    IntegritySnapshot,
-    describe_tampering,
-    isolated_run_in,
-)
+from lictor.application.usecases.verify_attempt import isolated_run_in
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
+from lictor.application.waited_run import WaitedRun
 from lictor.domain.api import created_names
 from lictor.domain.basic_stub_proof import (
     BASIC_LIMITS_NOTE,
@@ -131,7 +129,7 @@ from lictor.domain.interface_proof import (
     without_impostor_reason,
 )
 from lictor.domain.model import Candidate, CommandOutput, ScenarioId, TestCaseResult
-from lictor.domain.person_tests import WaitRules
+from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
 from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
@@ -168,6 +166,7 @@ from lictor.domain.stub_proof import (
 )
 from lictor.domain.value_runs import value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
+from lictor.domain.waited_proof import WaitedRequest
 
 PROOF_TRAILER = "Lictor-Proof"
 INTERFACE_PROOF = "interfaz"  # the trailer's value: the impostor of the interface proved it
@@ -228,6 +227,9 @@ class CheckRedRequest:
     repair_from: str | None = None
     # What is due when the driver's commit passes its controls: the greens (ADR-0026).
     waits: WaitRules | None = None
+    # The person's tests that wait, as the controls on HEAD found them before the run (ADR-0026):
+    # what registers without an agent and one of them waits for runs them again first.
+    person_waits: Sequence[WaitingTest] = ()
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -334,6 +336,9 @@ class _Registration:
     stub_unchecked: tuple[str, ...] = ()
     unchecked_why: str = ""  # "interfaz", "sin_stub" or "sin_marca": the person reads why
     measures: DriverMeasures | None = None  # what the stricter rules would say; a fresh driver's
+    # The second run of the blocking controls before registering (ADR-0026): what it held stays
+    # pending, out of the names above.
+    waited: WaitedProof | None = None
     # What each phase said of each test, shared by every copy `replace` makes.
     judging: _Judging = field(default_factory=_Judging)
 
@@ -444,6 +449,8 @@ class CheckRedResult:
     to_assert: tuple[str, ...] = ()
     # The signature of each pending test's failure at the red (S69), where it has one.
     red_signs: dict[str, str] = field(default_factory=dict)
+    # What the second run held of what would register without an agent, and why (ADR-0026).
+    held: dict[str, str] = field(default_factory=dict)
 
 
 class CheckRed:
@@ -516,12 +523,17 @@ class CheckRed:
                 else None
             )
             self._advance(request, candidate, registration)
-            status = _without_to_assert(result.scenario_status, judgement.to_assert)
+            held = _held(registration)
+            status = _without_to_assert(result.scenario_status, [*judgement.to_assert, *held])
             if not request.driver_fresh:
                 checked = replace(result, scenario_status=status)
-                self._checked(request, step_dir, checked, judgement.to_assert)
+                self._checked(request, step_dir, checked, judgement.to_assert, registration.waited)
         return replace(
-            result, scenario_status=status, commit_sha=commit_sha, to_assert=judgement.to_assert
+            result,
+            scenario_status=status,
+            commit_sha=commit_sha,
+            to_assert=judgement.to_assert,
+            held=held,
         )
 
     def _judge_beyond_the_red(
@@ -555,9 +567,48 @@ class CheckRed:
         if rejection is None:
             # Every reason the agent can fix, in one rejection: two attempts may be all it has.
             rejection = self._driver_controls(request, step_dir, rev)
+        if rejection is None:
+            rejection, registration = self._waited(request, step_dir, rev, registration)
         if rejection is not None:
             return self._reject_judged(request, step_dir, registration, rejection)
         return registration
+
+    def _waited(
+        self, request: CheckRedRequest, step_dir: Path, rev: str, registration: _Registration
+    ) -> tuple[_Rejection | None, _Registration]:
+        """Run the blocking controls again for what registers without an agent and a person's
+        test waits for (ADR-0026, point 3): those with `"driver": false` too, and with a sealed
+        driver as well. What it holds stays pending; what its tests say never rejects the
+        driver, so a failure the stubs cause only holds. A change of the state or of the
+        environment rejects, as under any project command."""
+        names = (*registration.reopened, *registration.collateral, *registration.already_met)
+        if request.waits is None or not names:
+            return None, registration
+        outcome = WaitedRun(self.environment, self.readers, self.vcs, request.project_root).prove(
+            WaitedRequest(
+                run_id=request.run_id,
+                rev=rev,
+                candidates=names,
+                controls=request.controls,
+                rules=request.waits,
+                evidence_dir=step_dir / "waited",
+                waits=request.person_waits,
+            )
+        )
+        if outcome.failed_at == "L0-estado":
+            return _Rejection("L0-estado", outcome.reason), registration
+        if outcome.failed_at is not None:
+            return _Rejection("L0-entorno", outcome.reason), registration
+        proof = outcome.proof
+        if not proof.passes:
+            return None, registration
+        return None, replace(
+            registration,
+            reopened=_kept(registration.reopened, proof),
+            collateral=_kept(registration.collateral, proof),
+            already_met=_kept(registration.already_met, proof),
+            waited=proof,
+        )
 
     def _stubs_step(
         self,
@@ -1046,6 +1097,7 @@ class CheckRed:
         step_dir: Path,
         result: CheckRedResult,
         to_assert: Sequence[str],
+        waited: WaitedProof | None,
     ) -> None:
         """Record a sealed driver that passed, so its evidence is in the journal like any other,
         with the tests it was sealed without that pass, which a person decides (0.33.0)."""
@@ -1058,6 +1110,7 @@ class CheckRed:
                     "attempt": request.driver_attempts,
                     "scenario_status": dict(result.scenario_status),
                     "to_assert": list(to_assert),
+                    "waited": waited.record() if waited else None,
                     "evidence": step_evidence(step_dir, request.project_root),
                     **self._timing(),
                 },
@@ -1618,6 +1671,7 @@ class CheckRed:
                     c.id for c in request.controls if c.mode == "block" and not c.checks_driver
                 ],
                 "already_met": list(registration.already_met),
+                "waited": registration.waited.record() if registration.waited else None,
                 "scenarios": judgement.record(),
                 "to_assert": list(judgement.to_assert),
                 **told_path,
@@ -1715,6 +1769,16 @@ def _rejected_by_its_tests(request: CheckRedRequest, judgement: DriverJudgement)
     to fix them, or none left. What is a person's never does (0.33.0)."""
     attempts = (request.driver_attempts, request.max_driver_attempts)
     return request.driver_fresh and next_step(judgement, *attempts) != "seal"
+
+
+def _held(registration: _Registration) -> dict[str, str]:
+    """What the second run held of what would register without an agent: pending (ADR-0026)."""
+    return dict(registration.waited.held) if registration.waited is not None else {}
+
+
+def _kept(names: Sequence[str], proof: WaitedProof) -> tuple[str, ...]:
+    """The names the second run didn't hold."""
+    return tuple(sid for sid in names if sid not in proof.held)
 
 
 def _without_to_assert(status: Mapping[str, str], to_assert: Sequence[str]) -> dict[str, str]:

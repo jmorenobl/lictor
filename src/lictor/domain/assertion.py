@@ -7,7 +7,9 @@ the whole acceptance over HEAD says of each one:
 - `proved`: the impostor of the interface proves it now; it is registered without asking;
 - `unproved`: a final result of the interface, no impostor in the profile, or a reopened one
   (`respecified`); a person asserts it, or not, at a pause (exit 11);
-- `invalid`, `failing`, `no_test`, `ambiguous`: nothing to ask; the run ends with 10.
+- `invalid`, `failing`, `no_test`, `ambiguous`: nothing to ask; the run ends with 10;
+- `waited` (ADR-0026): a person's test waits for it, and the second run of the blocking controls
+  couldn't prove it; no one implements it in this run, so nothing to ask either: 10.
 
 `register` asks the same of a test a person wrote, and says so.
 
@@ -33,6 +35,7 @@ from lictor.domain.driver_verdict import (
 )
 from lictor.domain.excluded import REMEDY, excluded_for
 from lictor.domain.interface_proof import InterfaceProof
+from lictor.domain.person_tests import held_text
 from lictor.domain.run_standing import Awaiting
 from lictor.domain.scenario_tests import AMBIGUOUS, NO_TEST, ScenarioTest
 
@@ -41,15 +44,17 @@ SCENARIO_ASSERTED: Final = "lictor.scenario.asserted.v1"
 # The signal `assert_scenarios` leaves when it pauses for a person, and the pause's reason.
 AWAITING_ASSERTION: Final = "awaiting_assertion"
 FAILING: Final = "failing"
+# The kind of a test the second run held (ADR-0026): `waited:<why>`.
+WAITED: Final = "waited"
 
-ProbeOutcome = Literal["proved", "unproved", "invalid", "failing", "no_test", "ambiguous"]
+ProbeOutcome = Literal["proved", "unproved", "invalid", "failing", "no_test", "ambiguous", "waited"]
 Moment = Literal["pause", "register"]
 # What a resume does with `--assert` or `--no-assert`, as `decision_verdict` does with
 # `--conflict`: ask (11), apply, go on, or refuse with 10 writing nothing.
 AssertionVerdict = Literal["ask", "apply", "go_on", "conflict_pause", "not_waiting", "not_yet"]
 
 # What the run can't ask a person about: the remedy of each is to change the test.
-STOPPING: Final[frozenset[str]] = frozenset({"invalid", "failing", "no_test", "ambiguous"})
+STOPPING: Final[frozenset[str]] = frozenset({"invalid", "failing", "no_test", "ambiguous", WAITED})
 _OUTCOMES: Final[Mapping[str, ProbeOutcome]] = {
     "proved": "proved",
     "unproved": "unproved",
@@ -57,6 +62,7 @@ _OUTCOMES: Final[Mapping[str, ProbeOutcome]] = {
     "failing": "failing",
     "no_test": "no_test",
     "ambiguous": "ambiguous",
+    "waited": "waited",
 }
 
 _FIXABLE_TEXT: Final[Mapping[str, str]] = {
@@ -140,6 +146,10 @@ def why_text(kind: str) -> str:
         return _FIXABLE_TEXT.get(detail, detail or "no comprueba el resultado")
     if family == FAILING:
         return f"su test no pasa en HEAD ({detail})"
+    if family == WAITED:
+        return (
+            f"un test de la persona lo espera y la segunda pasada no lo probó: {held_text(detail)}"
+        )
     return _WHY.get(kind, kind)
 
 
@@ -175,7 +185,33 @@ def problem_text(found: ProbedTest, moment: Moment = "register") -> str:
         )
     if found.outcome == "failing":
         return f"{sid}: {why_text(found.kind)}, `{test}`"
+    if found.outcome == WAITED:
+        return _waited_problem(found, moment)
     return f"{sid}: {why_text(found.kind)}"
+
+
+def _waited_problem(found: ProbedTest, moment: Moment) -> str:
+    """Why a test the second run held is no one's to assert: at the end of a run nobody will
+    implement it; at `register`, a run's implementer can."""
+    told = f"{found.sid}: {why_text(found.kind)}."
+    if moment == "pause":
+        return f"{told} {WAITED_REMEDY}"
+    return (
+        f"{told} Un test de la persona que lo espera tiene que pasar antes de registrarlo: lanza "
+        "`lictor run` para que su implementador lo haga pasar"
+    )
+
+
+# What a test held at the end can do (ADR-0026): nobody implements its scenario in this run.
+WAITED_REMEDY: Final = (
+    "El test de la persona espera a un escenario que nadie implementará en este run: átalo a "
+    "otro, o rehaz el driver con `--new`"
+)
+
+
+def waited_test(found: ProbedTest, why: str) -> ProbedTest:
+    """A test the second run held: no one is asked about it, and nothing registers it."""
+    return ProbedTest(found.sid, "waited", f"{WAITED}:{why}", found.test)
 
 
 def stop_reason(stopping: Sequence[ProbedTest], unasked: Sequence[str] = ()) -> str:

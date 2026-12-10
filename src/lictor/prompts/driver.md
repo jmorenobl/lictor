@@ -30,7 +30,7 @@ Reglas:
   escenario en verde.
 - Cada paso de cada escenario pendiente tiene su definición: un paso sin definir solo se ve cuando
   los anteriores dejan de fallar.
-{regla_protegidas}{regla_generadas}{regla_prohibidas}- Trabajas en una copia sin historial: no hay git ni commits.
+{regla_protegidas}{regla_generadas}{regla_prohibidas}{regla_tests_persona}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
 - Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.

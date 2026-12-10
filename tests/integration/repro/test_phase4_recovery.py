@@ -83,6 +83,7 @@ ASSERT_POINTS: dict[str, tuple[str, str]] = {
     "assert_scenarios:despues": ("", ""),
     "pause:afirmacion": ("IVA-001", "IVA-001"),
     "commit_assertions:despues": ("IVA-001", "IVA-001"),
+    "assert_scenarios:segunda_pasada": ("", ""),
 }
 ASSERTED = "IVA-001"
 # Inside the driver's retry, which works on a copy of the attempt L0 rejected (0.33.0).
@@ -182,6 +183,9 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     "afirmación sin registrar": ("pause:afirmacion",),
     # The branch moved to the assertion's commit and the checkpoint doesn't know: read from git.
     "afirmación commiteada sin registrar": ("commit_assertions:despues",),
+    # The second run before asking about a test a person's test waits for (ADR-0026) outlives
+    # Lictor in its clean clone: the clone goes, and the probe and its second run repeat.
+    "segunda pasada a medias": ("assert_scenarios:segunda_pasada",),
     "informe": ("report:durante", "report:antes", "report:despues"),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
@@ -320,6 +324,39 @@ def _expected(mode: str, decision: str) -> tuple[int, list[str], list[str]]:
     return SPEC_CONFLICT, [sid for sid in ALL_GREEN if sid not in held], []
 
 
+# A person's test of IVA-001 in a blocking control of its own (ADR-0026): it skips with its mark
+# until IVA-001 is due, so the probe at the end runs it again before asking about IVA-001.
+PERSON_TEST = "tests/personas/test_espera_iva.py"
+PERSON_CONTROL = {
+    "id": "personas",
+    "level": "L2",
+    "run": f"uv run pytest {PERSON_TEST} -q -p no:cacheprovider --junitxml {{out}}",
+    "report": "junit",
+}
+PERSON_TEST_CODE = (
+    '"""Lo que la persona espera del IVA general."""\n\n'
+    "import os\n\nimport pytest\n\n\n"
+    "def test_el_iva_general_llega() -> None:\n"
+    '    if "IVA-001" not in os.environ.get("LICTOR_DUE", "").split():\n'
+    '        pytest.skip("lictor: espera a IVA-001")\n'
+)
+
+
+def _waiting_for_iva_001(root: Path) -> None:
+    write(root, PERSON_TEST, PERSON_TEST_CODE)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "test: lo que la persona espera de IVA-001")
+
+
+def _second_run_proved_it(worktree: Path) -> None:
+    """The person's test waited for IVA-001 before the run, and ran with it due at the end."""
+    runs = worktree / ".lictor" / "runs"
+    # The kill leaves one under `assert/`; the probe that repeats it, under `assert-r1/`.
+    passes = list(runs.glob("*/assert*/waited/*/personas.xml"))
+    assert passes, "la segunda pasada debía dejar su informe"
+    assert any("<skipped" not in path.read_text(encoding="utf-8") for path in passes)
+
+
 def _reopened_by_hand(root: Path) -> None:
     """The code meets IVA-001, which a person asserted with `lictor register`; then its values
     change, and the code meets them too: a fresh driver's test passes, and only a person knows
@@ -368,13 +405,16 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     mode = "reparar" if point in REPAIR_POINTS else mode
     marker = tmp_path / "alcanzado"
     in_a_command = point == "verify:durante"
+    extra = [_control_killed_midway(marker)] if in_a_command else []
+    extra += [PERSON_CONTROL] if mode == "afirmar" else []
     root = make_project(
-        extra_controls=[_control_killed_midway(marker)] if in_a_command else None,
+        extra_controls=extra or None,
         # A case runs without the refactor (ADR-0010) unless its point is in one.
         config_changes={"refactor": {"enabled": True}} if mode == "refactor" else None,
     )
 
     if mode == "afirmar":
+        _waiting_for_iva_001(root)
         _reopened_by_hand(root)
     head = git(root, "rev-parse", "HEAD")
 
@@ -397,6 +437,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     if mode == "reparar":
         _repaired_twice_from_one_tree(worktree)
     if mode == "afirmar":
+        _second_run_proved_it(worktree)
         message = git(worktree, "log", "-1", "--format=%B")
         assert "Lictor-Asserted-By: " in message, "lo afirmó una persona, una vez"
         assert f"Lictor-Run: {runs[0].run_id}" in message

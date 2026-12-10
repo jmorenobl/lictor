@@ -14,6 +14,7 @@ from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
 from lictor.application.conventions import rule_files_warnings
+from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
     prepare_scratch,
@@ -29,7 +30,6 @@ from lictor.application.spec_history import (
 )
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
-from lictor.application.usecases.verify_attempt import IntegritySnapshot
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
 from lictor.domain.api import UnresolvedBase, compare_api
 from lictor.domain.blind_spots import (
@@ -62,7 +62,7 @@ from lictor.domain.head_controls import (
 )
 from lictor.domain.hints import FEATURES_ROOT, ScopedHint, hints_detail, unmatched_paths
 from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
-from lictor.domain.person_tests import WaitRules, due_size_problem
+from lictor.domain.person_tests import WaitingTest, WaitRules, due_size_problem
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
     PromptBudget,
@@ -93,6 +93,7 @@ from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
+from lictor.domain.waited_proof import all_waits
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
 KEPT = (
@@ -140,6 +141,9 @@ class PreconditionCheck:
     warnings: tuple[str, ...] = ()
     # What a check that passed has to tell: `✓ <name>: <detail>`.
     detail: str | None = None
+    # The controls on HEAD: the cases of their blocking JUnit ones that wait for a scenario
+    # (ADR-0026), which a new run keeps in its state.
+    waiting: tuple[WaitingTest, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,6 +203,11 @@ class PreconditionsReport:
     def dependency_warnings(self) -> tuple[str, ...]:
         """What «Dependencias de la verificación» warned of, which a new run tells too."""
         return tuple(w for c in self.checks if c.name == DEPENDENCIES for w in c.warnings)
+
+    @property
+    def person_waits(self) -> tuple[WaitingTest, ...]:
+        """The person's tests that wait for a scenario on HEAD, as its controls found them."""
+        return tuple(test for check in self.checks for test in check.waiting)
 
     @property
     def prompt_warnings(self) -> tuple[str, ...]:
@@ -764,7 +773,8 @@ class CheckPreconditions:
             problems.append(PreconditionProblem("config", head_tampered(snapshot.changes)))
         if tampered := environment.ensure(_env_id(req)):
             problems.append(PreconditionProblem("environment", tampered))
-        return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes)
+        waiting = all_waits(result.controls)
+        return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
 
     def _head_waits(self, tree: Path) -> WaitRules | PreconditionCheck | None:
         """What is due on HEAD (ADR-0026): its greens in git, as `load_spec` classifies them;

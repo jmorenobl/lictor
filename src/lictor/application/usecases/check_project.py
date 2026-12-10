@@ -18,6 +18,7 @@ from lictor.application.control_reports import (
     run_control,
     take_turn,
 )
+from lictor.application.integrity import describe_tampering
 from lictor.application.ports import CommandRunner, ReportReaders
 from lictor.application.run_files import (
     CHECK_DIR,
@@ -26,7 +27,6 @@ from lictor.application.run_files import (
     relative_to_project,
     save_output,
 )
-from lictor.application.usecases.verify_attempt import describe_tampering
 from lictor.domain.api import ApiBase, broken_reason
 from lictor.domain.controls import (
     ACCEPTANCE_ID,

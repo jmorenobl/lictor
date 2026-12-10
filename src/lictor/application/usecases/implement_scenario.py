@@ -37,12 +37,14 @@ from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
+from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
     filled,
     forbidden_rule,
     greens_rule,
     guarded_rule,
     loop_rule,
+    person_tests_rule,
     suppressions_rule,
 )
 from lictor.domain.rules import error_for_agent
@@ -98,6 +100,11 @@ class ImplementScenarioRequest:
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
     scenario_check: str | None = None
+    # What its verification has due, which its process gets too (ADR-0026): the greens and its
+    # scenario. None: the variable is neither set nor inherited.
+    due: Sequence[str] | None = None
+    # The person's tests that wait for its scenario: due now, they must pass (ADR-0026, point 5).
+    person_tests: Sequence[WaitingTest] = ()
 
     @property
     def guidance(self) -> Guidance:
@@ -180,6 +187,7 @@ class ImplementScenario:
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
+                due=request.due,
             )
             prompt_file = save_prompt(raw_path, prompt, request.project_root)
             started = started_call(
@@ -235,6 +243,7 @@ class ImplementScenario:
             "{regla_supresiones}": suppressions_rule(request.suppressions, "implement"),
             "{regla_verdes}": greens_rule(len(request.green_ids), "implement")
             + guarded_rule(request.guarded_ids),
+            "{regla_tests_persona}": person_tests_rule(request.person_tests),
             "{bucle}": loop_rule(request.scenario_check, request.failed_at == "acceptance"),
             **agent_command_lines(
                 request.allowed_tools,

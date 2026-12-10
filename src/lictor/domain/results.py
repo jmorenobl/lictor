@@ -22,6 +22,8 @@ from lictor.domain.model import Candidate, Score, TestCaseResult
 from lictor.domain.person_tests import (
     PersonTests,
     RecordedPersonTests,
+    WaitedProof,
+    WaitingTest,
     person_tests_from_record,
     person_tests_record,
 )
@@ -308,6 +310,11 @@ class VerifyResult:
     # The scenario the sealed driver's report gave several cases, with their names (G1 of 0.23.2).
     ambiguous: tuple[str, tuple[str, ...]] | None = None
     fixed: FixRecord | None = None  # Lictor's one fix of the attempt, if it ran one (S71)
+    # What waits for a scenario once this verification passed (ADR-0026): what its blocking
+    # controls found, and the rest as before; None when it didn't pass.
+    person_waits: tuple[WaitingTest, ...] | None = None
+    # The second run before its collaterals turned green, if one ran (ADR-0026, point 3).
+    waited: WaitedProof | None = None
 
     @property
     def judged(self) -> bool:

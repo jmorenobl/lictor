@@ -1,6 +1,7 @@
 import dataclasses
 import hashlib
 import json
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -41,6 +42,7 @@ from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.preconditions import CheckPreconditions
 from lictor.application.usecases.prepare_driver import PrepareDriver, PrepareDriverResult
 from lictor.application.usecases.quarantine import Quarantine
+from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.bootstrap import BootstrapResult
@@ -131,6 +133,8 @@ class DynamicTestRunner(FakeRunner):
 
         if out_path:
             out_path.parent.mkdir(parents=True, exist_ok=True)
+            if "people-runner" in cmd_str:
+                return _person_test(cwd, out_path, env)
             if "unit-runner" in cmd_str:
                 out_path.write_text(
                     '<testsuites><testsuite name="unit" /></testsuites>',
@@ -170,6 +174,55 @@ class DynamicTestRunner(FakeRunner):
             out_path.write_text(xml_content, encoding="utf-8")
 
         return CommandOutput(returncode=0, stdout="OK", stderr="", duration_ms=10)
+
+
+# `true` starts on any machine, as the check of the controls on HEAD asks; the runner fakes it.
+PEOPLE = CommandControl(id="people", level="L2", run="true people-runner {out}", report="junit")
+PEOPLE_OK = "# PEOPLE: OK\n"
+
+
+def _person_test(cwd: Path, out_path: Path, env: dict[str, str] | None) -> CommandOutput:
+    """A person's test of IVA-002 (ADR-0026): it skips with its mark until IVA-002 is due, then
+    passes only with the code that says `PEOPLE: OK`."""
+    code = cwd / "src" / "iva.py"
+    met = PEOPLE_OK.strip() in (code.read_text(encoding="utf-8") if code.is_file() else "")
+    due = (env or {}).get("LICTOR_DUE", "").split()
+    if "IVA-002" not in due:
+        body = '<skipped type="pytest.skip" message="lictor: espera a IVA-002"/>'
+    else:
+        body = "" if met else '<failure message="falta">no</failure>'
+    case = f'<testcase name="test_people" classname="tests.people.test_iva">{body}</testcase>'
+    out_path.write_text(f"<testsuites><testsuite>{case}</testsuite></testsuites>", "utf-8")
+    failed = "IVA-002" in due and not met
+    return CommandOutput(returncode=1 if failed else 0, stdout="", stderr="", duration_ms=10)
+
+
+def _with_people(context: GraphContext) -> GraphContext:
+    """The context with a blocking control that runs a person's test of IVA-002, in the run's
+    verifications, on HEAD before it, and in the probe at its end."""
+    controls = (*context.controls, PEOPLE)
+    real = context.assert_scenarios
+    assert isinstance(real, AssertScenarios)
+    return replace(
+        context,
+        controls=controls,
+        preconditions=CheckPreconditions(
+            context.vcs,
+            context.executor,
+            real.environment,
+            context.project_root,
+            head_controls=controls,
+            readers=all_readers(),
+            spec_source=context.spec_source,
+        ),
+        assert_scenarios=AssertScenarios(
+            real.environment,
+            context.vcs,
+            all_readers(),
+            AuditSink(context.event_log, context.clock),
+            replace(real.acceptance, controls=controls),
+        ),
+    )
 
 
 def _setup_test_environment(tmp_path: Path, executor: FakeExecutor) -> GraphContext:
@@ -289,7 +342,7 @@ Característica: IVA de facturas
         assert_scenarios=AssertScenarios(
             environment,
             vcs,
-            reader,
+            replace(all_readers(), junit=reader),
             AuditSink(event_log, clock),
             AssertionAcceptance(tmp_path, "acceptance-runner --junitxml {out}"),
         ),
@@ -1927,21 +1980,28 @@ _ASSERTER = "Ana <ana@example.com>"
 
 
 def _left_to_assert(
-    tmp_path: Path, probing: dict[str, tuple[str, str]] | None = None, *, wrap: bool = True
+    tmp_path: Path,
+    probing: dict[str, tuple[str, str]] | None = None,
+    *,
+    wrap: bool = True,
+    people: str | None = None,
 ) -> tuple[Any, RunnableConfig, GraphContext, FakeExecutor]:
     """A run whose red check leaves IVA-002 to assert: IVA-001's code meets it too (0.33.0).
 
     `probing` rewrites what the probe at the end finds of each ID, as an impostor would say it.
+    `people` adds a person's test of IVA-002, with the code IVA-001 leaves (ADR-0026).
     """
+    both = _BOTH if people is None else {"src/iva.py": _BOTH["src/iva.py"] + people}
     executor = FakeExecutor(
         mode="good",
         files_to_write={
             "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
-            "IVA-001": _BOTH,
-            "IVA-002": _BOTH,
+            "IVA-001": both,
+            "IVA-002": both,
         },
     )
     context = _setup_test_environment(tmp_path, executor)
+    context = context if people is None else _with_people(context)
     context = dataclasses.replace(
         context,
         check_red=cast(CheckRed, _LeavesToAssert(context.check_red)) if wrap else context.check_red,
@@ -2572,3 +2632,201 @@ def test_the_reds_signatures_survive_a_resume(tmp_path: Path) -> None:
     assert resumed["red_signs"] == signs
     assert resumed["status"] == {"IVA-001": "quarantined", "IVA-002": "green"}
     assert resumed["same_as_red"] == ["IVA-001"]
+
+
+# A person's test that waits for a scenario (ADR-0026).
+
+_PEOPLE_RUN = "20261210-100000-0026"
+_WAITING_RECORD = {
+    "IVA-002": [{"control": "people", "classname": "tests.people.test_iva", "name": "test_people"}]
+}
+
+
+def _people_run(
+    tmp_path: Path, files: dict[str, dict[str, str]]
+) -> tuple[GraphContext, FakeExecutor, list[AgentTask]]:
+    tasks: list[AgentTask] = []
+
+    def keep(task: AgentTask, _sid: str | None, _calls: int) -> None:
+        tasks.append(task)
+
+    executor = FakeExecutor(mode="good", files_to_write=files, effect=keep)
+    return _with_people(_setup_test_environment(tmp_path, executor)), executor, tasks
+
+
+def _verify_finished(context: GraphContext, run_id: str, sid: str) -> list[dict[str, Any]]:
+    return [
+        e.data
+        for e in context.event_log.events(run_id=run_id)
+        if e.type == VERIFY_FINISHED and e.scenarioid == sid
+    ]
+
+
+def test_a_collateral_a_persons_test_fails_with_is_held_and_its_implementer_makes_it_pass(
+    tmp_path: Path,
+) -> None:
+    """IVA-001's code meets IVA-002, but the person's test that waited for it fails with it:
+    IVA-002 stays pending, and its implementer hears the test, has it due, and makes it pass."""
+    context, executor, tasks = _people_run(
+        tmp_path,
+        {
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": _BOTH,
+            "IVA-002": {"src/iva.py": _BOTH["src/iva.py"] + PEOPLE_OK},
+        },
+    )
+
+    final = _run_to_the_end(context, _PEOPLE_RUN)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert executor.calls == ["driver", "IVA-001", "IVA-002"]
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["person_held"] == {"IVA-002": "falla"}
+    [first] = _verify_finished(context, _PEOPLE_RUN, "IVA-001")
+    assert first["waited"]["candidates"] == ["IVA-002"]
+    assert first["waited"]["held"] == {"IVA-002": "falla"}
+    assert first["collateral"] == []
+    implementers = {task.prompt: task for task in tasks if task.role == "implement"}
+    [second] = [task for task in implementers.values() if "IVA-002" in (task.due or ())]
+    assert second.due == ("IVA-001", "IVA-002")
+    assert "Estos tests de la persona esperan a este escenario" in second.prompt
+    assert "control people: tests.people.test_iva (1 caso)." in second.prompt
+    [driver] = [task for task in tasks if task.role == "driver"]
+    assert "Tests de la persona esperan a escenarios que escribes: tests.people.test_iva" in (
+        driver.prompt
+    )
+    assert driver.due == ()
+
+
+def test_a_collateral_the_second_run_proves_turns_green_without_its_implementer(
+    tmp_path: Path,
+) -> None:
+    context, executor, _ = _people_run(
+        tmp_path,
+        {
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": _BOTH["src/iva.py"] + PEOPLE_OK},
+        },
+    )
+
+    final = _run_to_the_end(context, _PEOPLE_RUN)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert executor.calls == ["driver", "IVA-001"]
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["person_waits"] == {}, "nothing waits any more"
+    [first] = _verify_finished(context, _PEOPLE_RUN, "IVA-001")
+    assert first["collateral"] == ["IVA-002"]
+    assert first["waited"]["held"] == {}
+    assert first["waited"]["passes"] == 1
+    waited = tmp_path / first["waited"]["evidence"]
+    assert (waited / "people.xml").is_file(), "the second run's own reports"
+
+
+def test_a_run_finds_what_waits_on_head_before_any_agent(tmp_path: Path) -> None:
+    """The controls on HEAD tell what waits; the state keeps it for the driver's prompt."""
+    context, _, tasks = _people_run(
+        tmp_path,
+        {
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": _BOTH,
+            "IVA-002": {"src/iva.py": _BOTH["src/iva.py"] + PEOPLE_OK},
+        },
+    )
+    graph = create_graph(context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "c.db"))
+    config: RunnableConfig = {"configurable": {"thread_id": _PEOPLE_RUN}}
+    state = {"run_id": _PEOPLE_RUN, "config_hash": "h", "driver_attempts": 0, "status": {}}
+
+    graph.invoke(state, config=config, durability=DURABILITY, interrupt_before=["build_driver"])
+
+    assert graph.get_state(config).values["person_waits"] == _WAITING_RECORD
+    assert tasks == []
+
+
+def test_a_test_left_to_assert_a_persons_test_fails_with_stops_the_run_with_10(
+    tmp_path: Path,
+) -> None:
+    """Nobody will implement IVA-002 in this run: nobody is asked about it either."""
+    graph, config, context, _ = _left_to_assert(tmp_path, people="")
+
+    final = _start(graph, config, _ASSERT_RUN)
+
+    assert final["exit_code"] == ExitCode.PRECONDITION
+    assert _interrupts(graph, config) == []
+    reason = final["exit_reason"]
+    assert reason.startswith("No se puede preguntar a una persona por IVA-002")
+    assert "la segunda pasada no lo probó: un test que lo espera falla" in reason
+    assert "átalo a otro, o rehaz el driver con `--new`" in reason
+    assert reason.endswith("IVA-002 no está en verde, y lo esperan tests.people.test_iva.")
+    assert final["status"]["IVA-002"] == "pending"
+    assert "IVA-002" not in context.vcs.get_trailers("Scenario")
+
+    registering = RegisterScenarios(
+        context.vcs,
+        context.spec_history,
+        AuditSink(context.event_log, context.clock),
+        context.assert_scenarios,
+    )
+    plan = registering.plan(["IVA-002"], "register-20261210-100000-0001")
+
+    assert plan.probe is None, "all or nothing"
+    [problem] = plan.problems
+    assert problem.message.startswith("IVA-002: un test de la persona lo espera")
+    assert "lanza `lictor run` para que su implementador lo haga pasar" in problem.message
+
+
+def test_a_paused_run_keeps_what_waits_across_a_resume(tmp_path: Path) -> None:
+    """`person_waits` lives in the checkpoint, never in `runs/`: a new process reads it."""
+    graph, config, context, _ = _left_to_assert(tmp_path, people=PEOPLE_OK)
+
+    paused = _start(graph, config, _ASSERT_RUN)
+
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    assert paused["person_waits"] == _WAITING_RECORD
+    assert paused["assertion_probe"]["ids"]["IVA-002"]["outcome"] == "unproved"
+    shutil.rmtree(tmp_path / ".lictor" / "runs")
+    again = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    assert again.get_state(config).values["person_waits"] == _WAITING_RECORD
+
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    final = again.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert final["status"]["IVA-002"] == "green"
+
+
+def test_a_held_collateral_its_implementer_cant_change_is_quarantined_saying_why(
+    tmp_path: Path,
+) -> None:
+    """Its attempts have nothing to write: the quarantine says the second run couldn't prove the
+    code already met it, and that the person's test never ran before it; the exit names it."""
+    context, executor, _ = _people_run(
+        tmp_path,
+        {
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": _BOTH,
+            "IVA-002": _BOTH,
+        },
+    )
+
+    final = _run_to_the_end(context, _PEOPLE_RUN)
+
+    assert final["exit_code"] == ExitCode.QUARANTINED
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "quarantined"}
+    details = [
+        e.data
+        for e in context.event_log.events(run_id=_PEOPLE_RUN)
+        if e.type == "lictor.scenario.quarantined.v1"
+    ]
+    [quarantined] = details
+    told = quarantined["details"]
+    assert told.startswith("El árbol ya cumplía la aceptación de IVA-002, pero la segunda pasada")
+    assert "(un test que lo espera falla)" in told
+    assert "Los tests de la persona tests.people.test_iva esperaban a IVA-002 y nunca" in told
+    assert "Falló L0-sin-cambios" in told
+    assert final["exit_reason"].endswith(
+        "IVA-002 no está en verde, y lo esperan tests.people.test_iva."
+    )
+    assert executor.calls.count("IVA-002") == context.max_attempts

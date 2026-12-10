@@ -157,7 +157,19 @@ from lictor.domain.model import (
     ScenarioId,
     TurnLimits,
 )
-from lictor.domain.person_tests import WaitRules, attempt_due, due_size_problem
+from lictor.domain.person_tests import (
+    WaitingTest,
+    WaitRules,
+    attempt_due,
+    due_size_problem,
+    never_ran_note,
+    unproved_note,
+    waiting_at_end,
+    waiting_modules,
+    waits_for,
+    waits_from_record,
+    waits_record,
+)
 from lictor.domain.progress import api_start_record
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
@@ -336,6 +348,16 @@ class GraphState(TypedDict, total=False):
     ci_only_rule: str
     # Where the last verification that passed left its reports: which test files each JUnit ran.
     verified_step: str | None
+    # Where its second run left the reports of the controls it ran again (ADR-0026): they ran
+    # more tests than the first, and what no control executed reads them first.
+    waited_step: str | None
+    # The person's tests that wait for a scenario (ADR-0026, `waits_record`): from the blocking
+    # controls on HEAD before the run, then from each verification that passed. Read from here,
+    # never from `runs/`, so a resume keeps it.
+    person_waits: dict[str, list[dict[str, str]]]
+    # The scenarios a second run held from turning green without their implementer, and why:
+    # their quarantine says the second run couldn't prove them.
+    person_held: Annotated[dict[str, str], merge_dict]
 
 
 class Invocation:
@@ -481,9 +503,24 @@ def _conventions_record(text: str) -> dict[str, str] | None:
 def _verified_step(res: VerifyResult) -> dict[str, Any]:
     """Where a verification that passed left its reports; one that failed changes nothing.
 
-    The verification that decided: after Lictor's fix, the one of the fixed tree (S71).
+    The verification that decided: after Lictor's fix, the one of the fixed tree (S71); and
+    where its second run left the controls it ran again (ADR-0026), if it ran one.
     """
-    return {"verified_step": res.reports} if res.ok else {}
+    if not res.ok:
+        return {}
+    waited = res.waited.evidence if res.waited is not None else None
+    return {"verified_step": res.reports, "waited_step": waited}
+
+
+def _waits_after(res: VerifyResult) -> dict[str, Any]:
+    """What a verification that passed tells of the person's tests that wait (ADR-0026), and
+    what its second run held; one that failed changes nothing."""
+    update: dict[str, Any] = {}
+    if res.ok and res.person_waits is not None:
+        update["person_waits"] = waits_record(res.person_waits)
+    if res.ok and res.waited is not None and res.waited.held:
+        update["person_held"] = dict(res.waited.held)
+    return update
 
 
 def _baseline_of(res: VerifyResult) -> dict[str, Any]:
@@ -544,10 +581,14 @@ class _GraphNodes:
                 )
             )
             return
-        step = state.get("verified_step")
+        step, again = state.get("verified_step"), state.get("waited_step")
         verified = self.ctx.project_root / step if step else None
+        waited = self.ctx.project_root / again if again else None
 
         def reports(command: str) -> Path | None:
+            # A control the second run ran again ran more tests there (ADR-0026).
+            if waited is not None and (waited / f"{command}.xml").is_file():
+                return waited / f"{command}.xml"
             if verified is None:
                 return None
             name = "acceptance.xml" if command == ACCEPTANCE_ID else f"control_{command}.xml"
@@ -586,6 +627,7 @@ class _GraphNodes:
         if at == "early" and not state.get("assertion_decision"):
             left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
             reason = f"{reason} {unasked_note(left, ending=True)}" if left else reason
+        reason = _with_waiting(reason, code, state)
         reason = final_reason(
             with_decided_conflict(
                 reason, state.get("sealed_conflict"), state.get("conflict_decision")
@@ -670,6 +712,7 @@ class _GraphNodes:
             "api_base": base,
             "started_at": head,
             "ci_only_rule": ci_only_rule(report.blind_spots),
+            "person_waits": waits_record(report.person_waits),
         }
 
     def _anchor(self) -> dict[str, str]:
@@ -807,7 +850,8 @@ class _GraphNodes:
 
     def driver_request(self, state: GraphState) -> PrepareDriverRequest:
         """What the driver's call is built from; `worst_driver_prompt` builds it the same way."""
-        green_ids = [sid for sid, st in state.get("status", {}).items() if st == "green"]
+        status = state.get("status", {})
+        green_ids = [sid for sid, st in status.items() if st == "green"]
         integrated = integrated_files(
             _scenario_files(state), state.get("status", {}), state.get("reopened", [])
         )
@@ -855,6 +899,11 @@ class _GraphNodes:
             fixes=self._agent_commands().fixes,
             suppressions=self.ctx.suppressions,
             banned_patterns=self.ctx.banned_patterns,
+            due=attempt_due(green_ids),
+            # Not in `worst_driver_prompt`'s state: bounded, it stays out of that measure.
+            person_tests=waiting_modules(
+                _person_waits(state), [sid for sid in status if status[sid] != "green"]
+            ),
         )
 
     def _driver_outcome(self, state: GraphState, res: PrepareDriverResult) -> dict[str, Any]:
@@ -926,6 +975,7 @@ class _GraphNodes:
                     conflict=self._fresh_conflict(state),
                     repair_from=state.get("driver_from"),
                     waits=_waits(state),
+                    person_waits=_person_waits(state),
                 )
             )
         except DriverError as exc:
@@ -942,6 +992,7 @@ class _GraphNodes:
                 "last_verify": {"ok": True},
                 "status": res.scenario_status,
                 "red_signs": res.red_signs,
+                "person_held": res.held,
                 "last_error": None,
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
@@ -1125,6 +1176,8 @@ class _GraphNodes:
                         self.ctx.environment.installed_plugins if self.ctx.environment else ()
                     ),
                     agent_files=self.ctx.agent_files,
+                    due=attempt_due(green_ids, current_id),
+                    person_tests=waits_for(_person_waits(state), current_id),
                 )
             )
         except SealTamperedError as exc:
@@ -1216,6 +1269,7 @@ class _GraphNodes:
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
                 waits=_waits(state, current_id),
+                person_waits=_person_waits(state),
             )
         )
 
@@ -1251,6 +1305,7 @@ class _GraphNodes:
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
             **_baseline_of(res),
             **_verified_step(res),
+            **_waits_after(res),
             "totals": _verify_totals(verify_duration),
         }
 
@@ -1316,7 +1371,7 @@ class _GraphNodes:
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
                     **self._agent_call(state, "refactor"),
-                    green_ids=[sid for sid, st in state.get("status", {}).items() if st == "green"],
+                    green_ids=_greens(state),
                     guarded_ids=_guarded(state),
                     check_commands=self._agent_commands().checks,
                     fixes=self._agent_commands().fixes,
@@ -1334,6 +1389,7 @@ class _GraphNodes:
                     baseline=_baseline(state),
                     baseline_step=_baseline_step(self.ctx.project_root, state),
                     agent_files=self.ctx.agent_files,
+                    due=attempt_due(_greens(state)),
                 )
             )
         except SealTamperedError as exc:
@@ -1422,6 +1478,7 @@ class _GraphNodes:
                 code_paths=self.ctx.code_paths,
                 api_base=state.get("api_base"),
                 waits=_waits(state),
+                person_waits=_person_waits(state),
             )
         )
         self._verified(state, current_id, "refactor", self._green_slot(state), res)
@@ -1443,6 +1500,7 @@ class _GraphNodes:
             },
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
+            **_waits_after(res),
             "totals": _verify_totals(verification_duration(res.controls, res.acceptance)),
         }
 
@@ -1511,6 +1569,8 @@ class _GraphNodes:
                     "collateral": list(res.collateral),
                     "fixed": res.fixed.record() if res.fixed else None,
                     **_held_passed(state, res),
+                    # The second run before its collaterals turned green (ADR-0026).
+                    **({"waited": res.waited.record()} if res.waited else {}),
                 },
             )
         )
@@ -1539,6 +1599,7 @@ class _GraphNodes:
             origin = next(f[1] for f in reversed(failures) if f is not None)
             details = f"{_SUSPICIOUS_DRIVER.format(sid=current_id, origin=origin)}\n{details}"
         details, told = _told_same_as_red(state, current_id, same, conflict, details)
+        details = _told_waiting(state, current_id, details)
         broken = (state.get("last_verify") or {}).get("guarded_broken") or []
         if broken:
             # What to look at first: an assertion a person still owes (M6 of the third review).
@@ -1622,6 +1683,8 @@ class _GraphNodes:
                 classes={sid: _probe_class(state, sid) for sid in ids},
                 scenario_ids=[s["id"] for s in state.get("scenarios", [])],
                 scenario_files=_scenario_files(state),
+                waits=_waits(state),
+                person_waits=_person_waits(state),
             )
         )
         if probe.error is not None:
@@ -1829,6 +1892,44 @@ def _told_same_as_red(
     return f"{same_as_red_text([sid])}\n{details}", {
         "same_as_red": [*state.get("same_as_red", []), sid]
     }
+
+
+# The exits that tell, under each scenario not green, the person's tests that wait for it.
+_TELLS_WAITING: frozenset[int] = frozenset(
+    {int(ExitCode.PRECONDITION), int(ExitCode.SPEC_CONFLICT), int(ExitCode.QUARANTINED)}
+)
+
+
+def _told_waiting(state: GraphState, sid: str, details: str) -> str:
+    """The quarantine's text with what a person's test that waited for `sid` says (ADR-0026):
+    that it never ran before this scenario, and, when the attempt had nothing to write, that
+    the second run couldn't prove the tree already met it."""
+    notes = []
+    held = state.get("person_held", {}).get(sid)
+    if held is not None and state.get("last_failed_at") == "L0-sin-cambios":
+        notes.append(unproved_note(sid, held))
+    modules = waiting_modules(_person_waits(state), (sid,))
+    if modules:
+        notes.append(never_ran_note(sid, modules))
+    return "\n".join([*notes, details]) if notes else details
+
+
+def _with_waiting(reason: str, code: int, state: GraphState) -> str:
+    """An exit of 10, 11 or 30 names, under each scenario not green, the person's tests that
+    wait for it (ADR-0026, point 7)."""
+    if code not in _TELLS_WAITING:
+        return reason
+    lines = waiting_at_end(state.get("status", {}), _person_waits(state))
+    return "\n".join([reason, *lines]) if lines else reason
+
+
+def _person_waits(state: GraphState) -> tuple[WaitingTest, ...]:
+    """The person's tests that wait for a scenario, as the state keeps them (ADR-0026)."""
+    return waits_from_record(state.get("person_waits"))
+
+
+def _greens(state: GraphState) -> list[str]:
+    return [sid for sid, st in state.get("status", {}).items() if st == "green"]
 
 
 def _probe_class(state: GraphState, sid: str) -> ProbeClass:

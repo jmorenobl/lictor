@@ -8,11 +8,17 @@ from lictor.domain.model import TestCaseResult
 from lictor.domain.person_tests import (
     DUE_MAX_BYTES,
     DUE_VARIABLE,
+    HELD_ABSENT,
+    HELD_AGAIN,
+    HELD_FAILED,
+    HELD_UNATTRIBUTED,
     PERSON_CASES_KEPT,
     InvalidMark,
     PersonCase,
     PersonTests,
     RecordedPersonTests,
+    WaitedProof,
+    WaitingTest,
     WaitRules,
     Waits,
     attempt_due,
@@ -21,15 +27,26 @@ from lictor.domain.person_tests import (
     due_ids,
     due_size_problem,
     due_value,
+    held_text,
     judge_person_tests,
+    merged_waits,
+    never_ran_note,
     overdue_reason,
     overdue_why,
     person_tests_from_record,
     person_tests_record,
     read_mark,
     skip_reason,
+    unproved_note,
+    waiting_at_end,
+    waiting_in,
     waiting_lines,
+    waiting_modules,
+    waits_for,
+    waits_from_record,
+    waits_record,
     with_overdue,
+    without_scenarios,
 )
 from lictor.domain.verdicts import Failed, Passed
 
@@ -350,3 +367,151 @@ def test_a_person_case_is_named_as_a_person_reads_it() -> None:
 
     assert case.key == "tests.a::test_b"
     assert case.identity == ("tests.a", "test_b")
+
+
+# The second run, and what the run keeps of what waits (ADR-0026, points 3 and 5).
+
+
+def test_a_second_run_has_its_candidates_due_and_a_skip_again_holds_without_failing() -> None:
+    rules = RULES.proving_with(["MAX-002"])
+
+    assert rules.due == frozenset({"MAX-001", "MAX-002"})
+    assert rules.proving == frozenset({"MAX-002"})
+    assert rules.env == {DUE_VARIABLE: "MAX-001 MAX-002"}
+    tests = judge_person_tests([_skip("lictor: espera a MAX-002")], rules)
+    assert tests.overdue == ()
+    assert tests.waiting == ()
+    assert [case.scenario for case in tests.held] == ["MAX-002"]
+    assert with_overdue(Passed(), tests) == Passed()
+
+
+def test_a_second_run_without_the_variable_keeps_it_absent() -> None:
+    rules = WaitRules.of(None, ["MAX-002"]).proving_with(["MAX-002"])
+
+    assert rules.due is None
+    assert rules.env == {}
+    assert judge_person_tests([_skip("lictor: espera a MAX-002")], rules).held
+
+
+def test_a_second_run_still_fails_what_isnt_its_candidate() -> None:
+    rules = RULES.proving_with(["MAX-002"])
+    tests = judge_person_tests(
+        [_skip("lictor: espera a MAX-001"), _skip("lictor: espera a OLD-001", name="t2")], rules
+    )
+
+    assert [case.scenario for case in tests.overdue] == ["MAX-001", "OLD-001"]
+    assert tests.held == ()
+
+
+def test_what_waits_is_kept_by_control_and_read_back() -> None:
+    tests = judge_person_tests(
+        [
+            _skip("lictor: espera a MAX-002"),
+            _skip("lictor: espera a MAX-001", name="due"),
+            TestCaseResult(
+                name="tests.architecture.test_z",
+                status="skipped",
+                message="collection skipped",
+                details="('x.py', 3, 'Skipped: lictor: espera a MAX-002')",
+                skip_type="pytest.skip",
+            ),
+        ],
+        RULES,
+    )
+    found = waiting_in("unit", tests)
+
+    assert found == (
+        WaitingTest("MAX-002", "unit", "tests.architecture.test_x", "test_y"),
+        WaitingTest("MAX-002", "unit", "", "tests.architecture.test_z"),
+    )
+    assert [test.module for test in found] == [
+        "tests.architecture.test_x",
+        "tests.architecture.test_z",
+    ]
+    record = waits_record(found)
+    assert record == {
+        "MAX-002": [
+            {"control": "unit", "classname": "", "name": "tests.architecture.test_z"},
+            {"control": "unit", "classname": "tests.architecture.test_x", "name": "test_y"},
+        ]
+    }
+    assert waits_from_record(record) == tuple(sorted(found))
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        [],
+        {"MAX-002": "x"},
+        {"MAX-002": [{"control": "unit", "classname": 1, "name": "t"}]},
+        {"MAX-002": ["x"]},
+        {3: []},
+    ],
+)
+def test_a_record_of_what_waits_that_doesnt_follow_its_shape_reads_as_nothing(raw: object) -> None:
+    assert waits_from_record(raw) == ()
+
+
+def test_a_verification_replaces_what_the_controls_it_ran_found_and_keeps_the_rest() -> None:
+    old_unit = WaitingTest("MAX-002", "unit", "tests.a", "t")
+    old_arch = WaitingTest("MAX-003", "arch", "tests.b", "t")
+    new_unit = WaitingTest("MAX-004", "unit", "tests.c", "t")
+
+    merged = merged_waits([old_unit, old_arch], {"unit": (new_unit,)})
+
+    assert merged == (old_arch, new_unit)
+    assert without_scenarios(merged, ["MAX-003"]) == (new_unit,)
+    assert waits_for(merged, "MAX-004") == (new_unit,)
+    assert waiting_modules(merged, ["MAX-003", "MAX-004"]) == ["tests.b", "tests.c"]
+
+
+def test_the_end_of_a_run_names_the_tests_that_wait_under_each_scenario_not_green() -> None:
+    waits = [
+        WaitingTest("MAX-002", "unit", "tests.a", "t1"),
+        WaitingTest("MAX-002", "unit", "tests.a", "t2"),
+        WaitingTest("MAX-002", "unit", "", "tests.b"),
+        WaitingTest("MAX-003", "unit", "tests.c", "t"),
+    ]
+
+    lines = waiting_at_end({"MAX-002": "quarantined", "MAX-003": "green"}, waits)
+
+    assert lines == ["MAX-002 no está en verde, y lo esperan tests.a, tests.b."]
+
+
+def test_a_second_run_tells_what_it_proved_and_why_it_held_the_rest() -> None:
+    proof = WaitedProof(("MAX-002", "MAX-003"), {"MAX-003": HELD_FAILED}, "abc", 2, "runs/x/2")
+
+    assert proof.proved == ("MAX-002",)
+    assert proof.record() == {
+        "candidates": ["MAX-002", "MAX-003"],
+        "due_hash": "abc",
+        "held": {"MAX-003": "falla"},
+        "passes": 2,
+        "evidence": "runs/x/2",
+    }
+
+
+@pytest.mark.parametrize(
+    ("why", "told"),
+    [
+        (HELD_AGAIN, "volvió a saltar"),
+        (HELD_FAILED, "falla"),
+        (HELD_ABSENT, "ausente no es probado"),
+        (HELD_UNATTRIBUTED, "no se puede atribuir"),
+        ("otro", "otro"),
+    ],
+)
+def test_each_reason_to_hold_reads_as_a_clause(why: str, told: str) -> None:
+    assert told in held_text(why)
+
+
+def test_a_quarantine_says_the_second_run_couldnt_prove_it_and_the_test_never_ran() -> None:
+    unproved = unproved_note("MAX-002", HELD_UNATTRIBUTED)
+    never = never_ran_note("MAX-002", ["tests.a", "tests.b"])
+
+    assert "segunda pasada" in unproved
+    assert "no se puede atribuir" in unproved
+    assert "MAX-002" in unproved
+    assert never.startswith("Los tests de la persona tests.a, tests.b esperaban a MAX-002")
+    assert "nunca habían corrido" in never

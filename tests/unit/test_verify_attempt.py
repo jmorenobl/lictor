@@ -11,11 +11,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.adapters.runner.fake import FakeRunner
+from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Vcs
 from lictor.application.run_files import fill_report_paths
 from lictor.application.seal import hash_tree
 from lictor.application.usecases.verify_attempt import (
-    IntegritySnapshot,
     RoleKind,
     VerifyAttempt,
     VerifyAttemptRequest,

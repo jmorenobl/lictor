@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
 from lictor.application.run_files import agent_workspace
 from lictor.application.usecases.agent_events import (
@@ -18,7 +19,7 @@ from lictor.application.usecases.agent_events import (
     denial_event,
     tamper_event,
 )
-from lictor.application.usecases.verify_attempt import AgentCopyOutcome, IntegritySnapshot
+from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import AgentSignal, AgentTask
