@@ -28,10 +28,17 @@ from lictor.domain.errors import InternalLictorError
 from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Candidate, CommandOutput, RepoPin, TestCaseResult, TreeChange
-from lictor.domain.person_tests import DUE_VARIABLE, WaitRules
+from lictor.domain.person_tests import (
+    DUE_VARIABLE,
+    HELD_FAILED,
+    WaitedProof,
+    WaitingTest,
+    WaitRules,
+)
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport
+from lictor.domain.waited_proof import WaitedOutcome
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
@@ -2409,3 +2416,78 @@ def test_a_fix_that_isnt_enough_is_not_applied_twice(tmp_path: Path) -> None:
     assert [call["cmd"] for call in runner.calls].count(["fmt"]) == 1
     # Told once (M1 of the code review): the second verification already said it.
     assert (result.condensed_error or "").count("el arreglo no basta") == 1
+
+
+# The second run of a person's tests before a collateral turns green (ADR-0026, point 3): what
+# the verification does with it, wired to a double that says what it proved or why it stopped.
+
+_WAITS = WaitRules.of(["IVA-001"], ["IVA-001", "IVA-002"])
+_WAITING = (WaitingTest("IVA-002", "people", "tests.people", "test_b"),)
+_HELD = WaitedProof(("IVA-002",), {"IVA-002": HELD_FAILED}, "h", 1, "x/1")
+
+
+def _second_run(verifier: VerifyAttempt, outcome: WaitedOutcome) -> MagicMock:
+    waited = MagicMock()
+    waited.prove.return_value = outcome
+    verifier.waited = waited
+    return waited
+
+
+@pytest.mark.parametrize("kind", ["L0-estado", "L0-entorno"])
+def test_a_second_run_that_changed_the_state_rejects_the_attempt_keeping_what_ran(
+    tmp_path: Path, kind: str
+) -> None:
+    """M16 of the review of 0.34.0 B: what its tests say never rejects; an L0 of it does."""
+    runner = _PlantingRunner({"suite": (_GREEN_REPORT, 0)})
+    verifier, req = _verify(
+        tmp_path,
+        runner,
+        collateral_candidates=("IVA-002",),
+        waits=_WAITS,
+        person_waits=_WAITING,
+    )
+    _second_run(verifier, WaitedOutcome(WaitedProof(()), kind, "cambió el sello"))
+
+    result = verifier.execute(req)
+
+    assert (result.ok, result.failed_at) == (False, kind)
+    assert "cambió el sello" in (result.condensed_error or "")
+    assert result.acceptance is not None, "the acceptance that ran stays"
+    assert result.collateral == ()
+
+
+def test_a_refactors_second_run_holds_its_collateral_in_its_own_step(tmp_path: Path) -> None:
+    """M17 of the review of 0.34.0 B: a refactor's collateral goes through the second run too."""
+    runner = ReportingRunner()
+    runner.set_report("suite", CommandOutput(returncode=0, stdout="", stderr=""), _BOTH_GREEN)
+    verifier, req = _refactor(tmp_path, runner, waits=_WAITS, person_waits=_WAITING)
+    waited = _second_run(verifier, WaitedOutcome(_HELD))
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    assert result.collateral == ()
+    assert result.waited == _HELD
+    asked = waited.prove.call_args.args[0]
+    assert list(asked.candidates) == ["IVA-002"]
+    assert asked.rev == "fake-candidate"
+    assert asked.evidence_dir.parts[-2:] == ("002-refactor-verify", "waited-verify")
+
+
+def test_the_second_run_after_lictors_fix_runs_over_the_fixed_candidate(tmp_path: Path) -> None:
+    """M17 of the review of 0.34.0 B: the fixed tree is the candidate a collateral rides on."""
+    runner = _Formatter()
+    verifier, req, _ = _fixing(
+        tmp_path, runner, collateral_candidates=("IVA-002",), waits=_WAITS, person_waits=_WAITING
+    )
+    proved = WaitedProof(("IVA-002",), {}, "h", 1, "x/1")
+    waited = _second_run(verifier, WaitedOutcome(proved))
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    assert result.fixed is not None
+    assert result.collateral == ("IVA-002",)
+    assert result.waited == proved
+    [asked] = [call.args[0] for call in waited.prove.call_args_list]
+    assert asked.evidence_dir.parts[-2:] == ("fixed-verify", "waited-verify")

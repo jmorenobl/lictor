@@ -108,6 +108,8 @@ both ways.
   checks that it did.
 - A collateral or an already-met scenario a person's test waits for costs one more run of the
   blocking controls, never an agent call, unless the test fails; then its implementer is called.
+  One held stays a candidate, so each accepted verification before its implementer's turn runs
+  those controls again over its new tree: as many runs as such verifications, not one.
 - `max_skipped` keeps closing the work in `lictor check` (S33). `lictor check` now reads git's
   history to know what is due, and a shallow clone runs every person's test.
 - The run's state has `person_waits` and `person_held`; `status --json` gives `person_tests`, and
