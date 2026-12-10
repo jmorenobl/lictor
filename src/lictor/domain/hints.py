@@ -105,14 +105,14 @@ def scoped_too_long_message(length: int) -> str:
 
 def scoped_path_problem(path: str) -> str | None:
     """Why a path of `scoped_hints` can't scope anything, or None: it must be in `features/`,
-    and it is a prefix, so a glob would hold nothing."""
-    parts = path.strip("/").split("/")
+    and it is a prefix, so a glob would hold nothing. An absolute path is never within
+    `features/`."""
     if any(char in path for char in "*?["):
         return (
             f"scoped_hints tiene la ruta '{path}', con un comodín: las rutas son prefijos, sin "
             "comodines. Nombra la carpeta, o cada fichero .feature en la lista de paths."
         )
-    if path.startswith("/") or ".." in parts or not path_within(path, (FEATURES_ROOT,)):
+    if ".." in path.split("/") or not path_within(path, (FEATURES_ROOT,)):
         return (
             f"scoped_hints tiene la ruta '{path}', que no está en features/: cada ruta es una "
             "carpeta o un fichero .feature de features/, relativa a la raíz del proyecto "

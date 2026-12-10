@@ -120,15 +120,8 @@ def test_doctor_tells_the_size_of_each_text_against_its_cap() -> None:
     )
 
 
-def test_the_cap_is_ten_thousand_and_the_messages_say_how_to_split() -> None:
+def test_the_cap_is_ten_thousand() -> None:
     assert MAX_HINTS_CHARS == 10000
-    common = hints_too_long_message(52183)
-    assert common.startswith("hints tiene 52183 caracteres y el máximo es 10000")
-    assert "scoped_hints" in common
-    assert 'roles: ["driver"]' in common
-    scoped = scoped_too_long_message(10001)
-    assert scoped.startswith("Un texto de scoped_hints tiene 10001 caracteres")
-    assert "varias entradas" in scoped
 
 
 def test_the_guidance_names_each_entry_by_its_index() -> None:
@@ -175,3 +168,50 @@ def test_a_persons_text_that_names_a_placeholder_gets_nothing_injected(placehold
     assert prompt.count("Contexto de estos escenarios:") == 1
     assert prompt.count("Reglas del proyecto:") == 1
     assert prompt.count("Bucle.") == 1
+
+
+def test_a_common_text_too_long_is_refused_with_the_way_to_split_it() -> None:
+    assert hints_too_long_message(52183) == (
+        "hints tiene 52183 caracteres y el máximo es 10000: llega entero a cada prompt. "
+        "Repártelo en scoped_hints: cada entrada con su texto, las carpetas o los ficheros de "
+        'features/ a los que vale (paths) y, si es solo para el driver, roles: ["driver"]. '
+        "En hints queda solo lo que vale para todos los escenarios."
+    )
+
+
+def test_a_scoped_text_too_long_is_refused_with_the_way_to_split_it() -> None:
+    assert scoped_too_long_message(10001) == (
+        "Un texto de scoped_hints tiene 10001 caracteres y el máximo es 10000: llega entero a "
+        "cada prompt que lo oye. Divídelo en varias entradas, cada una con las carpetas o los "
+        "ficheros de features/ a los que vale; lo que comparten varias fases puede ir en una "
+        "entrada con todas sus rutas."
+    )
+
+
+def test_a_glob_is_refused_naming_what_to_write_instead() -> None:
+    assert scoped_path_problem("features/*.feature") == (
+        "scoped_hints tiene la ruta 'features/*.feature', con un comodín: las rutas son "
+        "prefijos, sin comodines. Nombra la carpeta, o cada fichero .feature en la lista de paths."
+    )
+
+
+def test_a_path_outside_features_is_refused_with_an_example_of_one_inside() -> None:
+    assert scoped_path_problem("/features/a") == (
+        "scoped_hints tiene la ruta '/features/a', que no está en features/: cada ruta es una "
+        "carpeta o un fichero .feature de features/, relativa a la raíz del proyecto "
+        "(features/pedidos, features/alta.feature), sin comodines."
+    )
+
+
+@pytest.mark.parametrize("path", ["features/FaseX", "features/XX/a.feature"])
+def test_only_glob_characters_make_a_glob(path: str) -> None:
+    assert scoped_path_problem(path) is None
+
+
+def test_a_path_that_holds_no_feature_says_its_text_reaches_nobody() -> None:
+    warnings = unmatched_paths((ScopedHint(("features/fase9",), "x"),), ())
+
+    assert warnings == [
+        "scoped_hints[0] nombra 'features/fase9', que no contiene ningún .feature: su texto no "
+        "llega a ningún agente por esa ruta. Corrige el nombre o quítala."
+    ]
