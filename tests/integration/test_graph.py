@@ -2832,9 +2832,44 @@ def test_a_held_collateral_its_implementer_cant_change_is_quarantined_saying_why
     told = quarantined["details"]
     assert told.startswith("El árbol ya cumplía la aceptación de IVA-002, pero la segunda pasada")
     assert "(un test que lo espera falla)" in told
-    assert "Los tests de la persona tests.people.test_iva esperaban a IVA-002 y nunca" in told
+    assert "tests.people.test_iva esperaban a IVA-002 y antes de este escenario solo" in told
+    assert "nunca habían corrido" not in told, "the second run ran it (M10)"
     assert "Falló L0-sin-cambios" in told
     assert final["exit_reason"].endswith(
         "IVA-002 no está en verde, y lo esperan tests.people.test_iva."
     )
     assert executor.calls.count("IVA-002") == context.max_attempts
+
+
+def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with(
+    tmp_path: Path,
+) -> None:
+    """M15 of the review of 0.34.0 B: a second run over the same repository, with the driver
+    sealed, finds IVA-002 met at its red check; the person's test runs again with it due, fails,
+    and `driver.checked` tells it: IVA-002 isn't registered without its implementer."""
+    context, executor, _ = _people_run(
+        tmp_path,
+        {
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": _BOTH,
+            "IVA-002": _BOTH,
+        },
+    )
+    first = _run_to_the_end(context, _PEOPLE_RUN)
+    assert first["status"] == {"IVA-001": "green", "IVA-002": "quarantined"}
+    calls = len(executor.calls)
+
+    second_run = "20261210-110000-0027"
+    second = _run_to_the_end(context, second_run)
+
+    assert "driver" not in executor.calls[calls:], "the driver is sealed"
+    assert second["status"]["IVA-002"] != "green"
+    assert "IVA-002" not in context.vcs.get_trailers("Scenario")
+    [checked] = [
+        e.data
+        for e in context.event_log.events(run_id=second_run)
+        if e.type == "lictor.driver.checked.v1"
+    ]
+    assert checked["waited"]["candidates"] == ["IVA-002"]
+    assert checked["waited"]["held"] == {"IVA-002": "falla"}
+    assert second["person_held"] == {"IVA-002": "falla"}

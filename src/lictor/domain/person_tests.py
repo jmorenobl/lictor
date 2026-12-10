@@ -516,11 +516,16 @@ def unproved_note(scenario: str, why: str) -> str:
     )
 
 
-def never_ran_note(scenario: str, modules: Sequence[str]) -> str:
-    """What the quarantine of a scenario a person's test waited for says of that test."""
+def never_ran_note(scenario: str, modules: Sequence[str], held: str | None = None) -> str:
+    """What the quarantine of a scenario a person's test waited for says of that test: before
+    its attempts it never ran, unless a second run that held the scenario saw it fail."""
+    if held == HELD_FAILED:
+        before = "antes de este escenario solo habían corrido en la segunda pasada, donde fallaron"
+    else:
+        before = "nunca habían corrido antes de este escenario"
     return (
-        f"Los tests de la persona {', '.join(modules)} esperaban a {scenario} y nunca habían "
-        "corrido antes de este escenario: pueden estar rotos por algo que no es la pieza."
+        f"Los tests de la persona {', '.join(modules)} esperaban a {scenario} y {before}: "
+        "pueden estar rotos por algo que no es la pieza."
     )
 
 

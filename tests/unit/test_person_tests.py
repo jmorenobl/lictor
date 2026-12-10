@@ -499,6 +499,11 @@ def test_a_quarantine_says_the_second_run_couldnt_prove_it_and_the_test_never_ra
     assert "MAX-002" in unproved
     assert never.startswith("Los tests de la persona tests.a, tests.b esperaban a MAX-002")
     assert "nunca habían corrido" in never
+    assert "nunca habían corrido" in never_ran_note("MAX-002", ["tests.a"], HELD_AGAIN)
+    # M10 of the review of 0.34.0 B: a second run that saw it fail ran it.
+    failed = never_ran_note("MAX-002", ["tests.a"], HELD_FAILED)
+    assert "nunca" not in failed
+    assert "solo habían corrido en la segunda pasada, donde fallaron" in failed
 
 
 def test_status_names_what_still_waits_by_class_name_with_why_a_second_run_held_it() -> None:

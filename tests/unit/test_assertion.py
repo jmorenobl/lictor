@@ -34,6 +34,7 @@ from lictor.domain.assertion import (
     why_text,
 )
 from lictor.domain.conflict_pause import SEALED_CONFLICT
+from lictor.domain.excluded import REMEDY
 from lictor.domain.interface_proof import InterfaceProof
 from lictor.domain.model import TestCaseResult
 from lictor.domain.run_standing import Awaiting
@@ -517,6 +518,10 @@ def test_a_test_the_second_run_held_is_waited_and_nobody_is_asked_about_it() -> 
     assert "átalo a otro, o rehaz el driver con `--new`" in at_end
     assert problem_text(held).endswith("lanza `lictor run` para que su implementador lo haga pasar")
     assert stop_reason([held]).startswith("No se puede preguntar a una persona por A: A: un test")
+    # M9 of the review of 0.34.0 B: the driver's remedy only where a driver's test is to blame.
+    assert REMEDY not in stop_reason([held])
+    failing = ProbedTest("B", "failing", "failing:failure", "test_b")
+    assert stop_reason([held, failing]).endswith(REMEDY)
 
 
 def test_the_end_of_a_run_keeps_why_the_probes_second_run_held_each_test() -> None:

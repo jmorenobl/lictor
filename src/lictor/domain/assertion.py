@@ -221,7 +221,10 @@ def stop_reason(stopping: Sequence[ProbedTest], unasked: Sequence[str] = ()) -> 
     """
     ids = ", ".join(found.sid for found in stopping)
     each = "; ".join(problem_text(found, "pause") for found in stopping)
-    told = f"No se puede preguntar a una persona por {ids}: {each}. {REMEDY}"
+    told = f"No se puede preguntar a una persona por {ids}: {each}."
+    # A held test is the person's, whose remedy its text already gives; the rest are the driver's.
+    if any(found.outcome != WAITED for found in stopping):
+        told = f"{told} {REMEDY}"
     return f"{told} {unasked_note(unasked, ending=True)}" if unasked else told
 
 

@@ -1915,7 +1915,7 @@ def _told_waiting(state: GraphState, sid: str, details: str) -> str:
         notes.append(unproved_note(sid, held))
     modules = waiting_modules(_person_waits(state), (sid,))
     if modules:
-        notes.append(never_ran_note(sid, modules))
+        notes.append(never_ran_note(sid, modules, held))
     return "\n".join([*notes, details]) if notes else details
 
 
