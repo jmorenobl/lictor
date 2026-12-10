@@ -1409,6 +1409,7 @@ class BuildReport:
             left = info["quarantines"].pop(sid, {})
             info["released"].append(_released_line(sid, released, ev.data, commit, left))
         elif ev.data.get("proof") == "interface":
+            info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
             info["already_met"].append(
                 f"- **{sid}**: el código ya lo cumplía; su test falla cuando la interfaz devuelve "
                 f"otro valor, y pasó sin llamar al agente en `{commit}`"
@@ -1440,6 +1441,7 @@ class BuildReport:
         commit = str(ev.data.get("commit", "-"))
         if not sid:
             return
+        info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
         if sid in info["scenarios"]:
             info["scenarios"][sid].update(status="green", commit=commit, asserted=True)
             info["conflicts"].scenario(sid, "verde")
@@ -1860,3 +1862,8 @@ def _attempt_sections(info: dict[str, Any]) -> list[str]:
         lines.extend(["", "## Verificaciones", "| Escenario | Intento | Resultado | Error |"])
         lines.extend(["|---|---|---|---|", *info["attempts"]])
     return lines
+
+
+def _registered_where(data: Mapping[str, object]) -> str:
+    """Where the second run of a green registered without an agent ran (ADR-0026)."""
+    return "al registrar" if data.get("moment") == "register" else "al final de la ejecución"

@@ -21,10 +21,8 @@ from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.model import Candidate, Score, TestCaseResult
 from lictor.domain.person_tests import (
     PersonTests,
-    RecordedPersonTests,
     WaitedProof,
     WaitingTest,
-    person_tests_from_record,
     person_tests_record,
 )
 from lictor.domain.reports import (
@@ -530,8 +528,6 @@ class RecordedJudged:
     api: RecordedApi | None = None
     # The first skipped cases of a JUnit report; a journal from before 0.27.0 has none (S33).
     skipped: tuple[SkippedCase, ...] = ()
-    # Its cases that wait for a scenario, and the hash of what was due; none before 0.34.0.
-    people: RecordedPersonTests | None = None
 
 
 @dataclass(frozen=True)
@@ -815,10 +811,9 @@ def _judgement_from(raw: Mapping[str, object]) -> RecordedJudged | RecordedUnjud
     measured = _measured_from(raw)
     if measured is None:
         return None
-    named = _cases_named(raw)
-    if named is None:
+    skipped = _skipped_from(raw.get("skipped_cases", []))
+    if skipped is None:
         return None
-    skipped, people = named
     score, complexity, duplication, api = measured
     return RecordedJudged(
         was_passed,
@@ -829,20 +824,7 @@ def _judgement_from(raw: Mapping[str, object]) -> RecordedJudged | RecordedUnjud
         duplication,
         api,
         skipped,
-        people,
     )
-
-
-def _cases_named(
-    raw: Mapping[str, object],
-) -> tuple[tuple[SkippedCase, ...], RecordedPersonTests | None] | None:
-    """The cases a judged record names, skipped and waiting; None if any is out of its shape."""
-    skipped = _skipped_from(raw.get("skipped_cases", []))
-    people_raw = raw.get("person_tests")
-    people = person_tests_from_record(people_raw)
-    if skipped is None or (people_raw is not None and people is None):
-        return None
-    return skipped, people
 
 
 def _skipped_from(raw: object) -> tuple[SkippedCase, ...] | None:

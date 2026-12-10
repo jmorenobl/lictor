@@ -20,7 +20,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Final, TypeGuard
+from typing import Final
 
 from lictor.domain.errors import SpecError
 from lictor.domain.model import ScenarioId, TestCaseResult
@@ -473,7 +473,8 @@ class WaitedProof:
         return tuple(sid for sid in self.candidates if sid not in self.held)
 
     def record(self) -> dict[str, object]:
-        """What `verify.finished` and the red check's events keep of it."""
+        """What `verify.finished`, the red check's events and those of a green registered
+        without an agent keep of it."""
         return {
             "candidates": list(self.candidates),
             "due_hash": self.due_hash,
@@ -481,6 +482,28 @@ class WaitedProof:
             "passes": self.passes,
             "evidence": self.evidence,
         }
+
+
+def waited_from_record(raw: object) -> WaitedProof | None:
+    """`WaitedProof.record` read back, as the probe at the end keeps it in the run's state; None
+    for one out of its shape."""
+    if not isinstance(raw, Mapping):
+        return None
+    candidates, held = raw.get("candidates"), raw.get("held")
+    due, passes, evidence = raw.get("due_hash"), raw.get("passes"), raw.get("evidence")
+    if not isinstance(candidates, list) or not isinstance(held, Mapping):
+        return None
+    if not isinstance(passes, int) or not all(
+        value is None or isinstance(value, str) for value in (due, evidence)
+    ):
+        return None
+    return WaitedProof(
+        tuple(str(sid) for sid in candidates),
+        {str(sid): str(why) for sid, why in held.items()},
+        due if isinstance(due, str) else None,
+        passes,
+        evidence if isinstance(evidence, str) else None,
+    )
 
 
 def unproved_note(scenario: str, why: str) -> str:
@@ -535,64 +558,6 @@ def person_tests_record(tests: PersonTests) -> dict[str, object]:
             for case in first
         ],
     }
-
-
-@dataclass(frozen=True)
-class RecordedPersonTests:
-    """What a record kept of a control's cases with the mark."""
-
-    due_hash: str | None
-    waiting: int
-    overdue: int
-    by_scenario: Mapping[str, int]
-    cases: tuple[PersonCase, ...] = ()
-
-
-def person_tests_from_record(raw: object) -> RecordedPersonTests | None:
-    """That projection read back, or None if it doesn't follow its shape."""
-    if not isinstance(raw, Mapping):
-        return None
-    due, waiting, overdue = raw.get("due_hash"), raw.get("waiting"), raw.get("overdue")
-    counts, cases = _counts_from(raw.get("by_scenario")), _cases_from(raw.get("cases"))
-    if not (_optional_text(due) and _count(waiting) and _count(overdue)):
-        return None
-    if counts is None or cases is None:
-        return None
-    return RecordedPersonTests(due, waiting, overdue, counts, cases)
-
-
-def _count(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def _optional_text(value: object) -> TypeGuard[str | None]:
-    return value is None or isinstance(value, str)
-
-
-def _counts_from(raw: object) -> dict[str, int] | None:
-    if not isinstance(raw, Mapping):
-        return None
-    counts = {k: v for k, v in raw.items() if isinstance(k, str) and _count(v)}
-    return counts if len(counts) == len(raw) else None
-
-
-def _cases_from(raw: object) -> tuple[PersonCase, ...] | None:
-    if not isinstance(raw, list):
-        return None
-    read = [_case_from(item) for item in raw]
-    return tuple(case for case in read if case is not None) if None not in read else None
-
-
-def _case_from(item: object) -> PersonCase | None:
-    if not isinstance(item, Mapping):
-        return None
-    classname, name, reason = item.get("classname"), item.get("name"), item.get("reason")
-    scenario, overdue = item.get("scenario"), item.get("overdue")
-    if not (isinstance(classname, str) and isinstance(name, str) and isinstance(reason, str)):
-        return None
-    if not (_optional_text(scenario) and _optional_text(overdue)):
-        return None
-    return PersonCase(classname, name, scenario, reason, overdue)
 
 
 # What `lictor status` tells of them, from the run's state.

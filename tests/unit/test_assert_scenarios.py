@@ -18,6 +18,8 @@ from lictor.application.usecases.assert_scenarios import (
     AssertionAcceptance,
     AssertionProbe,
     AssertScenarios,
+    ProbeClass,
+    ProbeError,
     ProbeRequest,
     Registered,
 )
@@ -25,6 +27,8 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.assertion import ProbedTest
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, CommandOutput
+from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
+from lictor.domain.waited_proof import WaitedOutcome
 from tests.readers import all_readers
 
 IDS = ["IVA-001", "IVA-002", "IVA-003"]
@@ -239,3 +243,63 @@ def test_a_registration_is_told_once_per_scenario_and_commit(tmp_path: Path) -> 
         ("IVA-001", "otro"),
     ]
     event_log.events.assert_called_with(run_id="r1")
+
+
+_PROVED = WaitedProof(("IVA-001", "IVA-002"), {"IVA-002": HELD_FAILED}, "h", 2, "w/2")
+
+
+def _waited_use_case(tmp_path: Path, outcome: WaitedOutcome) -> tuple[AssertScenarios, MagicMock]:
+    use_case, _, _, _ = _use_case(tmp_path, _report(iva_001=PASSED, iva_002=PASSED))
+    waited = MagicMock()
+    waited.prove.return_value = outcome
+    use_case.waited = waited
+    return use_case, waited
+
+
+def _waited_probe(use_case: AssertScenarios) -> AssertionProbe:
+    rules = WaitRules.of([], IDS)
+    classes: dict[str, ProbeClass] = {"IVA-001": "reopened", "IVA-002": "reopened"}
+    return use_case.probe(ProbeRequest("r1", classes, IDS, waits=rules))
+
+
+@pytest.mark.parametrize("kind", ["L0-estado", "L0-entorno", "suite_caida"])
+def test_a_second_run_that_changed_the_state_or_told_nothing_judges_nothing(
+    tmp_path: Path, kind: str
+) -> None:
+    """M16 of the review of 0.34.0 B: what the probe does with a second run that rejects."""
+    use_case, _ = _waited_use_case(tmp_path, WaitedOutcome(WaitedProof(()), kind, "cambió"))
+
+    probe = _waited_probe(use_case)
+
+    assert probe.error == ProbeError(kind, "cambió")
+    assert probe.tests == {}
+
+
+def test_what_the_second_run_holds_waits_and_what_it_proved_stays(tmp_path: Path) -> None:
+    use_case, waited = _waited_use_case(tmp_path, WaitedOutcome(_PROVED))
+
+    probe = _waited_probe(use_case)
+
+    assert list(waited.prove.call_args.args[0].candidates) == ["IVA-001", "IVA-002"]
+    assert probe.tests["IVA-001"].outcome == "unproved"
+    assert probe.tests["IVA-002"].outcome == "waited"
+    assert probe.waited == _PROVED
+    assert AssertionProbe.of(probe.record(), probe.tests) == probe, "the state keeps it whole"
+
+
+def test_a_registration_keeps_the_second_run_that_proved_it(tmp_path: Path) -> None:
+    """M7 of the review of 0.34.0 B: the journal tells why a green a person's test waited for
+    is green without its implementer, at the end of a run and in `register`."""
+    use_case, _, event_log, _ = _use_case(tmp_path, "")
+    test = ProbedTest("IVA-001", "unproved", "respecified", "test_iva_001")
+    probe = AssertionProbe("head", {"IVA-001": test, "IVA-003": test}, waited=_PROVED)
+
+    use_case.commit_proved(probe, ["IVA-001", "IVA-003"], "r1", "register")
+    use_case.commit_asserted(probe, ["IVA-001"], "Ana <ana@x>", "r1", "pause")
+
+    events = [call.args[0] for call in event_log.append.call_args_list]
+    assert [(e.scenarioid, e.data.get("waited")) for e in events] == [
+        ("IVA-001", _PROVED.record()),
+        ("IVA-003", None),  # no test waited for it
+        ("IVA-001", _PROVED.record()),
+    ]

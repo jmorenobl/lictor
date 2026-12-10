@@ -54,7 +54,12 @@ from lictor.domain.assertion import (
 from lictor.domain.controls import Control
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, TestCaseResult
-from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
+from lictor.domain.person_tests import (
+    WaitedProof,
+    WaitingTest,
+    WaitRules,
+    waited_from_record,
+)
 from lictor.domain.rules import (
     INTERFACE_PROOF_VALUE,
     MapLink,
@@ -131,8 +136,20 @@ class AssertionProbe:
         return [test for test in self.tests.values() if test.outcome in outcomes]
 
     def record(self) -> dict[str, object]:
-        """What the state keeps: the revision, and each test's outcome and kind (M3)."""
-        return {"head": self.rev, "ids": {sid: t.record() for sid, t in self.tests.items()}}
+        """What the state keeps: the revision, each test's outcome and kind (M3), and the
+        second run, if one ran (ADR-0026)."""
+        kept: dict[str, object] = {
+            "head": self.rev,
+            "ids": {sid: t.record() for sid, t in self.tests.items()},
+        }
+        if self.waited is not None:
+            kept["waited"] = self.waited.record()
+        return kept
+
+    @classmethod
+    def of(cls, raw: Mapping[str, object], tests: Mapping[str, ProbedTest]) -> "AssertionProbe":
+        """The probe the state kept, with these of its tests."""
+        return cls(str(raw.get("head", "")), tests, waited=waited_from_record(raw.get("waited")))
 
 
 @dataclass(frozen=True)
@@ -290,11 +307,14 @@ class AssertScenarios:
         }
         subject = registration_subject(names, proved_subject(moment))
         sha = self._commit(probe.rev, f"{subject}\n\n{proved_body(moment)}", trailers)
-        self.announce_proved(Registered(sha, run_id, moment), names)
+        self.announce_proved(Registered(sha, run_id, moment), names, probe.waited)
         return sha
 
-    def announce_proved(self, registered: Registered, ids: Sequence[str]) -> None:
-        """Tell the journal what the commit `sha` registered as proved, once per scenario.
+    def announce_proved(
+        self, registered: Registered, ids: Sequence[str], waited: WaitedProof | None = None
+    ) -> None:
+        """Tell the journal what the commit `sha` registered as proved, once per scenario, with
+        the second run that proved it, if a person's test waited for it (ADR-0026).
 
         `commit_proved` calls it right after its commit; a pass repeated after a kill between
         both calls it again, for what it finds already registered (N1).
@@ -305,6 +325,7 @@ class AssertScenarios:
                 "collateral": True,
                 "proof": "interface",
                 "moment": registered.moment,
+                **_waited_of(sid, waited),
             }
             self._event(SCENARIO_GREEN, registered.run_id, sid, data)
 
@@ -346,6 +367,7 @@ class AssertScenarios:
                 "kind": test.kind,
                 "interface": why_text(test.kind),
                 "moment": registered.moment,
+                **_waited_of(test.sid, probe.waited),
             }
             self._event(SCENARIO_ASSERTED, registered.run_id, test.sid, data)
 
@@ -370,6 +392,13 @@ class AssertScenarios:
             journal.append(
                 new_event(self.audit.clock, kind, run_id, scenario_id=sid, data=dict(data))
             )
+
+
+def _waited_of(sid: str, waited: WaitedProof | None) -> dict[str, object]:
+    """The second run a registration's event keeps: the one that proved that scenario."""
+    if waited is None or sid not in waited.proved:
+        return {}
+    return {"waited": waited.record()}
 
 
 def _passes(test: ScenarioTest) -> bool:

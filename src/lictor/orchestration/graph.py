@@ -1751,7 +1751,7 @@ class _GraphNodes:
         if gap:
             head = self.ctx.vcs.get_head_sha()
             registered = Registered(head, state["run_id"], "pause")
-            self.ctx.assert_scenarios.announce_proved(registered, gap)
+            self.ctx.assert_scenarios.announce_proved(registered, gap, probe.waited)
         if new:
             self.ctx.assert_scenarios.commit_proved(probe, new, state["run_id"], "pause")
         if not proved:
@@ -1763,14 +1763,15 @@ class _GraphNodes:
     ) -> dict[str, Any]:
         """Stop with 10 on what can't be asked, pause on what a person asserts, or go on."""
         stopping = probe.having(*STOPPING)
+        # What the second run held, and why, as each verification's: `status` tells it (M11).
+        held = {"person_held": dict(probe.waited.held)} if probe.waited else {}
         if stopping:
             greens = {**state.get("status", {}), **proved.get("status", {})}
             ended = GraphState(**{**state, "status": greens, "assertion_probe": probe.record()})
             unasked = [test.sid for test in probe.having("unproved")]
-            return self._finish(
-                ended, int(ExitCode.PRECONDITION), stop_reason(stopping, unasked), at="assertion"
-            )
-        record = {"assertion_probe": probe.record(), "agent_signal": None}
+            stop = stop_reason(stopping, unasked)
+            return {**held, **self._finish(ended, int(ExitCode.PRECONDITION), stop, at="assertion")}
+        record = {"assertion_probe": probe.record(), "agent_signal": None, **held}
         if not probe.having("unproved"):
             return record
         return {
@@ -1818,9 +1819,7 @@ class _GraphNodes:
         asserted = list(decision.asserted)
         greens = {"status": dict.fromkeys(asserted, "green"), "agent_signal": None}
         raw = state.get("assertion_probe") or {}
-        probe = AssertionProbe(
-            str(raw.get("head", "")), {test.sid: test for test in waiting_tests(raw)}
-        )
+        probe = AssertionProbe.of(raw, {test.sid: test for test in waiting_tests(raw)})
         run_id = state["run_id"]
         already = self._registered_at_head(state, asserted)
         if all(sid in already and already[sid].asserted_by for sid in asserted):

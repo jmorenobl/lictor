@@ -2760,6 +2760,7 @@ def test_a_test_left_to_assert_a_persons_test_fails_with_stops_the_run_with_10(
     assert reason.endswith("IVA-002 no está en verde, y lo esperan tests.people.test_iva.")
     assert final["status"]["IVA-002"] == "pending"
     assert "IVA-002" not in context.vcs.get_trailers("Scenario")
+    assert final["person_held"] == {"IVA-002": "falla"}, "status tells why (M11)"
 
     registering = RegisterScenarios(
         context.vcs,
@@ -2795,6 +2796,13 @@ def test_a_paused_run_keeps_what_waits_across_a_resume(tmp_path: Path) -> None:
 
     assert final["exit_code"] == ExitCode.OK
     assert final["status"]["IVA-002"] == "green"
+    [asserted] = [
+        e.data
+        for e in context.event_log.events(run_id=_ASSERT_RUN)
+        if e.type == "lictor.scenario.asserted.v1"
+    ]
+    assert asserted["waited"]["candidates"] == ["IVA-002"], "what let it through (M7)"
+    assert asserted["waited"]["held"] == {}
 
 
 def test_a_held_collateral_its_implementer_cant_change_is_quarantined_saying_why(

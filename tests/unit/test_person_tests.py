@@ -1,5 +1,6 @@
 """Unit tests for a person's tests that wait for a scenario (ADR-0026)."""
 
+from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -16,7 +17,6 @@ from lictor.domain.person_tests import (
     InvalidMark,
     PersonCase,
     PersonTests,
-    RecordedPersonTests,
     WaitedProof,
     WaitingTest,
     WaitRules,
@@ -33,13 +33,13 @@ from lictor.domain.person_tests import (
     never_ran_note,
     overdue_reason,
     overdue_why,
-    person_tests_from_record,
     person_tests_line,
     person_tests_record,
     person_tests_status,
     read_mark,
     skip_reason,
     unproved_note,
+    waited_from_record,
     waiting_at_end,
     waiting_in,
     waiting_lines,
@@ -309,59 +309,19 @@ def test_the_record_keeps_totals_counts_the_first_cases_and_the_hash() -> None:
     assert isinstance(kept, list)
     assert len(kept) == PERSON_CASES_KEPT
     assert kept[0]["name"] == "due"  # the overdue go first
-    read = person_tests_from_record(record)
-    assert read == RecordedPersonTests(
-        RULES.hash,
-        PERSON_CASES_KEPT,
-        1,
-        {"MAX-002": PERSON_CASES_KEPT},
-        (*judged.overdue, *judged.waiting[: PERSON_CASES_KEPT - 1]),
-    )
+    assert kept[1]["reason"] == "lictor: espera a MAX-002"  # the real reason, not the name
 
 
 def test_a_record_without_the_variable_keeps_no_hash() -> None:
     record = person_tests_record(PersonTests(None))
 
-    assert person_tests_from_record(record) == RecordedPersonTests(None, 0, 0, {}, ())
-
-
-CASE: dict[str, object] = {
-    "classname": "c",
-    "name": "n",
-    "scenario": "A-1",
-    "reason": "r",
-    "overdue": None,
-}
-GOOD: dict[str, object] = {
-    "due_hash": None,
-    "waiting": 1,
-    "overdue": 0,
-    "by_scenario": {"A-1": 1},
-    "cases": [CASE],
-}
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [
-        None,
-        [],
-        {**GOOD, "due_hash": 3},
-        {**GOOD, "waiting": -1},
-        {**GOOD, "waiting": True},
-        {**GOOD, "overdue": "1"},
-        {**GOOD, "by_scenario": []},
-        {**GOOD, "by_scenario": {"A-1": "1"}},
-        {**GOOD, "cases": {}},
-        {**GOOD, "cases": ["x"]},
-        {**GOOD, "cases": [{**CASE, "name": 1}]},
-        {**GOOD, "cases": [{**CASE, "scenario": 1}]},
-        {**GOOD, "cases": [{**CASE, "overdue": 1}]},
-    ],
-)
-def test_a_record_out_of_shape_reads_as_none(broken: object) -> None:
-    assert person_tests_from_record(GOOD) is not None
-    assert person_tests_from_record(broken) is None
+    assert record == {
+        "due_hash": None,
+        "waiting": 0,
+        "overdue": 0,
+        "by_scenario": {},
+        "cases": [],
+    }
 
 
 def test_a_person_case_is_named_as_a_person_reads_it() -> None:
@@ -492,6 +452,28 @@ def test_a_second_run_tells_what_it_proved_and_why_it_held_the_rest() -> None:
         "passes": 2,
         "evidence": "runs/x/2",
     }
+
+
+def test_a_second_run_reads_back_as_the_state_kept_it() -> None:
+    proof = WaitedProof(("MAX-002", "MAX-003"), {"MAX-003": HELD_FAILED}, "abc", 2, "runs/x/2")
+
+    assert waited_from_record(proof.record()) == proof
+    assert waited_from_record({**proof.record(), "due_hash": None}) == replace(proof, due_hash=None)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        None,
+        {"candidates": "A", "held": {}, "passes": 1},
+        {"candidates": [], "held": [], "passes": 1},
+        {"candidates": [], "held": {}, "passes": "1"},
+        {"candidates": [], "held": {}, "passes": 1, "evidence": 3},
+        {"candidates": [], "held": {}, "passes": 1, "due_hash": 3},
+    ],
+)
+def test_a_second_run_out_of_shape_reads_as_none(broken: object) -> None:
+    assert waited_from_record(broken) is None
 
 
 @pytest.mark.parametrize(

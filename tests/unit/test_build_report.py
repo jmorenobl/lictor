@@ -2152,3 +2152,20 @@ def test_report_tells_the_person_tests_that_wait_and_each_second_run(tmp_path: P
     )
     plain = _event("lictor.run.finished.v1", {"exit_code": 0})
     assert "## Tests de la persona" not in _report(tmp_path, [plain])
+
+
+def test_report_tells_the_second_run_of_a_green_registered_at_the_end_once(tmp_path: Path) -> None:
+    """M7 of the review of 0.34.0 B: a green the probe at the end proved or a person asserted
+    tells the second run that let it through, once though it proved two."""
+    waited = {"candidates": ["IVA-001", "IVA-002"], "held": {}, "passes": 1, "evidence": "a/1"}
+    data = {"commit": "c", "collateral": True, "proof": "interface", "moment": "pause"}
+    events = [
+        _event("lictor.scenario.green.v1", {**data, "waited": waited}, "IVA-001"),
+        _event("lictor.scenario.asserted.v1", {"commit": "c", "waited": waited}, "IVA-002"),
+        _event("lictor.run.finished.v1", {"exit_code": 0}),
+    ]
+
+    section = _report(tmp_path, events).split("## Tests de la persona")[1].split("\n## ")[0]
+
+    line = "- Segunda pasada al final de la ejecución: probó IVA-001, IVA-002; `a/1`."
+    assert section.count(line) == 1

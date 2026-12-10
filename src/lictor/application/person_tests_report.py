@@ -2,8 +2,9 @@
 
 Read from the journal: `run.started` has what waited on HEAD before the run, `run.finished` what
 still waits at its end and what the probe's second run held there; `verify.finished`,
-`driver.sealed` and `driver.checked` keep each second run before a green without its implementer
-(`waited`). A run that didn't reach its end tells what waits from its start, without the greens.
+`driver.sealed`, `driver.checked` and the events of a green registered at the end (proved or
+asserted) keep each second run before a green without its implementer (`waited`). A run that
+didn't reach its end tells what waits from its start, without the greens.
 """
 
 from collections import Counter
@@ -35,9 +36,10 @@ class PersonTestsReport:
             self.held_at_end = {str(sid): str(why) for sid, why in held.items()}
 
     def second_run(self, where: str, raw: object) -> None:
-        """A second run's record (`WaitedProof.record`), where it ran; None ran nothing."""
+        """A second run's record (`WaitedProof.record`), where it ran; None ran nothing. One that
+        proved several greens registered at the end is told by each of their events: once."""
         line = second_run_line(where, raw)
-        if line is not None:
+        if line is not None and line not in self.second_runs:
             self.second_runs.append(line)
 
     def lines(self, greens: Collection[str]) -> list[str]:
