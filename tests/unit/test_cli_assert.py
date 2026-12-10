@@ -27,7 +27,7 @@ from lictor.domain.declared_conflict import (
     read_declaration,
     sealed_conflict_note,
 )
-from lictor.domain.progress import RunProgress, StatusView
+from lictor.domain.progress import RunProgress, StatusView, describe_status
 from tests.unit.test_cli_conflict import _conflict_snapshot, _Graph
 from tests.unit.test_cli_resume import _Runtime, _snapshot, _values, _Vcs
 
@@ -340,3 +340,27 @@ def test_status_json_names_each_test_waiting_and_why() -> None:
     assert payload["asserted_by_person"] == ["A"]
     done = StatusView("r1", [], {"status": {}}, RunProgress(), frozenset(), 3, 2)
     assert cli._status_payload(done, [])["awaiting_assertion"] is None
+
+
+def test_status_names_the_person_tests_that_still_wait() -> None:
+    """ADR-0026: `status --json` gives them by class name, and plain `status` a line."""
+    waits = {
+        "B": [{"control": "personas", "classname": "tests.p.test_b", "name": "test_b"}],
+        "A": [{"control": "personas", "classname": "tests.p.test_a", "name": "test_a"}],
+    }
+    values = {
+        "status": {"A": "green", "B": "pending"},
+        "person_waits": waits,
+        "person_held": {"B": "falla"},
+    }
+    view = StatusView("r1", [], values, RunProgress(), frozenset(), 3, 2)
+
+    payload = cli._status_payload(view, [])
+
+    assert payload["person_tests"] == [
+        {"classname": "tests.p.test_b", "control": "personas", "waits": "B", "held": "falla"}
+    ]
+    assert "Tests de la persona: 1 módulo esperan a B" in describe_status(view)
+    none = StatusView("r1", [], {"status": {}}, RunProgress(), frozenset(), 3, 2)
+    assert cli._status_payload(none, [])["person_tests"] == []
+    assert not any(line.startswith("Tests de la persona") for line in describe_status(none))

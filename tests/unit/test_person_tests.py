@@ -34,7 +34,9 @@ from lictor.domain.person_tests import (
     overdue_reason,
     overdue_why,
     person_tests_from_record,
+    person_tests_line,
     person_tests_record,
+    person_tests_status,
     read_mark,
     skip_reason,
     unproved_note,
@@ -515,3 +517,26 @@ def test_a_quarantine_says_the_second_run_couldnt_prove_it_and_the_test_never_ra
     assert "MAX-002" in unproved
     assert never.startswith("Los tests de la persona tests.a, tests.b esperaban a MAX-002")
     assert "nunca habían corrido" in never
+
+
+def test_status_names_what_still_waits_by_class_name_with_why_a_second_run_held_it() -> None:
+    raw = {
+        "B": [
+            {"control": "personas", "classname": "tests.p.test_b", "name": "test_uno"},
+            {"control": "personas", "classname": "tests.p.test_b", "name": "test_dos"},
+        ],
+        "C": [{"control": "arq", "classname": "", "name": "tests.p.test_c"}],
+        "A": [{"control": "personas", "classname": "tests.p.test_a", "name": "test_a"}],
+    }
+    status = {"A": "green", "B": "pending", "C": "quarantined"}
+
+    found = person_tests_status(raw, status, {"B": "falla"})
+
+    assert found == [
+        {"classname": "tests.p.test_b", "control": "personas", "waits": "B", "held": "falla"},
+        {"classname": "tests.p.test_c", "control": "arq", "waits": "C", "held": None},
+    ]
+    assert person_tests_line(found) == "Tests de la persona: 2 módulos esperan a B, C"
+    assert person_tests_line(found[:1]) == "Tests de la persona: 1 módulo esperan a B"
+    assert person_tests_line([]) is None
+    assert person_tests_status(None, status, {}) == []

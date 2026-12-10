@@ -129,7 +129,7 @@ from lictor.domain.errors import (
 from lictor.domain.excluded import to_assert_left
 from lictor.domain.model import Event
 from lictor.domain.person_tests import waiting_lines
-from lictor.domain.progress import RunProgress, StatusView, describe_status
+from lictor.domain.progress import RunProgress, StatusView, describe_status, person_tests_of
 from lictor.domain.proof_level import proof_record
 from lictor.domain.reports import (
     ApiComparison,
@@ -2450,6 +2450,8 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
         # What the run leaves out (0.33.0): held by a person on the driver's sealed conflict
         # (0.32.0), with 11 at the end, or sealed without, for a person to assert.
         "excluded": dict(values.get("excluded") or {}),
+        # The person's tests that still wait for a scenario, and why a second run held it.
+        "person_tests": person_tests_of(view, values.get("status") or {}),
         "awaiting_decision": _awaiting_payload(view),
         "awaiting_assertion": _awaiting_assertion_payload(view),
         **_resumption_payload(view),

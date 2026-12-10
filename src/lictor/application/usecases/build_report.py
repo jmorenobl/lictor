@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
+from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
+from lictor.application.person_tests_report import PersonTestsReport
 from lictor.application.ports import EventLog, TextSearch
 from lictor.application.seal import hash_file, hash_tree
 from lictor.application.spec_history import by_register
@@ -1317,6 +1319,8 @@ class BuildReport:
             # What each refactor ended in and cost, by scenario (ADR-0010): apart from its green.
             "refactors": {},
             "driver_seen": False,
+            # The person's tests that wait for a scenario, and the second runs (ADR-0026).
+            "person_tests": PersonTestsReport(),
             "started_at": "",
             "finished_at": "",
         }
@@ -1368,6 +1372,7 @@ class BuildReport:
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
         info["conventions"] = ev.data.get("conventions")
+        info["person_tests"].started(ev.data)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
         scens = ev.data.get("scenarios", [])
@@ -1480,6 +1485,7 @@ class BuildReport:
 
     def _on_driver_sealed(self, ev: Event, info: dict[str, Any]) -> None:
         _note_red_check(info, "sellado", ev)
+        info["person_tests"].second_run("al sellar el driver", ev.data.get("waited"))
         info["conflicts"].sealed(ev.data.get("conflict"))
         info["driver_seen"] = True
         info["driver"]["status"] = "sellado"
@@ -1494,6 +1500,7 @@ class BuildReport:
 
     def _on_driver_checked(self, ev: Event, info: dict[str, Any]) -> None:
         _note_red_check(info, "comprobado", ev)
+        info["person_tests"].second_run("al comprobar el driver sellado", ev.data.get("waited"))
         # What the sealed driver's red check leaves to assert again, as the seal named it (I2).
         _note_lists(info, ev.data, ("to_assert",))
         info["driver_seen"] = True
@@ -1542,6 +1549,7 @@ class BuildReport:
     def _on_run_finished(self, ev: Event, info: dict[str, Any]) -> None:
         info["reached_finish"] = True
         self._on_run_stopped(ev, info)
+        info["person_tests"].finished(ev.data)
         info["conflicts"].stopped(ev.data.get("exit_code"))
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
@@ -1613,6 +1621,7 @@ class BuildReport:
         error_path = ev.data.get("error_path")
         error_cell = f"`{error_path}`" if error_path else "-"
         info["attempts"].append(f"| {sid} | {attempt} | {outcome} | {error_cell} |")
+        info["person_tests"].second_run(f"de {sid}, intento {attempt}", ev.data.get("waited"))
 
         for control_id, recorded in controls.items():
             where = f"**{control_id}** ({sid}, intento {attempt})"
@@ -1709,6 +1718,7 @@ class BuildReport:
         lines.extend(_section("Retenidos", held))
         lines.extend(_section("Salieron de cuarentena", _released_lines(info)))
         lines.extend(_section("Arreglos de Lictor", _fix_lines(info)))
+        lines.extend(_section(PERSON_TESTS_TITLE, info["person_tests"].lines(_greens(info))))
 
         lines.extend(["", "## Comprobaciones del rojo", *_red_check_lines(info)])
         lines.extend(_green_sections(info))

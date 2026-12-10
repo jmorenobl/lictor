@@ -35,6 +35,7 @@ from lictor.domain.declared_conflict import (
 )
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.model import Event
+from lictor.domain.person_tests import person_tests_line, person_tests_status
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
     ENV_UNHASHED,
@@ -933,6 +934,18 @@ def _scenario_lines(view: StatusView, status: Mapping[str, str]) -> list[str]:
     return lines
 
 
+def person_tests_of(view: StatusView, status: Mapping[str, str]) -> list[dict[str, str | None]]:
+    """The person's tests that still wait, from the run's state (ADR-0026)."""
+    held = view.values.get("person_held")
+    return person_tests_status(
+        view.values.get("person_waits"), status, held if isinstance(held, Mapping) else {}
+    )
+
+
+def _person_tests_line(view: StatusView, status: Mapping[str, str]) -> list[str]:
+    return _line(person_tests_line(person_tests_of(view, status)))
+
+
 def describe_status(view: StatusView) -> list[str]:
     """What `lictor status` says, in Spanish and never as Python would print it (F11)."""
     raw = view.values.get("status")
@@ -947,6 +960,7 @@ def describe_status(view: StatusView) -> list[str]:
             else []
         ),
         *_attempt_line(view),
+        *_person_tests_line(view, status),
         _greens_line(view, status),
         _spend_line(view.progress),
         *_scenario_lines(view, status),

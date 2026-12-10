@@ -446,6 +446,20 @@ def waiting_tests(probe: object) -> list[ProbedTest]:
     return [test for test in found if test is not None and test.outcome == "unproved"]
 
 
+def held_at_end(probe: object) -> dict[str, str]:
+    """The tests the probe's second run held, as `assertion_probe` keeps them: by scenario, why
+    (ADR-0026), what the run's end and its report tell."""
+    ids = probe.get("ids") if isinstance(probe, Mapping) else None
+    if not isinstance(ids, Mapping):
+        return {}
+    found = [ProbedTest.of(str(sid), raw) for sid, raw in ids.items()]
+    return {
+        test.sid: test.kind.partition(":")[2]
+        for test in found
+        if test is not None and test.outcome == WAITED
+    }
+
+
 def pause_text(
     waiting: Sequence[ProbedTest],
     *,

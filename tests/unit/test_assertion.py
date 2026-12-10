@@ -14,6 +14,7 @@ from lictor.domain.assertion import (
     decided_record,
     gap_reason,
     given_decision,
+    held_at_end,
     last_asserted,
     moved_reason,
     options_problem,
@@ -516,3 +517,19 @@ def test_a_test_the_second_run_held_is_waited_and_nobody_is_asked_about_it() -> 
     assert "átalo a otro, o rehaz el driver con `--new`" in at_end
     assert problem_text(held).endswith("lanza `lictor run` para que su implementador lo haga pasar")
     assert stop_reason([held]).startswith("No se puede preguntar a una persona por A: A: un test")
+
+
+def test_the_end_of_a_run_keeps_why_the_probes_second_run_held_each_test() -> None:
+    """ADR-0026: `run.finished` and its report tell the probe's `waited` tests, nothing else."""
+    probe = {
+        "head": "h1",
+        "ids": {
+            "A": {"test": "test_a", "outcome": "waited", "kind": "waited:ausente"},
+            "B": {"test": "test_b", "outcome": "unproved", "kind": "respecified"},
+            "C": "roto",
+        },
+    }
+
+    assert held_at_end(probe) == {"A": "ausente"}
+    assert held_at_end({"ids": "roto"}) == {}
+    assert held_at_end(None) == {}

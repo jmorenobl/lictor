@@ -34,11 +34,34 @@ en su significado se anota en «Cambiado».
   carpetas de tests que no sean del driver. No cambia el código de salida y Lictor no toca el
   `pyproject.toml` del proyecto. El ejemplo `prestamos-biblioteca` y la skill del perfil usan
   `importlib`; un caso de repro prueba el oráculo entero en ese modo.
+- **Tests de la persona que esperan al escenario que trae su pieza (ADR-0026; S32, S73, S77).**
+  Cada orden de los controles corre con `LICTOR_DUE`, los ID de los escenarios que ya deben
+  cumplirse (en un intento, los verdes y el suyo); la aceptación no la recibe, y el agente recibe
+  la de la verificación que lo juzga. Un test de la persona que salta con `lictor: espera a <ID>`
+  mientras su ID no está en la variable espera a ese escenario: no cuenta como salto para
+  `max_skipped`, el implementador de ese escenario lo oye y su intento no se acepta hasta que
+  pase, y el driver lee los que esperan a lo que escribe. Falla su control si salta cuando ya le
+  tocaba, si su escenario no está en `features/` o se retiró, o si la marca está mal escrita.
+  Antes de dar por verde sin agente un escenario al que espera (un colateral, uno que ya se
+  cumplía, uno que se prueba o se afirma al final, `lictor register`), Lictor vuelve a correr
+  esos controles con él en la lista; si el test no pasa, el escenario queda pendiente y lo
+  implementa su agente. Al final, uno que nadie implementará en el run para con 10 y dice qué
+  hacer. `report.md` tiene una sección «Tests de la persona», `status --json` la clave
+  `person_tests`, y las salidas 10, 11 y 30 nombran los tests que esperan a cada escenario sin
+  verde. La skill explica el patrón; la de `python-uv` lo enseña con su herramienta, y la de
+  `generic` avisa de que no está comprobado con sus reporteros.
 
 ### Cambiado
 
 - **`hints` y cada texto de `scoped_hints` tienen un tope de 10 000 caracteres**, rechazado al
   cargar `lictor.json`, con lo que hay que hacer: repartir el texto en `scoped_hints`.
+- **`lictor check` lee la historia de git para saber qué escenarios ya tocan.** Con trabajo
+  abierto, los casos que esperan a un escenario que aún no está en verde se cuentan por control
+  sin cambiar el código de salida; con todo en verde, todo test corre. En un clon superficial no
+  ve los verdes: no fija `LICTOR_DUE`, lo dice, y corre todos los tests de la persona. Lo mismo
+  si los escenarios no cargan.
+- **Más ID de escenario de los que caben en una variable (128 KiB) paran el arranque** antes de
+  gastar nada.
 - **Un run empezado con la 0.33.x no se reanuda con la 0.34.0**: el campo nuevo y el survey del
   perfil cambian la huella de la configuración. Integra la rama del run y lanza `lictor run --new`.
   El perfil sigue en `python-uv@0.3`.

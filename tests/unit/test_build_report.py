@@ -2118,3 +2118,37 @@ def test_report_reads_what_a_sealed_drivers_red_check_leaves_to_assert(tmp_path:
 
     assert "- **Escenarios pendientes**: 1 (1 sin probar)" in report
     assert "| A-001 | A-001 | pendiente (sin probar) |" in report
+
+
+def test_report_tells_the_person_tests_that_wait_and_each_second_run(tmp_path: Path) -> None:
+    """ADR-0026: per control what still waits, what stopped waiting, and what each second run
+    proved and held, from the journal."""
+    waits = {
+        "IVA-002": [{"control": "personas", "classname": "tests.p", "name": "test_b"}],
+        "IVA-003": [{"control": "personas", "classname": "tests.p", "name": "test_c"}],
+    }
+    started = _event("lictor.run.started.v1", {"person_waits": waits})
+    waited = {"candidates": ["IVA-003"], "held": {}, "passes": 1, "evidence": "w/1"}
+    verified = _event(
+        "lictor.verify.finished.v2", {"ok": True, "attempt": 1, "waited": waited}, "IVA-001"
+    )
+    sealed = _event(
+        "lictor.driver.sealed.v1",
+        {"waited": {"candidates": ["IVA-004"], "held": {"IVA-004": "salta"}}},
+    )
+    finished = _event(
+        "lictor.run.finished.v1",
+        {"exit_code": 0, "person_waits": {"IVA-002": waits["IVA-002"]}, "waited_at_end": {}},
+    )
+
+    report = _report(tmp_path, [started, sealed, verified, finished])
+
+    section = report.split("## Tests de la persona")[1].split("\n## ")[0]
+    assert "- **personas**: siguen esperando 1 caso a IVA-002; 1 caso dejó de esperar" in section
+    assert "- Segunda pasada de IVA-001, intento 1: probó IVA-003; `w/1`." in section
+    assert (
+        "- Segunda pasada al sellar el driver: retuvo IVA-004 (un test que lo espera volvió a "
+        "saltar)." in section
+    )
+    plain = _event("lictor.run.finished.v1", {"exit_code": 0})
+    assert "## Tests de la persona" not in _report(tmp_path, [plain])

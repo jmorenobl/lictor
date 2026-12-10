@@ -578,3 +578,32 @@ def _case_from(item: object) -> PersonCase | None:
     if not (_optional_text(scenario) and _optional_text(overdue)):
         return None
     return PersonCase(classname, name, scenario, reason, overdue)
+
+
+# What `lictor status` tells of them, from the run's state.
+
+
+def person_tests_status(
+    raw: object, status: Mapping[str, str], held: Mapping[str, str]
+) -> list[dict[str, str | None]]:
+    """The person's tests that still wait, by class name with their control and the scenario
+    they wait for, and why a second run held it, if one did (`status --json`)."""
+    still = {
+        (test.module, test.control, test.scenario)
+        for test in waits_from_record(raw)
+        if status.get(test.scenario) != "green"
+    }
+    return [
+        {"classname": module, "control": control, "waits": scenario, "held": held.get(scenario)}
+        for module, control, scenario in sorted(still)
+    ]
+
+
+def person_tests_line(found: Sequence[Mapping[str, str | None]]) -> str | None:
+    """What plain `status` says when a person's test waits; None when none does."""
+    if not found:
+        return None
+    scenarios = ", ".join(sorted({str(entry["waits"]) for entry in found}))
+    count = len({entry["classname"] for entry in found})
+    modules = "1 módulo" if count == 1 else f"{count} módulos"
+    return f"Tests de la persona: {modules} esperan a {scenarios}"

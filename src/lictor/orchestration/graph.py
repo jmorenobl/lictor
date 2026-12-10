@@ -79,6 +79,7 @@ from lictor.domain.assertion import (
     AssertionDecision,
     decided_record,
     gap_reason,
+    held_at_end,
     moved_reason,
     probe_error_reason,
     stop_reason,
@@ -649,6 +650,9 @@ class _GraphNodes:
                 "exit_code": code,
                 "reason": reason,
                 "totals": state.get("totals", {}),
+                # What still waits, and what the probe's second run held (ADR-0026).
+                "person_waits": state.get("person_waits") or {},
+                "waited_at_end": held_at_end(state.get("assertion_probe")),
             },
         )
         self.ctx.event_log.append(event)
@@ -704,6 +708,8 @@ class _GraphNodes:
                 "conventions": _conventions_record(self.ctx.conventions),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
+                # The person's tests that wait on HEAD before the run (ADR-0026).
+                "person_waits": waits_record(report.person_waits),
             },
         )
         self.ctx.event_log.append(event)
@@ -1759,7 +1765,7 @@ class _GraphNodes:
         stopping = probe.having(*STOPPING)
         if stopping:
             greens = {**state.get("status", {}), **proved.get("status", {})}
-            ended = GraphState(**{**state, "status": greens})
+            ended = GraphState(**{**state, "status": greens, "assertion_probe": probe.record()})
             unasked = [test.sid for test in probe.having("unproved")]
             return self._finish(
                 ended, int(ExitCode.PRECONDITION), stop_reason(stopping, unasked), at="assertion"
