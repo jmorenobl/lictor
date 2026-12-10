@@ -466,3 +466,11 @@ def test_a_test_only_one_constant_catches_is_named_with_that_constant() -> None:
     }
 
     assert lone_catches(stubs) == {"UNO": "EMPTY"}
+
+
+def test_the_tests_no_constant_moved_from_the_red_are_recorded_in_order() -> None:
+    """S69: a fact for the passes, never judged; None where no constant ran."""
+    measured = DriverMeasures(red={}, same_as_red=("A-1", "A-2"))
+
+    assert measures_record(measured)["same_as_red"] == ["A-1", "A-2"]
+    assert measures_record(DriverMeasures(red={}))["same_as_red"] is None

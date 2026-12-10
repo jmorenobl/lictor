@@ -387,6 +387,11 @@ def verification_tree(vcs: Vcs, rev: str, project_root: Path) -> Iterator[Path]:
         yield tree
 
 
+def clone_roots(tree: Path) -> tuple[str, ...]:
+    """The paths a report may give a clean clone by: as it was made, and resolved (S69)."""
+    return tuple(dict.fromkeys((str(tree), str(tree.resolve()))))
+
+
 @contextlib.contextmanager
 def agent_workspace(vcs: Vcs, project_root: Path, rev: str = "HEAD") -> Iterator[Path]:
     """Yield a copy of `rev` for the agent, with no repository, no state and no project around it.

@@ -293,6 +293,9 @@ class VerifyResult:
     reports: str | None = None
     collateral: tuple[str, ...] = ()  # pending scenarios the candidate also turns green
     failure: tuple[str, str] | None = None  # kind and origin of the scenario's failed test
+    # The signature of that test's failure once the acceptance judged it (S69): "" if it didn't
+    # fail or has none; None if the verification stopped before judging it.
+    failure_sign: str | None = None
     # The scenario the sealed driver's report gave several cases, with their names (G1 of 0.23.2).
     ambiguous: tuple[str, tuple[str, ...]] | None = None
     fixed: FixRecord | None = None  # Lictor's one fix of the attempt, if it ran one (S71)

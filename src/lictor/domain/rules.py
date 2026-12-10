@@ -39,6 +39,12 @@ NOT_IMPLEMENTED = "not_implemented"
 SUSPICIOUS_DRIVER = "driver_sospechoso"
 # The implementer said the sealed driver stops it, naming a path of it (S68, 0.33.0).
 DECLARED_DRIVER = "driver_declarado"
+# What a person does when the implementer blames the sealed driver, or when the Then never moved
+# from the red (S69): nobody else may change the sealed driver.
+DRIVER_DECLARED_REMEDY: Final = (
+    "Para seguir: 1. integra la rama del run; 2. corrige el driver en el checkout sin tocar el "
+    "escenario; 3. lanza `lictor run --new`."
+)
 # What the clock generates: the date first, so that sorting the names sorts the runs.
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _ENV_PLACEHOLDER = "{env_dir}"
@@ -844,6 +850,7 @@ def run_outcome(
     status: dict[str, str],
     reasons: dict[str, str],
     excluded: Mapping[str, str] | None = None,
+    same_as_red: Sequence[str] = (),
 ) -> tuple[int, str]:
     """Return the exit code of a run that reached the end, and the reason for it.
 
@@ -853,7 +860,8 @@ def run_outcome(
     conflict does, and the reason names the quarantines too: 11 wins over 30. The pause for a
     person's assertion (0.33.0) comes before all of them: the run never reaches its end while a
     test is left to assert and unasked. What a person then didn't assert ends it with 10, after
-    11 and 30, and every exit names it.
+    11 and 30, and every exit names it. A quarantine whose Then failed every time as at the red
+    (`same_as_red`, S69) tells the person to look at the driver.
     """
     held = excluded_for(excluded, "held")
     to_assert = to_assert_left(excluded, status)
@@ -869,7 +877,8 @@ def run_outcome(
     if quarantined:
         return int(ExitCode.QUARANTINED), (
             f"Escenarios en cuarentena: {', '.join(quarantined)}.{_suspicion_note(kept)}"
-            f"{_declared_driver_note(kept)}{note}{told} {_REPORT_DETAIL}"
+            f"{_declared_driver_note(kept)}{_same_as_red_note(kept, same_as_red)}{note}{told} "
+            f"{_REPORT_DETAIL}"
         )
     return _finished_outcome(status, told, note)
 
@@ -940,6 +949,32 @@ def _declared_driver_note(reasons: Mapping[str, str]) -> str:
         "rama del run, corrige el driver en el checkout sin tocar el escenario y lanza "
         "`lictor run --new`."
     )
+
+
+def same_as_red_text(scenario_ids: Sequence[str]) -> str:
+    """What a person reads of quarantined scenarios whose Then failed in every attempt that
+    reached the acceptance as it did at the red (S69), with what to do.
+
+    Only the person reads it: an agent told so would declare the driver, and the count of those
+    declarations is the evidence that waits to reopen the sealed driver.
+    """
+    if len(scenario_ids) == 1:
+        subject, failed = f"El Entonces de {scenario_ids[0]}", "falló"
+    else:
+        subject, failed = f"Los Entonces de {', '.join(scenario_ids)}", "fallaron"
+    return (
+        f"{subject} {failed} siempre igual que en el rojo, antes de tocar el código: puede que lea "
+        "algo que ningún paso escribe (o que el código no llegue a lo que lee). Revisa el driver "
+        f"antes de reintentar.\n{DRIVER_DECLARED_REMEDY}"
+    )
+
+
+def _same_as_red_note(reasons: Mapping[str, str], same_as_red: Sequence[str]) -> str:
+    """The run's last line on the quarantines still standing whose Then never moved (S69)."""
+    standing = sorted(sid for sid in set(same_as_red) if sid in reasons)
+    if not standing:
+        return ""
+    return " " + same_as_red_text(standing).replace("\n", " ")
 
 
 def released_note(released: Sequence[str], reasons: Mapping[str, str]) -> str:

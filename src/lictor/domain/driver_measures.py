@@ -123,6 +123,9 @@ class DriverMeasures:
     # The new tests that ended otherwise alone than in the whole acceptance, with the first
     # constant: the other constants ran the whole acceptance for them. None: not compared.
     apart: tuple[str, ...] | None = None
+    # The new tests that failed with their red's signature under every constant (S69): a warning
+    # at the seal would fire on each of them. None: no constant ran. Recorded, never judged.
+    same_as_red: tuple[str, ...] | None = None
 
 
 def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
@@ -244,6 +247,7 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "declared": _section(measures.declared, _declared_record),
         "given": _section(measures.given, _given_record),
         "apart": None if measures.apart is None else list(measures.apart),
+        "same_as_red": None if measures.same_as_red is None else list(measures.same_as_red),
     }
 
 
