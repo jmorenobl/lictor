@@ -392,6 +392,13 @@ def clone_roots(tree: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys((str(tree), str(tree.resolve()))))
 
 
+def scratch_roots(project_root: Path) -> tuple[str, ...]:
+    """The paths a report may give the root of the per-command directories by, a command's home
+    among them: as `scratch_dir` makes it, and resolved (S69)."""
+    root = _scratch_root(project_root)
+    return tuple(dict.fromkeys((str(root), str(root.resolve()))))
+
+
 @contextlib.contextmanager
 def agent_workspace(vcs: Vcs, project_root: Path, rev: str = "HEAD") -> Iterator[Path]:
     """Yield a copy of `rev` for the agent, with no repository, no state and no project around it.

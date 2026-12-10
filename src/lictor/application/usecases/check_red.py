@@ -32,6 +32,7 @@ from lictor.application.run_files import (
     new_step_dir,
     relative_to_project,
     save_output,
+    scratch_roots,
     step_evidence,
     verification_tree,
     write_text,
@@ -417,10 +418,12 @@ def _cases_of(
     return {sid: mapped[sid] for sid in ids if sid in mapped}
 
 
-def _signs(results: Mapping[str, TestCaseResult], tree: Path) -> dict[str, str]:
+def _signs(results: Mapping[str, TestCaseResult], tree: Path, project_root: Path) -> dict[str, str]:
     """The signature of each test that failed in a run over the clean clone `tree` (S69)."""
-    roots = clone_roots(tree)
-    return {sid: sign for sid, case in results.items() if (sign := failure_sign(case, roots))}
+    roots, scratch = clone_roots(tree), scratch_roots(project_root)
+    return {
+        sid: sign for sid, case in results.items() if (sign := failure_sign(case, roots, scratch))
+    }
 
 
 @dataclass(frozen=True)
@@ -875,7 +878,7 @@ class CheckRed:
             present = present_scenarios(trusted.cases, ids, request.link)
             why = mapping_failure_reason(str(exc), ids, present, sealed=False, output=raw_output)
             return None, why, raw_output, {}
-        return mapped, None, raw_output, _signs(mapped, clone)
+        return mapped, None, raw_output, _signs(mapped, clone, request.project_root)
 
     def _judge_stubs(
         self,
@@ -1172,7 +1175,7 @@ class CheckRed:
             rejected = _Registration(red_cases=tuple(cases), red_output=raw_output, judging=judging)
             return self._reject_judged(request, step_dir, rejected, whole), None
         new_pending = tuple(sid for sid in verdict.pending if classes[sid] == "new")
-        red_signs = _signs(_cases_of(mapped, verdict.pending), tree)
+        red_signs = _signs(_cases_of(mapped, verdict.pending), tree, request.project_root)
         registration = _Registration(
             reopened=tuple(sid for sid in verdict.register if classes[sid] == "reopened"),
             collateral=tuple(sid for sid in verdict.register if classes[sid] == "new"),
@@ -1348,7 +1351,7 @@ class CheckRed:
         if kept is not None:
             reason = f"No se pudo construir el impostor {replacement.name!r}: {kept}"
             return _Rejection("impostor", reason, output=format_output(output))
-        return results, problem, _signs(results, clone)
+        return results, problem, _signs(results, clone, request.project_root)
 
     def _after_run(
         self, request: CheckRedRequest, run_dir: Path, ran: SuiteRun

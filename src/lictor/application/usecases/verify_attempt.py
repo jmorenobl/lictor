@@ -33,6 +33,7 @@ from lictor.application.run_files import (
     new_step_dir,
     relative_to_project,
     save_output,
+    scratch_roots,
     step_evidence,
     verification_tree,
     write_text,
@@ -894,7 +895,7 @@ class VerifyAttempt:
                     acceptance=acceptance,
                     scenario_results=scenario_results,
                     failure=(current.failure_kind, current.origin) if failed and current else None,
-                    failure_sign=_reached(current, self._tree_dir(req)),
+                    failure_sign=_reached(current, self._tree_dir(req), self.project_root),
                 ),
             )
 
@@ -906,9 +907,11 @@ class VerifyAttempt:
         )
 
 
-def _reached(case: TestCaseResult | None, tree: Path) -> str | None:
+def _reached(case: TestCaseResult | None, tree: Path, project_root: Path) -> str | None:
     """What an attempt keeps of its scenario's test, once the acceptance judged it (S69)."""
-    return None if case is None else reached_sign(case, clone_roots(tree))
+    if case is None:
+        return None
+    return reached_sign(case, clone_roots(tree), scratch_roots(project_root))
 
 
 def _unmapped_reason(

@@ -12,6 +12,7 @@ from lictor.domain.failure_sign import (
     same_under_every_constant,
 )
 from lictor.domain.model import (
+    FAILURE_PROPERTY,
     FRAME_PROPERTY,
     LINE_PROPERTY,
     STEP_PROPERTY,
@@ -94,6 +95,46 @@ def test_an_error_is_signed_as_a_failure_is() -> None:
 def test_a_failure_in_another_step_is_no_thens(step: str) -> None:
     """A red that fails at a stub in the When says the code isn't written yet."""
     assert failure_sign(_case(properties={**WHERE, STEP_PROPERTY: step}), [RED_ROOT]) is None
+
+
+def test_a_failure_at_the_stub_is_no_thens_even_inside_a_then() -> None:
+    """A Then that calls the code under test meets the stub there: the code isn't written."""
+    at_stub = _case(properties={**WHERE, FAILURE_PROPERTY: "not_implemented"})
+
+    assert failure_sign(at_stub, [RED_ROOT]) is None
+    assert failure_sign(_case(properties={FAILURE_PROPERTY: "not_implemented"}), []) is None
+
+
+def test_a_failure_the_plugin_places_outside_every_step_is_no_thens() -> None:
+    """A missing fixture or a setup error: the plugin says no step raised it."""
+    outside = _case(properties={**WHERE, STEP_PROPERTY: ""})
+
+    assert failure_sign(outside, [RED_ROOT]) is None
+
+
+def test_a_root_is_only_replaced_where_the_path_ends() -> None:
+    assert normalized_message("en /c/ab/src y /c/a/src y /c/a", ["/c/a"]) == (
+        "en /c/ab/src y <clon>/src y <clon>"
+    )
+
+
+def test_the_per_command_home_and_the_runners_numbered_base_are_normalized() -> None:
+    scratch = "/var/scratch/lictor-0123456789ab"
+    red = (
+        f"no existe {scratch}/home-k2j4h5g6/.config/x.toml ni "
+        "/var/scratch/runner-of-persona/runner-3/test_iva0/a.csv"
+    )
+    attempt = (
+        f"no existe {scratch}/home-zz9_ab01/.config/x.toml ni "
+        "/var/scratch/runner-of-persona/runner-4/test_iva0/a.csv"
+    )
+
+    assert normalized_message(red, [RED_ROOT], [scratch]) == (
+        "no existe <temporal>/.config/x.toml ni /var/scratch/runner-of-…/runner-…/test_iva0/a.csv"
+    )
+    assert failure_sign(_case(red), [RED_ROOT], [scratch]) == failure_sign(
+        _case(attempt), [ATTEMPT_ROOT], [scratch]
+    )
 
 
 def test_without_the_plugins_properties_only_the_message_signs_it() -> None:

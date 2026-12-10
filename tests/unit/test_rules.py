@@ -1346,7 +1346,9 @@ def test_a_then_that_never_moved_tells_the_person_to_look_at_the_driver() -> Non
     )
     assert text.endswith(DRIVER_DECLARED_REMEDY)
     assert same_as_red_text(["IVA-001", "IVA-002"]).startswith(
-        "Los Entonces de IVA-001, IVA-002 fallaron siempre igual"
+        "Los Entonces de IVA-001, IVA-002 fallaron siempre igual que en el rojo, antes de tocar el "
+        "código: puede que lean algo que ningún paso escribe (o que el código no llegue a lo que "
+        "leen). "
     )
 
 

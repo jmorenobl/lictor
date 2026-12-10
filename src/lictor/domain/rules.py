@@ -960,12 +960,14 @@ def same_as_red_text(scenario_ids: Sequence[str]) -> str:
     """
     if len(scenario_ids) == 1:
         subject, failed = f"El Entonces de {scenario_ids[0]}", "falló"
+        may_read, reads = "lea", "lee"
     else:
         subject, failed = f"Los Entonces de {', '.join(scenario_ids)}", "fallaron"
+        may_read, reads = "lean", "leen"
     return (
-        f"{subject} {failed} siempre igual que en el rojo, antes de tocar el código: puede que lea "
-        "algo que ningún paso escribe (o que el código no llegue a lo que lee). Revisa el driver "
-        f"antes de reintentar.\n{DRIVER_DECLARED_REMEDY}"
+        f"{subject} {failed} siempre igual que en el rojo, antes de tocar el código: puede que "
+        f"{may_read} algo que ningún paso escribe (o que el código no llegue a lo que {reads}). "
+        f"Revisa el driver antes de reintentar.\n{DRIVER_DECLARED_REMEDY}"
     )
 
 
