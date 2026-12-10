@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -147,6 +148,10 @@ def _check_hints_length(hints: str) -> str:
     if len(hints) > MAX_HINTS_CHARS:
         raise ValueError(hints_too_long_message(len(hints)))
     return hints
+
+
+# The common hints: every prompt carries them, so they are capped as each scoped text is.
+type CappedHints = Annotated[str, AfterValidator(_check_hints_length)]
 
 
 class ScopedHintConfig(BaseModel):
@@ -1280,14 +1285,9 @@ class LictorConfig(ProjectDefences):
     verification: ProjectVerification = Field(default_factory=ProjectVerification)
     agent_tools: list[str] = Field(default_factory=list)
     generators: list[Generator] = Field(default_factory=list, description=GENERATORS_DESCRIPTION)
-    hints: str = ""
+    hints: CappedHints = ""
     scoped_hints: list[ScopedHintConfig] = Field(default_factory=list)
     gitignore: list[str] = Field(default_factory=list)
-
-    @field_validator("hints")
-    @classmethod
-    def _check_hints(cls, hints: str) -> str:
-        return _check_hints_length(hints)
 
     @field_validator("controls")
     @classmethod
@@ -1354,16 +1354,11 @@ class LictorFile(ProjectDefences):
     verification: ProjectVerification = Field(default_factory=ProjectVerification)
     agent_tools: list[str] | None = None
     generators: list[Generator] = Field(default_factory=list, description=GENERATORS_DESCRIPTION)
-    hints: str | None = Field(default=None, description=HINTS_DESCRIPTION)
+    hints: CappedHints | None = Field(default=None, description=HINTS_DESCRIPTION)
     scoped_hints: list[ScopedHintConfig] = Field(
         default_factory=list, description=SCOPED_HINTS_DESCRIPTION
     )
     gitignore: list[str] | None = None
-
-    @field_validator("hints")
-    @classmethod
-    def _check_hints(cls, hints: str | None) -> str | None:
-        return None if hints is None else _check_hints_length(hints)
 
     @model_validator(mode="before")
     @classmethod

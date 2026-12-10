@@ -23,13 +23,12 @@ from lictor.application.usecases.agent_events import (
 from lictor.application.usecases.agent_turn import AgentCopy
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.controls import AgentFix, agent_command_lines, agent_tools_with_files
-from lictor.domain.conventions import conventions_block
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
-from lictor.domain.hints import ScopedHint, hints_for, scoped_hints_block
+from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
     driver_greens_rule,
@@ -108,6 +107,11 @@ class PrepareDriverRequest:
     # The run's rejections, the last the one it follows: what the last judged one accepted and
     # the tests it left to a person.
     rejections: tuple[DriverRejection, ...] = ()
+
+    @property
+    def guidance(self) -> Guidance:
+        """What the person tells the agent: the project's rules and the hints."""
+        return Guidance(self.conventions, self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)
@@ -412,13 +416,13 @@ class PrepareDriver:
             # The reopened and the retired, each on its line; nothing without either (S23).
             "{reabiertos}": _changed_lines(request),
             "{driver_hints}": request.driver_hints,
-            "{hints}": request.hints,
             "{bloque_de_reparacion}": repair,
             # Last: the person's texts mustn't be read as placeholders.
             "{regla_generadas}": request.generated.rule,
-            "{conventions}": conventions_block(request.conventions, "driver"),
-            "{contexto_con_alcance}": scoped_hints_block(
-                hints_for(request.pending_files, "driver", request.scoped_hints)
+            **guidance_placeholders(
+                request.guidance,
+                request.pending_files,
+                "driver",
             ),
         }
         return filled(raw_template, replacements)

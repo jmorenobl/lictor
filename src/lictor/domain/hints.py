@@ -15,7 +15,7 @@ text is capped at load, as `conventions.text` is: the worst prompt is measured b
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
-from lictor.domain.conventions import PromptRole
+from lictor.domain.conventions import PromptRole, conventions_block
 from lictor.domain.rules import path_within
 
 # The longest block of a milestone in the real project measured was 7 946 characters: this
@@ -58,6 +58,29 @@ def scoped_hints_block(texts: Sequence[str]) -> str:
     if not kept:
         return ""
     return "Contexto de estos escenarios:\n" + "\n\n".join(kept) + "\n"
+
+
+@dataclass(frozen=True)
+class Guidance:
+    """What the person tells every agent: the project's rules and the hints, common and scoped."""
+
+    conventions: str
+    hints: str
+    scoped: Sequence[ScopedHint]
+
+
+def guidance_placeholders(
+    guidance: Guidance, features: Collection[str], role: PromptRole
+) -> dict[str, str]:
+    """The person's guidance in a prompt: the project's rules, the common hints and the scoped
+    ones the role hears for these feature files. They go last, as the person's texts, so no text
+    of theirs is read as a placeholder."""
+    conventions, scoped = guidance.conventions, guidance.scoped
+    return {
+        "{hints}": guidance.hints,
+        "{conventions}": conventions_block(conventions, role),
+        "{contexto_con_alcance}": scoped_hints_block(hints_for(features, role, scoped)),
+    }
 
 
 def hints_too_long_message(length: int) -> str:

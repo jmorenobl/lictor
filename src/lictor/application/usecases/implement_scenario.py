@@ -31,12 +31,11 @@ from lictor.domain.controls import (
     code_controls,
     runnable_command,
 )
-from lictor.domain.conventions import conventions_block
 from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
-from lictor.domain.hints import ScopedHint, hints_for, scoped_hints_block
+from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
 from lictor.domain.prompt_lists import (
     filled,
@@ -99,6 +98,11 @@ class ImplementScenarioRequest:
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
     scenario_check: str | None = None
+
+    @property
+    def guidance(self) -> Guidance:
+        """What the person tells the agent: the project's rules and the hints."""
+        return Guidance(self.conventions, self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)
@@ -240,14 +244,14 @@ class ImplementScenario:
                 [*(m.command for m in measures), *own],
             ),
             "{medidas}": _measures_text(measures, blocking, files, _measures_api(request)),
-            "{hints}": request.hints,
             "{bloque_de_error}": _error_block(request),
             # Last: the person's texts mustn't be read as placeholders.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
-            "{conventions}": conventions_block(request.conventions, "implement"),
-            "{contexto_con_alcance}": scoped_hints_block(
-                hints_for((request.scenario.file,), "implement", request.scoped_hints)
+            **guidance_placeholders(
+                request.guidance,
+                (request.scenario.file,),
+                "implement",
             ),
         }
         return filled(template, replacements)

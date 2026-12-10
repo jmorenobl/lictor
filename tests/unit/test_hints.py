@@ -6,7 +6,9 @@ from lictor.domain.conventions import PromptRole
 from lictor.domain.hints import (
     HINT_ROLES,
     MAX_HINTS_CHARS,
+    Guidance,
     ScopedHint,
+    guidance_placeholders,
     guidance_texts,
     hints_detail,
     hints_for,
@@ -137,3 +139,20 @@ def test_the_guidance_names_each_entry_by_its_index() -> None:
         "scoped_hints[0]": "Fase 2.",
         "scoped_hints[1]": "Plantilla.",
     }
+
+
+def test_the_placeholders_carry_the_rules_the_common_hints_and_the_scoped_ones_of_the_role() -> (
+    None
+):
+    guidance = Guidance("Inglés.", "Común.", SCOPED)
+
+    filled = guidance_placeholders(guidance, ("features/fase2/alta.feature",), "refactor")
+
+    assert filled["{hints}"] == "Común."
+    assert filled["{conventions}"].startswith("Reglas del proyecto:\nInglés.\n")
+    assert "los objetivos de calidad" in filled["{conventions}"]
+    assert filled["{contexto_con_alcance}"] == (
+        "Contexto de estos escenarios:\nFase 2.\n\nFase 7, que cita la 2.\n"
+    )
+    bare = guidance_placeholders(Guidance("", "", ()), (), "driver")
+    assert bare == {"{hints}": "", "{conventions}": "", "{contexto_con_alcance}": ""}

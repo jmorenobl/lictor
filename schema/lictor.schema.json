@@ -168,6 +168,9 @@
       "title": "BudgetConfig",
       "type": "object"
     },
+    "CappedHints": {
+      "type": "string"
+    },
     "ControlChange": {
       "additionalProperties": false,
       "description": "Un control escrito en lictor.json: cambia, quita o añade uno sobre los del perfil.\n\nCon el `id` de un control del perfil, cambia solo los campos escritos, y `enabled: false` lo\nquita. Con otro `id`, añade un control: uno que ejecuta necesita `level`, `report` y `run`, y\nuno que lee la ejecución de otro, `level`, `report: \"coverage\"`, `reads` y `adds`. `run`,\n`reads` y `adds` se escriben o no, pero nunca con null.",
@@ -751,15 +754,14 @@
     "hints": {
       "anyOf": [
         {
-          "type": "string"
+          "$ref": "#/$defs/CappedHints"
         },
         {
           "type": "null"
         }
       ],
       "default": null,
-      "description": "Contexto del proyecto que llega a cada agente de cada escenario. Como mucho 10000 caracteres: lo que vale solo para unos escenarios va en scoped_hints.",
-      "title": "Hints"
+      "description": "Contexto del proyecto que llega a cada agente de cada escenario. Como mucho 10000 caracteres: lo que vale solo para unos escenarios va en scoped_hints."
     },
     "scoped_hints": {
       "description": "Contexto que solo llega a los escenarios de unas carpetas o unos ficheros de features/ (paths, por prefijo, sin comodines), después de hints y por encima de él si chocan. roles lo limita a driver, implement o refactor; sin roles, lo oyen los tres. Cada texto, como mucho 10000 caracteres.",

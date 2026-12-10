@@ -39,11 +39,10 @@ from lictor.domain.controls import (
     refactor_measures_text,
     runnable_command,
 )
-from lictor.domain.conventions import conventions_block
 from lictor.domain.duplication import Duplication, refactor_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
-from lictor.domain.hints import ScopedHint, hints_for, scoped_hints_block
+from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentRole, AgentSignal, AgentTask, Scenario
 from lictor.domain.prompt_lists import (
     filled,
@@ -121,6 +120,11 @@ class RefactorScenarioRequest:
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # Where the code is: the refactor may change only what its scenario changed there (F84).
     code_paths: CodePaths = NO_CODE
+
+    @property
+    def guidance(self) -> Guidance:
+        """What the person tells the agent: the project's rules and the hints."""
+        return Guidance(self.conventions, self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)
@@ -275,13 +279,13 @@ class RefactorScenario:
             "{tests_unitarios}": unit_tests_rule(guards_tests(request.baseline)),
             "{descartes}": discards_text(guards_tests(request.baseline)),
             "{medidas_del_codigo}": _code_text(request, code, files, scope),
-            "{hints}": request.hints,
             # Last: the person's texts mustn't be read as placeholders.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
-            "{conventions}": conventions_block(request.conventions, "refactor"),
-            "{contexto_con_alcance}": scoped_hints_block(
-                hints_for((request.scenario.file,), "refactor", request.scoped_hints)
+            **guidance_placeholders(
+                request.guidance,
+                (request.scenario.file,),
+                "refactor",
             ),
         }
         return filled(template, replacements)
