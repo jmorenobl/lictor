@@ -2423,6 +2423,36 @@ def test_both_verifications_guard_the_tests_left_to_assert(node: str) -> None:
     assert verify_attempt.execute.call_args.args[0].guarded_ids == ["IVA-002"]
 
 
+@pytest.mark.parametrize(
+    ("node", "due"),
+    [("verify", {"IVA-001", "IVA-004"}), ("verify_refactor", {"IVA-004"})],
+)
+def test_each_verification_is_told_what_is_due(node: str, due: set[str]) -> None:
+    """ADR-0026: the greens of the state, never a test left to assert; an attempt adds its own
+    scenario, a refactor doesn't."""
+    verify_attempt = MagicMock()
+    verify_attempt.execute.return_value = VerifyResult(ok=True)
+    context = MagicMock(acceptance_failure_exit_codes=(1,), controls=())
+    context.verify_attempt = verify_attempt
+    state = {
+        "run_id": "R",
+        "current": "IVA-001",
+        "refactor_of": "verde",
+        "scenarios": [
+            {"id": sid, "file": "f.feature"} for sid in ("IVA-001", "IVA-002", "IVA-004")
+        ],
+        "status": {"IVA-001": "pending", "IVA-002": "pending", "IVA-004": "green"},
+        "excluded": {"IVA-002": "to_assert"},
+        "retired": ["IVA-009"],
+    }
+    getattr(_GraphNodes(context), node)(cast(GraphState, state))
+
+    waits = verify_attempt.execute.call_args.args[0].waits
+    assert waits.due == frozenset(due)
+    assert waits.scenarios == frozenset({"IVA-001", "IVA-002", "IVA-004"})
+    assert waits.retired == frozenset({"IVA-009"})
+
+
 class _MovingThenRunner(DynamicTestRunner):
     """IVA-001's Then fails otherwise once the code says `CASI`: an attempt that moved it."""
 

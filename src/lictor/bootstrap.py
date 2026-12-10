@@ -491,6 +491,7 @@ def bootstrap_runtime(
         project_root=resolved_root,
         api=_api_baseline(active_config, readers),
         unexecuted=unexecuted,
+        spec_source=spec_source,
     )
 
     # A run never runs the `check` controls (ADR-0007): it gets them apart, only to name them.

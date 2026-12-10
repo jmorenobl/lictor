@@ -65,6 +65,7 @@ from lictor.domain.model import (
     ScenarioId,
     TestCaseResult,
 )
+from lictor.domain.person_tests import WaitRules
 from lictor.domain.refactor import (
     REFACTOR_REGRESSION,
     Measure,
@@ -170,6 +171,9 @@ class VerifyAttemptRequest:
     # The commit the run started from, against which the public API is compared (ADR-0017).
     api_base: str | None = None
     api: ApiBase | None = None  # filled in by VerifyAttempt.execute
+    # What is due in this verification, for its controls and their cases that wait (ADR-0026):
+    # in an attempt the greens and its scenario, in a refactor the greens. None tells nothing.
+    waits: WaitRules | None = None
     fixed: FixRecord | None = None  # set by VerifyAttempt for the tree its one fix left (S71)
     step_dir: Path | None = None  # filled in by VerifyAttempt.execute
     tree_dir: Path | None = None  # filled in by VerifyAttempt.execute
@@ -547,7 +551,9 @@ class VerifyAttempt:
     def _run_project_command(
         self, cmd: Sequence[str], req: VerifyAttemptRequest, timeout_s: int
     ) -> CommandOutput:
-        return self.environment.run(cmd, self._tree_dir(req), timeout_s)
+        """A control's command, told what is due (ADR-0026); the acceptance never is."""
+        due = req.waits.env if req.waits is not None else None
+        return self.environment.run(cmd, self._tree_dir(req), timeout_s, due or None)
 
     def _create_candidate(self, req: VerifyAttemptRequest, scenario: str) -> Candidate:
         # Git tells which greens aren't literally the agent's: Lictor applied a fix (S71).
@@ -809,7 +815,8 @@ class VerifyAttempt:
             snapshot.verify_and_restore()
             return output, tuple(snapshot.changes)
 
-        return run_control(step, Judging(self.readers, req.api), evidence_of, execute, readings)
+        judging = Judging(self.readers, req.api, waits=req.waits)
+        return run_control(step, judging, evidence_of, execute, readings)
 
     def _run_acceptance(
         self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...]

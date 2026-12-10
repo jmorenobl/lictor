@@ -241,8 +241,9 @@ class Vcs(Protocol):
         """Get trailer values for the given key from git log, optionally limited to a commit."""
         ...
 
-    def trailer_commits(self, key: str) -> list[tuple[str, list[str]]]:
-        """Return each commit with trailer `key`, newest first, with all its values."""
+    def trailer_commits(self, key: str, rev: str = "HEAD") -> list[tuple[str, list[str]]]:
+        """Return each commit of `rev`'s history with trailer `key`, newest first, with all its
+        values."""
         ...
 
     def list_files(self, rev: str, directory: str) -> list[str]:

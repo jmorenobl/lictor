@@ -157,6 +157,7 @@ from lictor.domain.model import (
     ScenarioId,
     TurnLimits,
 )
+from lictor.domain.person_tests import WaitRules, attempt_due, due_size_problem
 from lictor.domain.progress import api_start_record
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
@@ -683,6 +684,13 @@ class _GraphNodes:
                 **self._finish(state, int(ExitCode.PRECONDITION), f"Spec inválida: {exc}"),
                 "seal_ok": False,
             }
+        # Every scenario may be due at once, and each control gets them in one variable.
+        too_large = due_size_problem(s.id.value for s in scenarios)
+        if too_large is not None:
+            return {
+                **self._finish(state, int(ExitCode.PRECONDITION), too_large),
+                "seal_ok": False,
+            }
 
         seal_ok = self.ctx.spec_source.verify_seal(self.ctx.project_root, self.ctx.paths_driver)
         records = self.ctx.spec_history.records()
@@ -917,6 +925,7 @@ class _GraphNodes:
                     earlier_rejections=rejections_from_record(state.get("driver_rejections")),
                     conflict=self._fresh_conflict(state),
                     repair_from=state.get("driver_from"),
+                    waits=_waits(state),
                 )
             )
         except DriverError as exc:
@@ -1206,6 +1215,7 @@ class _GraphNodes:
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
+                waits=_waits(state, current_id),
             )
         )
 
@@ -1411,6 +1421,7 @@ class _GraphNodes:
                 baseline=_baseline(state),
                 code_paths=self.ctx.code_paths,
                 api_base=state.get("api_base"),
+                waits=_waits(state),
             )
         )
         self._verified(state, current_id, "refactor", self._green_slot(state), res)
@@ -1823,6 +1834,17 @@ def _told_same_as_red(
 def _probe_class(state: GraphState, sid: str) -> ProbeClass:
     """A reopened scenario's test is the same one: the interface never judges it (ADR-0011)."""
     return "reopened" if sid in state.get("reopened", []) else "new"
+
+
+def _waits(state: GraphState, scenario: str | None = None) -> WaitRules:
+    """What is due in a verification of the run (ADR-0026): every green of the state, those green
+    at load too, never a test still to assert; in an attempt, its scenario as well."""
+    greens = [sid for sid, st in state.get("status", {}).items() if st == "green"]
+    return WaitRules.of(
+        attempt_due(greens, scenario),
+        [s["id"] for s in state.get("scenarios", [])],
+        state.get("retired", []),
+    )
 
 
 def _guarded(state: GraphState) -> list[str]:

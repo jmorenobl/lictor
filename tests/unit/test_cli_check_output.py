@@ -1,9 +1,12 @@
 """How `lictor check` shows a reader: «lee unit», its score, the mark and its control's log."""
 
 from lictor.application.usecases.check_project import CheckProjectResult, ControlFailure
-from lictor.cli import _check_lines, _check_output, _unexecuted_output
+from lictor.application.usecases.check_working_tree import CheckWorkingTreeResult
+from lictor.cli import _acceptance_notes, _check_lines, _check_output, _unexecuted_output
 from lictor.domain.api import API_ACCEPT_HINT
 from lictor.domain.controls import Added, CommandControl, ReaderControl
+from lictor.domain.model import TestCaseResult
+from lictor.domain.person_tests import SHALLOW_DUE, WaitRules, judge_person_tests
 from lictor.domain.reports import (
     ApiBreak,
     ApiComparison,
@@ -143,3 +146,23 @@ def test_check_with_a_base_says_what_changed_that_no_control_executed() -> None:
     ]
     assert _unexecuted_output("sin survey")[-1] == "- No se puede saber: sin survey"
     assert _unexecuted_output(None) == []
+
+
+def test_check_tells_the_cases_that_wait_under_their_control() -> None:
+    """ADR-0026: with work open, what waits is information, not a failure."""
+    rules = WaitRules.of(["A-1"], ["A-1", "B-1"])
+    case = TestCaseResult("t", classname="m", status="skipped", message="lictor: espera a B-1")
+    report = JUnitReport((case, case))
+    people = judge_person_tests(report.cases, rules)
+    entry = CommandEntry(_UNIT, Executed(_RAN, Judged(report, Passed(), people)))
+
+    assert _check_output(CheckProjectResult(ok=True, controls=(entry,)), set()) == [
+        "✓ unit (7ms)",
+        "  2 esperan a B-1; B-1 no está en verde",
+    ]
+
+
+def test_check_says_why_nothing_was_due() -> None:
+    result = CheckWorkingTreeResult("HEAD", CheckProjectResult(ok=True), due_note=SHALLOW_DUE)
+
+    assert _acceptance_notes(result) == [f"\n{SHALLOW_DUE}"]

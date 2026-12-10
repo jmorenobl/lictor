@@ -21,7 +21,12 @@ from lictor.application.run_files import (
     verification_tree,
 )
 from lictor.application.skill import skill_stub_warning
-from lictor.application.spec_history import SpecHistory, specified
+from lictor.application.spec_history import (
+    SpecHistory,
+    history_waits,
+    specified,
+    tree_scenarios,
+)
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
 from lictor.application.usecases.verify_attempt import IntegritySnapshot
@@ -57,6 +62,7 @@ from lictor.domain.head_controls import (
 )
 from lictor.domain.hints import FEATURES_ROOT, ScopedHint, hints_detail, unmatched_paths
 from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
+from lictor.domain.person_tests import WaitRules, due_size_problem
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
     PromptBudget,
@@ -724,6 +730,9 @@ class CheckPreconditions:
         evidence.mkdir(parents=True)
         snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
         with verification_tree(self.vcs, "HEAD", self.project_root) as tree:
+            waits = self._head_waits(tree)
+            if isinstance(waits, PreconditionCheck):
+                return waits
             result = CheckProject(EnvironmentRunner(environment), self.readers).execute(
                 CheckProjectRequest(
                     project_root=self.project_root,
@@ -738,6 +747,7 @@ class CheckPreconditions:
                         any_green=bool(self.vcs.trailer_commits("Scenario")),
                         shallow=self.vcs.is_shallow(),
                     ),
+                    waits=waits,
                 )
             )
         snapshot.verify_and_restore()
@@ -755,6 +765,22 @@ class CheckPreconditions:
         if tampered := environment.ensure(_env_id(req)):
             problems.append(PreconditionProblem("environment", tampered))
         return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes)
+
+    def _head_waits(self, tree: Path) -> WaitRules | PreconditionCheck | None:
+        """What is due on HEAD (ADR-0026): its greens in git, as `load_spec` classifies them;
+        None without a `SpecSource`. Scenarios that don't load leave the controls unchecked:
+        `load_spec` stops the run with why. More IDs than one variable holds stop it here."""
+        if self.spec_source is None:
+            return None
+        try:
+            scenarios = tree_scenarios(self.spec_source, tree)
+        except SpecError:
+            return PreconditionCheck(HEAD_CONTROLS, skipped=SCENARIOS_UNLOADED)
+        too_large = due_size_problem(scenario.id.value for scenario in scenarios)
+        if too_large is not None:
+            return PreconditionCheck(HEAD_CONTROLS, (PreconditionProblem("config", too_large),))
+        # The same greens `load_spec` reads, the run's attempts after it too, whatever the depth.
+        return history_waits(SpecHistory(self.vcs, self.spec_source), scenarios)
 
     def _start_contract(
         self, environment: VerificationEnvironment, req: PreconditionsRequest

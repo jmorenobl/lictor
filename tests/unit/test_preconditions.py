@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.application.api_baseline import ApiBaseline
-from lictor.application.ports import Executor, ReportReaders, Vcs
+from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.skill import install_skill_stub
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases import preconditions
@@ -29,7 +29,14 @@ from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
 from lictor.domain.hints import ScopedHint, guidance_texts
-from lictor.domain.model import CommandOutput, Health, PreconditionProblem, TurnLimits
+from lictor.domain.model import (
+    CommandOutput,
+    Health,
+    PreconditionProblem,
+    Scenario,
+    ScenarioId,
+    TurnLimits,
+)
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
@@ -897,6 +904,79 @@ def test_controls_that_pass_on_head_leave_nothing_to_fix(tmp_path: Path, bin_dir
 
     assert report.checks[-1].problems == ()
     assert report.checks[-1].skipped is None
+
+
+def _specified(parts: _Parts, *ids: str, fails: bool = False) -> None:
+    """HEAD's scenarios, none of them green in git."""
+    source = MagicMock(spec=SpecSource)
+    if fails:
+        source.load.side_effect = SpecError("roto")
+    source.load.return_value = [Scenario(ScenarioId(sid), sid, "f.feature", 1, "h") for sid in ids]
+    parts.use_case.spec_source = source
+    parts.vcs.trailer_commits.return_value = []
+
+    def export(_rev: str, dest: Path) -> None:
+        (dest / "features").mkdir(parents=True)
+        (dest / "features" / "f.feature").write_text("", encoding="utf-8")
+
+    parts.vcs.export_tree.side_effect = export
+
+
+def _head_with_specification(
+    tmp_path: Path, bin_dir: Path, *ids: str, fails: bool = False
+) -> tuple[_Parts, PreconditionsReport]:
+    parts = _with_contract(tmp_path, bin_dir)
+    _specified(parts, *ids, fails=fails)
+    parts.use_case.head_controls = [_blocking("lint")]
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.ensure.return_value = None
+    parts.environment.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+    return parts, report
+
+
+def test_the_controls_on_head_are_told_what_is_green_there(tmp_path: Path, bin_dir: Path) -> None:
+    """ADR-0026: nothing is green yet, so the variable is there and empty."""
+    parts, report = _head_with_specification(tmp_path, bin_dir, "A-1")
+
+    assert report.checks[-1].problems == ()
+    assert parts.environment.run.call_args.args[3] == {"LICTOR_DUE": ""}
+
+
+def test_a_project_without_scenarios_has_nothing_due_and_still_runs_head(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _with_contract(tmp_path, bin_dir)
+    _specified(parts, fails=True)
+    parts.vcs.export_tree.side_effect = None
+    parts.use_case.head_controls = [_blocking("lint")]
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.ensure.return_value = None
+    parts.environment.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert report.checks[-1].skipped is None
+    assert parts.environment.run.call_args.args[3] == {"LICTOR_DUE": ""}
+
+
+def test_scenarios_that_dont_load_leave_head_unchecked(tmp_path: Path, bin_dir: Path) -> None:
+    parts, report = _head_with_specification(tmp_path, bin_dir, fails=True)
+
+    assert report.checks[-1].skipped == preconditions.SCENARIOS_UNLOADED
+    parts.environment.run.assert_not_called()
+
+
+def test_more_scenarios_than_one_variable_holds_stop_before_spending(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    many = [f"A-{n:07d}" for n in range(14000)]
+
+    parts, report = _head_with_specification(tmp_path, bin_dir, *many)
+
+    assert [p.kind for p in report.checks[-1].problems] == ["config"]
+    assert "LICTOR_DUE" in report.checks[-1].problems[0].message
+    parts.environment.run.assert_not_called()
 
 
 def test_without_blocking_controls_nothing_runs_on_head(tmp_path: Path, bin_dir: Path) -> None:

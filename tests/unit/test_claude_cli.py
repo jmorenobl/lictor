@@ -12,6 +12,7 @@ import json
 import os
 import stat
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -248,6 +249,20 @@ class TestClaudeCLIRun:
             "DISABLE_AUTOUPDATER": "1",
             "PATH": "/usr/bin",
         }
+
+    def test_what_is_due_is_the_calls_never_the_callers(self, tmp_path: Path) -> None:
+        """ADR-0026: `LICTOR_DUE` is set from the task, or removed; never inherited."""
+        cli, runner = _cli(_output(json.dumps(_result())), _output(json.dumps(_result())))
+        task = _sample_task(tmp_path, tmp_path / "raw.json")
+        with patch.dict(os.environ, {"LICTOR_DUE": "X-9", "PATH": "/usr/bin"}, clear=True):
+            cli.run(task)
+            cli.run(replace(task, due=["B-2", "A-1"]))
+
+        first, second = (call["env"] for call in runner.calls)
+        assert isinstance(first, dict)
+        assert isinstance(second, dict)
+        assert "LICTOR_DUE" not in first
+        assert second["LICTOR_DUE"] == "A-1 B-2"
 
     def test_spec_conflict_extraction(self, tmp_path: Path) -> None:
         conflict_msg = (

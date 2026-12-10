@@ -20,6 +20,7 @@ from lictor.domain.model import (
     PermissionDenial,
     Tokens,
 )
+from lictor.domain.person_tests import DUE_VARIABLE, due_value
 from lictor.domain.rules import SYNTHETIC_MODEL, model_responded
 
 AuthKind = Literal["subscription", "api_key"]
@@ -276,12 +277,13 @@ class ClaudeCLI:
             "--no-session-persistence",
         ]
 
-    def _prepare_env(self) -> dict[str, str]:
+    def _prepare_env(self, due: Sequence[str] | None = None) -> dict[str, str]:
         """The caller's environment, without what belongs to the caller's own session.
 
         Launched from a Claude Code session, the agent would inherit its variables
         (`CLAUDECODE`, the session id, the effort...), and from Lictor's own virtual environment
-        the variables that name it.
+        the variables that name it. What is due is never the caller's: it is this call's, or
+        none (ADR-0026).
         """
         env = {
             name: value
@@ -294,6 +296,9 @@ class ClaudeCLI:
             env.pop("ANTHROPIC_API_KEY", None)
             env.pop("ANTHROPIC_AUTH_TOKEN", None)
         env["DISABLE_AUTOUPDATER"] = "1"
+        env.pop(DUE_VARIABLE, None)
+        if due is not None:
+            env[DUE_VARIABLE] = due_value(due)
         return env
 
     def _is_auth_failure(self, data: dict[str, Any]) -> bool:
@@ -432,7 +437,7 @@ class ClaudeCLI:
             command,
             cwd=task.cwd,
             timeout_s=task.timeout_s,
-            env=self._prepare_env(),
+            env=self._prepare_env(task.due),
             stdin=task.prompt,
         )
 

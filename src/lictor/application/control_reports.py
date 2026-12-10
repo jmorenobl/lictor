@@ -26,7 +26,8 @@ from lictor.domain.controls import ReadStep, RunStep, Step, executed_as, lent_by
 from lictor.domain.errors import InternalLictorError
 from lictor.domain.generated import without_generated
 from lictor.domain.model import CommandOutput
-from lictor.domain.reports import ComplexityReport, DuplicationReport, ReportOf
+from lictor.domain.person_tests import PersonTests, WaitRules, judge_person_tests, with_overdue
+from lictor.domain.reports import ComplexityReport, DuplicationReport, JUnitReport, ReportOf
 from lictor.domain.results import (
     CommandEntry,
     CommandOutcome,
@@ -113,11 +114,14 @@ def _judge_the_code(
 class Judging:
     """What judges what a control left: a reader per format, the base an API report is compared
     with in this verification (ADR-0017), if there is one, and whether it judges the closed work,
-    as `lictor check` does: only then does a control's `max_skipped` apply (S33)."""
+    as `lictor check` does: only then does a control's `max_skipped` apply (S33). `waits` says
+    what was due where the control ran, to judge the cases that wait for a scenario (ADR-0026);
+    without it none is judged."""
 
     readers: ReportReaders
     api_base: ApiBase | None = None
     closed_work: bool = False
+    waits: WaitRules | None = None
 
 
 @dataclass(frozen=True)
@@ -222,14 +226,25 @@ def run_control(
         readers, control.verdict_rule, evidence.report, output, judging.api_base
     )
     verdict = enforce_min_score(judged.verdict, judged.score, control.min_score)
+    people = _people(judged, judging.waits)
+    if people is not None:
+        verdict = with_overdue(verdict, people)
     if judging.closed_work:
-        verdict = enforce_max_skipped(verdict, judged.report, control.max_skipped)
-    judgement = Judged(judged.report, verdict)
+        waiting = people.waiting_identities if people is not None else frozenset()
+        verdict = enforce_max_skipped(verdict, judged.report, control.max_skipped, waiting)
+    judgement = Judged(judged.report, verdict, people)
     if step.read_by is not None:
         coverage = readers.coverage.read(evidence_of(step.read_by.id).report)
         readings.keep(step, ReadFact(judgement, coverage))
     entry = CommandEntry(control, Executed(ran, judgement))
     return ControlRun(entry, format_output(output))
+
+
+def _people(judged: Judged, waits: WaitRules | None) -> PersonTests | None:
+    """The cases of a JUnit report that wait for a scenario, judged with what was due."""
+    if waits is None or not isinstance(judged.report, JUnitReport):
+        return None
+    return judge_person_tests(judged.report.cases, waits)
 
 
 def failure_reason(step: Step, entry: ControlEntry, reason: str) -> str:

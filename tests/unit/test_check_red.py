@@ -43,6 +43,7 @@ from lictor.domain.model import (
     ScenarioId,
     TestCaseResult,
 )
+from lictor.domain.person_tests import DUE_VARIABLE, WaitRules
 from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
@@ -3122,6 +3123,35 @@ def test_a_control_and_the_tests_to_fix_go_in_one_rejection(tmp_path: Path) -> N
     assert "- IVA-002: su test no comprueba lo que devuelven los stubs" in error
     assert _rejection(event_log).data["reason"] == "control"
     spec_source.write_seal.assert_not_called()
+
+
+def test_the_drivers_commit_tells_its_controls_what_is_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0026: the controls on the driver's commit get the greens; the acceptance, nothing."""
+    reports = {"raise NotImplementedError": (_suite(_RED), 1), "return": _PASSES}
+    lint = CommandControl(id="lint", level="L1", run="lint {out}", report="exit-code", mode="block")
+    waits = WaitRules.of(["IVA-001"], ["IVA-001", "IVA-002"])
+    use_case, request, _, _, runner = _impostor_check(
+        tmp_path, reports, controls=[lint], waits=waits
+    )
+    seen: list[tuple[str, dict[str, str]]] = []
+    run = runner.run
+
+    def spy(
+        cmd: Sequence[str], cwd: Path, timeout_s: int | None = None, env: Any = None
+    ) -> CommandOutput:
+        seen.append((cmd[0], dict(env or {})))
+        return run(cmd, cwd, timeout_s, env)
+
+    monkeypatch.setattr(runner, "run", spy)
+
+    use_case.execute(request)
+
+    told = {name: env.get(DUE_VARIABLE) for name, env in seen}
+    assert told.pop("lint") == "IVA-001"
+    assert told
+    assert set(told.values()) == {None}
 
 
 def test_what_the_attempt_before_accepted_and_this_one_rejects_goes_first(tmp_path: Path) -> None:

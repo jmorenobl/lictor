@@ -6,11 +6,13 @@ the hash of what it demands now. No trailer carries the hash, so nothing has to 
 forged trailer still needs a tree whose features say the same.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from lictor.application.ports import SpecSource, Vcs
+from lictor.domain.model import Scenario
+from lictor.domain.person_tests import WaitRules
 from lictor.domain.rules import RETIRED_TRAILER, ScenarioClass, classify_scenarios
 
 FEATURES_DIR = "features"
@@ -49,12 +51,23 @@ class GreenRecord:
 
 
 class SpecHistory:
-    """Reads the green commits and hashes their specifications, caching by commit and file."""
+    """Reads the green commits and hashes their specifications, caching by commit and file.
 
-    def __init__(self, vcs: Vcs, spec_source: SpecSource) -> None:
+    It reads the history of `rev`, HEAD unless said otherwise: `lictor check --rev` verifies
+    another commit, and what was green is what was green there.
+    """
+
+    def __init__(self, vcs: Vcs, spec_source: SpecSource, rev: str | None = None) -> None:
         self.vcs = vcs
         self.spec_source = spec_source
+        self.rev = rev
         self._hashes: dict[tuple[str, str], dict[str, str]] = {}
+
+    def trailer_commits(self, key: str) -> list[tuple[str, list[str]]]:
+        """Each commit of this history with the trailer, newest first."""
+        if self.rev is None:
+            return self.vcs.trailer_commits(key)
+        return self.vcs.trailer_commits(key, rev=self.rev)
 
     def records(self) -> dict[str, GreenRecord]:
         """Return, for each scenario with a green commit, the most recent one.
@@ -63,11 +76,11 @@ class SpecHistory:
         green) is green no more: a scenario that comes back to `features/` is new, and its test
         has to be written again (Fable's I1 of the PR).
         """
-        latest = _latest("Scenario", self.vcs)
-        retired = _latest(RETIRED_TRAILER, self.vcs)
+        latest = _latest(self.trailer_commits("Scenario"))
+        retired = _latest(self.trailer_commits(RETIRED_TRAILER))
         latest = {sid: sha for sid, sha in latest.items() if not self._after(sha, retired.get(sid))}
-        runs = {sha: run[0] for sha, run in self.vcs.trailer_commits(RUN_TRAILER) if run}
-        asserted = {sha: who[0] for sha, who in self.vcs.trailer_commits(ASSERTED_TRAILER) if who}
+        runs = {sha: run[0] for sha, run in self.trailer_commits(RUN_TRAILER) if run}
+        asserted = {sha: who[0] for sha, who in self.trailer_commits(ASSERTED_TRAILER) if who}
         return {
             sid: GreenRecord(sha, self._hashes_at(sha).get(sid), runs.get(sha), asserted.get(sha))
             for sid, sha in latest.items()
@@ -105,10 +118,10 @@ class SpecHistory:
         return found
 
 
-def _latest(key: str, vcs: Vcs) -> dict[str, str]:
+def _latest(commits: Sequence[tuple[str, list[str]]]) -> dict[str, str]:
     """For each scenario a trailer names, the most recent commit that names it."""
     latest: dict[str, str] = {}
-    for sha, scenario_ids in vcs.trailer_commits(key):
+    for sha, scenario_ids in commits:
         for sid in scenario_ids:
             latest.setdefault(sid, sha)
     return latest
@@ -117,3 +130,26 @@ def _latest(key: str, vcs: Vcs) -> dict[str, str]:
 def specified(tree: Path) -> bool:
     """Whether a tree has scenarios for Lictor: a `.feature` under `features/`."""
     return any((tree / FEATURES_DIR).rglob(f"*{_FEATURE_SUFFIX}"))
+
+
+def history_waits(
+    history: SpecHistory, scenarios: Sequence[Scenario], *, shallow: bool = False
+) -> WaitRules:
+    """What is due by git for this specification (ADR-0026): its greens, as `load_spec` classifies
+    them, so a reopened one isn't. A shallow clone doesn't see them: nothing says what is due,
+    and every test runs."""
+    current = {scenario.id.value: scenario.spec_hash for scenario in scenarios}
+    retired = history.retired(current.keys())
+    if shallow:
+        return WaitRules.of(None, current, retired)
+    classes = history.classify(current)
+    greens = [sid for sid, found in classes.items() if found == "green"]
+    return WaitRules.of(greens, current, retired)
+
+
+def tree_scenarios(spec_source: SpecSource, tree: Path) -> list[Scenario]:
+    """The scenarios of a tree; none without a `.feature`, where `load` would refuse to have none.
+
+    Raise `SpecError` if they don't load.
+    """
+    return spec_source.load(tree / FEATURES_DIR) if specified(tree) else []

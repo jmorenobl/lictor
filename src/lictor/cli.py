@@ -128,6 +128,7 @@ from lictor.domain.errors import (
 )
 from lictor.domain.excluded import to_assert_left
 from lictor.domain.model import Event
+from lictor.domain.person_tests import waiting_lines
 from lictor.domain.progress import RunProgress, StatusView, describe_status
 from lictor.domain.proof_level import proof_record
 from lictor.domain.reports import (
@@ -653,7 +654,8 @@ def check(
 def _acceptance_notes(res: CheckWorkingTreeResult) -> list[str]:
     """Why the acceptance didn't run before the first run, or why that can't be told (S20)."""
     notes = [f"- acceptance: {res.acceptance_pending}"] if res.acceptance_pending else []
-    return [*notes, f"  {res.acceptance_note}"] if res.acceptance_note else notes
+    notes = [*notes, f"  {res.acceptance_note}"] if res.acceptance_note else notes
+    return [*notes, f"\n{res.due_note}"] if res.due_note else notes
 
 
 # `--base` without an API control: the rest compares with it, the API doesn't (M4 of 0.20.0).
@@ -687,13 +689,22 @@ def _check_output(check: CheckProjectResult, only_here: Collection[str]) -> list
         shown = _check_lines(name, stage, entry, check.controls)
         if isinstance(entry.outcome, Executed) and name in failures:
             shown = _with_failure(shown, failures[name], entry.outcome.ran, entry.outcome)
-        lines += shown
+        lines += [*shown, *_waiting_output(entry)]
     if check.acceptance is not None:
         shown = _acceptance_lines(check)
         if ACCEPTANCE_ID in failures:
             shown = _with_failure(shown, failures[ACCEPTANCE_ID], check.acceptance.ran, None)
         lines += shown
     return lines
+
+
+def _waiting_output(entry: ControlEntry) -> list[str]:
+    """The cases of a control that wait for a scenario not yet green: told, never a failure."""
+    outcome = entry.outcome
+    if not isinstance(outcome, Executed) or not isinstance(outcome.judgement, Judged):
+        return []
+    people = outcome.judgement.people
+    return [f"  {line}" for line in waiting_lines(people)] if people is not None else []
 
 
 def _with_failure(

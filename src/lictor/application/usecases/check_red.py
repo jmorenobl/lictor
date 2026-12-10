@@ -131,6 +131,7 @@ from lictor.domain.interface_proof import (
     without_impostor_reason,
 )
 from lictor.domain.model import Candidate, CommandOutput, ScenarioId, TestCaseResult
+from lictor.domain.person_tests import WaitRules
 from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
@@ -225,6 +226,8 @@ class CheckRedRequest:
     conflict: DeclaredConflict | None = None
     # The tree the call repaired (0.33.0); None if it started from HEAD. Only measured.
     repair_from: str | None = None
+    # What is due when the driver's commit passes its controls: the greens (ADR-0026).
+    waits: WaitRules | None = None
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -703,6 +706,7 @@ class CheckRed:
                     # would be skipped for good (Fable's M1 of the PR).
                     deleted=self._deleted_by_driver(request),
                     installed_plugins=self.environment.installed_plugins,
+                    waits=request.waits,
                 )
             )
         snapshot.verify_and_restore()

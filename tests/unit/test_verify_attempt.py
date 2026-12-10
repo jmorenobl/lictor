@@ -28,6 +28,7 @@ from lictor.domain.errors import InternalLictorError
 from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Candidate, CommandOutput, RepoPin, TestCaseResult, TreeChange
+from lictor.domain.person_tests import DUE_VARIABLE, WaitRules
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport
@@ -1207,6 +1208,42 @@ def test_verify_commands_get_the_environment_variables(tmp_path: Path) -> None:
         {"VAR": "1"},
         {"VAR": "1", "LICTOR_ACCEPTANCE": "1"},
     ]
+
+
+def test_verify_controls_are_told_what_is_due_and_the_acceptance_isnt(tmp_path: Path) -> None:
+    """ADR-0026: `LICTOR_DUE` reaches every control command, never the acceptance."""
+    runner = _PlantingRunner({"suite": (_GREEN_REPORT, 0)})
+    verifier, req = _verify(tmp_path, runner)
+    verifier.environment = _spied_environment([None, None], runner)
+    control = CommandControl(id="lint", level="L1", run="lint", report="exit-code")
+    waits = WaitRules.of(["B-2", "A-1"], ["A-1", "B-2"])
+    req = replace(req, controls=(control,), waits=waits)
+
+    assert verifier.execute(req).ok is True
+
+    assert [call["env"] for call in runner.calls] == [
+        {"VAR": "1", DUE_VARIABLE: "A-1 B-2"},
+        {"VAR": "1", "LICTOR_ACCEPTANCE": "1"},
+    ]
+
+
+def test_verify_a_case_that_skips_when_its_scenario_is_due_fails_the_attempt(
+    tmp_path: Path,
+) -> None:
+    """ADR-0026: the attempt of IVA-001 has it due; a person's test that still waits fails."""
+    waiting = (
+        '<testsuite><testcase classname="m" name="test_x">'
+        '<skipped message="lictor: espera a IVA-001"/></testcase></testsuite>'
+    )
+    runner = _PlantingRunner({"unit": (waiting, 0), "suite": (_GREEN_REPORT, 0)})
+    control = CommandControl(id="unit", level="L2", run="unit {out}", report="junit")
+    waits = WaitRules.of(["IVA-001"], ["IVA-001", "IVA-002"])
+    verifier, req = _verify(tmp_path, runner, controls=(control,), waits=waits)
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "unit"
+    assert "m::test_x saltó cuando ya le tocaba" in (result.condensed_error or "")
 
 
 def test_verify_tree_dir_comes_from_execute(tmp_path: Path) -> None:
