@@ -349,16 +349,23 @@ def acceptance_check_verdict(trusted: Trust) -> Verdict:
 _SKIPPED_SHOWN = 10
 
 
-def enforce_max_skipped(verdict: Verdict, report: Report | None, maximum: int | None) -> Verdict:
+def enforce_max_skipped(
+    verdict: Verdict,
+    report: Report | None,
+    maximum: int | None,
+    waiting: Collection[tuple[str, str]] = frozenset(),
+) -> Verdict:
     """Fail a JUnit control that skipped more cases than it admits (S33).
 
     A test skipped while the piece it checks doesn't exist never fails: if the piece never comes,
     the control passes to the end. Whoever judges the closed work (`lictor check`) applies it; an
     attempt, where such a test is expected to skip, doesn't. A verdict that failed is kept.
+    A case that waits for a scenario not yet due, by its class name and name, is no skip: its
+    scenario says when it has to run (ADR-0026).
     """
     if maximum is None or isinstance(verdict, Failed) or not isinstance(report, JUnitReport):
         return verdict
-    skipped = [case for case in report.cases if case.status == "skipped"]
+    skipped = _plain_skips(report, waiting)
     if len(skipped) <= maximum:
         return verdict
     lines = [f"Se saltaron {len(skipped)} casos y el control admite {maximum}:"]
@@ -369,6 +376,12 @@ def enforce_max_skipped(verdict: Verdict, report: Report | None, maximum: int | 
     if len(skipped) > _SKIPPED_SHOWN:
         lines.append(f"  - y {len(skipped) - _SKIPPED_SHOWN} más")
     return Failed("\n".join(lines))
+
+
+def _plain_skips(report: JUnitReport, waiting: Collection[tuple[str, str]]) -> list[TestCaseResult]:
+    """The skipped cases, but those that wait for a scenario not yet due."""
+    skipped = (case for case in report.cases if case.status == "skipped")
+    return [case for case in skipped if (case.classname, case.name) not in waiting]
 
 
 def enforce_min_score(verdict: Verdict, score: Score | None, minimum: float | None) -> Verdict:

@@ -1,0 +1,352 @@
+"""Unit tests for a person's tests that wait for a scenario (ADR-0026)."""
+
+from typing import Literal
+
+import pytest
+
+from lictor.domain.model import TestCaseResult
+from lictor.domain.person_tests import (
+    DUE_MAX_BYTES,
+    DUE_VARIABLE,
+    PERSON_CASES_KEPT,
+    InvalidMark,
+    PersonCase,
+    PersonTests,
+    RecordedPersonTests,
+    WaitRules,
+    Waits,
+    attempt_due,
+    case_key,
+    due_hash,
+    due_ids,
+    due_size_problem,
+    due_value,
+    judge_person_tests,
+    overdue_reason,
+    overdue_why,
+    person_tests_from_record,
+    person_tests_record,
+    read_mark,
+    skip_reason,
+    waiting_lines,
+    with_overdue,
+)
+from lictor.domain.verdicts import Failed, Passed
+
+Status = Literal["passed", "failure", "error"]
+RULES = WaitRules.of(["MAX-001"], ["MAX-001", "MAX-002"], ["OLD-001"])
+
+
+def _skip(
+    message: str | None = None,
+    details: str | None = None,
+    *,
+    name: str = "test_y",
+    skip_type: str | None = "pytest.skip",
+) -> TestCaseResult:
+    return TestCaseResult(
+        name=name,
+        classname="tests.architecture.test_x",
+        status="skipped",
+        message=message,
+        details=details,
+        skip_type=skip_type,
+    )
+
+
+def test_the_due_list_is_sorted_and_separated_by_single_spaces() -> None:
+    assert due_value(["MAX-002", "ABC-010", "MAX-002"]) == "ABC-010 MAX-002"
+    assert due_value([]) == ""
+    assert due_ids(" ABC-010  MAX-002 ") == frozenset({"ABC-010", "MAX-002"})
+    assert due_ids("") == frozenset()
+
+
+def test_the_hash_names_the_list_and_none_without_the_variable() -> None:
+    assert due_hash(None) is None
+    assert due_hash(["B-1", "A-1"]) == due_hash(["A-1", "B-1"])
+    assert due_hash([]) != due_hash(["A-1"])
+    assert len(due_hash([]) or "") == 64
+
+
+def test_an_attempt_is_due_with_its_scenario_and_a_refactor_only_with_the_greens() -> None:
+    assert attempt_due(["B-1", "A-1"], "C-1") == ("A-1", "B-1", "C-1")
+    assert attempt_due(["B-1", "A-1"]) == ("A-1", "B-1")
+    assert attempt_due(["A-1"], "A-1") == ("A-1",)
+
+
+def test_empty_is_not_absent() -> None:
+    assert WaitRules.of([], ["A-1"]).env == {DUE_VARIABLE: ""}
+    assert WaitRules.of(None, ["A-1"]).env == {}
+    assert WaitRules.of(["B-1", "A-1"], []).env == {DUE_VARIABLE: "A-1 B-1"}
+    assert WaitRules.of(None, []).hash is None
+
+
+def test_a_due_list_too_large_for_one_variable_stops_before_spending() -> None:
+    fits = [f"A-{n}" for n in range(1000)]
+    assert due_size_problem(fits) is None
+    exact = ["A-" + "1" * (DUE_MAX_BYTES - 2)]
+    assert due_size_problem(exact) is None
+    over = ["A-" + "1" * (DUE_MAX_BYTES - 1)]
+    problem = due_size_problem(over)
+    assert problem is not None
+    assert DUE_VARIABLE in problem
+    assert str(DUE_MAX_BYTES) in problem
+
+
+@pytest.mark.parametrize(
+    ("message", "details", "expected"),
+    [
+        ("lictor: espera a MAX-001", None, Waits("MAX-001")),
+        ("lictor: espera a MAX-001: falta el comando", None, Waits("MAX-001")),
+        (
+            "lictor: espera a MAX-001",
+            "tests/x.py:3: lictor: espera a MAX-001",
+            Waits("MAX-001"),
+        ),
+        (
+            "collection skipped",
+            "('/c/tests/x.py', 3, 'Skipped: lictor: espera a MAX-001')",
+            Waits("MAX-001"),
+        ),
+        (
+            "collection skipped",
+            '("/c/tests/x.py", 3, "Skipped: lictor: espera a MAX-001: it\'s")',
+            Waits("MAX-001"),
+        ),
+        (None, "lictor: espera a MAX-001\notra línea", Waits("MAX-001")),
+        ("Lictor espera a MAX-001", None, None),
+        ("no hay pieza", None, None),
+        (None, None, None),
+    ],
+)
+def test_a_mark_is_read_from_the_message_or_the_text(
+    message: str | None, details: str | None, expected: Waits | None
+) -> None:
+    assert read_mark(_skip(message, details)) == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "lictor: espera a",
+        "lictor: espera al final del run",
+        "lictor: espera a MAX-001 MAX-002",
+        "lictor: espera a MAX-001, MAX-002",
+        "lictor: espera a @MAX-001",
+        "lictor: espera a max-001",
+        "lictor: espera a MAX-001.",
+        "lictor: espera a MAX-001 y lictor: espera a MAX-002",
+    ],
+)
+def test_a_mark_without_one_scenario_is_invalid(message: str) -> None:
+    mark = read_mark(_skip(message))
+
+    assert isinstance(mark, InvalidMark)
+    assert "mal formada" in mark.why
+
+
+def test_two_texts_that_name_different_scenarios_are_invalid() -> None:
+    mark = read_mark(_skip("lictor: espera a MAX-001", "lictor: espera a MAX-002"))
+
+    assert isinstance(mark, InvalidMark)
+
+
+def test_a_mark_on_an_expected_failure_is_invalid() -> None:
+    mark = read_mark(_skip("lictor: espera a MAX-001", skip_type="pytest.xfail"))
+
+    assert isinstance(mark, InvalidMark)
+    assert "fallo esperado" in mark.why
+
+
+@pytest.mark.parametrize("status", ["passed", "failure", "error"])
+def test_only_a_skipped_case_carries_a_mark(status: Status) -> None:
+    assert read_mark(TestCaseResult("t", status=status, message="lictor: espera a MAX-001")) is None
+
+
+def test_the_reason_of_a_skip_is_where_it_says_it() -> None:
+    assert skip_reason(_skip("lictor: espera a MAX-001: x", "p:1: otra")) == (
+        "lictor: espera a MAX-001: x"
+    )
+    module = _skip("collection skipped", "('/c/x.py', 3, 'Skipped: lictor: espera a MAX-001')")
+    assert skip_reason(module) == "lictor: espera a MAX-001"
+    assert skip_reason(_skip("collection skipped", "  sin marca ")) == "sin marca"
+    assert skip_reason(_skip("collection skipped", None)) == "collection skipped"
+    assert skip_reason(_skip(None, None)) == ""
+
+
+def test_a_case_is_named_by_its_class_name_and_name() -> None:
+    assert case_key("tests.a", "test_b") == "tests.a::test_b"
+    assert case_key("", "test_b") == "test_b"
+
+
+def test_a_scenario_not_due_may_wait() -> None:
+    assert overdue_why("MAX-002", RULES) is None
+
+
+def test_a_due_scenario_says_the_test_skipped_without_looking_at_the_variable() -> None:
+    why = overdue_why("MAX-001", RULES)
+
+    assert why is not None
+    assert "saltó cuando ya le tocaba" in why
+    assert "que ya debe cumplirse, y tiene que correr" in why
+    assert DUE_VARIABLE in why
+
+
+def test_without_the_variable_every_scenario_is_due() -> None:
+    why = overdue_why("MAX-002", WaitRules.of(None, ["MAX-002"]))
+
+    assert why is not None
+    assert f"sin {DUE_VARIABLE} todo test tiene que correr" in why
+
+
+def test_a_retired_scenario_or_none_of_features_is_overdue() -> None:
+    retired = overdue_why("OLD-001", RULES)
+    unknown = overdue_why("NEW-001", RULES)
+
+    assert retired is not None
+    assert "se retiró de features/" in retired
+    assert unknown == "espera a NEW-001, que no es un escenario de features/"
+
+
+def test_a_report_is_judged_case_by_case() -> None:
+    cases = [
+        TestCaseResult("test_ok", classname="tests.a"),
+        _skip("otra razón", name="test_plain"),
+        _skip("lictor: espera a MAX-002: falta", name="test_waits"),
+        _skip("lictor: espera a MAX-001", name="test_due"),
+        _skip("lictor: espera a", name="test_bad"),
+    ]
+
+    judged = judge_person_tests(cases, RULES)
+
+    assert judged.due_hash == RULES.hash
+    assert [case.name for case in judged.waiting] == ["test_waits"]
+    assert [case.name for case in judged.overdue] == ["test_due", "test_bad"]
+    assert judged.waiting[0].reason == "lictor: espera a MAX-002: falta"
+    assert judged.overdue[1].scenario is None
+    assert judged.waiting_identities == frozenset({("tests.architecture.test_x", "test_waits")})
+    assert judged.by_scenario() == {"MAX-002": 1}
+
+
+def test_counts_per_scenario_are_sorted() -> None:
+    rules = WaitRules.of([], ["B-1", "A-1"])
+    cases = [
+        _skip("lictor: espera a B-1", name="t1"),
+        _skip("lictor: espera a A-1", name="t2"),
+        _skip("lictor: espera a B-1", name="t3"),
+    ]
+
+    judged = judge_person_tests(cases, rules)
+
+    assert list(judged.by_scenario().items()) == [("A-1", 1), ("B-1", 2)]
+    assert waiting_lines(judged) == [
+        "1 esperan a A-1; A-1 no está en verde",
+        "2 esperan a B-1; B-1 no está en verde",
+    ]
+
+
+def test_overdue_cases_fail_a_control_that_passed_and_join_one_that_failed() -> None:
+    judged = judge_person_tests([_skip("lictor: espera a MAX-001")], RULES)
+
+    failed = with_overdue(Passed(), judged)
+    joined = with_overdue(Failed("Fallaron 2 casos"), judged)
+
+    assert isinstance(failed, Failed)
+    assert failed.reason.startswith("1 casos de tests de la persona saltaron cuando no debían:")
+    assert "tests.architecture.test_x::test_y saltó cuando ya le tocaba" in failed.reason
+    assert isinstance(joined, Failed)
+    assert joined.reason.startswith("Fallaron 2 casos\n1 casos")
+
+
+def test_cases_that_only_wait_leave_the_verdict_alone() -> None:
+    judged = judge_person_tests([_skip("lictor: espera a MAX-002")], RULES)
+
+    assert overdue_reason(judged) is None
+    assert with_overdue(Passed(), judged) == Passed()
+    assert with_overdue(Failed("x"), judged) == Failed("x")
+
+
+def test_the_overdue_reason_counts_what_it_doesnt_name() -> None:
+    many = [_skip("lictor: espera a MAX-001", name=f"t{n}") for n in range(PERSON_CASES_KEPT + 2)]
+
+    reason = overdue_reason(judge_person_tests(many, RULES))
+
+    assert reason is not None
+    assert reason.endswith("  - y 2 más")
+    assert reason.count("saltó cuando ya le tocaba") == PERSON_CASES_KEPT
+
+
+def test_the_record_keeps_totals_counts_the_first_cases_and_the_hash() -> None:
+    cases = [_skip("lictor: espera a MAX-002", name=f"w{n}") for n in range(PERSON_CASES_KEPT)]
+    cases.append(_skip("lictor: espera a MAX-001", name="due"))
+    judged = judge_person_tests(cases, RULES)
+
+    record = person_tests_record(judged)
+
+    assert record["due_hash"] == RULES.hash
+    assert (record["waiting"], record["overdue"]) == (PERSON_CASES_KEPT, 1)
+    assert record["by_scenario"] == {"MAX-002": PERSON_CASES_KEPT}
+    kept = record["cases"]
+    assert isinstance(kept, list)
+    assert len(kept) == PERSON_CASES_KEPT
+    assert kept[0]["name"] == "due"  # the overdue go first
+    read = person_tests_from_record(record)
+    assert read == RecordedPersonTests(
+        RULES.hash,
+        PERSON_CASES_KEPT,
+        1,
+        {"MAX-002": PERSON_CASES_KEPT},
+        (*judged.overdue, *judged.waiting[: PERSON_CASES_KEPT - 1]),
+    )
+
+
+def test_a_record_without_the_variable_keeps_no_hash() -> None:
+    record = person_tests_record(PersonTests(None))
+
+    assert person_tests_from_record(record) == RecordedPersonTests(None, 0, 0, {}, ())
+
+
+CASE: dict[str, object] = {
+    "classname": "c",
+    "name": "n",
+    "scenario": "A-1",
+    "reason": "r",
+    "overdue": None,
+}
+GOOD: dict[str, object] = {
+    "due_hash": None,
+    "waiting": 1,
+    "overdue": 0,
+    "by_scenario": {"A-1": 1},
+    "cases": [CASE],
+}
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        None,
+        [],
+        {**GOOD, "due_hash": 3},
+        {**GOOD, "waiting": -1},
+        {**GOOD, "waiting": True},
+        {**GOOD, "overdue": "1"},
+        {**GOOD, "by_scenario": []},
+        {**GOOD, "by_scenario": {"A-1": "1"}},
+        {**GOOD, "cases": {}},
+        {**GOOD, "cases": ["x"]},
+        {**GOOD, "cases": [{**CASE, "name": 1}]},
+        {**GOOD, "cases": [{**CASE, "scenario": 1}]},
+        {**GOOD, "cases": [{**CASE, "overdue": 1}]},
+    ],
+)
+def test_a_record_out_of_shape_reads_as_none(broken: object) -> None:
+    assert person_tests_from_record(GOOD) is not None
+    assert person_tests_from_record(broken) is None
+
+
+def test_a_person_case_is_named_as_a_person_reads_it() -> None:
+    case = PersonCase("tests.a", "test_b", "A-1", "r")
+
+    assert case.key == "tests.a::test_b"
+    assert case.identity == ("tests.a", "test_b")

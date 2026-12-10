@@ -177,9 +177,14 @@ class AgentTask:
     max_turns: int
     timeout_s: int
     raw_path: Path
+    # The scenarios due in the verification of this call (ADR-0026), which its process gets as
+    # `LICTOR_DUE` so its own run of the tests gives what Lictor's does; None: it gets none.
+    due: Sequence[str] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", tuple(self.allowed_tools))
+        if self.due is not None:
+            object.__setattr__(self, "due", tuple(self.due))
         object.__setattr__(self, "cwd", Path(self.cwd))
         object.__setattr__(self, "raw_path", Path(self.raw_path))
 
@@ -526,6 +531,8 @@ class TestCaseResult:
     message: str | None = None
     details: str | None = None
     properties: Mapping[str, str] = field(default_factory=dict)
+    # The `type` a report gives a skip: an expected failure is also reported as one (ADR-0026).
+    skip_type: str | None = None
 
     @property
     def failure_kind(self) -> str:

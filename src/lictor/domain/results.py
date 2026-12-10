@@ -19,6 +19,12 @@ from lictor.domain.api import break_record, breaks_from_record
 from lictor.domain.complexity import over_limit
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.model import Candidate, Score, TestCaseResult
+from lictor.domain.person_tests import (
+    PersonTests,
+    RecordedPersonTests,
+    person_tests_from_record,
+    person_tests_record,
+)
 from lictor.domain.reports import (
     ApiBreak,
     ApiComparison,
@@ -80,6 +86,9 @@ class Judged:
 
     report: Report | None  # None for an exit-code control, which leaves no report
     verdict: Verdict
+    # A JUnit report's cases that wait for a scenario, judged with what was due (ADR-0026); None
+    # where nothing said what was due.
+    people: PersonTests | None = None
 
     @property
     def cases(self) -> tuple[TestCaseResult, ...]:
@@ -514,6 +523,8 @@ class RecordedJudged:
     api: RecordedApi | None = None
     # The first skipped cases of a JUnit report; a journal from before 0.27.0 has none (S33).
     skipped: tuple[SkippedCase, ...] = ()
+    # Its cases that wait for a scenario, and the hash of what was due; none before 0.34.0.
+    people: RecordedPersonTests | None = None
 
 
 @dataclass(frozen=True)
@@ -592,6 +603,7 @@ def control_record(entry: ControlEntry) -> dict[str, object]:
                 "score": asdict(judged.score) if judged.score else None,
                 "cases": _case_counts(judged.cases),
                 **_skipped_record(judged.cases),
+                **_people_record(judged.people),
                 **_complexity_record(entry.control, judged.report),
                 **_duplication_record(judged.report),
                 **_api_record(judged.report),
@@ -607,6 +619,10 @@ def control_record(entry: ControlEntry) -> dict[str, object]:
             }
         case _:
             assert_never(entry.outcome)
+
+
+def _people_record(people: PersonTests | None) -> dict[str, object]:
+    return {} if people is None else {"person_tests": person_tests_record(people)}
 
 
 def _complexity_record(
@@ -792,13 +808,34 @@ def _judgement_from(raw: Mapping[str, object]) -> RecordedJudged | RecordedUnjud
     measured = _measured_from(raw)
     if measured is None:
         return None
-    skipped = _skipped_from(raw.get("skipped_cases", []))
-    if skipped is None:
+    named = _cases_named(raw)
+    if named is None:
         return None
+    skipped, people = named
     score, complexity, duplication, api = measured
     return RecordedJudged(
-        was_passed, _text(raw, "reason"), score, cases, complexity, duplication, api, skipped
+        was_passed,
+        _text(raw, "reason"),
+        score,
+        cases,
+        complexity,
+        duplication,
+        api,
+        skipped,
+        people,
     )
+
+
+def _cases_named(
+    raw: Mapping[str, object],
+) -> tuple[tuple[SkippedCase, ...], RecordedPersonTests | None] | None:
+    """The cases a judged record names, skipped and waiting; None if any is out of its shape."""
+    skipped = _skipped_from(raw.get("skipped_cases", []))
+    people_raw = raw.get("person_tests")
+    people = person_tests_from_record(people_raw)
+    if skipped is None or (people_raw is not None and people is None):
+        return None
+    return skipped, people
 
 
 def _skipped_from(raw: object) -> tuple[SkippedCase, ...] | None:
