@@ -14,6 +14,10 @@ from typing import Literal
 from lictor.domain.reports import InvalidReport
 
 LoadedKind = Literal["conftest", "module"]
+# Where the profile's advice on module names takes the folders that share one.
+GROUPS_PLACEHOLDER = "{grupos}"
+# Fewer folders than these share a name with nothing.
+GROUP_MINIMUM = 2
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,9 @@ class SurveyReport:
     ci_unreadable: tuple[str, ...] = ()
     # None when the survey says nothing of it: a profile whose code has no such metadata.
     metadata: ProjectMetadata | None = None
+    # The folders of tests whose files the project's own run of its tests would import with one
+    # name when two are called alike, in groups (F11 of the 0.34.0's review).
+    module_names: tuple[tuple[str, ...], ...] = ()
 
 
 class _BadSurveyError(Exception):
@@ -417,6 +424,33 @@ def _commands(root: Mapping[str, object]) -> tuple[SurveyedCommand, ...]:
     return commands
 
 
+def _module_names(root: Mapping[str, object]) -> tuple[tuple[str, ...], ...]:
+    """The groups of folders that share a module name: two folders at least in each."""
+    groups = []
+    for index, raw in enumerate(_list(root.get("module_names", []), "module_names")):
+        group = _paths(raw, f"module_names {index}")
+        if len(set(group)) < GROUP_MINIMUM:
+            raise _BadSurveyError(f"module_names {index} no es un grupo de carpetas")
+        groups.append(group)
+    return tuple(groups)
+
+
+def _listed(folders: Sequence[str]) -> str:
+    """`a`, `b` y `c`."""
+    named = [f"`{folder}`" for folder in folders]
+    return f"{', '.join(named[:-1])} y {named[-1]}"
+
+
+def module_names_warning(report: SurveyReport, advice: str) -> str | None:
+    """For `doctor`: the profile's `advice`, with the folders that share a module name in place
+    of `{grupos}`, when there is any; None otherwise. Which import mode clashes is the
+    profile's to know: here there are only groups."""
+    if not report.module_names:
+        return None
+    groups = "; ".join(_listed(group) for group in report.module_names)
+    return advice.replace(GROUPS_PLACEHOLDER, groups)
+
+
 def survey_report(data: object) -> SurveyReport | InvalidReport:
     """The facts of a survey's report, or why they can't be what the survey wrote."""
     try:
@@ -447,6 +481,7 @@ def survey_report(data: object) -> SurveyReport | InvalidReport:
             unreadable=_paths(skipped.get("unreadable"), "skipped.unreadable"),
             ci=ci,
             metadata=_metadata(root.get("metadata")),
+            module_names=_module_names(root),
         )
     except _BadSurveyError as bad:
         return InvalidReport(str(bad))

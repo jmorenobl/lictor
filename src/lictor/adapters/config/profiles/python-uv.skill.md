@@ -35,6 +35,10 @@ Para proyectos Python gestionados con `uv` (`lictor init` lo detecta por `pyproj
 4. `uv init` deja un `hello()` de ejemplo en el paquete y un `requires-python` con la versión de la
    persona. `lictor init` toma de ahí la versión de Python de `hints`; el resto de `hints` sí hay
    que ajustarlo al proyecto.
+5. En `[tool.pytest.ini_options]` de `pyproject.toml`, `addopts = "--import-mode=importlib"`: así
+   `tests/unit/test_x.py` y el `tests/acceptance/test_x.py` del driver no chocan por el nombre al
+   correr `pytest` a secas. Con él, un test no importa un módulo auxiliar de su carpeta sin
+   `pythonpath`.
 
 **Cómo se prueba una CLI:**
 
@@ -85,6 +89,11 @@ solo lo ve:
   usan, en una ruta escribible.
 - **Código que usa el proyecto y ningún control lee** (`examples/`, `scripts/`). Se añade su
   directorio al `run` de `lint` y `types`, o se acepta.
+- **Nombres de módulo de los tests (⚠).** Dos carpetas de tests sin `__init__.py` (`tests/unit` y la
+  del driver) dan el mismo nombre a dos ficheros que se llamen igual, y `pytest` a secas se para.
+  Lo propio es `--import-mode=importlib` en `addopts` (Preparar, paso 5); lo pone la persona, Lictor
+  no cambia `pyproject.toml`. Si prefiere paquetes, un `__init__.py` en cada carpeta de tests que
+  no sea de `paths.driver`: uno ahí cuenta como fichero del driver.
 - **Lo que la persona acepta** va en `lictor.json`: `"blind_spots": {"accepted":
   ["tests/integration/"]}`. Deja de repetirse y solo se cuenta. Lo que el código ya cumple lo
   prueba el run, o se lo pregunta a la persona al final.

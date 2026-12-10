@@ -705,6 +705,47 @@ def test_dependencies_tell_the_projects_metadata_and_a_run_keeps_the_warning(
     assert report.dependency_warnings == dependencies.warnings
 
 
+CLASHING = dataclasses.replace(SURVEYED, module_names=(("tests/acceptance", "tests/unit"),))
+
+
+def test_only_doctor_warns_of_test_folders_that_share_a_module_name(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """F11 of the 0.34.0's review: in the profile's words, after what the controls don't see,
+    without changing the exit code. A new run doesn't tell it."""
+    parts = _with_contract(tmp_path, bin_dir, CLASHING)
+    parts.use_case.module_names_advice = "{grupos} chocan."
+    doctor = PreconditionsRequest(run_id="d1", survey_dir=tmp_path, config_advice=True)
+
+    report = parts.use_case.execute(doctor)
+    run = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))
+
+    names = [check.name for check in report.checks]
+    clash = report.checks[names.index(preconditions.MODULE_NAMES)]
+    assert names.index(preconditions.MODULE_NAMES) == names.index(preconditions.BLIND_SPOTS) + 1
+    assert clash.warnings == ("`tests/acceptance` y `tests/unit` chocan.",)
+    assert clash.problems == ()
+    assert [p.message for p in report.problems] == [p.message for p in run.problems]
+    assert preconditions.MODULE_NAMES not in [check.name for check in run.checks]
+
+
+@pytest.mark.parametrize(
+    ("surveyed", "advice"),
+    [(SURVEYED, "{grupos} chocan."), (CLASHING, None)],
+)
+def test_doctor_says_nothing_of_module_names_without_a_group_or_the_profiles_words(
+    tmp_path: Path, bin_dir: Path, surveyed: SurveyReport, advice: str | None
+) -> None:
+    parts = _with_contract(tmp_path, bin_dir, surveyed)
+    parts.use_case.module_names_advice = advice
+
+    report = parts.use_case.execute(
+        PreconditionsRequest(run_id="d1", survey_dir=tmp_path, config_advice=True)
+    )
+
+    assert preconditions.MODULE_NAMES not in [check.name for check in report.checks]
+
+
 def test_a_survey_that_fails_only_warns(tmp_path: Path, bin_dir: Path) -> None:
     parts = _with_contract(tmp_path, bin_dir, "el análisis no dejó informe")
 

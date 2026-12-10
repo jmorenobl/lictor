@@ -46,6 +46,7 @@ from lictor.adapters.config.models import (
     ProjectVerification,
     ReaderControlConfig,
     RetentionConfig,
+    SurveyAdvice,
     SurveyConfig,
     agent_run_problems,
     domain_control,
@@ -2076,12 +2077,19 @@ def test_the_profile_declares_what_its_acceptance_needs_and_how_to_survey() -> N
     assert defences.needs_plugins == {"pytest_bdd.plugin": "uv add --dev pytest-bdd"}
     assert defences.survey_run == "uv run python -I -B -m lictor_survey src --in {in} --out {out}"
     assert defences.detect == ("pyproject.toml",)
+    assert defences.module_names_advice is not None
+    assert "{grupos}" in defences.module_names_advice
 
 
 @pytest.mark.parametrize("run", ["x --out {out}", "x --in {in}"])
 def test_a_survey_must_say_where_its_input_and_report_go(run: str) -> None:
     with pytest.raises(ValidationError, match=r"survey\.run debe incluir"):
         SurveyConfig(run=run)
+
+
+def test_the_advice_on_module_names_must_say_where_the_folders_go() -> None:
+    with pytest.raises(ValidationError, match=r"survey\.advice\.module_names debe incluir"):
+        SurveyConfig(run="x {in} {out}", advice=SurveyAdvice(module_names="chocan"))
 
 
 def test_needing_a_plugin_needs_a_way_to_list_them() -> None:

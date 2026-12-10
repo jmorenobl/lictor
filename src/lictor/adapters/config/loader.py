@@ -86,6 +86,8 @@ class Defences:
     plugins_noted: dict[str, str] = field(default_factory=dict)
     survey_run: str | None = None
     ci_hooks: dict[str, str] = field(default_factory=dict)
+    # What `doctor` says of test folders that share a module name, with `{grupos}` (F11).
+    module_names_advice: str | None = None
     detect: Sequence[str] = ()
 
 
@@ -967,6 +969,7 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
         plugins_noted=dict(profile.verification.plugins_noted),
         survey_run=profile.survey.run if profile.survey is not None else None,
         ci_hooks=dict(profile.survey.ci_hooks) if profile.survey is not None else {},
+        module_names_advice=profile.survey.advice.module_names if profile.survey else None,
         detect=tuple(profile.detect),
     )
 

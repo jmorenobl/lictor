@@ -31,6 +31,7 @@ from lictor.domain.generated import generated_problem
 from lictor.domain.model import TurnLimits
 from lictor.domain.rules import carved_out
 from lictor.domain.stages import ATTEMPT, Stage
+from lictor.domain.survey import GROUPS_PLACEHOLDER
 
 ControlLevel = Literal["L1", "L2", "L4", "L5"]
 ReportFormat = Literal[
@@ -330,6 +331,24 @@ class ProfileAcceptance(AcceptanceConfig):
     needs_plugins: dict[str, str] = Field(default_factory=dict)
 
 
+class SurveyAdvice(BaseModel):
+    """What `doctor` tells of a fact of the survey, in the words of the profile, which knows its
+    tools: Lictor only judges whether there is something to tell."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # The folders of tests that share a module name go in place of `{grupos}` (F11 of the
+    # 0.34.0's review).
+    module_names: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_groups(self) -> Self:
+        if self.module_names is not None and GROUPS_PLACEHOLDER not in self.module_names:
+            msg = f"survey.advice.module_names debe incluir '{GROUPS_PLACEHOLDER}'"
+            raise ValueError(msg)
+        return self
+
+
 class SurveyConfig(BaseModel):
     """The profile's command that reads what each verification command sees (ADR-0015)."""
 
@@ -339,6 +358,7 @@ class SurveyConfig(BaseModel):
     # The command each known remote hook of pre-commit runs, by its id (F76): Lictor reads the
     # CI, and only the profile knows which hooks are its tools'.
     ci_hooks: dict[str, str] = Field(default_factory=dict)
+    advice: SurveyAdvice = Field(default_factory=SurveyAdvice)
 
     @model_validator(mode="after")
     def _validate_placeholders(self) -> Self:
