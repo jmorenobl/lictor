@@ -421,6 +421,9 @@ def test_scenarios_that_dont_load_leave_the_variable_unset(project: Path) -> Non
 
     assert DUE_VARIABLE not in (runner.calls[0]["env"] or {})
     assert result.due_note == UNLOADED_DUE
+    # As in a shallow clone (M3 of the review of 0.34.0 B): a skip with the mark fails.
+    assert result.check.ok is False
+    assert "sin LICTOR_DUE todo test tiene que correr" in (result.check.condensed_error or "")
 
 
 def test_without_a_spec_source_nothing_is_due(project: Path) -> None:

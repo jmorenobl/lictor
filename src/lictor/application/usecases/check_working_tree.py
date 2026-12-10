@@ -168,14 +168,17 @@ class CheckWorkingTree:
 
         With work open, a case that waits for a scenario not yet green is told and fails nothing;
         with it closed every scenario is due, and none can wait. A shallow clone doesn't see the
-        greens: no variable, so every test runs, and it says why.
+        greens: no variable, so every test runs, and it says why; the same when the scenarios
+        don't load.
         """
         if self.spec_source is None:
             return None, None
         try:
             scenarios = tree_scenarios(self.spec_source, tree)
         except SpecError:
-            return None, UNLOADED_DUE
+            # As in a shallow clone: nothing says what is due, so a test that skips with the mark
+            # fails its control instead of passing as a common skip.
+            return WaitRules.of(None, ()), UNLOADED_DUE
         shallow = self.vcs.is_shallow()
         history = SpecHistory(self.vcs, self.spec_source, rev=rev)
         waits = history_waits(history, scenarios, shallow=shallow)

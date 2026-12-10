@@ -254,21 +254,17 @@ class PersonTests:
 
 
 def overdue_why(scenario: str, rules: WaitRules) -> str | None:
-    """Why a case that waits for that scenario fails its control, or None if it may wait."""
+    """Why a case that waits for that scenario fails its control, or None if it may wait.
+
+    Without the variable every test has to run, whatever it waits for: in a shallow clone, and
+    when the scenarios don't load, which says nothing of what they are.
+    """
     if scenario not in rules.scenarios:
-        if scenario in rules.retired:
-            return (
-                f"espera a {scenario}, que se retiró de features/: átalo a otro escenario o "
-                "quítale el salto"
-            )
-        return f"espera a {scenario}, que no es un escenario de features/"
+        return _unknown_why(scenario, rules)
     if scenario in rules.proving:
         return None
     if rules.due is None:
-        return (
-            f"saltó cuando ya le tocaba: espera a {scenario}, y sin {DUE_VARIABLE} todo test "
-            "tiene que correr"
-        )
+        return _unset_why(scenario)
     if scenario in rules.due:
         return (
             f"saltó cuando ya le tocaba: espera a {scenario}, que ya debe cumplirse, y tiene que "
@@ -276,6 +272,24 @@ def overdue_why(scenario: str, rules: WaitRules) -> str | None:
             "este saltó sin mirarla, y eso se arregla en el test, no en el código"
         )
     return None
+
+
+def _unknown_why(scenario: str, rules: WaitRules) -> str:
+    if rules.due is None:
+        return _unset_why(scenario)
+    if scenario in rules.retired:
+        return (
+            f"espera a {scenario}, que se retiró de features/: átalo a otro escenario o "
+            "quítale el salto"
+        )
+    return f"espera a {scenario}, que no es un escenario de features/"
+
+
+def _unset_why(scenario: str) -> str:
+    return (
+        f"saltó cuando ya le tocaba: espera a {scenario}, y sin {DUE_VARIABLE} todo test "
+        "tiene que correr"
+    )
 
 
 def judge_person_tests(cases: Sequence[TestCaseResult], rules: WaitRules) -> PersonTests:
@@ -493,7 +507,8 @@ SHALLOW_DUE: Final = (
     "test de la persona corre, también los que esperan a un escenario."
 )
 UNLOADED_DUE: Final = (
-    f"Los escenarios no cargan: {DUE_VARIABLE} no se fija y todo test de la persona corre."
+    f"Los escenarios no cargan: {DUE_VARIABLE} no se fija y todo test de la persona corre, "
+    "también los que esperan a un escenario."
 )
 
 

@@ -540,3 +540,14 @@ def test_status_names_what_still_waits_by_class_name_with_why_a_second_run_held_
     assert person_tests_line(found[:1]) == "Tests de la persona: 1 módulo esperan a B"
     assert person_tests_line([]) is None
     assert person_tests_status(None, status, {}) == []
+
+
+def test_without_the_variable_every_mark_fails_for_that_even_one_features_doesnt_name() -> None:
+    """Scenarios that don't load tell nothing of what the mark names (M3, review of 0.34.0 B)."""
+    unloaded = WaitRules.of(None, ())
+
+    found = judge_person_tests([_skip("lictor: espera a MAX-002")], unloaded)
+
+    assert [case.overdue for case in found.cases] == [
+        "saltó cuando ya le tocaba: espera a MAX-002, y sin LICTOR_DUE todo test tiene que correr"
+    ]
