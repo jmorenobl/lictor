@@ -50,15 +50,18 @@ jobs:
     needs: changes
     if: needs.changes.outputs.suite != 'false'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    # macOS takes 6.5-7.5 min where Linux takes 2-3 (2026-12-11), more than the 1.8 times runners
+    # usually differ: at the cut of 8 it was cut three times in eight runs of master, with every
+    # test passed in one of them. Each OS gets its cut from its own budget in ci_budget.py.
+    timeout-minutes: ${{ matrix.cut }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, python: "3.12"}
-          - {os: ubuntu-24.04, python: "3.13"}
-          - {os: ubuntu-24.04, python: "3.14"}
-          - {os: macos-15, python: "3.14"}
+          - {os: ubuntu-24.04, python: "3.12", cut: 8}
+          - {os: ubuntu-24.04, python: "3.13", cut: 8}
+          - {os: ubuntu-24.04, python: "3.14", cut: 8}
+          - {os: macos-15, python: "3.14", cut: 18}
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:

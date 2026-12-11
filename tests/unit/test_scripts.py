@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 import yaml
@@ -482,17 +483,39 @@ def test_ci_budget_needs_a_known_command_and_a_path() -> None:
 def test_the_ci_names_match_the_budgets() -> None:
     """A renamed job would silently lose its budget."""
     workflows = REPO_ROOT / ".github" / "workflows"
-    text = "".join(
-        (workflows / name).read_text(encoding="utf-8") for name in ("ci.yml", "suite-completa.yml")
-    )
     names = [
-        line.split("name:", 1)[1].strip().strip('"')
-        for line in text.splitlines()
-        if "    name: " in line
+        name
+        for file in ("ci.yml", "suite-completa.yml")
+        for job in yaml.safe_load((workflows / file).read_text(encoding="utf-8"))["jobs"].values()
+        if "name" in job
+        for name in _named_by_os(job)
     ]
     budgeted = [prefix for prefix, _ in _load("ci_budget").JOB_BUDGETS_MIN]
 
     assert all(any(name.startswith(prefix) for name in names) for prefix in budgeted), names
+
+
+def _named_by_os(job: dict[str, Any]) -> list[str]:
+    """A job's name with each OS of its matrix, which a budget may name."""
+    matrix = job.get("strategy", {}).get("matrix", {})
+    systems = {str(cell["os"]) for cell in matrix.get("include", []) if "os" in cell}
+    systems |= {str(os_name) for os_name in matrix.get("os", [])}
+    name = str(job["name"])
+    if "${{ matrix.os }}" not in name or not systems:
+        return [name]
+    return [name.replace("${{ matrix.os }}", os_name) for os_name in sorted(systems)]
+
+
+def test_each_os_of_the_gates_has_a_cut_of_its_own_budget() -> None:
+    """The cut is about 2.5 times the budget: macOS is slower than the runners usually differ."""
+    ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+    gates = ci["jobs"]["gates"]
+    budget = _load("ci_budget")
+
+    assert gates["timeout-minutes"] == "${{ matrix.cut }}"
+    for cell in gates["strategy"]["matrix"]["include"]:
+        name = str(gates["name"]).replace("${{ matrix.os }}", cell["os"])
+        assert cell["cut"] == round(2.5 * budget.budget_of(name)), cell
 
 
 def _answer(code: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:

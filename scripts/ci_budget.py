@@ -41,6 +41,8 @@ REPRO_CLASSNAME = "tests.integration.repro"
 # Minutes each job may take on its runner, by the start of its name, and the critical path of a
 # pull request without the queue. Keep them with the budget table of docs/internals/testing.md.
 JOB_BUDGETS_MIN = (
+    # The first prefix a job's name starts with gives its budget.
+    ("Puertas (macos", 7.0),
     ("Puertas", 3.0),
     ("Repro", 10.0),
     ("Lictor se verifica", 6.0),
