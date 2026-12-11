@@ -1,7 +1,9 @@
 # Projects with several packages: uv workspaces in `python-uv`
 
-**Status:** under study, 2026-12-11; its open questions answered the same day. Ready to become
-an ADR. Not on the roadmap yet.
+**Status:** decided, 2026-12-11, in [ADR-0027](../adr/ADR-0027-uv-workspaces.md); its open
+questions answered the same day. The ADR is what holds: it adds the driver's hints, the agent's
+commands, the survey across members, `--all-packages` and the members a project root must reach;
+`coverage` repeats `--cov=` by `{source}`, and a flat member is refused by `doctor`, not at load.
 
 The question: a repository holds two Python distributions with different dependencies, such as a
 Django portal and a light CLI that is published on its own. The right shape for it is a
