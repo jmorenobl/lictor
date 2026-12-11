@@ -24,7 +24,7 @@ from lictor.domain.unexecuted import (
 )
 
 _REPORT = SurveyReport(
-    code_dir="src",
+    code_dirs=("src",),
     modules=("pkg",),
     commands=(
         SurveyedCommand("unit", True, tests=True, paths=("tests",), selects=True),
@@ -116,7 +116,7 @@ def test_deleted_and_accepted_go_apart_and_code_is_said_once() -> None:
 
 def test_with_a_command_nobody_understands_no_test_is_judged_unexecuted() -> None:
     report = SurveyReport(
-        code_dir="src",
+        code_dirs=("src",),
         modules=("pkg",),
         commands=(*_REPORT.commands, SurveyedCommand("make", False, reason="make")),
         tests=_REPORT.tests,

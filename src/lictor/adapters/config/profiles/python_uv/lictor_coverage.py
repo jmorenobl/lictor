@@ -1,8 +1,9 @@
 """What the tests leave without coverage, counted as Lictor counts it, and where it rose (F71).
 
 Lictor copies this file next to each agent call that measures coverage. It runs the tests with
-the arguments it gets, in the interpreter that runs it, with branch coverage of `src` (or of what
-a `--cov=` among them names), and prints:
+the arguments it gets, in the interpreter that runs it, with branch coverage of the code roots
+(`LICTOR_SOURCES`, or `src` without it; ADR-0027) or of what a `--cov=` among them names, and
+prints:
 
 - coverage.py's usual table, with the total percentage the implementer's minimum is checked on;
 - if the green's report is next to this file (`coverage-del-verde.json`, which Lictor leaves there
@@ -20,6 +21,7 @@ Python 3.9, as the project's interpreter may be.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 GREEN = "coverage-del-verde.json"
+SOURCES_VARIABLE = "LICTOR_SOURCES"
 SHOWN = 10  # places listed of each sign: the last line holds the balance
 
 
@@ -115,11 +118,17 @@ def _read(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
+def _cov_roots() -> list[str]:
+    """One `--cov=` per code root, from Lictor's variable, or `src` without it (ADR-0027)."""
+    written = os.environ.get(SOURCES_VARIABLE, "")
+    return [f"--cov={root}" for root in written.split(":") if root] or ["--cov=src"]
+
+
 def main(argv: Sequence[str]) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "coverage.json"
-        # What to measure is `src` unless the arguments say it, as the control's `adds` may.
-        target = [] if any(arg.startswith("--cov=") for arg in argv) else ["--cov=src"]
+        # What to measure is the code roots unless the arguments say it, as `adds` may.
+        target = [] if any(arg.startswith("--cov=") for arg in argv) else _cov_roots()
         command = [
             sys.executable,
             "-I",

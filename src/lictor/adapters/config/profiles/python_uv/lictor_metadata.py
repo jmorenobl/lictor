@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -99,6 +100,27 @@ def toml_module() -> Any:
         except ImportError:
             continue
     return None
+
+
+SOURCES_VARIABLE = "LICTOR_SOURCES"
+
+
+def code_roots(project: Path) -> list[Path]:
+    """The project's code roots, from Lictor's variable, or `src` without it (ADR-0027).
+
+    The variable holds them relative to the project, joined by `:` on every platform.
+    """
+    written = os.environ.get(SOURCES_VARIABLE, "")
+    return [project / root for root in written.split(":") if root] or [project / "src"]
+
+
+def owners(project: Path) -> list[Path]:
+    """The folder that owns each root, in order and once each: a member's, or the project's."""
+    found: list[Path] = []
+    for root in code_roots(project):
+        if root.parent not in found:
+            found.append(root.parent)
+    return found
 
 
 def read(root: Path) -> Metadata | str:

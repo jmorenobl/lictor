@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from pydantic import ValidationError
 
@@ -50,6 +50,17 @@ from lictor.domain.generated import generator_tools
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.refactor_scope import code_paths_problem
 from lictor.domain.rules import Impostors, MapLink, StubConstant, path_within
+from lictor.domain.sources import (
+    PROJECT_OWNER,
+    SOURCE_PLACEHOLDER,
+    SOURCES_VARIABLE,
+    Sources,
+    expand_command,
+    expand_paths,
+    expand_text,
+    placeholder_message,
+    sources_value,
+)
 
 CONFIG_FILENAME = "lictor.json"
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
@@ -250,6 +261,18 @@ def render_hints(profile: Profile, project_root: Path | None) -> str:
     return hints
 
 
+def _shown_hints(profile: Profile, project_root: Path, hints: str) -> str:
+    """What `init` tells of the hints it wrote: `{source}` stays in the file, so a member added
+    later is followed, and the person reads it as the roots it is now (ADR-0027, point 7)."""
+    if profile.sources is None:
+        return hints
+    try:
+        roots = read_sources(profile.sources, project_root).paths
+    except ConfigError:
+        return hints  # Loading the configuration says why; `init` only shows what it wrote.
+    return expand_text(hints, roots)
+
+
 def _init_payload(profile_ref: str, model: str, hints: str) -> str:
     """What `init` writes: what the person decides. The rest comes from the profile on each load,
     so a fix to the profile reaches the project without editing its `lictor.json`."""
@@ -309,7 +332,7 @@ class ProfileConfigInitializer(ConfigInitializer):
             gitignore_entries=list(profile.gitignore),
             config_json=_init_payload(reference, chosen, hints),
             model=chosen,
-            hints=hints,
+            hints=_shown_hints(profile, project_root, hints),
             to_write=tuple(_missing_of(profile, {})),
             status=profile.status,
         )
@@ -372,10 +395,7 @@ def _merge_profile_defaults(
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
     _grant_generators(merged, written.generators)
-    if profile.sources is not None:
-        # The roots are read from the project at hand, the run's worktree included (ADR-0027).
-        sources = read_sources(profile.sources, project_root)
-        merged["sources"] = SourcesConfig.of(sources).model_dump(mode="json")
+    _apply_sources(merged, profile, project_root)
 
     acc = merged.get("acceptance")
     if isinstance(acc, dict) and inherited is not None:
@@ -386,6 +406,90 @@ def _merge_profile_defaults(
             **acc,
         }
     return merged
+
+
+# Where `{source}` is expanded, and how (ADR-0027, point 2); anywhere else it is refused.
+_COMMAND_KEYS: Final = ("run", "adds", "agent_run", "agent_fix")
+_PATH_KEYS: Final = ("writable", "protected", "generated")
+
+
+def _apply_sources(merged: dict[str, object], profile: Profile, project_root: Path) -> None:
+    """Resolve the roots, protect each member's file and write every `{source}` (ADR-0027).
+
+    The roots are read from the project at hand, the run's worktree included; a profile that
+    resolves none leaves `{source}` refused wherever it was written.
+    """
+    if profile.sources is None:
+        _refuse_placeholder(merged, "", allowed=False)
+        return
+    sources = read_sources(profile.sources, project_root)
+    merged["sources"] = SourcesConfig.of(sources).model_dump(mode="json")
+    _protect_members(merged, sources)
+    _expand_commands(merged, sources.paths)
+    _expand_paths_and_texts(merged, sources.paths)
+    _refuse_placeholder(merged, "", allowed=True)
+
+
+def _expand_commands(merged: dict[str, object], roots: Sequence[str]) -> None:
+    """The commands of each control and of the acceptance, each word once per root."""
+    for control in _dicts(merged.get("controls")):
+        for key in _COMMAND_KEYS:
+            if isinstance(control.get(key), str):
+                control[key] = expand_command(str(control[key]), roots)
+    acceptance = merged.get("acceptance")
+    if isinstance(acceptance, dict) and isinstance(acceptance.get("run"), str):
+        merged["acceptance"] = {**acceptance, "run": expand_command(acceptance["run"], roots)}
+
+
+def _expand_paths_and_texts(merged: dict[str, object], roots: Sequence[str]) -> None:
+    """The paths, one entry per root, and the texts, the roots listed."""
+    paths = merged.get("paths")
+    if isinstance(paths, dict):
+        merged["paths"] = {
+            key: expand_paths(value, roots) if key in _PATH_KEYS else value
+            for key, value in paths.items()
+        }
+    code_paths = merged.get("code_paths")
+    if isinstance(code_paths, list):
+        merged["code_paths"] = expand_paths(code_paths, roots)
+    hints = merged.get("hints")
+    if isinstance(hints, str):
+        merged["hints"] = expand_text(hints, roots)
+    merged["scoped_hints"] = [
+        {**hint, "text": expand_text(hint["text"], roots)}
+        if isinstance(hint.get("text"), str)
+        else hint
+        for hint in _dicts(merged.get("scoped_hints"))
+    ]
+
+
+def _dicts(value: object) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _refuse_placeholder(value: object, where: str, *, allowed: bool) -> None:
+    if isinstance(value, str) and SOURCE_PLACEHOLDER in value:
+        raise ConfigError(placeholder_message(where, allowed))
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _refuse_placeholder(item, f"{where}.{key}" if where else str(key), allowed=allowed)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _refuse_placeholder(item, f"{where}[{index}]", allowed=allowed)
+
+
+def _protect_members(merged: dict[str, object], sources: Sources) -> None:
+    """Each member's project file joins the protected paths: it decides what `prepare` installs."""
+    paths = merged.get("paths")
+    if sources.workspace is None or not isinstance(paths, dict):
+        return
+    owners = sorted({r.owner for r in sources.roots} | set(sources.without_root))
+    files = [f"{owner}/{sources.workspace}" for owner in owners if owner != PROJECT_OWNER]
+    protected = list(paths.get("protected", []))
+    merged["paths"] = {
+        **paths,
+        "protected": [*protected, *(f for f in files if f not in protected)],
+    }
 
 
 def _grant_generators(merged: dict[str, object], generators: Sequence[str]) -> None:
@@ -901,17 +1005,21 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
     profile = load_profile(config.profile, profiles_dir)
     _reject_reserved_names(config.verification, profile.verification, profile.oracle)
     _reject_plugin_conditions(config, profile.verification)
-    code_paths = _union(profile.code_paths, config.code_paths)
+    roots = config.sources.domain().paths if config.sources is not None else ()
+    code_paths = _union(expand_paths(profile.code_paths, roots), config.code_paths)
     problem = code_paths_problem(code_paths, config.paths.writable)
     if problem is not None:
         raise ConfigError(problem)
     return Defences(
-        verification=_verification_spec(profile.verification, config.verification, profiles_dir),
+        verification=_verification_spec(
+            profile.verification, config.verification, profiles_dir, roots
+        ),
         suppressions=_union(profile.suppressions, config.suppressions),
         banned_patterns=_union(profile.banned_patterns, config.banned_patterns),
         forbidden_paths=_union(profile.forbidden_paths, config.forbidden_paths),
         driver_exempt_paths=profile.driver_exempt_paths,
-        driver_hints=_driver_hints_of(profile) or config.acceptance.driver_hints,
+        driver_hints=expand_text(_driver_hints_of(profile), roots)
+        or config.acceptance.driver_hints,
         refactor_hints=profile.refactor_hints,
         code_paths=code_paths,
         code_exclude=tuple(config.code_exclude),
@@ -923,7 +1031,7 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
         targets_variable=profile.oracle.targets,
         needs_plugins=dict(profile.acceptance.needs_plugins) if profile.acceptance else {},
         plugins_noted=dict(profile.verification.plugins_noted),
-        survey_run=profile.survey.run if profile.survey is not None else None,
+        survey_run=expand_command(profile.survey.run, roots) if profile.survey else None,
         ci_hooks=dict(profile.survey.ci_hooks) if profile.survey is not None else {},
         module_names_advice=profile.survey.advice.module_names if profile.survey else None,
         detect=tuple(profile.detect),
@@ -940,16 +1048,24 @@ def _reject_plugin_conditions(config: LictorConfig, profile: ProfileVerification
 
 
 def _verification_spec(
-    profile: ProfileVerification, project: ProjectVerification, profiles_dir: Path | None
+    profile: ProfileVerification,
+    project: ProjectVerification,
+    profiles_dir: Path | None,
+    roots: Sequence[str],
 ) -> VerificationEnvSpec:
-    """The verification environment: the profile's, with what the project adds to it."""
+    """The verification environment: the profile's, with what the project adds to it.
+
+    The roots go in its fixed variables, so every command gets them, the survey included, and
+    neither the project nor the caller can set them: `LICTOR_*` is reserved (ADR-0027, point 3).
+    """
+    fixed = {SOURCES_VARIABLE: sources_value(roots)} if roots else {}
     return VerificationEnvSpec(
         prepare=profile.prepare or project.prepare,
         prepare_inherit=[*profile.prepare_inherit, *project.prepare_inherit],
         prepare_ask=profile.prepare_ask,
         prepare_home_files=profile.prepare_home_files,
         inherit=[*profile.inherit, *project.inherit],
-        env={**project.env, **profile.env},
+        env={**project.env, **profile.env, **fixed},
         files_dir_command=profile.files_dir_command,
         files=_profile_files(profile, profiles_dir),
         plugin_variable=profile.plugin_variable,

@@ -16,7 +16,7 @@ from lictor.domain.model import CommandOutput
 from lictor.domain.survey import SurveyReport
 
 REPORT: dict[str, Any] = {
-    "code": {"dir": "src", "modules": ["pkg"]},
+    "code": {"dirs": ["src"], "modules": ["pkg"]},
     "commands": [{"id": "unit", "status": "unknown", "reason": "make", "program": None}],
     "tests": [],
     "loaded": [],

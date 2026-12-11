@@ -637,7 +637,7 @@ def test_without_a_config_what_needs_it_is_skipped_and_the_rest_is_checked(
 
 
 SURVEYED = SurveyReport(
-    code_dir="src",
+    code_dirs=("src",),
     modules=("pkg",),
     commands=(
         SurveyedCommand("a", True, tests=True, paths=("tests/unit",)),
@@ -749,7 +749,7 @@ def test_doctor_surveys_inside_the_throwaway_before_it_is_gone(
 def test_dependencies_tell_the_projects_metadata_and_a_run_keeps_the_warning(
     tmp_path: Path, bin_dir: Path, metadata: ProjectMetadata, detail: str | None, warned: bool
 ) -> None:
-    parts = _with_contract(tmp_path, bin_dir, dataclasses.replace(SURVEYED, metadata=metadata))
+    parts = _with_contract(tmp_path, bin_dir, dataclasses.replace(SURVEYED, metadata=(metadata,)))
 
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))
 
@@ -826,7 +826,7 @@ def test_a_profile_without_a_survey_checks_only_the_plugins(tmp_path: Path, bin_
 
 
 def test_a_survey_without_the_projects_code_is_unchecked(tmp_path: Path, bin_dir: Path) -> None:
-    empty = SurveyReport(code_dir="src", modules=(), commands=())
+    empty = SurveyReport(code_dirs=("src",), modules=(), commands=())
     parts = _with_contract(tmp_path, bin_dir, empty)
 
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))

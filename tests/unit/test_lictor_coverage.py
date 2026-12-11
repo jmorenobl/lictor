@@ -115,3 +115,23 @@ def test_it_runs_the_tests_and_prints_the_counts_last(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stdout + done.stderr
     assert lines[-1] == "1 líneas y 1 ramas sin cubrir; el verde, 0 y 0."
     assert "src/uno.py:f: +1 líneas, +1 ramas" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (None, ["--cov=src"]),
+        ("", ["--cov=src"]),
+        ("cli/src:portal/src", ["--cov=cli/src", "--cov=portal/src"]),
+    ],
+)
+def test_it_measures_each_code_root(
+    monkeypatch: pytest.MonkeyPatch, written: str | None, expected: list[str]
+) -> None:
+    """One `--cov=` per root of `LICTOR_SOURCES`, or `src` without it (ADR-0027, point 3)."""
+    if written is None:
+        monkeypatch.delenv("LICTOR_SOURCES", raising=False)
+    else:
+        monkeypatch.setenv("LICTOR_SOURCES", written)
+
+    assert lictor_coverage._cov_roots() == expected

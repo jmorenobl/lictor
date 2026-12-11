@@ -22,6 +22,7 @@ from lictor.domain.model import (
 )
 from lictor.domain.person_tests import DUE_VARIABLE, due_value
 from lictor.domain.rules import SYNTHETIC_MODEL, model_responded
+from lictor.domain.sources import SOURCES_VARIABLE
 
 AuthKind = Literal["subscription", "api_key"]
 _HTTP_UNAUTHORIZED = 401
@@ -163,10 +164,13 @@ class ClaudeCLI:
         runner: InputCommandRunner,
         auth: AuthKind = "subscription",
         cli_binary: str = "claude",
+        lictor_env: Mapping[str, str] | None = None,
     ) -> None:
         self.runner = runner
         self.auth: AuthKind = auth
         self.cli_binary: str = cli_binary
+        # Lictor's own variables, the same for every call of a run: the code roots (ADR-0027).
+        self.lictor_env: dict[str, str] = dict(lictor_env or {})
 
     def health(self) -> Health:
         """Verify CLI availability and authentication configuration."""
@@ -299,6 +303,8 @@ class ClaudeCLI:
         env.pop(DUE_VARIABLE, None)
         if due is not None:
             env[DUE_VARIABLE] = due_value(due)
+        env.pop(SOURCES_VARIABLE, None)
+        env.update(self.lictor_env)
         return env
 
     def _is_auth_failure(self, data: dict[str, Any]) -> bool:

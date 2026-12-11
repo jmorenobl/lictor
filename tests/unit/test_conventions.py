@@ -442,7 +442,7 @@ def test_without_commits_the_rule_files_are_not_looked_at(tmp_path: Path) -> Non
 
 
 def _project(root: Path, extra: dict[str, object] | None = None) -> Path:
-    payload = {"version": "0.1", "profile": "python-uv@0.3", "hints": "H", **(extra or {})}
+    payload = {"version": "0.1", "profile": "python-uv@0.4", "hints": "H", **(extra or {})}
     (root / "lictor.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -511,10 +511,10 @@ def test_reviewed_adds_the_key_where_there_was_none(tmp_path: Path) -> None:
 
 
 def test_reviewed_doesnt_overwrite_a_file_that_doesnt_load(tmp_path: Path) -> None:
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.3", "x": 1}\n', "utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.4", "x": 1}\n', "utf-8")
     with pytest.raises(ConfigError):
         write_reviewed_conventions(tmp_path, {})
-    assert (tmp_path / "lictor.json").read_text("utf-8") == '{"profile": "python-uv@0.3", "x": 1}\n'
+    assert (tmp_path / "lictor.json").read_text("utf-8") == '{"profile": "python-uv@0.4", "x": 1}\n'
 
 
 def test_conventions_and_reviewed_end_to_end(repo: Path) -> None:
@@ -540,7 +540,7 @@ def test_conventions_needs_a_commit(tmp_path: Path) -> None:
 
 ALIGNED = """{
   "version": "0.1",
-  "profile": "python-uv@0.3",
+  "profile": "python-uv@0.4",
   "controls": [
     {"id": "lint",   "enabled": false},
     {"id": "format", "enabled": false}

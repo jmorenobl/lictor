@@ -9,7 +9,7 @@ from lictor.domain.reports import InvalidReport
 from lictor.domain.survey import SurveyedCi, SurveyedCommand, SurveyReport, survey_report
 
 BASE: dict[str, Any] = {
-    "code": {"dir": "src", "modules": ["pkg"]},
+    "code": {"dirs": ["src"], "modules": ["pkg"]},
     "commands": [],
     "tests": [],
     "loaded": [],

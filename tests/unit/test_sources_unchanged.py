@@ -59,7 +59,11 @@ def _drop(payload: dict[str, object], dotted: str) -> None:
 # What ADR-0027 lets change for a project without a workspace, and what isn't the profile's.
 _ALLOWED = (
     "config.backend",  # Lictor's default model, not the profile's
+    "config.profile",  # point 11: python-uv@0.4
     "config.sources",  # point 1: the resolved roots
+    "defences.driver_hints",  # point 7: reworded around the roots
+    "defences.verification.prepare",  # point 5: one command for both shapes
+    "defences.verification.env.LICTOR_SOURCES",  # point 3: the roots, for the modules
 )
 
 

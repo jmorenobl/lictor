@@ -130,13 +130,25 @@ def _names(ids: Sequence[str]) -> str:
     return ", ".join(f"'{cid}'" for cid in ids)
 
 
-def metadata_facts(metadata: ProjectMetadata | None) -> tuple[str | None, tuple[str, ...]]:
+def metadata_facts(
+    metadata: Sequence[ProjectMetadata],
+) -> tuple[str | None, tuple[str, ...]]:
     """What «Dependencias de la verificación» tells of the project's metadata: a ✓, or warnings.
 
     The first is the detail of a ✓ (None when there is nothing to tell); the second, what to warn.
+    A workspace has one per member with code, each named by its folder (ADR-0027, point 9).
     """
-    if metadata is None:
-        return None, ()
+    details: list[str] = []
+    warnings: list[str] = []
+    for one in metadata:
+        detail, warned = _metadata_fact(one)
+        named = "" if one.owner == "." else f"{one.owner}: "
+        details.extend([f"{named}{detail}"] if detail is not None else [])
+        warnings.extend(f"{named}{warning}" for warning in warned)
+    return ("; ".join(details) or None), tuple(warnings)
+
+
+def _metadata_fact(metadata: ProjectMetadata) -> tuple[str | None, tuple[str, ...]]:
     if metadata.not_installed is not None:
         return f"sin metadata del proyecto: {metadata.not_installed}", ()
     if metadata.problem is not None:
@@ -495,9 +507,8 @@ def blind_spots(report: SurveyReport, rules: StartRules) -> BlindSpots:
     to read the true ones.
     """
     if not report.modules:
-        return BlindSpots(
-            skipped=f"no comprobado: no hay código del proyecto en {report.code_dir}/"
-        )
+        where = ", ".join(f"{folder}/" for folder in report.code_dirs)
+        return BlindSpots(skipped=f"no comprobado: no hay código del proyecto en {where}")
     unknown = [c for c in report.commands if not c.understood]
     found = _Spots(rules)
     tests = [t for t in report.tests if not path_within(t.path, rules.driver)]

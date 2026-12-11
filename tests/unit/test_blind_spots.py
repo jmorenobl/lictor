@@ -1,6 +1,7 @@
 """The start contract's judgment of the survey's facts (ADR-0015)."""
 
 import copy
+import dataclasses
 from typing import Any
 
 import pytest
@@ -45,7 +46,7 @@ IMPORT = (ProjectImport(8, "pkg.chain", ("Chain",)),)
 
 def _report(**fields: Any) -> SurveyReport:
     base: dict[str, Any] = {
-        "code_dir": "src",
+        "code_dirs": ("src",),
         "modules": ("pkg",),
         "commands": (UNIT, ACCEPTANCE, LINT),
     }
@@ -266,7 +267,7 @@ def test_the_record_keeps_what_the_report_shows() -> None:
 
 
 GOOD: dict[str, Any] = {
-    "code": {"dir": "src", "modules": ["pkg"]},
+    "code": {"dirs": ["src"], "modules": ["pkg"]},
     "commands": [
         {
             "id": "unit",
@@ -300,7 +301,7 @@ def test_a_survey_report_is_read_as_facts() -> None:
     data["skipped"] = {"projects": ["examples/x"], "unreadable": ["y.py"]}
 
     assert survey_report(data) == SurveyReport(
-        code_dir="src",
+        code_dirs=("src",),
         modules=("pkg",),
         commands=(
             SurveyedCommand(
@@ -359,7 +360,9 @@ DELETE = object()
     [
         ((), "x", "el informe no es un objeto"),
         (("code",), DELETE, "code no es un objeto"),
-        (("code", "dir"), "", "code.dir no es un texto"),
+        (("code", "dirs"), "src", "code.dirs no es una lista"),
+        (("code", "dirs"), [], "code.dirs está vacía"),
+        (("code", "dirs"), [""], "code.dirs no es un texto"),
         (("code", "modules"), "pkg", "code.modules no es una lista"),
         (("code", "modules"), [1], "code.modules no es un texto"),
         (("commands",), {}, "commands no es una lista"),
@@ -894,29 +897,28 @@ METADATA = {
 
 
 def test_the_metadata_the_survey_saw_is_read_as_a_fact() -> None:
-    report = survey_report({**GOOD, "metadata": METADATA})
+    report = survey_report({**GOOD, "metadata": [METADATA, {**METADATA, "owner": "cli"}]})
 
     assert isinstance(report, SurveyReport)
-    assert report.metadata == ProjectMetadata(
-        "agentix", "0.0.0", (("console_scripts", 1), ("x.plugins", 2))
-    )
+    found = ProjectMetadata("agentix", "0.0.0", (("console_scripts", 1), ("x.plugins", 2)))
+    assert report.metadata == (found, dataclasses.replace(found, owner="cli"))
 
 
 def test_why_there_is_no_metadata_is_read_as_a_fact() -> None:
-    report = survey_report({**GOOD, "metadata": {"problem": "sale de git", "fix": "dale una"}})
+    report = survey_report({**GOOD, "metadata": [{"problem": "sale de git", "fix": "dale una"}]})
 
     assert isinstance(report, SurveyReport)
-    assert report.metadata == ProjectMetadata(problem="sale de git", fix="dale una")
-    alone = survey_report({**GOOD, "metadata": {"problem": "sale de git"}})
+    assert report.metadata == (ProjectMetadata(problem="sale de git", fix="dale una"),)
+    alone = survey_report({**GOOD, "metadata": [{"problem": "sale de git"}]})
     assert isinstance(alone, SurveyReport)
-    assert alone.metadata == ProjectMetadata(problem="sale de git")
+    assert alone.metadata == (ProjectMetadata(problem="sale de git"),)
 
 
 def test_a_project_uv_wouldnt_install_is_read_as_having_none() -> None:
-    report = survey_report({**GOOD, "metadata": {"not_installed": "sin [build-system]"}})
+    report = survey_report({**GOOD, "metadata": [{"not_installed": "sin [build-system]"}]})
 
     assert isinstance(report, SurveyReport)
-    assert report.metadata == ProjectMetadata(not_installed="sin [build-system]")
+    assert report.metadata == (ProjectMetadata(not_installed="sin [build-system]"),)
     assert metadata_facts(report.metadata) == (
         "sin metadata del proyecto: sin [build-system]",
         (),
@@ -927,25 +929,27 @@ def test_a_survey_that_says_nothing_of_metadata_has_none() -> None:
     report = survey_report(GOOD)
 
     assert isinstance(report, SurveyReport)
-    assert report.metadata is None
+    assert report.metadata == ()
 
 
 @pytest.mark.parametrize(
     ("metadata", "reason"),
     [
-        ([], "metadata no es un objeto"),
-        ({"problem": ""}, "metadata.problem no es un texto"),
-        ({"problem": "x", "fix": 1}, "metadata.fix no es un texto"),
-        ({"not_installed": ""}, "metadata.not_installed no es un texto"),
-        ({**METADATA, "name": ""}, "metadata.name no es un texto"),
-        ({**METADATA, "version": 1}, "metadata.version no es un texto"),
-        ({**METADATA, "groups": []}, "metadata.groups no es un objeto"),
+        ({}, "metadata no es una lista"),
+        ([[]], "metadata[0] no es un objeto"),
+        ([{"problem": ""}], "metadata[0].problem no es un texto"),
+        ([{"problem": "x", "fix": 1}], "metadata[0].fix no es un texto"),
+        ([{"not_installed": ""}], "metadata[0].not_installed no es un texto"),
+        ([{**METADATA, "name": ""}], "metadata[0].name no es un texto"),
+        ([{**METADATA, "version": 1}], "metadata[0].version no es un texto"),
+        ([{**METADATA, "groups": []}], "metadata[0].groups no es un objeto"),
         (
-            {**METADATA, "groups": {"g": 0}},
-            "metadata.groups.g no es un número válido: 0",
+            [{**METADATA, "groups": {"g": 0}}],
+            "metadata[0].groups.g no es un número válido: 0",
         ),
-        ({**METADATA, "unread": "scripts"}, "metadata.unread no es una lista"),
-        ({**METADATA, "unread": [""]}, "metadata.unread no es un texto"),
+        ([{**METADATA, "unread": "scripts"}], "metadata[0].unread no es una lista"),
+        ([{**METADATA, "unread": [""]}], "metadata[0].unread no es un texto"),
+        ([METADATA, {**METADATA, "owner": "../x"}], "metadata[1].owner sale del árbol: '../x'"),
     ],
 )
 def test_metadata_that_cant_be_what_the_survey_wrote_is_invalid(
@@ -957,17 +961,17 @@ def test_metadata_that_cant_be_what_the_survey_wrote_is_invalid(
 def test_registered_metadata_is_a_pass_with_its_name_version_and_groups() -> None:
     found = ProjectMetadata("agentix", "0.0.0", (("console_scripts", 1), ("x.plugins", 2)))
 
-    assert metadata_facts(found) == (
+    assert metadata_facts((found,)) == (
         "metadata del proyecto agentix 0.0.0, con console_scripts (1), x.plugins (2)",
         (),
     )
-    assert metadata_facts(ProjectMetadata("x", "1")) == ("metadata del proyecto x 1", ())
+    assert metadata_facts((ProjectMetadata("x", "1"),)) == ("metadata del proyecto x 1", ())
 
 
 def test_metadata_that_isnt_registered_warns_why_and_how_to_fix_it() -> None:
     found = ProjectMetadata(problem="la versión sale de git", fix="dale una estática")
 
-    assert metadata_facts(found) == (
+    assert metadata_facts((found,)) == (
         None,
         (
             "La metadata del proyecto no está en la verificación: la versión sale de git. Si el "
@@ -975,7 +979,7 @@ def test_metadata_that_isnt_registered_warns_why_and_how_to_fix_it() -> None:
             "dale una estática. Si no la lee, no pasa nada.",
         ),
     )
-    assert metadata_facts(ProjectMetadata(problem="x"))[1] == (
+    assert metadata_facts((ProjectMetadata(problem="x"),))[1] == (
         "La metadata del proyecto no está en la verificación: x. Si el código lee la suya (su "
         "versión, sus entry points), ahí fallará o no encontrará nada. Si no la lee, no pasa nada.",
     )
@@ -984,7 +988,7 @@ def test_metadata_that_isnt_registered_warns_why_and_how_to_fix_it() -> None:
 def test_entry_points_left_to_the_backend_warn_that_they_are_missing() -> None:
     found = ProjectMetadata("x", "1", (("console_scripts", 1),), unread=("scripts", "entry-points"))
 
-    assert metadata_facts(found) == (
+    assert metadata_facts((found,)) == (
         None,
         (
             "La metadata del proyecto (x 1) está en la verificación sin scripts, entry-points: el "
@@ -994,7 +998,7 @@ def test_entry_points_left_to_the_backend_warn_that_they_are_missing() -> None:
 
 
 def test_without_a_survey_of_metadata_nothing_is_told() -> None:
-    assert metadata_facts(None) == (None, ())
+    assert metadata_facts(()) == (None, ())
 
 
 def test_a_plugin_that_changes_a_run_of_the_tests_is_named_only_when_it_loads() -> None:
@@ -1007,3 +1011,15 @@ def test_a_plugin_that_changes_a_run_of_the_tests_is_named_only_when_it_loads() 
         "que no se instale por defecto.",
     )
     assert noted_plugins(noted, ()) == ()
+
+
+def test_each_member_s_metadata_is_told_with_its_folder() -> None:
+    """A workspace has one distribution per member with code (ADR-0027, point 9)."""
+    portal = ProjectMetadata("encina-portal", "0.1.0", owner="portal")
+    cli = ProjectMetadata(problem="la versión sale de git", owner="cli")
+
+    detail, warnings = metadata_facts((portal, cli))
+
+    assert detail == "portal: metadata del proyecto encina-portal 0.1.0"
+    assert len(warnings) == 1
+    assert warnings[0].startswith("cli: La metadata del proyecto no está en la verificación")

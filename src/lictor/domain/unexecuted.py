@@ -7,7 +7,7 @@ facts the survey lacks complete it. A test file a command names (`run_by`) may s
 of it, as a command that deselects every test of the file by a mark: the JUnit of that command
 says which files had cases. And what isn't Python is read by no control at all.
 
-The code under `code_dir` has no class of its own: a lint and a type check read all of it, and
+The code under `code_dirs` has no class of its own: a lint and a type check read all of it, and
 calling that «checked» would promise more than they do. These are facts for the person, never a
 verdict (ADR-0009): nothing here blocks or changes an exit code.
 """
@@ -95,7 +95,7 @@ class _Facts:
     by_spot: Mapping[str, str]
     tests: Mapping[str, SurveyedTests]
     read: Collection[str]  # loaded by the tests, importing the code, or read by a static check
-    code_dir: str
+    code_dirs: Sequence[str]
     oracle: Sequence[str]
     ran: Mapping[str, frozenset[str] | None]
     unknown: bool
@@ -113,7 +113,7 @@ class _Facts:
         # another language will have to say its extensions (0.24.0 and later).
         if not path.endswith(".py"):
             return "no_es_codigo"
-        if path_within(path, [self.code_dir]) or path in self.read:
+        if path_within(path, self.code_dirs) or path in self.read:
             return None
         return "sin_leer"
 
@@ -178,7 +178,7 @@ def _facts(tree: FinalTree, rules: StartRules, ran: Mapping[str, frozenset[str] 
         read={f.path for f in report.loaded}
         | {u.path for u in report.code_users}
         | {path for c in commands for path in c.covers},
-        code_dir=report.code_dir,
+        code_dirs=report.code_dirs,
         oracle=(FEATURES_DIR, *rules.driver),
         ran=ran,
         unknown=any(not c.understood for c in commands),
@@ -186,7 +186,7 @@ def _facts(tree: FinalTree, rules: StartRules, ran: Mapping[str, frozenset[str] 
 
 
 def _notes(judged: Sequence[str], facts: _Facts) -> tuple[str, ...]:
-    notes = [CODE_NOTE] if any(path_within(p, [facts.code_dir]) for p in judged) else []
+    notes = [CODE_NOTE] if any(path_within(p, facts.code_dirs) for p in judged) else []
     if facts.unknown:
         notes.append(
             "Hay comandos que no se sabe qué ejecutan: los tests que nombran no se juzgan aquí."

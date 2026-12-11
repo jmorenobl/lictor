@@ -127,7 +127,7 @@ def _setup_demo_iva_repo(
 
     # Initialize lictor.json with fake backend
     lictor_json = {
-        "profile": "sin-entorno@0.3",
+        "profile": "sin-entorno@0.4",
         "backend": {
             "kind": "fake",
             "model": "claude-3-5-sonnet-20241022",

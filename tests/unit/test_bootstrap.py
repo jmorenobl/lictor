@@ -26,7 +26,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
     config_file = tmp_path / "lictor.json"
     config_file.write_text(
         """{
-  "profile": "python-uv@0.3",
+  "profile": "python-uv@0.4",
   "backend": {
     "kind": "claude-cli",
     "model": "claude-3-5-sonnet",
@@ -66,7 +66,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
         event_log=event_log,
     )
 
-    assert res.config.profile == "python-uv@0.3"
+    assert res.config.profile == "python-uv@0.4"
     assert res.executor is fake_exec
     assert res.graph_context.project_root == tmp_path
     assert res.graph_context.model == "claude-3-5-sonnet"
@@ -85,7 +85,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
 
 def test_bootstrap_hands_the_acceptance_failure_codes_to_the_graph(tmp_path: Path) -> None:
     config = {
-        "profile": "python-uv@0.3",
+        "profile": "python-uv@0.4",
         "backend": {"kind": "fake", "model": "claude-sonnet-4-5-20250929"},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "suite {out}", "failure_exit_codes": [1, 2]},
@@ -104,7 +104,7 @@ def test_bootstrap_hands_the_acceptance_failure_codes_to_the_graph(tmp_path: Pat
 def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path: Path) -> None:
     """ADR-0007: the run never runs a `check` control, and only looks for `attempt` programs."""
     config = {
-        "profile": "python-uv@0.3",
+        "profile": "python-uv@0.4",
         "backend": {"kind": "fake", "model": "claude-sonnet-4-5-20250929"},
         "controls": [
             {"id": "unit", "stage": "check"},
@@ -146,7 +146,7 @@ def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path:
 
 
 def test_python_uv_resolves_to_the_proved_level(tmp_path: Path) -> None:
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.3"}', encoding="utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.4"}', encoding="utf-8")
     config = load_config(tmp_path)
     controls = controls_of_stage(domain_controls(config), ATTEMPT)
 
@@ -166,7 +166,7 @@ def test_doctor_names_only_the_blocking_controls_the_project_added_on_the_driver
         {"id": "exenta", "level": "L2", "run": "x", "report": "exit-code", "driver": False},
         {"id": "medida", "level": "L2", "run": "y", "report": "exit-code", "mode": "measure"},
     ]
-    config_text = json.dumps({"profile": "python-uv@0.3", "controls": added})
+    config_text = json.dumps({"profile": "python-uv@0.4", "controls": added})
     (tmp_path / "lictor.json").write_text(config_text, encoding="utf-8")
     config = load_config(tmp_path)
 

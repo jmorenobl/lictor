@@ -76,6 +76,7 @@ def _pytest(
     plugins: str = "lictor_project_path",
     extra_path: Path | None = None,
     python: str = sys.executable,
+    sources: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     paths = [str(_PLUGIN_DIR), *([str(extra_path)] if extra_path is not None else [])]
     env = {
@@ -86,6 +87,7 @@ def _pytest(
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
         "PYTEST_PLUGINS": plugins,
         "PYTEST_ADDOPTS": "-o pythonpath= -p no:cacheprovider",
+        **({"LICTOR_SOURCES": sources} if sources is not None else {}),
     }
     return subprocess.run(
         [python, "-B", "-m", "pytest", "-q", "-W", "error", *args],
@@ -512,3 +514,100 @@ def test_the_backport_gets_a_distribution_of_its_own_class(tmp_path: Path) -> No
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "3 passed" in done.stdout
+
+
+# A uv workspace: each member's root on the path, and its distribution (ADR-0027, points 3, 4).
+
+_MEMBER = """\
+[project]
+name = "{name}"
+version = "{version}"
+{scripts}
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+"""
+
+_WORKSPACE_TEST = """\
+import sys
+from importlib.metadata import PackageNotFoundError, distribution, version
+
+import pytest
+
+
+def test_each_member_is_importable_behind_the_dependencies():
+    import encina_cli
+    import encina_portal
+
+    assert encina_portal.uses_cli() == "cli"
+    packages = max(i for i, p in enumerate(sys.path) if p.endswith("site-packages"))
+    roots = [i for i, p in enumerate(sys.path) if p.endswith(("cli/src", "portal/src"))]
+    assert len(roots) == 2
+    assert min(roots) > packages
+
+
+def test_each_member_has_its_distribution():
+    assert version("encina-cli") == "0.2.0"
+    assert version("encina-portal") == "0.1.0"
+    cli = distribution("encina-cli")
+    assert [e.value for e in cli.entry_points if e.name == "encina"] == ["encina_cli:main"]
+    assert str(cli.locate_file("x")).endswith("cli/src/x")
+
+
+def test_a_virtual_root_has_none():
+    with pytest.raises(PackageNotFoundError):
+        version("encina")
+"""
+
+
+def _workspace(root: Path) -> Path:
+    (root / "pyproject.toml").write_text(
+        '[tool.uv.workspace]\nmembers = ["portal", "cli"]\n', encoding="utf-8"
+    )
+    members = {
+        "cli": ("encina-cli", "0.2.0", '[project.scripts]\nencina = "encina_cli:main"\n'),
+        "portal": ("encina-portal", "0.1.0", ""),
+    }
+    for folder, (name, version, scripts) in members.items():
+        package = root / folder / "src" / name.replace("-", "_")
+        package.mkdir(parents=True)
+        (root / folder / "pyproject.toml").write_text(
+            _MEMBER.format(name=name, version=version, scripts=scripts), encoding="utf-8"
+        )
+    (root / "cli" / "src" / "encina_cli" / "__init__.py").write_text(
+        'def main():\n    return "cli"\n', encoding="utf-8"
+    )
+    (root / "portal" / "src" / "encina_portal" / "__init__.py").write_text(
+        "from encina_cli import main\n\n\ndef uses_cli():\n    return main()\n",
+        encoding="utf-8",
+    )
+    (root / "tests").mkdir()
+    (root / "tests" / "test_workspace.py").write_text(_WORKSPACE_TEST, encoding="utf-8")
+    return root
+
+
+def test_a_workspace_puts_each_root_on_the_path_and_registers_each_member(tmp_path: Path) -> None:
+    done = _pytest(_workspace(tmp_path), sources="cli/src:portal/src")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "3 passed" in done.stdout
+
+
+def test_xdist_workers_get_every_root_too(tmp_path: Path) -> None:
+    done = _pytest(
+        _workspace(tmp_path),
+        "-n",
+        "2",
+        plugins="lictor_project_path,xdist.plugin",
+        sources="cli/src:portal/src",
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "3 passed" in done.stdout
+
+
+def test_without_the_variable_only_src_is_on_the_path(tmp_path: Path) -> None:
+    done = _pytest(_workspace(tmp_path))
+
+    assert done.returncode != 0
+    assert "No module named 'encina_cli'" in done.stdout

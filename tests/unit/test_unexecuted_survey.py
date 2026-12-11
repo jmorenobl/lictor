@@ -14,7 +14,7 @@ from lictor.domain.survey import SurveyedCommand, SurveyedTests, SurveyReport
 from lictor.domain.unexecuted import Unexecuted, UnexecutedChanges
 
 _REPORT = SurveyReport(
-    code_dir="src",
+    code_dirs=("src",),
     modules=("pkg",),
     commands=(SurveyedCommand("unit", True, tests=True, paths=("tests",), selects=True),),
     tests=(

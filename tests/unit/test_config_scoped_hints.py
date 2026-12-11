@@ -13,7 +13,7 @@ from lictor.domain.hints import MAX_HINTS_CHARS, ScopedHint
 
 
 def _project(root: Path, extra: dict[str, object] | None = None) -> Path:
-    payload = {"version": "0.1", "profile": "python-uv@0.3", "hints": "H", **(extra or {})}
+    payload = {"version": "0.1", "profile": "python-uv@0.4", "hints": "H", **(extra or {})}
     (root / "lictor.json").write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
