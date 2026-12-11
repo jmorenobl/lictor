@@ -182,3 +182,71 @@ def test_nothing_unexecuted_says_so() -> None:
     assert unexecuted_lines(UnexecutedChanges()) == [
         "- Nada: cada fichero que cambió lo ejecuta o lo lee algún control."
     ]
+
+
+def test_the_code_note_follows_every_code_dir_and_only_them() -> None:
+    """With a workspace the code is in several roots (ADR-0027): a change in any is code."""
+    report = SurveyReport(
+        code_dirs=("cli/src", "portal/src"),
+        modules=("pkg",),
+        commands=_REPORT.commands,
+        tests=_REPORT.tests,
+    )
+    present = _PRESENT | {"portal/src/pkg/b.py"}
+
+    def notes(changed: list[str]) -> tuple[str, ...]:
+        tree = FinalTree(report, _SPOTS, present)
+        return unexecuted_changes(changed, tree, _RULES, _RAN).notes
+
+    assert notes(["portal/src/pkg/b.py"]) == (CODE_NOTE,)
+    assert notes(["tests/unit/test_a.py"]) == ()
+
+
+def test_the_record_keeps_its_fields_by_name() -> None:
+    found = UnexecutedChanges(
+        files=(Unexecuted("README.md", "no_es_codigo"),), deleted=("a.py",), accepted=1
+    )
+
+    assert unexecuted_record(found, "s", "h") == {
+        "started_at": "s",
+        "head": "h",
+        "files": [{"path": "README.md", "kind": "no_es_codigo"}],
+        "deleted": ["a.py"],
+        "accepted": 1,
+        "notes": [],
+        "problem": None,
+    }
+    assert unexecuted_record("falló", "s", "h") == {
+        "started_at": "s",
+        "head": "h",
+        "problem": "falló",
+    }
+
+
+def test_a_record_read_back_drops_what_isnt_one_of_its_fields() -> None:
+    record = {
+        "files": [
+            {"path": "README.md", "kind": "no_es_codigo"},
+            {"path": "x.py", "kind": "inventado"},
+            {"path": 1, "kind": "no_es_codigo"},
+            "suelto",
+        ],
+        "deleted": "a.py",
+        "accepted": True,
+        "notes": ["n", 2],
+        "problem": None,
+    }
+
+    assert unexecuted_from_record(record) == UnexecutedChanges(
+        files=(Unexecuted("README.md", "no_es_codigo"),), deleted=(), accepted=0, notes=("n",)
+    )
+
+
+def test_several_files_of_one_kind_go_on_one_line() -> None:
+    found = UnexecutedChanges(
+        files=(Unexecuted("README.md", "no_es_codigo"), Unexecuted("b.txt", "no_es_codigo"))
+    )
+
+    assert unexecuted_lines(found) == [
+        "- No es Python: ningún control lo ejecuta: `README.md`, `b.txt`"
+    ]

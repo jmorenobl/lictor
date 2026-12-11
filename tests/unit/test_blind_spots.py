@@ -1023,3 +1023,22 @@ def test_each_member_s_metadata_is_told_with_its_folder() -> None:
     assert detail == "portal: metadata del proyecto encina-portal 0.1.0"
     assert len(warnings) == 1
     assert warnings[0].startswith("cli: La metadata del proyecto no está en la verificación")
+
+
+def test_a_members_metadata_without_a_distribution_keeps_its_folder() -> None:
+    """Each member's distribution is its own (ADR-0027): why it has none says whose it is."""
+    report = survey_report(
+        {
+            **GOOD,
+            "metadata": [
+                {"problem": "sale de git", "owner": "cli"},
+                {"not_installed": "sin [build-system]", "owner": "portal"},
+            ],
+        }
+    )
+
+    assert isinstance(report, SurveyReport)
+    assert report.metadata == (
+        ProjectMetadata(problem="sale de git", owner="cli"),
+        ProjectMetadata(not_installed="sin [build-system]", owner="portal"),
+    )
