@@ -11,14 +11,24 @@ from lictor.domain.errors import ConfigError
 from lictor.domain.sources import (
     PROJECT_OWNER,
     Candidate,
+    Member,
     Root,
     Sources,
+    SourcesFacts,
+    TopModule,
     WorkspaceRoot,
     WorkspaceTable,
+    expand_command,
+    expand_paths,
+    expand_text,
     is_member,
     member_depths,
+    requirement_name,
     resolve_sources,
     single_root,
+    sources_check,
+    sources_value,
+    unreached_members,
     workspace_table,
 )
 
@@ -291,7 +301,7 @@ def test_a_symlinked_member_folder_isnt_followed(tmp_path: Path) -> None:
 
 def _workspace_project(root: Path) -> Path:
     project = _project(root, WORKSPACE, {"portal": MEMBER, "cli": MEMBER})
-    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.3"}), encoding="utf-8")
+    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.4"}), encoding="utf-8")
     return project
 
 
@@ -306,7 +316,7 @@ def test_loading_a_workspace_keeps_its_roots(tmp_path: Path) -> None:
 def test_a_person_cant_write_the_roots(tmp_path: Path) -> None:
     project = _workspace_project(tmp_path)
     (project / "lictor.json").write_text(
-        json.dumps({"profile": "python-uv@0.3", "sources": {"root": "lib"}}), encoding="utf-8"
+        json.dumps({"profile": "python-uv@0.4", "sources": {"root": "lib"}}), encoding="utf-8"
     )
 
     with pytest.raises(ConfigError, match="sources"):
@@ -317,3 +327,173 @@ def test_a_profile_without_sources_resolves_none() -> None:
     generic = load_profile("generic", DEFAULT_PROFILES_DIR)
 
     assert generic.sources is None
+
+
+# `{source}` (ADR-0027, point 2).
+
+TWO = ("portal/src", "cli/src")
+
+
+@pytest.mark.parametrize(
+    ("command", "expanded"),
+    [
+        ("uv run mypy {source}", "uv run mypy portal/src cli/src"),
+        ("pytest --cov={source} -q", "pytest --cov=portal/src --cov=cli/src -q"),
+        ("x {source} --out {out}", "x portal/src cli/src --out {out}"),
+        ("for d in {source}; do", "for d in portal/src; cli/src; do"),
+        ("uv run ruff check", "uv run ruff check"),
+    ],
+)
+def test_a_command_repeats_each_word_once_per_root(command: str, expanded: str) -> None:
+    assert expand_command(command, TWO) == expanded
+
+
+def test_with_one_root_a_command_is_as_if_src_were_written() -> None:
+    assert expand_command("uv run mypy {source}", ("src",)) == "uv run mypy src"
+
+
+def test_a_list_of_paths_gets_one_entry_per_root_without_repeating() -> None:
+    paths = ["{source}/", "tests/unit/", "portal/src/", "{source}/*/migrations"]
+
+    assert expand_paths(paths, TWO) == [
+        "portal/src/",
+        "cli/src/",
+        "tests/unit/",
+        "portal/src/*/migrations",
+        "cli/src/*/migrations",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expanded"),
+    [
+        (
+            "El código va en {source}/<paquete>/.",
+            "El código va en portal/src/<paquete>/, cli/src/<paquete>/.",
+        ),
+        ("en {source}/, con", "en portal/src/, cli/src/, con"),
+        ("raíces: {source}...", "raíces: portal/src, cli/src..."),
+        ("(`{source}/`)", "(`portal/src/`), (`cli/src/`)"),
+        ("sin raíz", "sin raíz"),
+    ],
+)
+def test_a_text_lists_the_roots_with_its_final_punctuation_once(text: str, expanded: str) -> None:
+    assert expand_text(text, TWO) == expanded
+
+
+def test_with_one_root_a_text_is_as_if_src_were_written() -> None:
+    assert expand_text("va en {source}/<paquete>/.", ("src",)) == "va en src/<paquete>/."
+
+
+def test_the_variable_joins_the_roots_with_a_colon() -> None:
+    assert sources_value(TWO) == "portal/src:cli/src"
+
+
+def test_a_workspace_without_any_root_is_refused() -> None:
+    with pytest.raises(ConfigError, match=r"Ningún miembro .* tiene código en src/"):
+        _resolve(("docs",), [_member("docs", src=False)])
+
+
+# What `doctor` says of the roots (ADR-0027, point 8).
+
+TWO_SOURCES = Sources(
+    roots=(Root("cli/src", "cli"), Root("portal/src", "portal")),
+    without_root=("docs",),
+    workspace="pyproject.toml",
+)
+
+
+_MODULES = {"cli/src": (TopModule("encina_cli"),), "portal/src": (TopModule("portal"),)}
+
+
+def _facts(
+    modules: dict[str, tuple[TopModule, ...]] = _MODULES,
+    flat: tuple[str, ...] = (),
+    root_requires: tuple[str, ...] | None = None,
+    members: tuple[Member, ...] = (),
+) -> SourcesFacts:
+    return SourcesFacts(TWO_SOURCES, modules, flat, root_requires, members)
+
+
+def test_the_check_names_the_roots_and_warns_of_a_member_without_one() -> None:
+    detail, warnings, problems = sources_check(_facts())
+
+    assert detail == "cli/src, portal/src (del workspace de pyproject.toml)"
+    assert warnings == (
+        "docs no tiene código en src/, así que no tiene raíz: confirma el primer fichero de su "
+        "paquete (docs/src/<paquete>/__init__.py) para que el agente escriba ahí.",
+    )
+    assert problems == ()
+
+
+def test_a_flat_member_stops_the_run_instead_of_warning() -> None:
+    _, warnings, problems = sources_check(_facts(flat=("docs",)))
+
+    assert warnings == ()
+    assert len(problems) == 1
+    assert problems[0].startswith("docs tiene código fuera de src/ y ninguna raíz")
+
+
+@pytest.mark.parametrize(
+    ("cli", "portal", "shared"),
+    [
+        (TopModule("acme"), TopModule("acme"), True),
+        (TopModule("acme", namespace=True), TopModule("acme"), True),
+        (TopModule("acme", namespace=True), TopModule("acme", namespace=True), False),
+        (TopModule("cli"), TopModule("portal"), False),
+    ],
+)
+def test_two_roots_with_one_module_stop_the_run_unless_a_namespace_in_both(
+    cli: TopModule, portal: TopModule, shared: bool
+) -> None:
+    facts = _facts(modules={"cli/src": (cli,), "portal/src": (portal,)})
+
+    _, _, problems = sources_check(facts)
+
+    assert bool(problems) is shared
+    if shared:
+        assert problems[0].startswith("acme está en varias raíces (cli/src, portal/src)")
+
+
+@pytest.mark.parametrize(
+    ("root_requires", "cli_requires", "unreached"),
+    [
+        (["encina-portal"], ["encina-cli"], ()),  # through another member
+        (["Encina_Portal[x] ; python_version >= '3.0'", "encina.cli>=1"], [], ()),
+        (["encina-portal"], [], ("cli",)),
+        ([], [], ("cli", "portal")),
+    ],
+)
+def test_a_project_root_must_reach_every_member(
+    root_requires: list[str], cli_requires: list[str], unreached: tuple[str, ...]
+) -> None:
+    members = (
+        Member("cli", "encina-cli"),
+        Member("portal", "encina-portal", tuple(cli_requires)),
+    )
+
+    assert unreached_members(root_requires, members) == unreached
+
+
+def test_a_member_a_project_root_doesnt_reach_stops_the_run() -> None:
+    facts = _facts(root_requires=(), members=(Member("cli", "encina-cli"),))
+
+    _, _, problems = sources_check(facts)
+
+    assert problems == (
+        "La raíz es un proyecto y no depende de cli: fuera de Lictor no se instala, y la "
+        "verificación vería código que nadie más puede importar. Añádelo a sus dependencias "
+        "({ workspace = true }), o haz la raíz virtual (sin [project])",
+    )
+
+
+def test_a_virtual_root_reaches_every_member() -> None:
+    assert sources_check(_facts(members=(Member("cli", "encina-cli"),)))[2] == ()
+
+
+@pytest.mark.parametrize(
+    ("requirement", "name"),
+    [("Foo_Bar[x]>=1 ; python_version < '4'", "foo-bar"), ("a.b", "a-b"), ("  ", None)],
+)
+def test_a_requirement_is_named_as_pep_503_compares_it(requirement: str, name: str | None) -> None:
+    assert requirement_name(requirement) == name

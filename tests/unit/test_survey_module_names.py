@@ -9,7 +9,7 @@ from lictor.domain.reports import InvalidReport
 from lictor.domain.survey import SurveyReport, module_names_warning, survey_report
 
 BASE: dict[str, Any] = {
-    "code": {"dir": "src", "modules": ["pkg"]},
+    "code": {"dirs": ["src"], "modules": ["pkg"]},
     "commands": [],
     "tests": [],
     "loaded": [],
@@ -20,7 +20,7 @@ ADVICE = "con la raíz, {grupos} chocan; cambia la configuración."
 
 
 def _report(*groups: tuple[str, ...]) -> SurveyReport:
-    return SurveyReport(code_dir="src", modules=(), commands=(), module_names=groups)
+    return SurveyReport(code_dirs=("src",), modules=(), commands=(), module_names=groups)
 
 
 def test_a_survey_without_the_fact_has_no_groups() -> None:

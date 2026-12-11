@@ -145,7 +145,8 @@ class ProjectMetadata:
     with what the person can do (`fix`); otherwise
     `name` and `version` are what the project's code finds of itself in the verification, with each
     group of entry points and how many it has; `unread` names what the project leaves to its
-    backend and is missing from them.
+    backend and is missing from them. `owner` is the folder whose project file was read: `.` for
+    the project's own, or a member's of a workspace (ADR-0027, point 9).
     """
 
     name: str = ""
@@ -155,13 +156,15 @@ class ProjectMetadata:
     problem: str | None = None
     fix: str | None = None
     not_installed: str | None = None
+    owner: str = "."
 
 
 @dataclass(frozen=True)
 class SurveyReport:
     """Everything the survey saw of HEAD, and what it skipped."""
 
-    code_dir: str
+    # The code roots, in order: `src`, or each member's of a workspace (ADR-0027, point 9).
+    code_dirs: tuple[str, ...]
     modules: tuple[str, ...]
     commands: tuple[SurveyedCommand, ...]
     tests: tuple[SurveyedTests, ...] = ()
@@ -171,8 +174,9 @@ class SurveyReport:
     unreadable: tuple[str, ...] = ()
     ci: tuple[SurveyedCi, ...] = ()
     ci_unreadable: tuple[str, ...] = ()
-    # None when the survey says nothing of it: a profile whose code has no such metadata.
-    metadata: ProjectMetadata | None = None
+    # One per folder that owns a root; none when the survey says nothing of it: a profile whose
+    # code has no such metadata.
+    metadata: tuple[ProjectMetadata, ...] = ()
     # The folders of tests whose files the project's own run of its tests would import with one
     # name when two are called alike, in groups (F11 of the 0.34.0's review).
     module_names: tuple[tuple[str, ...], ...] = ()
@@ -241,27 +245,45 @@ def _program(raw: object, what: str) -> LaunchedProgram | None:
     )
 
 
-def _metadata(raw: object) -> ProjectMetadata | None:
+def _code_dirs(raw: object) -> tuple[str, ...]:
+    dirs = _paths(raw, "code.dirs")
+    if not dirs:
+        raise _BadSurveyError("code.dirs está vacía")
+    return dirs
+
+
+def _metadatas(raw: object) -> tuple[ProjectMetadata, ...]:
     if raw is None:
-        return None
-    data = _map(raw, "metadata")
+        return ()
+    return tuple(
+        _metadata(item, f"metadata[{index}]") for index, item in enumerate(_list(raw, "metadata"))
+    )
+
+
+def _metadata(raw: object, what: str) -> ProjectMetadata:
+    data = _map(raw, what)
+    owner = _path(data.get("owner", "."), f"{what}.owner")
     if "not_installed" in data:
-        return ProjectMetadata(not_installed=_text(data["not_installed"], "metadata.not_installed"))
+        return ProjectMetadata(
+            not_installed=_text(data["not_installed"], f"{what}.not_installed"), owner=owner
+        )
     if "problem" in data:
         fix = data.get("fix")
         return ProjectMetadata(
-            problem=_text(data["problem"], "metadata.problem"),
-            fix=None if fix is None else _text(fix, "metadata.fix"),
+            problem=_text(data["problem"], f"{what}.problem"),
+            fix=None if fix is None else _text(fix, f"{what}.fix"),
+            owner=owner,
         )
-    groups = _map(data.get("groups"), "metadata.groups")
+    groups = _map(data.get("groups"), f"{what}.groups")
     return ProjectMetadata(
-        name=_text(data.get("name"), "metadata.name"),
-        version=_text(data.get("version"), "metadata.version"),
+        name=_text(data.get("name"), f"{what}.name"),
+        version=_text(data.get("version"), f"{what}.version"),
         groups=tuple(
-            (group, _count(count, f"metadata.groups.{group}", 1))
+            (group, _count(count, f"{what}.groups.{group}", 1))
             for group, count in sorted(groups.items())
         ),
-        unread=_texts(data.get("unread"), "metadata.unread"),
+        unread=_texts(data.get("unread"), f"{what}.unread"),
+        owner=owner,
     )
 
 
@@ -471,7 +493,7 @@ def survey_report(data: object) -> SurveyReport | InvalidReport:
         )
         skipped = _map(root.get("skipped"), "skipped")
         return SurveyReport(
-            code_dir=_path(code.get("dir"), "code.dir"),
+            code_dirs=_code_dirs(code.get("dirs")),
             modules=_texts(code.get("modules"), "code.modules"),
             commands=commands,
             tests=tests,
@@ -480,7 +502,7 @@ def survey_report(data: object) -> SurveyReport | InvalidReport:
             projects=_paths(skipped.get("projects"), "skipped.projects"),
             unreadable=_paths(skipped.get("unreadable"), "skipped.unreadable"),
             ci=ci,
-            metadata=_metadata(root.get("metadata")),
+            metadata=_metadatas(root.get("metadata")),
             module_names=_module_names(root),
         )
     except _BadSurveyError as bad:

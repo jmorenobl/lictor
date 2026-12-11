@@ -73,7 +73,8 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> Generator[None
     wrapper: the new style needs pluggy 1.2, newer than some pytest 7 installs.
     """
     root = early_config.invocation_params.dir
-    sys.path.append(str(root / "src"))
+    for source in lictor_metadata.code_roots(root):
+        sys.path.append(str(source))
     _append_declared(root, early_config.inipath)
     register_metadata(root)
     yield
@@ -87,20 +88,23 @@ def _append_declared(root: Path, inipath: Any) -> None:
 
 
 def register_metadata(root: Path) -> None:
-    """Make the project's distribution visible to `importlib.metadata`, if it would have one.
+    """Make the distribution of each owner of a root visible to `importlib.metadata`.
 
-    Registering is idempotent: what is already found, installed or registered by an outer
+    A project without a workspace has one, its own; a workspace, one per member with code, and
+    the root's if it is a project with code (ADR-0027, point 4). Each is registered only if it
+    would have one, and only once: what is already found, installed or registered by an outer
     `pytest.main` of the same project, wins, so a nested one adds no second finder (in 3.9
     `entry_points()` gave every entry twice); one of another project, or of none, leaves the outer
     one alone.
     """
-    found = lictor_metadata.read(root)
-    if isinstance(found, str):
-        return
-    try:
-        importlib_metadata.distribution(found.name)
-    except importlib_metadata.PackageNotFoundError:
-        sys.meta_path.append(ProjectFinder(found, root))
+    for owner in lictor_metadata.owners(root):
+        found = lictor_metadata.read(owner)
+        if isinstance(found, str):
+            continue
+        try:
+            importlib_metadata.distribution(found.name)
+        except importlib_metadata.PackageNotFoundError:
+            sys.meta_path.append(ProjectFinder(found, owner))
 
 
 class ProjectFiles:
@@ -148,7 +152,10 @@ def _distribution_class(context: Any) -> type:
 
 
 class ProjectFinder(importlib_metadata.DistributionFinder):
-    """Finds the project's distribution by its normalized name, and no module."""
+    """Finds one distribution by its normalized name, and no module.
+
+    `root` is the folder that owns it: the project's, or a member's, whose `src` it answers for.
+    """
 
     def __init__(self, found: lictor_metadata.Metadata, root: Path) -> None:
         self.found = found
@@ -159,7 +166,7 @@ class ProjectFinder(importlib_metadata.DistributionFinder):
         return None
 
     def find_distributions(self, context: Any = None) -> list[Any]:
-        """Only for its name, or any, and only where the search looks at the project's `src`."""
+        """Only for its name, or any, and only where the search looks at its owner's `src`."""
         name = getattr(context, "name", None)
         if name is not None and lictor_metadata.normalized(name) != self.key:
             return []

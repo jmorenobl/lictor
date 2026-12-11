@@ -84,7 +84,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_load_python_uv_profile() -> None:
     profile = load_profile("python-uv")
     assert profile.name == "python-uv"
-    assert profile.version == "0.3"
+    assert profile.version == "0.4"
     assert profile.status == "stable"
     assert profile.detect == ["pyproject.toml"]
     assert "tests/acceptance/" in profile.paths.driver
@@ -132,9 +132,9 @@ def test_the_driver_is_told_not_to_touch_the_import_path() -> None:
 
 
 def test_load_profile_with_version_suffix() -> None:
-    profile = load_profile("python-uv@0.3")
+    profile = load_profile("python-uv@0.4")
     assert profile.name == "python-uv"
-    assert profile.version == "0.3"
+    assert profile.version == "0.4"
 
 
 def test_load_profile_unknown_or_wrong_version_raises_config_error() -> None:
@@ -172,10 +172,10 @@ def test_each_profile_adds_its_section_to_the_skill(tmp_path: Path) -> None:
     ("name", "why"),
     [
         ("cobol", r"Perfil desconocido: 'cobol'\. Los de esta versión: generic, python-uv"),
-        ("python-uv@0.1", "ya no existe: usa python-uv@0.3"),
+        ("python-uv@0.1", "ya no existe: usa python-uv@0.4"),
         (
             "python-uv@0.2",
-            "ya no existe: usa python-uv@0.3, que hace fallar en unit los tests que usan lo que "
+            "ya no existe: usa python-uv@0.4, que hace fallar en unit los tests que usan lo que "
             "quitará la próxima versión mayor de pytest",
         ),
         ("python-uv@9.9", "no coincide"),
@@ -187,7 +187,7 @@ def test_a_profile_asked_for_is_refused_as_init_would_refuse_it(name: str, why: 
 
 
 def test_a_profile_asked_for_with_its_version_gives_its_name() -> None:
-    assert PackagedProfiles().requested("python-uv@0.3") == "python-uv"
+    assert PackagedProfiles().requested("python-uv@0.4") == "python-uv"
     assert PackagedProfiles().requested("python-uv") == "python-uv"
 
 
@@ -482,6 +482,12 @@ def test_detect_profile_raises_when_no_match(tmp_path: Path) -> None:
     assert exc_info.value.exit_code == ExitCode.PRECONDITION
 
 
+def _profile_with_src() -> Profile:
+    """The profile as a project without a workspace resolves it: `{source}` is `src`."""
+    text = (DEFAULT_PROFILES_DIR / "python-uv.json").read_text(encoding="utf-8")
+    return Profile.model_validate_json(text.replace("{source}", "src"))
+
+
 def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     tmp_path: Path,
 ) -> None:
@@ -490,18 +496,18 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     cfg = init_config_file(tmp_path)
     config_path = tmp_path / "lictor.json"
     assert config_path.is_file()
-    assert cfg.profile_name == "python-uv@0.3"
+    assert cfg.profile_name == "python-uv@0.4"
     assert cfg.to_write == ()
 
     raw_disk = json.loads(config_path.read_text(encoding="utf-8"))
     assert "detect" not in raw_disk
     assert "status" not in raw_disk
-    assert raw_disk["profile"] == "python-uv@0.3"
+    assert raw_disk["profile"] == "python-uv@0.4"
 
     loaded = load_config(tmp_path)
     assert loaded.version == "0.1"
-    assert loaded.profile == "python-uv@0.3"
-    profile = load_profile("python-uv")
+    assert loaded.profile == "python-uv@0.4"
+    profile = _profile_with_src()
     assert loaded.paths == profile.paths
     assert loaded.controls == profile.controls
     assert loaded.agent_tools == profile.agent_tools
@@ -521,7 +527,7 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
 
 def test_load_config_from_repo_root_lictor_json() -> None:
     cfg = load_config(REPO_ROOT / "lictor.json")
-    assert cfg.profile == "python-uv@0.3"
+    assert cfg.profile == "python-uv@0.4"
     assert cfg.paths.writable == ["src/", "tests/unit/"]
     assert any(c.id == "architecture" for c in cfg.controls)
 
@@ -637,7 +643,7 @@ def test_load_config_errors_on_missing_or_invalid_json(tmp_path: Path) -> None:
         load_config(bad_json)
 
     invalid_cfg = tmp_path / "invalid.json"
-    invalid_cfg.write_text(json.dumps({"profile": "python-uv@0.3", "backend": {"model": "opus"}}))
+    invalid_cfg.write_text(json.dumps({"profile": "python-uv@0.4", "backend": {"model": "opus"}}))
     with pytest.raises(ConfigError):
         load_config(invalid_cfg)
 
@@ -666,7 +672,7 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
     config.write_text(
         json.dumps(
             {
-                "profile": "python-uv@0.3",
+                "profile": "python-uv@0.4",
                 "acceptance": {"run": "otra {out}"},
             }
         ),
@@ -682,7 +688,7 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
 def _project_acceptance(tmp_path: Path, acceptance: dict[str, object]) -> LictorConfig:
     config = tmp_path / "lictor.json"
     config.write_text(
-        json.dumps({"profile": "python-uv@0.3", "acceptance": acceptance}), encoding="utf-8"
+        json.dumps({"profile": "python-uv@0.4", "acceptance": acceptance}), encoding="utf-8"
     )
     return load_config(config)
 
@@ -723,7 +729,8 @@ def test_a_selector_names_its_scenario_and_no_report(select: str, says: str) -> 
 def test_profile_declares_how_verification_stays_out_of_the_agents_reach() -> None:
     profile = load_profile("python-uv")
     env = profile.verification.env
-    assert "--no-install-project" in profile.verification.prepare
+    assert "--no-install-workspace" in profile.verification.prepare
+    assert "--all-packages" in profile.verification.prepare
     assert "--frozen" in profile.verification.prepare
     assert env["UV_PROJECT_ENVIRONMENT"] == "{env_dir}"
     assert env["UV_LINK_MODE"] == "copy"
@@ -818,7 +825,7 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
                 "typing",
             },
         ),
-        (lictor_metadata.__file__, {"ast", "importlib", "pathlib", "re", "typing"}),
+        (lictor_metadata.__file__, {"ast", "importlib", "os", "pathlib", "re", "typing"}),
         (
             lictor_outcome.__file__,
             {
@@ -1039,7 +1046,7 @@ def test_invalid_banned_pattern_is_rejected() -> None:
 
 def _project(tmp_path: Path, **fields: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.3", **fields}), encoding="utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.4", **fields}), encoding="utf-8")
     return path
 
 
@@ -1128,7 +1135,7 @@ def test_a_project_adds_what_it_needs_on_top_of_the_profile(tmp_path: Path) -> N
 
     spec = resolve_defences(config).verification
 
-    assert spec.env == profile.env | {"MI_BASE": "sqlite://"}
+    assert spec.env == profile.env | {"MI_BASE": "sqlite://", "LICTOR_SOURCES": "src"}
     assert list(spec.inherit) == [*profile.inherit, "MI_TOKEN"]
     assert list(spec.prepare_inherit) == [*profile.prepare_inherit, "MI_ESPEJO"]
     assert spec.prepare == profile.prepare
@@ -1762,7 +1769,9 @@ def test_init_takes_the_python_version_of_hints_from_requires_python(tmp_path: P
     hints = json.loads((tmp_path / "lictor.json").read_text(encoding="utf-8"))["hints"]
     assert "Python >=3.14" in hints
     assert "3.12" not in hints
-    assert "{" not in hints
+    assert "{requires-python}" not in hints
+    # The roots stay a placeholder, so a member added later is followed (ADR-0027, point 7).
+    assert "El código va en {source}/<paquete>/." in hints
 
 
 @pytest.mark.parametrize(
@@ -1784,7 +1793,7 @@ def test_hints_left_to_the_profile_also_name_the_project_s_python(tmp_path: Path
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\nrequires-python = ">=3.13"\n', encoding="utf-8"
     )
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.3"}', encoding="utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.4"}', encoding="utf-8")
 
     assert load_config(tmp_path).hints.startswith("Python >=3.13,")
 
@@ -1823,7 +1832,7 @@ def test_a_lictor_json_that_asks_for_the_retired_profile_is_told_what_changed(
 
     assert refused.value.exit_code == ExitCode.PRECONDITION
     assert str(refused.value) == (
-        "El perfil python-uv@0.1 ya no existe: usa python-uv@0.3, que mide la cobertura en la "
+        "El perfil python-uv@0.1 ya no existe: usa python-uv@0.4, que mide la cobertura en la "
         "ejecución de unit (ver el CHANGELOG)"
     )
 

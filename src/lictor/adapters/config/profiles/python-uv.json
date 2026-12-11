@@ -1,11 +1,11 @@
 {
   "name": "python-uv",
-  "version": "0.3",
-  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest"},
+  "version": "0.4",
+  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos"},
   "status": "stable",
   "detect": ["pyproject.toml"],
   "paths": {
-    "writable": ["src/", "tests/unit/"],
+    "writable": ["{source}/", "tests/unit/"],
     "driver": ["tests/acceptance/"],
     "protected": ["features/", "tests/acceptance/", "lictor.json", "pyproject.toml", "uv.lock"]
   },
@@ -14,17 +14,17 @@
     "failure_exit_codes": [1],
     "agent_select": "-k test_{scenario_name}",
     "needs_plugins": {"pytest_bdd.plugin": "uv add --dev pytest-bdd"},
-    "driver_hints": "Usa pytest-bdd. Escribe los tests y todas las definiciones de pasos (@given, @when, @then) juntos en tests/acceptance/test_<nombre>.py (o en tests/acceptance/conftest.py) para que pytest los encuentre. Un test por escenario, enlazado con @scenario('../../features/<archivo>.feature', '<nombre>') y llamado test_<id> (por ejemplo test_iva_001). Los pasos @given que devuelvan una entidad deben usar target_fixture='<nombre_fixture>'. Los pasos deben llamar a la interfaz pública en src/ para que fallen por NotImplementedError al ejecutarse con pytest. Crea en src/ la interfaz pública mínima requerida por los pasos, con funciones que lancen NotImplementedError y código limpio que pase lint (por ejemplo, en clases con docstring no agregues 'pass' innecesario). Escribe cada `raise NotImplementedError` en una sola línea. Los pasos leen los valores del Gherkin con parsers, nunca de lo que devuelva el código, y los pasos Entonces comparan con assert el resultado con esos valores. Cada valor del patrón lleva su tipo y no cruza comillas ({importe:d}, \"{codigo:w}\", o parsers.re con [^\"]+): con un {x} sin tipo, que se lo come todo, el margen es del \"{m}\" % casaría también con el margen es del \"10\" % y su recargo del \"2\" %, y el paso más corto ejecutaría el escenario del más largo. Los Dados solo preparan; el resultado que se comprueba lo obtienen el Cuando o el Entonces llamando a la interfaz, y la comprobación va siempre en un Entonces, también cuando el escenario espera un error: guárdalo en el Cuando y compáralo en el Entonces. Un test que falla tiene que fallar porque la interfaz lanza NotImplementedError o por una aserción, nunca por un error del propio test. No escribas tests que no sean de ningún escenario. No toques sys.path: en la verificación src/ ya está en el path de importación, detrás de las dependencias, y ponerlo delante deja que un módulo de src/ sustituya a una dependencia; un driver que lo cambie, o que añada supresiones, se rechaza. Un helper que busca el código de un error de transporte desenvuelve antes los ExceptionGroup (except*): una biblioteca asíncrona puede lanzar el error dentro de un grupo."
+    "driver_hints": "Usa pytest-bdd. Escribe los tests y todas las definiciones de pasos (@given, @when, @then) juntos en tests/acceptance/test_<nombre>.py (o en tests/acceptance/conftest.py) para que pytest los encuentre. Un test por escenario, enlazado con @scenario('../../features/<archivo>.feature', '<nombre>') y llamado test_<id> (por ejemplo test_iva_001). Los pasos @given que devuelvan una entidad deben usar target_fixture='<nombre_fixture>'. Los pasos deben llamar a la interfaz pública en {source}/ para que fallen por NotImplementedError al ejecutarse con pytest. Crea la interfaz pública mínima requerida por los pasos en el paquete al que pertenece cada pieza, dentro de {source}/, con funciones que lancen NotImplementedError y código limpio que pase lint (por ejemplo, en clases con docstring no agregues 'pass' innecesario). Escribe cada `raise NotImplementedError` en una sola línea. Los pasos leen los valores del Gherkin con parsers, nunca de lo que devuelva el código, y los pasos Entonces comparan con assert el resultado con esos valores. Cada valor del patrón lleva su tipo y no cruza comillas ({importe:d}, \"{codigo:w}\", o parsers.re con [^\"]+): con un {x} sin tipo, que se lo come todo, el margen es del \"{m}\" % casaría también con el margen es del \"10\" % y su recargo del \"2\" %, y el paso más corto ejecutaría el escenario del más largo. Los Dados solo preparan; el resultado que se comprueba lo obtienen el Cuando o el Entonces llamando a la interfaz, y la comprobación va siempre en un Entonces, también cuando el escenario espera un error: guárdalo en el Cuando y compáralo en el Entonces. Un test que falla tiene que fallar porque la interfaz lanza NotImplementedError o por una aserción, nunca por un error del propio test. No escribas tests que no sean de ningún escenario. No toques sys.path: en la verificación el código de {source}/ ya está en el path de importación, detrás de las dependencias, y ponerlo delante deja que uno de sus módulos sustituya a una dependencia; un driver que lo cambie, o que añada supresiones, se rechaza. Un helper que busca el código de un error de transporte desenvuelve antes los ExceptionGroup (except*): una biblioteca asíncrona puede lanzar el error dentro de un grupo."
   },
   "controls": [
     {"id": "lint",  "level": "L1", "run": "uv run ruff check", "report": "exit-code", "mode": "block"},
     {"id": "format", "level": "L1", "run": "uv run ruff format --check", "report": "exit-code", "mode": "block", "agent_fix": "uv run ruff format"},
-    {"id": "types", "level": "L1", "run": "uv run mypy src", "report": "exit-code", "mode": "block"},
+    {"id": "types", "level": "L1", "run": "uv run mypy {source}", "report": "exit-code", "mode": "block"},
     {"id": "unit",  "level": "L2", "run": "uv run pytest tests/unit -q --junitxml {out}", "report": "junit", "mode": "block", "empty_exit_codes": [5], "when_exists": "tests/unit"},
-    {"id": "coverage", "level": "L2", "reads": "unit", "adds": "--cov=src --cov-branch --cov-fail-under=0 --cov-report=json:{out}", "report": "coverage", "mode": "measure", "when_plugin": "pytest_cov.plugin", "agent_run": "uv run python -I -B {lictor_files}/lictor_coverage.py tests/unit -q"},
-    {"id": "complexity", "level": "L1", "run": "uv run python -I -B -m lictor_complexity src --out {out}", "report": "complexity", "mode": "measure", "limit": 10, "agent_run": "uv run python -I -B {lictor_files}/lictor_complexity.py src"},
-    {"id": "duplication", "level": "L1", "run": "uv run python -I -B -m lictor_duplication src --out {out}", "report": "duplication", "mode": "measure", "agent_run": "uv run python -I -B {lictor_files}/lictor_duplication.py src"},
-    {"id": "api", "level": "L1", "run": "uv run python -I -B -m lictor_api src --out {out}", "report": "api", "mode": "measure"}
+    {"id": "coverage", "level": "L2", "reads": "unit", "adds": "--cov={source} --cov-branch --cov-fail-under=0 --cov-report=json:{out}", "report": "coverage", "mode": "measure", "when_plugin": "pytest_cov.plugin", "agent_run": "uv run python -I -B {lictor_files}/lictor_coverage.py tests/unit -q"},
+    {"id": "complexity", "level": "L1", "run": "uv run python -I -B -m lictor_complexity {source} --out {out}", "report": "complexity", "mode": "measure", "limit": 10, "agent_run": "uv run python -I -B {lictor_files}/lictor_complexity.py {source}"},
+    {"id": "duplication", "level": "L1", "run": "uv run python -I -B -m lictor_duplication {source} --out {out}", "report": "duplication", "mode": "measure", "agent_run": "uv run python -I -B {lictor_files}/lictor_duplication.py {source}"},
+    {"id": "api", "level": "L1", "run": "uv run python -I -B -m lictor_api {source} --out {out}", "report": "api", "mode": "measure"}
   ],
   "suppressions": ["# noqa", "# type: ignore", "# pragma: no cover"],
   "banned_patterns": [
@@ -45,7 +45,7 @@
   ],
   "driver_exempt_paths": ["conftest.py"],
   "verification": {
-    "prepare": "uv sync --frozen --no-install-project --no-cache",
+    "prepare": "uv sync --frozen --all-packages --no-install-workspace --no-cache",
     "prepare_inherit": [
       "PATH", "TMPDIR", "NETRC",
       "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -79,7 +79,7 @@
     "files": ["python_uv/lictor_project_path.py", "python_uv/lictor_metadata.py", "python_uv/lictor_outcome.py", "python_uv/lictor_impostor.py", "python_uv/lictor_gherkin.py", "python_uv/lictor_targets.py", "python_uv/lictor_doubles.py", "python_uv/lictor_complexity.py", "python_uv/lictor_duplication.py", "python_uv/lictor_coverage.py", "python_uv/lictor_survey.py", "python_uv/lictor_api.py", "python_uv/lictor_with_src.py", "python_uv/lictor_deprecations.py", "python_uv/lictor_module_names.py"]
   },
   "survey": {
-    "run": "uv run python -I -B -m lictor_survey src --in {in} --out {out}",
+    "run": "uv run python -I -B -m lictor_survey {source} --in {in} --out {out}",
     "ci_hooks": {"ruff": "ruff check", "ruff-check": "ruff check", "ruff-format": "ruff format", "mypy": "mypy"},
     "advice": {
       "module_names": "con la configuración de pytest de la raíz, {grupos} dan el mismo nombre de módulo a dos ficheros de tests que se llamen igual, y `pytest` a secas se para al recogerlos («import file mismatch»). Antes del run, pon `--import-mode=importlib` en `addopts` de `[tool.pytest.ini_options]` de pyproject.toml; con él, un test no importa un módulo auxiliar de su carpeta sin `pythonpath`. Si prefieres paquetes, añade un `__init__.py` a las carpetas de tests que no sean de `paths.driver`, para que den nombres distintos (uno en `paths.driver` cuenta como fichero del driver); cambia también qué carpeta entra en el camino de importación. Lictor no cambia tu pyproject.toml."
@@ -101,8 +101,8 @@
     "targets": "LICTOR_TARGETS"
   },
   "agent_tools": ["Bash(uv run pytest:*)", "Bash(uv run ruff:*)", "Bash(uv run mypy:*)", "Bash(uv run python -I -B {lictor_files}/lictor_complexity.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_coverage.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_duplication.py:*)"],
-  "hints": "Python {requires-python}, gestor uv, tests con pytest. El código va en src/<paquete>/.",
-  "code_paths": ["src/"],
+  "hints": "Python {requires-python}, gestor uv, tests con pytest. El código va en {source}/<paquete>/.",
+  "code_paths": ["{source}/"],
   "sources": {"root": "src", "workspace": {"file": "pyproject.toml", "table": "tool.uv.workspace", "project": "project"}},
   "refactor_hints": "- Complejidad ciclomática baja, contada así: 1, más 1 por cada if, elif, ternario, for, while, except, case (salvo un `case _` final), for o if de una comprensión, y operando de un and/or tras el primero; una función anidada o un método cuentan aparte. Divide las que superen el límite que se indica abajo.\n- Sin código repetido: lo que se repite se escribe una vez. Si dos partes recorren lo mismo (dos clases que avanzan igual por los mismos datos), comparte el recorrido, que una use el resultado de la otra o una base común, en lugar de extraer trozos sueltos.\n\nCómo hacerlo, sin que sea un objetivo aparte:\n- No añadas un ayudante con un solo uso ni una capa que solo llama a otra: cada nombre nuevo tiene que quitar algo repetido o complicado. Lo que saques va junto a quien lo usa, salvo que lo usen varios módulos.\n- Nombres que digan qué hace cada cosa, y tipos en todas las firmas, en lo que ya cambies.\n- No cambies la interfaz pública que llaman los tests de aceptación.",
   "rule_files": ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "CONTRIBUTING.md", ".github/copilot-instructions.md"],

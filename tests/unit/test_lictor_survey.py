@@ -33,7 +33,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
 
 def _survey(root: Path, **runs: str) -> dict[str, Any]:
     commands = [{"id": cid, "run": run} for cid, run in runs.items()]
-    return lictor_survey.survey(root, "src", commands, ["pyproject.toml"])
+    return lictor_survey.survey(root, ["src"], commands, ["pyproject.toml"])
 
 
 def _command(report: dict[str, Any], cid: str) -> dict[str, Any]:
@@ -345,7 +345,7 @@ def test_a_file_that_cant_be_parsed_is_named(tmp_path: Path) -> None:
 def test_without_code_in_its_directory_there_are_no_modules(tmp_path: Path) -> None:
     root = _tree(tmp_path, {"pkg/__init__.py": "", **UNIT})
 
-    assert _survey(root, unit="uv run pytest tests -q")["code"] == {"dir": "src", "modules": []}
+    assert _survey(root, unit="uv run pytest tests -q")["code"] == {"dirs": ["src"], "modules": []}
 
 
 def test_the_program_uv_run_launches_says_whether_the_environment_has_it(
@@ -587,7 +587,7 @@ def test_a_checker_reads_the_files_under_its_paths(tmp_path: Path) -> None:
 def _ci(root: Path, *steps: dict[str, Any], **runs: str) -> dict[str, Any]:
     commands = [{"id": cid, "run": run} for cid, run in runs.items()]
     ci = [{"file": "ci.yml", "line": i + 1, "origin": "workflow", **s} for i, s in enumerate(steps)]
-    return lictor_survey.survey(root, "src", commands, ["pyproject.toml"], ci)
+    return lictor_survey.survey(root, ["src"], commands, ["pyproject.toml"], ci)
 
 
 @pytest.mark.parametrize(
@@ -720,18 +720,21 @@ def test_the_survey_reports_the_projects_metadata_as_lictor_metadata_reads_it(
     )
     root = _tree(tmp_path, {**PKG, "pyproject.toml": pyproject})
 
-    assert _survey(root)["metadata"] == {
-        "name": "pkg",
-        "version": "1.0",
-        "groups": {"console_scripts": 1},
-        "unread": [],
-    }
+    assert _survey(root)["metadata"] == [
+        {
+            "name": "pkg",
+            "version": "1.0",
+            "groups": {"console_scripts": 1},
+            "unread": [],
+            "owner": ".",
+        }
+    ]
 
 
 def test_the_survey_says_why_there_is_no_metadata(tmp_path: Path) -> None:
     root = _tree(tmp_path, {**PKG, "pyproject.toml": '[project]\nname = "pkg"\nversion = "1"\n'})
 
-    assert _survey(root)["metadata"]["not_installed"].startswith(
+    assert _survey(root)["metadata"][0]["not_installed"].startswith(
         "pyproject.toml no tiene [build-system]"
     )
 
@@ -745,7 +748,7 @@ LAST_WINS = "[pytest]\naddopts = --import-mode=importlib --import-mode=append\n"
 
 def _module_names(root: Path, driver: list[str], **runs: str) -> list[list[str]]:
     commands = [{"id": cid, "run": run} for cid, run in runs.items()]
-    report = lictor_survey.survey(root, "src", commands, ["pyproject.toml"], driver=driver)
+    report = lictor_survey.survey(root, ["src"], commands, ["pyproject.toml"], driver=driver)
     groups: list[list[str]] = report["module_names"]
     return groups
 

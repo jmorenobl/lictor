@@ -78,3 +78,24 @@ def test_without_a_command_or_with_an_unknown_one_it_says_so(
 def test_a_console_script_of_the_environment_is_found() -> None:
     assert lictor_with_src.console_script("pytest") is not None
     assert lictor_with_src.console_script("no-existe-ninguna-orden-asi") is None
+
+
+def test_in_a_workspace_every_root_is_appended_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`LICTOR_SOURCES` names each member's root (ADR-0027, point 3)."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("LICTOR_SOURCES", "cli/src:portal/src")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        lictor_with_src, "console_script", lambda name: lambda: seen.extend(sys.path[-2:])
+    )
+
+    assert lictor_with_src.main(["lint-imports"], tmp_path) == 0
+    assert seen == [str(tmp_path / "cli" / "src"), str(tmp_path / "portal" / "src")]
+
+
+def test_without_the_variable_the_root_is_src(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LICTOR_SOURCES", raising=False)
+
+    assert lictor_with_src.code_roots(Path("/p")) == [Path("/p/src")]

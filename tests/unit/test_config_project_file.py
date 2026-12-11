@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from lictor.adapters.config.loader import (
+    DEFAULT_PROFILES_DIR,
     config_fingerprint,
     export_config_schema,
     init_config_file,
@@ -18,7 +19,7 @@ from lictor.adapters.config.loader import (
     load_profile,
     resolve_defences,
 )
-from lictor.adapters.config.models import DEFAULT_MODEL, CommandControlConfig
+from lictor.adapters.config.models import DEFAULT_MODEL, CommandControlConfig, Profile
 from lictor.domain.errors import ConfigError, ExitCode
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -37,7 +38,7 @@ def _python_project(root: Path) -> Path:
 
 def _with_controls(tmp_path: Path, controls: list[dict[str, object]]) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.3", "controls": controls}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.4", "controls": controls}), "utf-8")
     return path
 
 
@@ -82,15 +83,21 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
 
     data["backend"]["max_turns"] = {"implement": 40}
     copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.3"):
+    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.4"):
         load_config(copied)
+
+
+def _profile_with_src() -> Profile:
+    """The profile as a project without a workspace resolves it: `{source}` is `src`."""
+    text = (DEFAULT_PROFILES_DIR / "python-uv.json").read_text(encoding="utf-8")
+    return Profile.model_validate_json(text.replace("{source}", "src"))
 
 
 def test_without_controls_the_project_gets_the_profiles(tmp_path: Path) -> None:
     root = _python_project(tmp_path)
     init_config_file(root)
 
-    assert load_config(root).controls == load_profile("python-uv").controls
+    assert load_config(root).controls == _profile_with_src().controls
 
 
 def test_a_control_of_the_profile_changes_only_the_fields_written(tmp_path: Path) -> None:
@@ -120,7 +127,7 @@ def test_the_stage_of_a_profile_control_is_written_by_id(tmp_path: Path) -> None
 
     controls = {c.id: c for c in load_config(path).controls}
 
-    profile_types = next(c for c in load_profile("python-uv").controls if c.id == "types")
+    profile_types = next(c for c in _profile_with_src().controls if c.id == "types")
     assert controls["types"].stage == "check"
     assert controls["types"].mode == profile_types.mode
     assert controls["types"].model_dump(exclude={"stage"}) == profile_types.model_dump(
@@ -300,7 +307,7 @@ def test_a_limit_goes_with_a_complexity_report_and_nothing_else(
 
 def _with_api(tmp_path: Path, api: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.3", "api": api}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.4", "api": api}), "utf-8")
     return path
 
 
@@ -344,7 +351,7 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     still stop a run."""
     path = tmp_path / "lictor.json"
     payload = {
-        "profile": "python-uv@0.3",
+        "profile": "python-uv@0.4",
         "api": {"base": "origin/main"},
         "controls": [{"id": "api", "enabled": False}],
     }

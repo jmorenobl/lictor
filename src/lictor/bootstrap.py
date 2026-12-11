@@ -28,6 +28,7 @@ from lictor.adapters.config.models import (
     domain_controls,
     domain_scoped_hints,
 )
+from lictor.adapters.config.sources import source_facts
 from lictor.adapters.readers.api import ApiReader
 from lictor.adapters.readers.complexity import ComplexityReader
 from lictor.adapters.readers.coverage import CoverageReader
@@ -98,6 +99,7 @@ from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.rules import NO_COMMITS, RedOracle, control_label
 from lictor.domain.run_standing import WorktreeFacts
+from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
 from lictor.domain.stages import ATTEMPT, CHECK
 from lictor.orchestration.graph import GraphContext, checkpoint_state, worst_driver_prompt
 
@@ -233,6 +235,21 @@ def _head_rule_files(root: Path, config: LictorConfig) -> tuple[RuleFile, ...]:
     if not vcs.has_commits():
         raise ConfigError(f"Los ficheros de reglas se leen de HEAD. {NO_COMMITS}")
     return rule_files_at(vcs, "HEAD", rule_files(config))
+
+
+def _source_facts(config: LictorConfig, root: Path) -> SourcesFacts | None:
+    """What the disk says of the roots now, for `doctor` and a new run (ADR-0027, point 8)."""
+    spec = load_profile(config.profile).sources
+    if config.sources is None or spec is None:
+        return None
+    return source_facts(config.sources.domain(), spec, root)
+
+
+def agent_env(config: LictorConfig) -> dict[str, str]:
+    """Lictor's variables for every agent call of a run: the code roots (ADR-0027, point 3)."""
+    if config.sources is None:
+        return {}
+    return {SOURCES_VARIABLE: sources_value(config.sources.domain().paths)}
 
 
 def new_run_id() -> str:
@@ -408,7 +425,9 @@ def bootstrap_runtime(
 
     if executor is None:
         if active_config.backend.kind == "claude-cli":
-            executor = ClaudeCLI(runner, auth=active_config.backend.auth)
+            executor = ClaudeCLI(
+                runner, auth=active_config.backend.auth, lictor_env=agent_env(active_config)
+            )
         elif active_config.backend.kind == "fake":
             fake_config_path = lictor_dir / "fake_executor.json"
             if fake_config_path.is_file():
@@ -548,6 +567,7 @@ def bootstrap_runtime(
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
         generated=_generated(active_config),
+        sources=_source_facts(active_config, resolved_root),
         turn_limits=active_config.backend.max_turns.limits(),
     )
 

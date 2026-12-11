@@ -7,9 +7,11 @@ and writes facts. Which of them is a problem is Lictor's to judge, not this modu
 
     python -I -B -m lictor_survey src --in commands.json --out report.json
 
-`src` is where the project's code lives. `commands.json` holds `{"commands": [{"id", "run"}],
-"detect": [...], "driver": [...]}`: every command a verification runs, the files that make a
-directory a project of its own, and the paths where the driver writes its tests. The report says,
+`src` is where the project's code lives; a workspace gives one root per member, and its members'
+folders are walked as part of the project (ADR-0027). `commands.json` holds
+`{"commands": [{"id", "run"}], "detect": [...], "driver": [...]}`: every command a verification
+runs, the files that make a directory a project of its own, and the paths where the driver writes
+its tests. The report says,
 for each command, whether it is understood (and then the paths it runs or reads, and whether it
 selects among its tests), not known, and the program it launches through `uv run`, with where the
 environment finds it; each file of tests and who runs it; each file the tests load (a
@@ -228,13 +230,15 @@ def _joined(rel: str, name: str) -> str:
 class Tree:
     """The files of a project, as they are in the clone: nothing ignored is there."""
 
-    def __init__(self, root: Path, detect: Sequence[str]) -> None:
+    def __init__(self, root: Path, detect: Sequence[str], members: Sequence[str] = ()) -> None:
+        """`members` are the folders of a workspace that own a code root: part of this project,
+        not other projects, though each has its own project file (ADR-0027, point 9)."""
         self.root = root
         self.projects: list[str] = []
         self.files: list[str] = []
         for current, dirs, names in os.walk(root):
             rel = Path(current).relative_to(root).as_posix()
-            if rel != "." and any(name in names for name in detect):
+            if rel != "." and rel not in members and any(name in names for name in detect):
                 self.projects.append(rel)
                 dirs[:] = []
                 continue
@@ -844,16 +848,22 @@ def _is_testcase(node: ast.ClassDef) -> bool:
     return False
 
 
-def _code_modules(tree: Tree, code: str) -> set[str]:
-    base = tree.root / code
-    if not base.is_dir():
-        return set()
+def _code_modules(tree: Tree, codes: Sequence[str]) -> set[str]:
+    """The top-level modules and packages of every code root."""
     modules = set()
-    for entry in sorted(base.iterdir()):
-        if entry.is_dir() and not entry.name.startswith((".", "_")) and any(entry.rglob("*.py")):
-            modules.add(entry.name)
-        elif entry.suffix == ".py" and not entry.name.startswith("_"):
-            modules.add(entry.stem)
+    for code in codes:
+        base = tree.root / code
+        if not base.is_dir():
+            continue
+        for entry in sorted(base.iterdir()):
+            if (
+                entry.is_dir()
+                and not entry.name.startswith((".", "_"))
+                and any(entry.rglob("*.py"))
+            ):
+                modules.add(entry.name)
+            elif entry.suffix == ".py" and not entry.name.startswith("_"):
+                modules.add(entry.stem)
     return modules
 
 
@@ -903,14 +913,14 @@ def _package(rel: str, level: int) -> str:
     return package.as_posix()
 
 
-def _repo_imports(rel: str, module: ast.Module, tree: Tree, code: str) -> list[str]:
+def _repo_imports(rel: str, module: ast.Module, tree: Tree, codes: Sequence[str]) -> list[str]:
     """The files of the repository, outside the code, that `rel` imports."""
     found: set[str] = set()
     bases = [_basedir(rel, tree), "."]
     for _line, name, names, level in _imports(module):
         roots = [_package(rel, level)] if level else bases
         found.update(_resolved(roots, _targets(name, names), tree))
-    return sorted(p for p in found if not _under(p, [code]) and p != rel)
+    return sorted(p for p in found if not _under(p, codes) and p != rel)
 
 
 def _targets(name: str, names: list[str]) -> list[str]:
@@ -925,7 +935,7 @@ def _resolved(roots: list[str], targets: list[str], tree: Tree) -> set[str]:
 
 def survey(
     root: Path,
-    code: str,
+    codes: Sequence[str],
     commands: Sequence[dict[str, str]],
     detect: Sequence[str],
     ci: Sequence[dict[str, Any]] = (),
@@ -935,26 +945,37 @@ def survey(
     """Every fact of the report: the commands, the tests, what they load and the code's users,
     what each step of the project's CI checks, and the folders of tests that share a module
     name with the driver's or with each other."""
-    tree = Tree(root, detect)
-    modules = _code_modules(tree, code)
+    owners = _owners(codes)
+    tree = Tree(root, detect, members=[o for o in owners if o != "."])
+    modules = _code_modules(tree, codes)
     parsed = [Command(c["id"], c["run"], tree) for c in commands]
     steps = [CiCommand(index, entry, tree) for index, entry in enumerate(ci)]
-    tests = _test_files(tree, code, parsed, steps)
-    loaded = _loaded_files(tree, code, parsed, tests)
+    tests = _test_files(tree, codes, parsed, steps)
+    loaded = _loaded_files(tree, codes, parsed, tests)
     for entry in loaded.values():
         module = tree.parse(entry["path"])
         entry["imports"] = _project_imports(module, modules) if module is not None else []
     return {
-        "code": {"dir": code, "modules": sorted(modules)},
+        "code": {"dirs": list(codes), "modules": sorted(modules)},
         "commands": [_command_record(c, tree) for c in parsed],
         "tests": sorted(tests.values(), key=lambda e: e["path"]),
         "loaded": sorted(loaded.values(), key=lambda e: e["path"]),
-        "code_users": _code_users(tree, code, modules, parsed, set(tests) | set(loaded)),
+        "code_users": _code_users(tree, codes, modules, parsed, set(tests) | set(loaded)),
         "ci": [step.record() for step in steps],
-        "metadata": lictor_metadata.record(root),
+        "metadata": [{**lictor_metadata.record(root / owner), "owner": owner} for owner in owners],
         "module_names": module_name_groups(tree, sorted(tests), driver),
         "skipped": {"projects": tree.projects, "unreadable": sorted(set(tree.unreadable))},
     }
+
+
+def _owners(codes: Sequence[str]) -> list[str]:
+    """The folder that owns each code root, once each: `.` for `src`, a member's otherwise."""
+    found: list[str] = []
+    for code in codes:
+        owner = PurePosixPath(code).parent.as_posix()
+        if owner not in found:
+            found.append(owner)
+    return found
 
 
 def import_mode(tree: Tree) -> str | None:
@@ -1042,14 +1063,14 @@ def module_name_groups(tree: Tree, tests: Sequence[str], driver: Sequence[str]) 
 
 
 def _test_files(
-    tree: Tree, code: str, parsed: list[Command], steps: Sequence[CiCommand] = ()
+    tree: Tree, codes: Sequence[str], parsed: list[Command], steps: Sequence[CiCommand] = ()
 ) -> dict[str, dict[str, Any]]:
     """Each file of tests outside the code, with how many it defines, which commands run it and
     which steps of the CI."""
     patterns = sorted({p for c in parsed if c.tests for p in c.python_files} | set(DEFAULT_FILES))
     tests: dict[str, dict[str, Any]] = {}
     for rel in tree.files:
-        count = _tests_in(tree, rel, code, patterns)
+        count = _tests_in(tree, rel, codes, patterns)
         if count:
             run_by = [c.id for c in parsed if c.tests and _runs(c, rel)]
             tests[rel] = {"path": rel, "tests": count, "run_by": run_by}
@@ -1068,16 +1089,16 @@ def _mark_ci(tests: dict[str, dict[str, Any]], steps: Sequence[CiCommand]) -> No
                 entry.setdefault("ci_run_by", []).append(index)
 
 
-def _tests_in(tree: Tree, rel: str, code: str, patterns: Sequence[str]) -> int:
+def _tests_in(tree: Tree, rel: str, codes: Sequence[str], patterns: Sequence[str]) -> int:
     """How many tests a file outside the code defines, if it is named as a file of tests."""
-    if _under(rel, [code]) or not _is_test_file(rel, patterns):
+    if _under(rel, codes) or not _is_test_file(rel, patterns):
         return 0
     module = tree.parse(rel)
     return _count_tests(module) if module is not None else 0
 
 
 def _loaded_files(
-    tree: Tree, code: str, parsed: list[Command], tests: dict[str, dict[str, Any]]
+    tree: Tree, codes: Sequence[str], parsed: list[Command], tests: dict[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
     """The `conftest.py` each command loads, and the repository's modules its tests import."""
     loaded = _conftests(tree, parsed)
@@ -1089,7 +1110,7 @@ def _loaded_files(
         if (rel, cid) in seen:
             continue
         seen.add((rel, cid))
-        for target in _imported_files(tree, rel, code, tests):
+        for target in _imported_files(tree, rel, codes, tests):
             _mark(loaded, target, "module", cid)
             queue.append((target, cid))
     return loaded
@@ -1105,21 +1126,23 @@ def _conftests(tree: Tree, parsed: list[Command]) -> dict[str, dict[str, Any]]:
     return loaded
 
 
-def _imported_files(tree: Tree, rel: str, code: str, tests: dict[str, dict[str, Any]]) -> list[str]:
+def _imported_files(
+    tree: Tree, rel: str, codes: Sequence[str], tests: dict[str, dict[str, Any]]
+) -> list[str]:
     """The files of the repository `rel` imports that aren't tests themselves."""
     module = tree.parse(rel)
     if module is None:
         return []
-    return [path for path in _repo_imports(rel, module, tree, code) if path not in tests]
+    return [path for path in _repo_imports(rel, module, tree, codes) if path not in tests]
 
 
 def _code_users(
-    tree: Tree, code: str, modules: set[str], parsed: list[Command], taken: set[str]
+    tree: Tree, codes: Sequence[str], modules: set[str], parsed: list[Command], taken: set[str]
 ) -> list[dict[str, Any]]:
     """The other files that import the project, with the commands that name a path above them."""
     users = []
     for rel in tree.files:
-        module = None if _under(rel, [code]) or rel in taken else tree.parse(rel)
+        module = None if _under(rel, codes) or rel in taken else tree.parse(rel)
         imports = _project_imports(module, modules) if module is not None else []
         if imports:
             readers = [c.id for c in parsed if not c.tests and _under(rel, c.paths)]
@@ -1175,18 +1198,21 @@ def _command_record(command: Command, tree: Tree) -> dict[str, Any]:
 def main(argv: Sequence[str]) -> int:
     args = list(argv)
     try:
-        code = args[0]
+        codes = args[: args.index("--in")]
+        if not codes:
+            raise ValueError("falta la raíz del código")
         given = json.loads(Path(args[args.index("--in") + 1]).read_text(encoding="utf-8"))
         out = Path(args[args.index("--out") + 1])
     except (IndexError, ValueError, OSError) as exc:
         print(
-            f"Uso: lictor_survey <código> --in <entrada.json> --out <informe.json> ({exc})",
+            f"Uso: lictor_survey <raíces del código…> --in <entrada.json> --out <informe.json> "
+            f"({exc})",
             file=sys.stderr,
         )
         return 2
     report = survey(
         Path.cwd(),
-        code,
+        codes,
         given.get("commands", []),
         given.get("detect", []),
         given.get("ci", []),

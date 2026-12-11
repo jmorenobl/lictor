@@ -89,6 +89,7 @@ from lictor.domain.rules import (
     retired_text,
 )
 from lictor.domain.run_branches import uncommitted_left_out
+from lictor.domain.sources import SOURCES_CHECK, SourcesFacts, sources_check
 from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning
 from lictor.domain.survey import SurveyReport, module_names_warning
@@ -284,6 +285,7 @@ class CheckPreconditions:
     suppressions: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
     generated: Generated = NO_GENERATED  # the paths a generator writes (ADR-0024)
+    sources: SourcesFacts | None = None  # the code roots of a workspace (ADR-0027)
     turn_limits: TurnLimits = field(default_factory=TurnLimits)  # each role's, told by `doctor`
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
@@ -358,7 +360,7 @@ class CheckPreconditions:
         clashes = guidance_conflicts(self.guidance, self.suppressions, self.banned_patterns)
         if (guidance := self._guidance(clashes)) is not None:
             checks.append(guidance)
-        return [*checks, *self._generated_paths()]
+        return [*checks, *self._generated_paths(), *self._code_roots()]
 
     def _guidance(self, clashes: Sequence[str]) -> PreconditionCheck | None:
         """The size of each text of the hints, the scopes that reach no feature file, and what
@@ -378,6 +380,23 @@ class CheckPreconditions:
         if not features.is_dir():
             return []
         return [p.relative_to(self.project_root).as_posix() for p in features.rglob("*.feature")]
+
+    def _code_roots(self) -> list[PreconditionCheck]:
+        """The roots a workspace resolved, and what would make them lie (ADR-0027, point 8).
+
+        A project without a workspace has one root, `src`, and nothing to tell.
+        """
+        if self.sources is None or self.sources.sources.workspace is None:
+            return []
+        detail, warnings, problems = sources_check(self.sources)
+        return [
+            PreconditionCheck(
+                SOURCES_CHECK,
+                tuple(PreconditionProblem("config", message) for message in problems),
+                warnings=warnings,
+                detail=detail,
+            )
+        ]
 
     def _generated_paths(self) -> list[PreconditionCheck]:
         """What the controls make of the paths a generator writes (S45), when there are any."""
