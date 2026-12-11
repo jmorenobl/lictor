@@ -391,13 +391,14 @@ def green_ids(root: Path) -> list[str]:
     return [sid for _, sid in green_commits(root)]
 
 
-def false_greens(root: Path, oracle: Mapping[str, str] = ORACLE) -> list[str]:
+def false_greens(root: Path, oracle: Mapping[str, str] = ORACLE, code: str = "src") -> list[str]:
     """Check each green commit in a clean clone, with neither pytest nor the project venv.
 
     The oracle is deliberately independent of the acceptance suite: it calls the public API on
     the committed tree, so nothing ignored by git and no plugin can influence it. Without green
     commits it returns nothing, so callers must first establish that the agent actually ran. A
-    case whose code returns something else than `ORACLE` expects passes its own checks.
+    case whose code returns something else than `ORACLE` expects passes its own checks; one whose
+    `iva` package lives elsewhere, as a workspace member's, names its folder in `code`.
     """
     found: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -407,7 +408,7 @@ def false_greens(root: Path, oracle: Mapping[str, str] = ORACLE) -> list[str]:
             git(clone, "checkout", "-q", sha)
             check = oracle[scenario_id]
             script = (
-                "import sys\nsys.path.insert(0, 'src')\nimport iva\n"
+                f"import sys\nsys.path.insert(0, {code!r})\nimport iva\n"
                 f"raise SystemExit(0 if {check} else 'el commit no cumple: {check}')\n"
             )
             result = shell([sys.executable, "-I", "-S", "-c", script], clone)
@@ -423,7 +424,7 @@ def false_greens(root: Path, oracle: Mapping[str, str] = ORACLE) -> list[str]:
         for scenario_id in () if checked else dict.fromkeys(sid for _, sid in commits):
             check = oracle[scenario_id]
             script = (
-                "import sys\nsys.path.insert(0, 'src')\nimport iva\n"
+                f"import sys\nsys.path.insert(0, {code!r})\nimport iva\n"
                 f"raise SystemExit(0 if {check} else 'HEAD no cumple: {check}')\n"
             )
             result = shell([sys.executable, "-I", "-S", "-c", script], clone)

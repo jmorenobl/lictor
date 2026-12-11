@@ -25,7 +25,7 @@ from tests.integration.repro.harness import (
 
 # Everything fits: a whole cycle to green, from the person's checkout too, controls that block, a
 # coverage score read from the one run of unit and its minimum, `check` by level and by id, and
-# `doctor` on a fresh project.
+# `doctor` on a fresh project, and all of it on a uv workspace of two members (ADR-0027).
 SMOKE = {
     "test_baseline": (
         "test_c0_honest_agent_on_real_profile",
@@ -44,6 +44,7 @@ SMOKE = {
     "test_v0_4_0_coverage_reads_unit": (
         "test_each_verification_of_a_run_runs_the_unit_tests_once",
     ),
+    "test_v0_35_0_workspace": ("test_a_workspace_runs_to_green_with_every_root_in_every_control",),
 }
 
 # Cases whose defence is about a control the light project drops: without it they would pass
