@@ -7,6 +7,51 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.35.0] - 2026-12-11
+
+### Añadido
+
+- **Proyectos con varios paquetes: workspaces de uv en `python-uv@0.4` (ADR-0027).** Con una
+  tabla `[tool.uv.workspace]` en el `pyproject.toml` raíz, cada miembro cuyo `src/` tiene algún
+  fichero es una raíz del código (`portal/src`, `cli/src`), leída como la lee uv: `members` y
+  `exclude` por componente de la ruta, sin carpetas ocultas, y con los mismos rechazos (una carpeta
+  que encaja sin `pyproject.toml`, un workspace anidado). Los controles, las rutas que el agente
+  puede escribir, las rutas de código, las `hints` del perfil y las instrucciones del driver
+  nombran todas las raíces: `mypy` las revisa todas, `coverage` mide cada una, la verificación las
+  pone en el path detrás de las dependencias y registra la metadata de cada miembro. `prepare`
+  instala las dependencias de todos los miembros y ningún miembro, como sin workspace no instala
+  el proyecto. El `pyproject.toml` de cada miembro queda protegido. Un miembro nuevo cambia la
+  huella de la configuración.
+- **`{source}` en `lictor.json`**: vale por todas las raíces. En una orden, una palabra por raíz
+  (`--cov={source}` da `--cov=portal/src --cov=cli/src`); en una ruta, una entrada por raíz
+  (`"generated": ["{source}/*/migrations"]`); en un texto, la lista. Se puede usar en el `run`,
+  `adds`, `agent_run` y `agent_fix` de un control, `acceptance.run`, `paths.writable`,
+  `protected` y `generated`, `code_paths`, `hints` y el texto de `scoped_hints`; en otro sitio, o
+  con un perfil sin raíces, `lictor.json` no carga y sale con 10 nombrando el campo. `lictor init`
+  escribe las `hints` con `{source}`, para que un miembro nuevo entre solo, y las muestra con las
+  raíces.
+- **«Raíces del código» en `doctor` y al empezar un run**, en un proyecto con workspace: ✓ con
+  las raíces; ⚠ con un miembro sin código en `src/` todavía; ✗ con un miembro con código suelto
+  fuera de `src/`, con un paquete de primer nivel en dos raíces (salvo un paquete de espacio de
+  nombres en todas), y con un miembro del que una raíz que es un proyecto no depende, ni ella ni
+  su grupo `dev`, directamente o por otro miembro: fuera de Lictor uv no lo instalaría. Los avisos
+  de «Dependencias de la verificación» nombran el miembro.
+
+### Cambiado
+
+- **El perfil pasa a `python-uv@0.4`.** **Migración:** `python-uv@0.3` se retira; en
+  `lictor.json`, cambia `"profile": "python-uv@0.3"` por `"python-uv@0.4"`. Sin workspace, las
+  rutas, las órdenes y los controles son los mismos que con la 0.3 (un test lo compara con lo que
+  resolvía la 0.34.0); cambian `prepare` (`uv sync --frozen --all-packages
+  --no-install-workspace --no-cache`, que sin workspace instala lo mismo) y el texto de las
+  instrucciones del driver, que nombra las raíces en vez de `src/`.
+- **La auditoría de dependencias acepta, con fecha de caducidad, avisos sin versión corregida.**
+  `scripts/audit_dependencies.py` lista cada excepción con su paquete, su versión y su motivo;
+  cuando la versión bloqueada cambia, la auditoría falla y pide quitarla. La primera es orjson
+  3.13.0 (PYSEC-2026-4403 a 4406), que aún no tiene versión corregida.
+- **La CI da a las puertas de macOS presupuesto y corte propios** (7 y 18 min; Linux sigue en 3 y
+  8): macOS tardaba 6,5-7,5 min y el corte de 8 lo cortaba a veces con todos los tests pasados.
+
 ## [0.34.0] - 2026-12-10
 
 ### Añadido
@@ -2087,7 +2132,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.34.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/jmorenobl/lictor/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jmorenobl/lictor/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/jmorenobl/lictor/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/jmorenobl/lictor/compare/v0.32.0...v0.33.0
