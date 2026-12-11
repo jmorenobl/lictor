@@ -38,6 +38,7 @@ from lictor.domain.hints import (
 )
 from lictor.domain.model import TurnLimits
 from lictor.domain.rules import carved_out
+from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
 from lictor.domain.survey import GROUPS_PLACEHOLDER
 
@@ -1120,6 +1121,62 @@ class HintValue(BaseModel):
     default: str
 
 
+class WorkspaceSpec(BaseModel):
+    """Where a project declares its workspace: a file, its table, and the table of a project.
+
+    Keys are dotted through the tables of a TOML file, as `HintValue.key` (ADR-0027, point 1).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    file: str = Field(min_length=1)
+    table: str = Field(min_length=1)
+    project: str = Field(min_length=1)
+
+
+class SourcesSpec(BaseModel):
+    """How a profile resolves a project's code roots: `root` alone, or one per member."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    root: str = Field(min_length=1, pattern=r"^[A-Za-z0-9._-]+$")
+    workspace: WorkspaceSpec | None = None
+
+
+class RootConfig(BaseModel):
+    """A resolved code root and the folder that owns it (`.` for the project's own)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: str
+    owner: str
+
+
+class SourcesConfig(BaseModel):
+    """The code roots a load resolved; never written by a person (ADR-0027, point 1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    roots: list[RootConfig]
+    without_root: list[str] = Field(default_factory=list)
+    workspace: str | None = None
+
+    @classmethod
+    def of(cls, sources: Sources) -> "SourcesConfig":
+        return cls(
+            roots=[RootConfig(path=r.path, owner=r.owner) for r in sources.roots],
+            without_root=list(sources.without_root),
+            workspace=sources.workspace,
+        )
+
+    def domain(self) -> Sources:
+        return Sources(
+            roots=tuple(Root(r.path, r.owner) for r in self.roots),
+            without_root=tuple(self.without_root),
+            workspace=self.workspace,
+        )
+
+
 class Profile(BaseModel):
     """Perfil de lenguaje y herramientas distribuido con Lictor."""
 
@@ -1156,6 +1213,8 @@ class Profile(BaseModel):
     # What `{name}` in `hints` stands for, read from the project when the hints are written.
     hint_values: dict[str, HintValue] = Field(default_factory=dict)
     gitignore: list[str] = Field(default_factory=list)
+    # How a project's code roots are resolved (ADR-0027); a profile without it knows no layout.
+    sources: SourcesSpec | None = None
 
     @field_validator("controls")
     @classmethod
@@ -1308,6 +1367,8 @@ class LictorConfig(ProjectDefences):
     hints: CappedHints = ""
     scoped_hints: list[ScopedHintConfig] = Field(default_factory=list)
     gitignore: list[str] = Field(default_factory=list)
+    # Resolved at load from the profile's `sources` and the project's files, never written.
+    sources: SourcesConfig | None = None
 
     @field_validator("controls")
     @classmethod

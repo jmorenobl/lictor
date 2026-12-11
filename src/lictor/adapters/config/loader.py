@@ -17,7 +17,6 @@ from lictor.adapters.config.models import (
     ControlChange,
     LictorConfig,
     LictorFile,
-    LimitsConfig,
     PathsChange,
     PathsConfig,
     Profile,
@@ -26,6 +25,7 @@ from lictor.adapters.config.models import (
     ProfileVerification,
     ProjectVerification,
     ReaderControlConfig,
+    SourcesConfig,
     agent_commands_message,
     agent_run_problems,
     allow_empty_message,
@@ -41,6 +41,7 @@ from lictor.adapters.config.models import (
     survey_message,
     two_shapes_message,
 )
+from lictor.adapters.config.sources import read_sources
 from lictor.application.ports import ConfigInitializer, ProfileInitConfig
 from lictor.application.verification_env import VerificationEnvSpec
 from lictor.domain.controls import complexity_limit_message
@@ -249,39 +250,6 @@ def render_hints(profile: Profile, project_root: Path | None) -> str:
     return hints
 
 
-def build_config_from_profile(
-    profile: Profile,
-    *,
-    model: str | None = None,
-    project_root: Path | None = None,
-) -> LictorConfig:
-    """Construye una instancia de LictorConfig a partir de un perfil que declara su proyecto.
-
-    Un perfil sin `paths` o sin `acceptance` no basta: lo que falta lo escribe la persona.
-    """
-    if profile.paths is None or profile.acceptance is None:
-        raise ConfigError(missing_project_fields_message(profile, _missing_of(profile, {})))
-    try:
-        backend = BackendConfig(model=model) if model is not None else BackendConfig()
-        return LictorConfig(
-            version="0.1",
-            profile=f"{profile.name}@{profile.version}",
-            backend=backend,
-            limits=LimitsConfig(),
-            paths=profile.paths,
-            acceptance=AcceptanceConfig.model_validate(
-                profile.acceptance.model_dump(exclude={"driver_hints", "needs_plugins"})
-            ),
-            controls=list(profile.controls),
-            agent_tools=list(profile.agent_tools),
-            hints=render_hints(profile, project_root),
-            gitignore=list(profile.gitignore),
-        )
-    except ValidationError as exc:
-        msg = f"Configuración inválida al construir desde el perfil '{profile.name}': {exc}"
-        raise ConfigError(msg) from exc
-
-
 def _init_payload(profile_ref: str, model: str, hints: str) -> str:
     """What `init` writes: what the person decides. The rest comes from the profile on each load,
     so a fix to the profile reaches the project without editing its `lictor.json`."""
@@ -404,6 +372,10 @@ def _merge_profile_defaults(
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
     _grant_generators(merged, written.generators)
+    if profile.sources is not None:
+        # The roots are read from the project at hand, the run's worktree included (ADR-0027).
+        sources = read_sources(profile.sources, project_root)
+        merged["sources"] = SourcesConfig.of(sources).model_dump(mode="json")
 
     acc = merged.get("acceptance")
     if isinstance(acc, dict) and inherited is not None:
@@ -1038,7 +1010,13 @@ def write_reviewed_conventions(project_dir: Path, reviewed: Mapping[str, str]) -
 
 
 def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
-    """Hash what a run depends on: the resolved values, whatever file each one came from.
+    """Hash what a run depends on: the resolved values, whatever file each one came from."""
+    payload = fingerprint_payload(config, defences)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, object]:
+    """What `config_fingerprint` hashes, as JSON values.
 
     Files count by name and content, so moving the installation doesn't look like a change.
     """
@@ -1066,8 +1044,7 @@ def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
             "acceptance": {"agent_select"},
         },
     )
-    payload = {"config": project, "defences": resolved}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return {"config": project, "defences": resolved}
 
 
 def export_config_schema(output_path: Path | None = None) -> dict[str, object]:

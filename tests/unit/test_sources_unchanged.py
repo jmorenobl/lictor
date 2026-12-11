@@ -1,0 +1,73 @@
+"""A project without a workspace resolves what `python-uv@0.3` resolved (ADR-0027, point 11).
+
+`tests/fixtures/python_uv_0_3_resolved.json` was captured with 0.34.0, before the profile
+learned its code roots. What may differ is listed in `_ALLOWED`, each with its point of the ADR.
+"""
+
+import json
+from pathlib import Path
+
+from lictor.adapters.config.loader import (
+    fingerprint_payload,
+    init_config_file,
+    load_config,
+    resolve_defences,
+)
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "python_uv_0_3_resolved.json"
+PYPROJECT = """\
+[project]
+name = "demo"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+"""
+
+
+def resolved_without_workspace(root: Path) -> dict[str, object]:
+    """The resolved configuration and defences of a fresh project of `python-uv`, as JSON.
+
+    The profile's files count by name only: their content is the profile's code, not its
+    configuration.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
+    (root / "src" / "demo").mkdir(parents=True)
+    (root / "src" / "demo" / "__init__.py").write_text("", encoding="utf-8")
+    init_config_file(root, profile_name="python-uv")
+    config = load_config(root)
+    payload = fingerprint_payload(config, resolve_defences(config))
+    defences = payload["defences"]
+    assert isinstance(defences, dict)
+    defences["verification"]["files"] = sorted(defences["verification"]["files"])
+    return json.loads(json.dumps(payload, sort_keys=True))
+
+
+def _drop(payload: dict[str, object], dotted: str) -> None:
+    *parents, last = dotted.split(".")
+    node: object = payload
+    for part in parents:
+        assert isinstance(node, dict)
+        node = node[part]
+    assert isinstance(node, dict)
+    node.pop(last, None)
+
+
+# What ADR-0027 lets change for a project without a workspace, and what isn't the profile's.
+_ALLOWED = (
+    "config.backend",  # Lictor's default model, not the profile's
+    "config.sources",  # point 1: the resolved roots
+)
+
+
+def test_a_project_without_a_workspace_resolves_what_0_3_did(tmp_path: Path) -> None:
+    now = resolved_without_workspace(tmp_path / "demo")
+    before = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    for dotted in _ALLOWED:
+        _drop(now, dotted)
+        _drop(before, dotted)
+
+    assert now == before

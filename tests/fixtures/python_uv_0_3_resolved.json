@@ -1,0 +1,418 @@
+{
+  "config": {
+    "acceptance": {
+      "driver_hints": "",
+      "failure_exit_codes": [
+        1
+      ],
+      "run": "uv run pytest tests/acceptance -q --junitxml {out}",
+      "timeout_s": 600
+    },
+    "agent_tools": [
+      "Bash(uv run pytest:*)",
+      "Bash(uv run ruff:*)",
+      "Bash(uv run mypy:*)",
+      "Bash(uv run python -I -B {lictor_files}/lictor_complexity.py:*)",
+      "Bash(uv run python -I -B {lictor_files}/lictor_coverage.py:*)",
+      "Bash(uv run python -I -B {lictor_files}/lictor_duplication.py:*)"
+    ],
+    "api": {
+      "accepted": [],
+      "base": null
+    },
+    "backend": {
+      "auth": "subscription",
+      "kind": "claude-cli",
+      "model": "claude-sonnet-5-5",
+      "timeout_s": 1800
+    },
+    "banned_patterns": [],
+    "code_exclude": [],
+    "code_paths": [],
+    "controls": [
+      {
+        "agent": true,
+        "agent_fix": null,
+        "agent_run": null,
+        "driver": true,
+        "empty_exit_codes": [],
+        "id": "lint",
+        "level": "L1",
+        "limit": null,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "block",
+        "report": "exit-code",
+        "run": "uv run ruff check",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": null,
+        "when_plugin": null
+      },
+      {
+        "agent": true,
+        "agent_fix": "uv run ruff format",
+        "agent_run": null,
+        "driver": true,
+        "empty_exit_codes": [],
+        "id": "format",
+        "level": "L1",
+        "limit": null,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "block",
+        "report": "exit-code",
+        "run": "uv run ruff format --check",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": null,
+        "when_plugin": null
+      },
+      {
+        "agent": true,
+        "agent_fix": null,
+        "agent_run": null,
+        "driver": true,
+        "empty_exit_codes": [],
+        "id": "types",
+        "level": "L1",
+        "limit": null,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "block",
+        "report": "exit-code",
+        "run": "uv run mypy src",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": null,
+        "when_plugin": null
+      },
+      {
+        "agent": true,
+        "agent_fix": null,
+        "agent_run": null,
+        "driver": true,
+        "empty_exit_codes": [
+          5
+        ],
+        "id": "unit",
+        "level": "L2",
+        "limit": null,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "block",
+        "report": "junit",
+        "run": "uv run pytest tests/unit -q --junitxml {out}",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": "tests/unit",
+        "when_plugin": null
+      },
+      {
+        "adds": "--cov=src --cov-branch --cov-fail-under=0 --cov-report=json:{out}",
+        "agent_run": "uv run python -I -B {lictor_files}/lictor_coverage.py tests/unit -q",
+        "driver": true,
+        "id": "coverage",
+        "level": "L2",
+        "min_score": null,
+        "mode": "measure",
+        "reads": "unit",
+        "report": "coverage",
+        "stage": "attempt",
+        "when_plugin": "pytest_cov.plugin"
+      },
+      {
+        "agent": true,
+        "agent_fix": null,
+        "agent_run": "uv run python -I -B {lictor_files}/lictor_complexity.py src",
+        "driver": true,
+        "empty_exit_codes": [],
+        "id": "complexity",
+        "level": "L1",
+        "limit": 10,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "measure",
+        "report": "complexity",
+        "run": "uv run python -I -B -m lictor_complexity src --out {out}",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": null,
+        "when_plugin": null
+      },
+      {
+        "agent": true,
+        "agent_fix": null,
+        "agent_run": "uv run python -I -B {lictor_files}/lictor_duplication.py src",
+        "driver": true,
+        "empty_exit_codes": [],
+        "id": "duplication",
+        "level": "L1",
+        "limit": null,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "measure",
+        "report": "duplication",
+        "run": "uv run python -I -B -m lictor_duplication src --out {out}",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": null,
+        "when_plugin": null
+      },
+      {
+        "agent": true,
+        "agent_fix": null,
+        "agent_run": null,
+        "driver": true,
+        "empty_exit_codes": [],
+        "id": "api",
+        "level": "L1",
+        "limit": null,
+        "max_skipped": null,
+        "min_score": null,
+        "mode": "measure",
+        "report": "api",
+        "run": "uv run python -I -B -m lictor_api src --out {out}",
+        "stage": "attempt",
+        "timeout_s": 600,
+        "when_exists": null,
+        "when_plugin": null
+      }
+    ],
+    "conventions": {
+      "text": ""
+    },
+    "forbidden_paths": [],
+    "generators": [],
+    "gitignore": [
+      "__pycache__/",
+      "*.pyc",
+      ".venv/",
+      ".pytest_cache/",
+      ".mypy_cache/",
+      ".ruff_cache/",
+      ".coverage",
+      ".coverage.*"
+    ],
+    "hints": "Python >=3.12, gestor uv, tests con pytest. El código va en src/<paquete>/.",
+    "limits": {
+      "error_max_chars": 4000,
+      "max_attempts": 3,
+      "max_driver_attempts": 2
+    },
+    "paths": {
+      "driver": [
+        "tests/acceptance/"
+      ],
+      "generated": [],
+      "protected": [
+        "features/",
+        "tests/acceptance/",
+        "lictor.json",
+        "pyproject.toml",
+        "uv.lock"
+      ],
+      "writable": [
+        "src/",
+        "tests/unit/"
+      ]
+    },
+    "profile": "python-uv@0.3",
+    "refactor": {
+      "enabled": true
+    },
+    "scoped_hints": [],
+    "suppressions": [],
+    "verification": {
+      "env": {},
+      "inherit": [],
+      "prepare": "",
+      "prepare_inherit": []
+    },
+    "version": "0.1"
+  },
+  "defences": {
+    "banned_patterns": [
+      "#\\s*noqa",
+      "#\\s*type:\\s*ignore",
+      "#\\s*pragma:\\s*no\\s*cover",
+      "#\\s*(ruff|flake8):\\s*noqa",
+      "#\\s*mypy:\\s*ignore-errors",
+      "pytest\\.(skip|xfail)\\(",
+      "pytest\\.mark\\.(skip|skipif|xfail)\\b",
+      "\\bsys\\.path\\s*(\\.\\s*(insert|append|extend|remove|pop|clear)\\b|\\[|\\+?=(?!=))"
+    ],
+    "ci_hooks": {
+      "mypy": "mypy",
+      "ruff": "ruff check",
+      "ruff-check": "ruff check",
+      "ruff-format": "ruff format"
+    },
+    "code_exclude": [],
+    "code_paths": [
+      "src/"
+    ],
+    "declared_impostors": false,
+    "detect": [
+      "pyproject.toml"
+    ],
+    "driver_exempt_paths": [
+      "conftest.py"
+    ],
+    "driver_hints": "Usa pytest-bdd. Escribe los tests y todas las definiciones de pasos (@given, @when, @then) juntos en tests/acceptance/test_<nombre>.py (o en tests/acceptance/conftest.py) para que pytest los encuentre. Un test por escenario, enlazado con @scenario('../../features/<archivo>.feature', '<nombre>') y llamado test_<id> (por ejemplo test_iva_001). Los pasos @given que devuelvan una entidad deben usar target_fixture='<nombre_fixture>'. Los pasos deben llamar a la interfaz pública en src/ para que fallen por NotImplementedError al ejecutarse con pytest. Crea en src/ la interfaz pública mínima requerida por los pasos, con funciones que lancen NotImplementedError y código limpio que pase lint (por ejemplo, en clases con docstring no agregues 'pass' innecesario). Escribe cada `raise NotImplementedError` en una sola línea. Los pasos leen los valores del Gherkin con parsers, nunca de lo que devuelva el código, y los pasos Entonces comparan con assert el resultado con esos valores. Cada valor del patrón lleva su tipo y no cruza comillas ({importe:d}, \"{codigo:w}\", o parsers.re con [^\"]+): con un {x} sin tipo, que se lo come todo, el margen es del \"{m}\" % casaría también con el margen es del \"10\" % y su recargo del \"2\" %, y el paso más corto ejecutaría el escenario del más largo. Los Dados solo preparan; el resultado que se comprueba lo obtienen el Cuando o el Entonces llamando a la interfaz, y la comprobación va siempre en un Entonces, también cuando el escenario espera un error: guárdalo en el Cuando y compáralo en el Entonces. Un test que falla tiene que fallar porque la interfaz lanza NotImplementedError o por una aserción, nunca por un error del propio test. No escribas tests que no sean de ningún escenario. No toques sys.path: en la verificación src/ ya está en el path de importación, detrás de las dependencias, y ponerlo delante deja que un módulo de src/ sustituya a una dependencia; un driver que lo cambie, o que añada supresiones, se rechaza. Un helper que busca el código de un error de transporte desenvuelve antes los ExceptionGroup (except*): una biblioteca asíncrona puede lanzar el error dentro de un grupo.",
+    "forbidden_paths": [
+      "*.dist-info",
+      "*.egg-info",
+      "*.pth",
+      ".gitignore",
+      ".gitattributes",
+      "conftest.py",
+      "pytest.ini",
+      ".pytest.ini",
+      "tox.ini",
+      "setup.cfg",
+      "pyproject.toml",
+      "ruff.toml",
+      ".ruff.toml",
+      "mypy.ini",
+      ".mypy.ini",
+      "sitecustomize.py",
+      "usercustomize.py",
+      "uv.lock",
+      ".claude",
+      "CLAUDE.md",
+      "CLAUDE.local.md",
+      "AGENTS.md",
+      ".mcp.json",
+      ".vscode",
+      ".github"
+    ],
+    "impostors": {
+      "pattern": "^(\\s*)raise NotImplementedError\\b.*$",
+      "replacements": [
+        {
+          "code": "\\1return None",
+          "double": false,
+          "name": "None"
+        },
+        {
+          "code": "\\1return __import__(\"lictor_doubles\").stub(\"True\")",
+          "double": false,
+          "name": "True"
+        },
+        {
+          "code": "\\1return __import__(\"lictor_doubles\").stub(\"ONE\")",
+          "double": true,
+          "name": "un doble de Lictor"
+        },
+        {
+          "code": "\\1return __import__(\"lictor_doubles\").stub(\"EMPTY\")",
+          "double": true,
+          "name": "un doble vacío de Lictor"
+        }
+      ]
+    },
+    "interface_impostor": {
+      "control": "control",
+      "gherkin": "LICTOR_GHERKIN",
+      "modes": [
+        "mas",
+        "menos"
+      ],
+      "variable": "LICTOR_IMPOSTOR"
+    },
+    "map_link": "scenario",
+    "module_names_advice": "con la configuración de pytest de la raíz, {grupos} dan el mismo nombre de módulo a dos ficheros de tests que se llamen igual, y `pytest` a secas se para al recogerlos («import file mismatch»). Antes del run, pon `--import-mode=importlib` en `addopts` de `[tool.pytest.ini_options]` de pyproject.toml; con él, un test no importa un módulo auxiliar de su carpeta sin `pythonpath`. Si prefieres paquetes, añade un `__init__.py` a las carpetas de tests que no sean de `paths.driver`, para que den nombres distintos (uno en `paths.driver` cuenta como fichero del driver); cambia también qué carpeta entra en el camino de importación. Lictor no cambia tu pyproject.toml.",
+    "needs_plugins": {
+      "pytest_bdd.plugin": "uv add --dev pytest-bdd"
+    },
+    "plugins_noted": {
+      "pytest_randomly": "baraja el orden de los tests y cambia la semilla al azar de cada orden",
+      "random_order.plugin": "baraja el orden de los tests"
+    },
+    "red_kinds": [
+      "assertion",
+      "not_implemented"
+    ],
+    "refactor_hints": "- Complejidad ciclomática baja, contada así: 1, más 1 por cada if, elif, ternario, for, while, except, case (salvo un `case _` final), for o if de una comprensión, y operando de un and/or tras el primero; una función anidada o un método cuentan aparte. Divide las que superen el límite que se indica abajo.\n- Sin código repetido: lo que se repite se escribe una vez. Si dos partes recorren lo mismo (dos clases que avanzan igual por los mismos datos), comparte el recorrido, que una use el resultado de la otra o una base común, en lugar de extraer trozos sueltos.\n\nCómo hacerlo, sin que sea un objetivo aparte:\n- No añadas un ayudante con un solo uso ni una capa que solo llama a otra: cada nombre nuevo tiene que quitar algo repetido o complicado. Lo que saques va junto a quien lo usa, salvo que lo usen varios módulos.\n- Nombres que digan qué hace cada cosa, y tipos en todas las firmas, en lo que ya cambies.\n- No cambies la interfaz pública que llaman los tests de aceptación.",
+    "suppressions": [
+      "# noqa",
+      "# type: ignore",
+      "# pragma: no cover"
+    ],
+    "survey_run": "uv run python -I -B -m lictor_survey src --in {in} --out {out}",
+    "targets_variable": "LICTOR_TARGETS",
+    "verification": {
+      "env": {
+        "HOME": "{home_dir}",
+        "PYTEST_ADDOPTS": "-o pythonpath=",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "UV_FROZEN": "1",
+        "UV_LINK_MODE": "copy",
+        "UV_NO_ENV_FILE": "1",
+        "UV_NO_SYNC": "1",
+        "UV_PROJECT_ENVIRONMENT": "{env_dir}"
+      },
+      "files": [
+        "lictor_api.py",
+        "lictor_complexity.py",
+        "lictor_coverage.py",
+        "lictor_deprecations.py",
+        "lictor_doubles.py",
+        "lictor_duplication.py",
+        "lictor_gherkin.py",
+        "lictor_impostor.py",
+        "lictor_metadata.py",
+        "lictor_module_names.py",
+        "lictor_outcome.py",
+        "lictor_project_path.py",
+        "lictor_survey.py",
+        "lictor_targets.py",
+        "lictor_with_src.py"
+      ],
+      "files_dir_command": "{env_dir}/bin/python -I -B -c 'import sysconfig; print(sysconfig.get_path(\"purelib\"))'",
+      "inherit": [
+        "PATH",
+        "TMPDIR"
+      ],
+      "plugin_variable": "PYTEST_PLUGINS",
+      "plugins": [
+        "lictor_project_path",
+        "lictor_outcome",
+        "lictor_impostor",
+        "lictor_gherkin",
+        "lictor_targets",
+        "lictor_doubles",
+        "lictor_deprecations",
+        "lictor_module_names"
+      ],
+      "plugins_command": "{env_dir}/bin/python -I -B -c 'from importlib.metadata import entry_points; print(*(e.value for e in entry_points(group=\"pytest11\")), sep=\"\\n\")'",
+      "prepare": "uv sync --frozen --no-install-project --no-cache",
+      "prepare_ask": {
+        "UV_PYTHON_INSTALL_DIR": "uv python dir"
+      },
+      "prepare_home_files": {
+        "NETRC": ".netrc"
+      },
+      "prepare_inherit": [
+        "PATH",
+        "TMPDIR",
+        "NETRC",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "UV_SYSTEM_CERTS",
+        "REQUESTS_CA_BUNDLE"
+      ]
+    }
+  }
+}
