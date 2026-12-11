@@ -14,3 +14,4 @@ Each file starts with its status and its date:
 |:--|:--|
 | [Skills y metodología](skills-y-metodologia.md) (in Spanish) | Under study |
 | [Bootstrapping a project](bootstrapping-a-project.md) | Under study |
+| [Projects with several packages: uv workspaces](uv-workspaces.md) | Under study |
