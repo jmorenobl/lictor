@@ -1,0 +1,319 @@
+"""A project's code roots, resolved from its workspace (ADR-0027, point 1)."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from lictor.adapters.config.loader import DEFAULT_PROFILES_DIR, load_config, load_profile
+from lictor.adapters.config.sources import read_sources
+from lictor.domain.errors import ConfigError
+from lictor.domain.sources import (
+    PROJECT_OWNER,
+    Candidate,
+    Root,
+    Sources,
+    WorkspaceRoot,
+    WorkspaceTable,
+    is_member,
+    member_depths,
+    resolve_sources,
+    single_root,
+    workspace_table,
+)
+
+VIRTUAL = WorkspaceRoot(file="pyproject.toml", root="src", is_project=False, has_src=False)
+WHERE = "[tool.uv.workspace] de pyproject.toml"
+
+
+def _member(path: str, *, src: bool = True) -> Candidate:
+    return Candidate(path=path, has_file=True, has_src=src, has_files=True)
+
+
+def _resolve(
+    members: tuple[str, ...],
+    candidates: list[Candidate],
+    exclude: tuple[str, ...] = (),
+    project: WorkspaceRoot = VIRTUAL,
+) -> Sources:
+    return resolve_sources(WorkspaceTable(members, exclude), candidates, project)
+
+
+# The domain: what is a member, and what root it has.
+
+
+def test_without_a_workspace_the_root_is_the_profiles_whether_or_not_it_exists() -> None:
+    assert single_root("src") == Sources(roots=(Root("src", PROJECT_OWNER),))
+    assert single_root("src").paths == ("src",)
+
+
+def test_each_member_has_its_src_sorted_by_path() -> None:
+    sources = _resolve(("portal", "cli"), [_member("portal"), _member("cli")])
+
+    assert sources.roots == (Root("cli/src", "cli"), Root("portal/src", "portal"))
+    assert sources.workspace == "pyproject.toml"
+    assert sources.without_root == ()
+
+
+def test_a_root_that_is_a_project_comes_first() -> None:
+    project = WorkspaceRoot(file="pyproject.toml", root="src", is_project=True, has_src=True)
+
+    sources = _resolve(("cli",), [_member("cli")], project=project)
+
+    assert sources.paths == ("src", "cli/src")
+
+
+def test_a_project_root_without_src_and_a_member_without_it_have_no_root() -> None:
+    project = WorkspaceRoot(file="pyproject.toml", root="src", is_project=True, has_src=False)
+
+    sources = _resolve(("cli", "docs"), [_member("cli"), _member("docs", src=False)], (), project)
+
+    assert sources.paths == ("cli/src",)
+    assert sources.without_root == (PROJECT_OWNER, "docs")
+
+
+def test_a_virtual_root_owns_no_root_even_with_a_src() -> None:
+    virtual = WorkspaceRoot(file="pyproject.toml", root="src", is_project=False, has_src=True)
+
+    assert _resolve(("cli",), [_member("cli")], project=virtual).paths == ("cli/src",)
+
+
+@pytest.mark.parametrize(
+    ("path", "pattern", "matches"),
+    [
+        ("packages/a", "packages/*", True),
+        ("packages/.hidden", "packages/*", True),
+        ("packages/a/b", "packages/*", False),
+        ("packages", "packages/*", False),
+        ("packages/b1", "packages/[b]*", True),
+        ("packages/a", "packages/[!a]*", False),
+        ("portal", "{portal,cli}", False),
+        ("Portal", "portal", False),
+    ],
+)
+def test_a_pattern_matches_folder_by_folder(path: str, pattern: str, matches: bool) -> None:
+    assert is_member(path, WorkspaceTable((pattern,))) is matches
+
+
+def test_exclude_is_a_glob_too() -> None:
+    table = WorkspaceTable(("packages/*",), ("packages/[b]*",))
+
+    assert is_member("packages/a", table)
+    assert not is_member("packages/b1", table)
+
+
+def test_only_the_named_members_count() -> None:
+    sources = _resolve(("portal",), [_member("portal"), _member("cli")])
+
+    assert sources.paths == ("portal/src",)
+
+
+def test_an_empty_folder_or_a_hidden_one_without_the_file_is_skipped() -> None:
+    empty = Candidate(path="packages/new", has_file=False, has_files=False)
+    hidden = Candidate(path="packages/.cache", has_file=False, has_files=True)
+
+    sources = _resolve(("packages/*",), [empty, hidden, _member("packages/a")])
+
+    assert sources.paths == ("packages/a/src",)
+
+
+def test_a_folder_with_files_and_without_the_file_is_refused_as_the_tool_refuses_it() -> None:
+    build = Candidate(path="build", has_file=False, has_files=True)
+
+    with pytest.raises(ConfigError, match=r"build casa con members .* no pyproject.toml"):
+        _resolve(("*",), [build])
+
+
+def test_a_nested_workspace_is_refused() -> None:
+    nested = Candidate(path="cli", has_file=True, has_src=True, has_workspace=True)
+
+    with pytest.raises(ConfigError, match="cli declara un workspace propio"):
+        _resolve(("cli",), [nested])
+
+
+def test_a_root_that_needs_quotes_is_refused() -> None:
+    with pytest.raises(ConfigError, match=r"'mi cli/src' .* caracteres"):
+        _resolve(("*",), [_member("mi cli")])
+
+
+@pytest.mark.parametrize(
+    ("written", "normalized"),
+    [(["./cli"], ("cli",)), (["cli/"], ("cli",)), (["./packages/*/"], ("packages/*",))],
+)
+def test_entries_are_normalized(written: list[str], normalized: tuple[str, ...]) -> None:
+    assert workspace_table({"members": written}, WHERE).members == normalized
+
+
+@pytest.mark.parametrize(
+    ("written", "says"),
+    [
+        (["../other"], "sale del proyecto"),
+        (["/abs/cli"], "sale del proyecto"),
+        (["packages/**"], r"usa \*\*"),
+    ],
+)
+def test_a_pattern_outside_the_project_or_with_two_stars_is_refused(
+    written: list[str], says: str
+) -> None:
+    with pytest.raises(ConfigError, match=says):
+        workspace_table({"members": written}, WHERE)
+
+    with pytest.raises(ConfigError, match=says):
+        workspace_table({"members": ["cli"], "exclude": written}, WHERE)
+
+
+@pytest.mark.parametrize(
+    "table", [{"members": "cli"}, {"members": ["cli", 3]}, {"exclude": [None]}, ["cli"]]
+)
+def test_a_table_of_the_wrong_shape_is_refused(table: object) -> None:
+    with pytest.raises(ConfigError, match=r"\[tool.uv.workspace\]"):
+        workspace_table(table, WHERE)
+
+
+def test_other_keys_of_the_table_decide_no_member() -> None:
+    assert workspace_table({"members": ["cli"], "sources": {}}, WHERE) == WorkspaceTable(("cli",))
+
+
+def test_the_depth_to_list_is_the_longest_pattern() -> None:
+    assert member_depths(WorkspaceTable(("cli", "packages/*"))) == 2
+    assert member_depths(WorkspaceTable(())) == 0
+
+
+# The adapter: what it reads of the disk.
+
+SPEC = load_profile("python-uv").sources
+
+
+def _project(root: Path, pyproject: str, members: dict[str, str | None]) -> Path:
+    """A project with its root file and, for each member, its file (None: none) and code."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    for path, text in members.items():
+        folder = root / path
+        (folder / "src" / folder.name.replace("-", "_")).mkdir(parents=True)
+        (folder / "src" / folder.name.replace("-", "_") / "__init__.py").write_text("")
+        if text is not None:
+            (folder / "pyproject.toml").write_text(text, encoding="utf-8")
+    return root
+
+
+MEMBER = '[project]\nname = "m"\nversion = "0.1.0"\n'
+WORKSPACE = '[tool.uv.workspace]\nmembers = ["portal", "cli"]\n'
+
+
+def _read(root: Path) -> Sources:
+    assert SPEC is not None
+    return read_sources(SPEC, root)
+
+
+def test_a_project_without_the_table_or_the_file_has_the_profiles_root(tmp_path: Path) -> None:
+    assert _read(tmp_path) == single_root("src")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert _read(tmp_path) == single_root("src")
+
+
+def test_a_virtual_workspace_resolves_each_members_src(tmp_path: Path) -> None:
+    root = _project(tmp_path, WORKSPACE, {"portal": MEMBER, "cli": MEMBER})
+
+    assert _read(root).roots == (Root("cli/src", "cli"), Root("portal/src", "portal"))
+
+
+def test_a_root_project_with_code_comes_first(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path, '[project]\nname = "r"\n' + WORKSPACE, {"portal": MEMBER, "cli": MEMBER}
+    )
+    (root / "src" / "r").mkdir(parents=True)
+    (root / "src" / "r" / "__init__.py").write_text("")
+
+    assert _read(root).paths == ("src", "cli/src", "portal/src")
+
+
+def test_a_src_without_files_is_no_root(tmp_path: Path) -> None:
+    root = _project(tmp_path, '[project]\nname = "r"\n' + WORKSPACE, {"portal": MEMBER})
+    (root / "src").mkdir()
+    (root / "cli" / "src").mkdir(parents=True)
+    (root / "cli" / "pyproject.toml").write_text(MEMBER, encoding="utf-8")
+
+    sources = _read(root)
+
+    assert sources.paths == ("portal/src",)
+    assert sources.without_root == (PROJECT_OWNER, "cli")
+
+
+def test_globs_reach_dot_folders_and_skip_hidden_ones_without_the_file(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path,
+        '[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/[b]*"]\n',
+        {"packages/a": MEMBER, "packages/.dot": MEMBER, "packages/b1": MEMBER},
+    )
+    (root / "packages" / ".cache").mkdir()
+    (root / "packages" / ".cache" / "x").write_text("")
+    (root / "packages" / "empty").mkdir()
+
+    assert _read(root).paths == ("packages/.dot/src", "packages/a/src")
+
+
+def test_a_matched_folder_with_files_and_no_file_is_refused(tmp_path: Path) -> None:
+    root = _project(tmp_path, '[tool.uv.workspace]\nmembers = ["*"]\n', {"cli": MEMBER})
+    (root / "build").mkdir()
+    (root / "build" / "x").write_text("")
+
+    with pytest.raises(ConfigError, match="build casa con members"):
+        _read(root)
+
+
+def test_a_nested_workspace_on_disk_is_refused(tmp_path: Path) -> None:
+    root = _project(tmp_path, WORKSPACE, {"portal": MEMBER, "cli": MEMBER + WORKSPACE})
+
+    with pytest.raises(ConfigError, match="cli declara un workspace propio"):
+        _read(root)
+
+
+@pytest.mark.parametrize("broken", ["portal", "."])
+def test_a_file_that_isnt_toml_is_refused(tmp_path: Path, broken: str) -> None:
+    root = _project(tmp_path, WORKSPACE, {"portal": MEMBER, "cli": MEMBER})
+    (root / broken / "pyproject.toml").write_text("[project\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=r"No se pudo leer .*pyproject.toml"):
+        _read(root)
+
+
+def test_a_symlinked_member_folder_isnt_followed(tmp_path: Path) -> None:
+    root = _project(tmp_path / "p", '[tool.uv.workspace]\nmembers = ["*"]\n', {"cli": MEMBER})
+    outside = _project(tmp_path / "outside", "", {"elsewhere": MEMBER})
+    (root / "linked").symlink_to(outside / "elsewhere", target_is_directory=True)
+
+    assert _read(root).paths == ("cli/src",)
+
+
+# Loading: the roots reach the resolved configuration, and no person writes them.
+
+
+def _workspace_project(root: Path) -> Path:
+    project = _project(root, WORKSPACE, {"portal": MEMBER, "cli": MEMBER})
+    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.3"}), encoding="utf-8")
+    return project
+
+
+def test_loading_a_workspace_keeps_its_roots(tmp_path: Path) -> None:
+    config = load_config(_workspace_project(tmp_path))
+
+    assert config.sources is not None
+    assert config.sources.domain().paths == ("cli/src", "portal/src")
+    assert config.sources.workspace == "pyproject.toml"
+
+
+def test_a_person_cant_write_the_roots(tmp_path: Path) -> None:
+    project = _workspace_project(tmp_path)
+    (project / "lictor.json").write_text(
+        json.dumps({"profile": "python-uv@0.3", "sources": {"root": "lib"}}), encoding="utf-8"
+    )
+
+    with pytest.raises(ConfigError, match="sources"):
+        load_config(project)
+
+
+def test_a_profile_without_sources_resolves_none() -> None:
+    generic = load_profile("generic", DEFAULT_PROFILES_DIR)
+
+    assert generic.sources is None

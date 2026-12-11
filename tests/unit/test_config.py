@@ -19,7 +19,6 @@ from lictor.adapters.config.loader import (
     DEFAULT_PROFILES_DIR,
     PackagedProfiles,
     _resolve_controls,
-    build_config_from_profile,
     config_fingerprint,
     declared_profile,
     detect_profile,
@@ -29,6 +28,7 @@ from lictor.adapters.config.loader import (
     load_config,
     load_profile,
     project_root_of,
+    render_hints,
     resolve_defences,
 )
 from lictor.adapters.config.models import (
@@ -251,7 +251,7 @@ def test_a_lictor_json_without_a_readable_profile_says_why(
         declared_profile(tmp_path)
 
 
-def test_controls_must_have_unique_ids() -> None:
+def test_controls_must_have_unique_ids(tmp_path: Path) -> None:
     profile = load_profile("python-uv")
     dup_control = profile.controls[0]
     raw = profile.model_dump()
@@ -260,8 +260,8 @@ def test_controls_must_have_unique_ids() -> None:
     with pytest.raises(ValidationError, match="únicos"):
         Profile.model_validate(raw)
 
-    cfg = build_config_from_profile(profile)
-    cfg_raw = cfg.model_dump()
+    init_config_file(tmp_path, profile_name="python-uv")
+    cfg_raw = load_config(tmp_path).model_dump()
     cfg_raw["controls"] = [dup_control.model_dump(), dup_control.model_dump()]
     with pytest.raises(ValidationError, match="únicos"):
         LictorConfig.model_validate(cfg_raw)
@@ -501,7 +501,11 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     loaded = load_config(tmp_path)
     assert loaded.version == "0.1"
     assert loaded.profile == "python-uv@0.3"
-    assert loaded == build_config_from_profile(load_profile("python-uv"), project_root=tmp_path)
+    profile = load_profile("python-uv")
+    assert loaded.paths == profile.paths
+    assert loaded.controls == profile.controls
+    assert loaded.agent_tools == profile.agent_tools
+    assert loaded.hints == render_hints(profile, tmp_path)
 
     # No sobrescribe si force=False
     with pytest.raises(ConfigError) as exc_info:

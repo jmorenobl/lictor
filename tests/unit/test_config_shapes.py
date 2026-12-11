@@ -9,8 +9,8 @@ from pydantic import TypeAdapter, ValidationError
 
 from lictor.adapters.config.loader import (
     DEFAULT_PROFILES_DIR,
-    build_config_from_profile,
     config_fingerprint,
+    init_config_file,
     load_config,
     load_profile,
     resolve_defences,
@@ -303,9 +303,10 @@ def test_adds_that_dont_split_are_refused_naming_the_control() -> None:
         _CONTROL.validate_python({**READS, "adds": "'--cov {out}"})
 
 
-def test_a_hand_built_configuration_follows_the_rules_of_the_pairing() -> None:
+def test_a_hand_built_configuration_follows_the_rules_of_the_pairing(tmp_path: Path) -> None:
     """ADR-0008, point 2: a `LictorConfig` built without `load_config` can't skip them."""
-    config = build_config_from_profile(load_profile("python-uv")).model_dump(mode="json")
+    init_config_file(tmp_path, profile_name="python-uv")
+    config = load_config(tmp_path).model_dump(mode="json")
     config["controls"] = [READS]
 
     with pytest.raises(ValidationError, match="'unit', que no está entre los controles activos"):
