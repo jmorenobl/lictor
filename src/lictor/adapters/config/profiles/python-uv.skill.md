@@ -20,6 +20,9 @@ Para proyectos Python gestionados con `uv` (`lictor init` lo detecta por `pyproj
   llamar al agente. Lo que no puede alterar (un servicio, un `Flag` combinado) no lo reintenta:
   el driver se sella sin él y el run lo pregunta a una persona al final. El nivel de prueba es
   «resultado probado».
+- **Un workspace de uv** (`[tool.uv.workspace]` en el `pyproject.toml` raíz): cada miembro con
+  código en `src/` es una raíz del código, y los controles, las rutas y las `hints` las nombran
+  todas. Código en `<miembro>/src/<paquete>/`, nunca suelto en el miembro (detalle, abajo).
 - **Cuándo corre un control añadido:** una mutación o una auditoría de dependencias, con
   `"stage": "check"`; uno de secretos (`gitleaks`), en cada intento.
 
@@ -99,10 +102,10 @@ solo lo ve:
   prueba el run, o se lo pregunta a la persona al final.
 
 **Controles del perfil:** `lint` (ruff), `format` (`ruff format --check`, todo el proyecto según la configuración de ruff), `types` (mypy) y
-`unit` (pytest de `tests/unit`), y la aceptación (pytest de `tests/acceptance`). Además, `coverage` mide la cobertura de `src` en modo
+`unit` (pytest de `tests/unit`), y la aceptación (pytest de `tests/acceptance`). Además, `coverage` mide la cobertura de `src` (en un workspace, de cada raíz) en modo
 `measure`: no bloquea nada, y su porcentaje sale en «Puntuaciones» de `report.md` y en
 `lictor check`. No ejecuta nada: lee la ejecución de `unit`, que recibe al final de su comando
-`--cov=src --cov-branch --cov-fail-under=0 --cov-report=json:{out}`, así que los unitarios corren
+`--cov=src --cov-branch --cov-fail-under=0 --cov-report=json:{out}` (un `--cov` por raíz), así que los unitarios corren
 una sola vez. Solo mide si el proyecto tiene `pytest-cov`; sin él, `unit` corre tal cual y cada run
 muestra `coverage` como omitido, no como fallido. Si la persona quiere medir cobertura, o un
 mínimo, que lo añada antes del run con `uv add --dev pytest-cov`.
@@ -222,6 +225,33 @@ escenario esperado por test o por módulo.
 Nunca `xfail` con la marca (es un fallo esperado, no un salto, y su control falla), ni
 `os.environ["LICTOR_DUE"]` sin mirar si existe: fuera de Lictor la variable no está y el test
 tiene que correr.
+
+**Un workspace de uv (varios paquetes en un repositorio):**
+
+- **Las raíces.** Lictor lee `members` y `exclude` de `[tool.uv.workspace]` como uv: cada miembro
+  cuyo `src/` tiene algún fichero es una raíz (`portal/src`, `cli/src`). `lictor doctor` las dice
+  en «Raíces del código». Un miembro sin código aún sale con ⚠ y no tiene raíz: confirma con la
+  persona el primer fichero de su paquete (`cli/src/encina_cli/__init__.py`) antes del run, o el
+  agente no podrá escribir ahí.
+- **`{source}` en `lictor.json`** vale por todas las raíces: en una orden, una palabra por raíz
+  (`--cov={source}` da `--cov=portal/src --cov=cli/src`); en una ruta, una entrada por raíz
+  (`"generated": ["{source}/*/migrations"]`); en un texto, la lista. Solo se puede usar en el
+  `run`, `adds`, `agent_run` y `agent_fix` de un control, `acceptance.run`, `paths.writable`,
+  `protected` y `generated`, `code_paths`, `hints` y el texto de `scoped_hints`; en otro sitio
+  `lictor.json` no carga. `lictor init` escribe las `hints` con `{source}`: un miembro nuevo entra
+  solo.
+- **Lo que `doctor` para (✗):** un miembro con código fuera de `src/` (un `.py` o un paquete
+  suelto en su carpeta: muévelo a `<miembro>/src/<paquete>/`); dos raíces con el mismo paquete de
+  primer nivel (cámbiale el nombre a uno, o que sea un paquete de espacio de nombres, sin
+  `__init__.py`, en todas); y, si la raíz es un proyecto (tiene `[project]`), un miembro del que no
+  depende ni ella ni su grupo `dev`, directamente o por otro miembro: fuera de Lictor uv no lo
+  instalaría. Lo más simple es una raíz virtual, sin `[project]`, con las herramientas en su
+  `[dependency-groups]`.
+- **Las dependencias**, de todos los miembros, antes del run: el `pyproject.toml` de cada miembro
+  está protegido como el de la raíz. La verificación instala las de todos y ningún miembro.
+- **Los tests de un miembro** (`portal/tests/`) no los ejecuta `unit`, que corre `tests/unit`:
+  `doctor` los avisa como tests sin control. Si la persona los quiere en cada intento, un control
+  suyo, o se aceptan en `blind_spots.accepted`.
 
 **Un fichero de la persona entre los del agente** (una migración que solo hace algo en otro motor
 de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque esté dentro de
