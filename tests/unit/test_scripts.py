@@ -53,7 +53,7 @@ def test_the_audit_reads_the_locked_requirements_and_reports_their_result(
     log = _fake_tools(tmp_path, audit_exit)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
 
-    assert _load("audit_dependencies").main() == audit_exit
+    assert _load("audit_dependencies").main(accepted=()) == audit_exit
 
     calls = log.read_text(encoding="utf-8")
     assert "export --frozen --no-emit-project --format requirements-txt" in calls
@@ -70,7 +70,48 @@ def test_the_audit_stops_if_the_export_fails(
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
 
     with pytest.raises(subprocess.CalledProcessError):
-        _load("audit_dependencies").main()
+        _load("audit_dependencies").main(accepted=())
+
+
+def _accepted(version: str) -> tuple[object, ...]:
+    module = _load("audit_dependencies")
+    return (module.Accepted("Paquete", version, ("PYSEC-1", "GHSA-2"), "sin arreglo"),)
+
+
+def test_an_accepted_advisory_is_ignored_for_the_locked_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _fake_tools(tmp_path, 0)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+    assert _load("audit_dependencies").main(accepted=_accepted("1.0")) == 0
+
+    assert "--ignore-vuln PYSEC-1 --ignore-vuln GHSA-2" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("version", ["0.9", "1.1"])
+def test_an_accepted_advisory_expires_when_the_lock_moves(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+) -> None:
+    log = _fake_tools(tmp_path, 0)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+    assert _load("audit_dependencies").main(accepted=_accepted(version)) == 1
+
+    assert "pip-audit" not in log.read_text(encoding="utf-8"), "no debía auditar con la excepción"
+    assert f"Paquete=={version} ya no está en uv.lock (está 1.0)" in capsys.readouterr().err
+
+
+def test_the_accepted_advisories_match_the_lock() -> None:
+    module = _load("audit_dependencies")
+    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+    for entry in module.ACCEPTED:
+        assert f'name = "{entry.package}"\nversion = "{entry.version}"' in lock, entry
+        assert entry.ids, entry
+        assert entry.reason, entry
 
 
 # What `mutmut results --all true` lists: three killed, one survived, one never checked.

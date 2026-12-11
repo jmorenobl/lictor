@@ -31,6 +31,8 @@ uv run pytest tests -n auto -m "not repro and not exhaustive" --cov=lictor --cov
 uv run coverage report --include="*/lictor/domain/*" --fail-under=95
 
 # Security audits (L4). `uvx pip-audit` alone would audit its own environment, not uv.lock
+# An advisory with no fix is accepted in the script's ACCEPTED, for the locked version and
+# with its reason; when the lock moves off that version, the audit fails until it is deleted
 uv run python scripts/audit_dependencies.py
 gitleaks detect --no-banner
 
