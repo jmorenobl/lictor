@@ -18,19 +18,23 @@ from lictor.domain.api import break_line, break_record, breaks_from_record
 from lictor.domain.complexity import OverLimit, over_limit
 from lictor.domain.controls import CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication, duplication_of
-from lictor.domain.model import AgentSignal, AgentStatus, CoverageScore, Score
+from lictor.domain.model import FINISHED_TURN, AgentSignal, AgentStatus, CoverageScore, Score
+from lictor.domain.open_findings import OpenFinding
 from lictor.domain.reports import (
     ApiBreak,
     ApiComparison,
     Clone,
     CloneOccurrence,
     ComplexityReport,
+    DeadModule,
     DuplicationReport,
     FunctionComplexity,
     JUnitReport,
+    StructureReport,
 )
 from lictor.domain.results import ControlEntry, Executed, Judged, Read
 from lictor.domain.rewritten import NOTHING_REWRITTEN, Rewritten
+from lictor.domain.structure import Structure, structure_of
 
 RefactorOutcome = Literal["applied", "discarded", "unchanged", "skipped"]
 # Why a refactor was never called: the measures of the code found nothing on its green's lines,
@@ -40,7 +44,6 @@ REFACTOR_REGRESSION: Final[str] = "L0-regresión"
 REFACTORED: Final[str] = "lictor.scenario.refactored.v1"
 # A call cut short that left nothing: there is no tree to judge, and nothing says it was done.
 CUT_SHORT: Final[str] = "La llamada de refactor se cortó sin dejar cambios"
-_FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,12 @@ class RefactorRecord:
     rewritten: Rewritten = NOTHING_REWRITTEN
     skipped: SkipReason | None = None  # why a skipped one was never called
     outside: Outside = NOTHING_OUTSIDE  # what a skipped one wasn't asked for, counted
+    # What it was asked and left open, measured on what it left (0.36.0); None: nothing measured.
+    open: tuple[OpenFinding, ...] | None = ()
+    # The reasons it declared on `LICTOR: OPEN`, by the id it was shown: only a person reads them.
+    declared: Mapping[str, str] | None = None
+    # Why reading what it left open failed, when it did: told, never swallowed (M3).
+    open_error: str | None = None
 
     def data(self) -> dict[str, object]:
         """The event's data: every field but the scenario, which the event carries apart.
@@ -162,8 +171,15 @@ class RefactorRecord:
             "collateral": list(self.collateral),
             "rewritten": self.rewritten.record(),
             "added": self.added.record(),
+            "open": None if self.open is None else [f.record() for f in self.open],
+            "declared": dict(self.declared or {}),
+            **({"open_error": self.open_error} if self.open_error else {}),
             **skipped,
         }
+
+
+# The trailer of a refactor's commit that names the green it refactored (ADR-0010).
+REFACTOR_OF_TRAILER: Final[str] = "Lictor-Refactor-Of"
 
 
 def refactor_subject(scenario_id: str) -> str:
@@ -174,7 +190,7 @@ def refactor_subject(scenario_id: str) -> str:
 # What a control leaves undone, by kind: what a score leaves untested, what a complexity report
 # leaves above its limit, or what a duplication report leaves repeated. The checkpoint keeps the
 # kind, a message its words.
-MissKind = Literal["lines", "branches", "mutants", "excess", "peak", "duplicated"]
+MissKind = Literal["lines", "branches", "mutants", "excess", "peak", "duplicated", "modules"]
 _MISS_WORDS: Final[Mapping[MissKind, str]] = {
     "lines": "líneas sin cubrir",
     "branches": "ramas sin cubrir",
@@ -182,11 +198,12 @@ _MISS_WORDS: Final[Mapping[MissKind, str]] = {
     "excess": "complejidad por encima del límite, sumada",
     "peak": "complejidad por encima del límite en la peor función",
     "duplicated": "tokens en clones",
+    "modules": "módulos muertos",
 }
 
-# What a measure of the code names for the refactor's prompt: the functions above a limit, or the
-# clones (ADR-0013, ADR-0014).
-type Findings = OverLimit | Duplication
+# What a measure of the code names for the refactor's prompt: the functions above a limit, the
+# clones (ADR-0013, ADR-0014), or the dead modules (0.36.0).
+type Findings = OverLimit | Duplication | Structure
 
 
 @dataclass(frozen=True)
@@ -233,12 +250,12 @@ def unit_tests_rule(guarded: bool) -> str:
     )
 
 
-def discards_text(guarded: bool) -> str:
-    """The end of the sentence on what discards a refactor."""
+def discards_text(guarded: bool, scope: str = "lo que cambió el escenario") -> str:
+    """The end of the sentence on what discards a refactor; `scope` names where it may work."""
     if not guarded:
-        return " o salga de lo que cambió el escenario"
+        return f" o salga de {scope}"
     return (
-        ", salga de lo que cambió el escenario o deje más sin probar que el verde; quitar código\n"
+        f", salga de {scope} o deje más sin probar que el verde; quitar código\n"
         "probado no cuenta en contra"
     )
 
@@ -251,6 +268,11 @@ def complexity_misses(over: OverLimit) -> tuple[tuple[MissKind, int], ...]:
 def duplication_misses(duplication: Duplication) -> tuple[tuple[MissKind, int], ...]:
     """What a duplication report leaves repeated: one count a refactor may not raise."""
     return (("duplicated", duplication.in_clones),)
+
+
+def structure_misses(structure: Structure) -> tuple[tuple[MissKind, int], ...]:
+    """What a structure report leaves dead: one count a refactor may not raise."""
+    return (("modules", len(structure.modules)),)
 
 
 def score_misses(score: Score) -> tuple[tuple[MissKind, int], ...]:
@@ -281,15 +303,26 @@ def _measure_of(entry: ControlEntry) -> Measure | None:
     if not isinstance(outcome, Executed) or not isinstance(outcome.judgement, Judged):
         return None
     judged = outcome.judgement
-    if isinstance(judged.report, ComplexityReport):
-        return _complexity_measure(entry.control, judged.report)
-    if isinstance(judged.report, DuplicationReport):
-        duplication = duplication_of(judged.report)
-        return Measure(misses=duplication_misses(duplication), findings=duplication)
+    if isinstance(judged.report, ComplexityReport | DuplicationReport | StructureReport):
+        return _code_measure(entry.control, judged.report)
     if isinstance(judged.report, ApiComparison):
         # A base that couldn't be measured compares nothing: there is no set to keep.
         return _api_measure(judged.report) if judged.report.problem is None else None
     return _judged_measure(judged)
+
+
+def _code_measure(
+    control: CommandControl | ReaderControl,
+    report: ComplexityReport | DuplicationReport | StructureReport,
+) -> Measure | None:
+    """What a measure of the code leaves, and what it found: its functions, clones or modules."""
+    if isinstance(report, ComplexityReport):
+        return _complexity_measure(control, report)
+    if isinstance(report, DuplicationReport):
+        duplication = duplication_of(report)
+        return Measure(misses=duplication_misses(duplication), findings=duplication)
+    structure = structure_of(report)
+    return Measure(misses=structure_misses(structure), findings=structure)
 
 
 def _api_measure(comparison: ApiComparison) -> Measure:
@@ -366,6 +399,11 @@ def _breaks_or_none(value: object) -> frozenset[ApiBreak] | None:
 def _findings_record(findings: Findings) -> dict[str, object]:
     if isinstance(findings, Duplication):
         return _duplication_record(findings)
+    if isinstance(findings, Structure):
+        return {
+            "kind": "structure",
+            "modules": [[m.file, m.kind, m.by] for m in findings.modules],
+        }
     return {
         "kind": "complexity",
         "limit": findings.limit,
@@ -416,7 +454,24 @@ def _findings_or_none(value: object) -> Findings | None:
         return _duplication_or_none(value)
     if value.get("kind") == "complexity":
         return _over_or_none(value)
+    if value.get("kind") == "structure":
+        return _structure_or_none(value.get("modules"))
     return None
+
+
+def _structure_or_none(raw: object) -> Structure | None:
+    if not isinstance(raw, list):
+        return None
+    modules: list[DeadModule] = []
+    for item in raw:
+        match item:
+            case [str(file), "empty", None]:
+                modules.append(DeadModule(file, "empty"))
+            case [str(file), "shadowed", str(by)]:
+                modules.append(DeadModule(file, "shadowed", by))
+            case _:
+                return None
+    return Structure(tuple(modules))
 
 
 def _duplication_or_none(value: Mapping[str, object]) -> Duplication | None:
@@ -604,7 +659,7 @@ def settled_without_verifying(
         return "discarded"
     if changed:
         return None
-    return "unchanged" if status in _FINISHED_TURN else "discarded"
+    return "unchanged" if status in FINISHED_TURN else "discarded"
 
 
 def refactor_additions(baseline: Mapping[str, Measure], now: Mapping[str, Measure]) -> Added:

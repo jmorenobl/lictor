@@ -59,8 +59,8 @@ def test_cli_status_and_report(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     lictor_json = {
-        "profile": "python-uv@0.4",
-        "backend": {"kind": "fake", "model": "fake-model-1"},
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"implement": "fake-model-1"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "echo test {out}"},
         "controls": [
@@ -111,8 +111,8 @@ def test_cli_doctor_exits_40_when_the_executor_is_not_ready(
     assert "⚠ Skill de Lictor:" in result.output
     assert "ejecuta `lictor skill`" in result.output
     assert (
-        "⚠ Momento de los controles: Controles que solo corren en `lictor check`: unit y coverage."
-        in result.output
+        "⚠ Momento de los controles: Controles que solo corren en `lictor check`: "
+        "unit, coverage y suite." in result.output
     )
     # F79: a rule file nobody reviewed is told, and doesn't stop anything.
     assert "⚠ Reglas del proyecto: `AGENTS.md`: sin revisar." in result.output
@@ -225,7 +225,7 @@ def test_cli_init_summarizes_what_it_wrote_and_says_the_next_step(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     out = result.output
-    assert "Perfil: python-uv@0.4" in out
+    assert "Perfil: python-uv@0.5" in out
     assert "Modelo: claude-sonnet-5-5" in out
     assert "Python >=3.14" in out
     assert ".gitignore: añadidas __pycache__/" in out

@@ -63,22 +63,45 @@ class AmbiguousMappingError(DriverError):
     Con el driver fresco es un rechazo que su reintento arregla; con el driver sellado, casi
     siempre algo que solo una persona puede cambiar (un subtest de Go aparece cuando el código ya
     llega a él), y por eso lleva el escenario y los casos.
+
+    `scenario` and `cases` are the first scenario with several cases; `others` the rest of them,
+    told in the same line; `also` the other mapping problems found in the same report, so that
+    one rejection names them all.
     """
 
-    def __init__(self, scenario: str, cases: Sequence[str]) -> None:
+    def __init__(
+        self,
+        scenario: str,
+        cases: Sequence[str],
+        also: Sequence[str] = (),
+        others: Sequence[tuple[str, Sequence[str]]] = (),
+    ) -> None:
         self.scenario = scenario
         self.cases = tuple(cases)
-        super().__init__(ambiguous_mapping_message(scenario, self.cases))
+        self.also = tuple(also)
+        self.others = tuple((sid, tuple(found)) for sid, found in others)
+        message = ambiguous_mapping_message([(scenario, self.cases), *self.others])
+        super().__init__("\n".join((message, *self.also)))
 
 
-def ambiguous_mapping_message(scenario: str, cases: Sequence[str]) -> str:
-    """What a driver reads when one scenario maps to several cases, and how it fixes it."""
-    return (
-        f"El escenario '{scenario}' sale en {len(cases)} casos del informe: {list(cases)}. Cada "
-        "escenario es un solo caso: un subtest o un test parametrizado sale como otro caso con "
-        "el mismo ID. Recorre los casos dentro de un solo test, y que el mensaje de cada fallo "
-        "diga cuál falló."
-    )
+_ONE_CASE_EACH = (
+    "Cada escenario es un solo caso: un subtest o un test parametrizado sale como otro caso con "
+    "el mismo ID. Recorre los casos dentro de un solo test, y que el mensaje de cada fallo diga "
+    "cuál falló."
+)
+
+
+def ambiguous_mapping_message(found: Sequence[tuple[str, Sequence[str]]]) -> str:
+    """What a driver reads when scenarios map to several cases, and how it fixes it: the remedy
+    once, however many there are."""
+    if len(found) == 1:
+        scenario, cases = found[0]
+        return (
+            f"El escenario '{scenario}' sale en {len(cases)} casos del informe: {list(cases)}. "
+            f"{_ONE_CASE_EACH}"
+        )
+    each = ", ".join(f"'{sid}' en {list(cases)}" for sid, cases in found)
+    return f"{len(found)} escenarios salen en varios casos del informe: {each}. {_ONE_CASE_EACH}"
 
 
 class SealTamperedError(PreconditionError):

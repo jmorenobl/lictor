@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -46,8 +46,11 @@ from lictor.adapters.config.models import (
     ProjectVerification,
     ReaderControlConfig,
     RetentionConfig,
+    RoleEffortsConfig,
+    RoleModelsConfig,
     SurveyAdvice,
     SurveyConfig,
+    TurnLimitsConfig,
     agent_run_problems,
     domain_control,
     domain_controls,
@@ -65,6 +68,7 @@ from lictor.adapters.config.profiles.python_uv import (
     lictor_module_names,
     lictor_outcome,
     lictor_project_path,
+    lictor_structure,
     lictor_survey,
     lictor_targets,
     lictor_with_src,
@@ -75,7 +79,14 @@ from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
 from lictor.domain.controls import AgentCommands, AgentFix, agent_commands
 from lictor.domain.errors import ConfigError, ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
-from lictor.domain.model import TurnLimits
+from lictor.domain.model import (
+    AGENT_ROLES,
+    EFFORTS,
+    ROLE_TEXT,
+    ModelChoice,
+    RoleModels,
+    TurnLimits,
+)
 from lictor.domain.rules import StubConstant, banned_matches
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -84,7 +95,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_load_python_uv_profile() -> None:
     profile = load_profile("python-uv")
     assert profile.name == "python-uv"
-    assert profile.version == "0.4"
+    assert profile.version == "0.5"
     assert profile.status == "stable"
     assert profile.detect == ["pyproject.toml"]
     assert "tests/acceptance/" in profile.paths.driver
@@ -97,7 +108,9 @@ def test_load_python_uv_profile() -> None:
         "coverage",
         "complexity",
         "duplication",
+        "structure",
         "api",
+        "suite",
     ]
 
 
@@ -132,9 +145,9 @@ def test_the_driver_is_told_not_to_touch_the_import_path() -> None:
 
 
 def test_load_profile_with_version_suffix() -> None:
-    profile = load_profile("python-uv@0.4")
+    profile = load_profile("python-uv@0.5")
     assert profile.name == "python-uv"
-    assert profile.version == "0.4"
+    assert profile.version == "0.5"
 
 
 def test_load_profile_unknown_or_wrong_version_raises_config_error() -> None:
@@ -172,10 +185,10 @@ def test_each_profile_adds_its_section_to_the_skill(tmp_path: Path) -> None:
     ("name", "why"),
     [
         ("cobol", r"Perfil desconocido: 'cobol'\. Los de esta versión: generic, python-uv"),
-        ("python-uv@0.1", "ya no existe: usa python-uv@0.4"),
+        ("python-uv@0.1", "ya no existe: usa python-uv@0.5"),
         (
             "python-uv@0.2",
-            "ya no existe: usa python-uv@0.4, que hace fallar en unit los tests que usan lo que "
+            "ya no existe: usa python-uv@0.5, que hace fallar en unit los tests que usan lo que "
             "quitará la próxima versión mayor de pytest",
         ),
         ("python-uv@9.9", "no coincide"),
@@ -187,7 +200,7 @@ def test_a_profile_asked_for_is_refused_as_init_would_refuse_it(name: str, why: 
 
 
 def test_a_profile_asked_for_with_its_version_gives_its_name() -> None:
-    assert PackagedProfiles().requested("python-uv@0.4") == "python-uv"
+    assert PackagedProfiles().requested("python-uv@0.5") == "python-uv"
     assert PackagedProfiles().requested("python-uv") == "python-uv"
 
 
@@ -418,9 +431,10 @@ def test_paths_rejects_overlap_between_writable_and_protected_or_driver(
         "   ",
     ],
 )
-def test_backend_model_rejects_short_aliases(short_alias: str) -> None:
-    with pytest.raises(ValidationError):
-        BackendConfig(model=short_alias)
+@pytest.mark.parametrize("role", AGENT_ROLES)
+def test_backend_model_rejects_short_aliases(short_alias: str, role: str) -> None:
+    with pytest.raises(ValidationError, match=f"backend.model.{role}"):
+        BackendConfig.model_validate({"model": {role: short_alias}})
 
 
 @pytest.mark.parametrize(
@@ -433,8 +447,91 @@ def test_backend_model_rejects_short_aliases(short_alias: str) -> None:
     ],
 )
 def test_backend_model_accepts_full_ids(full_model_id: str) -> None:
-    backend = BackendConfig(model=full_model_id)
-    assert backend.model == full_model_id
+    backend = BackendConfig.model_validate({"model": {"implement": f" {full_model_id} "}})
+    assert backend.model.implement == full_model_id
+
+
+def test_every_role_takes_the_default_model_and_no_effort() -> None:
+    choice = ModelChoice(DEFAULT_MODEL, None)
+
+    assert BackendConfig().models() == RoleModels(choice, choice, choice)
+
+
+def test_a_model_and_an_effort_may_be_given_for_some_roles_only() -> None:
+    backend = BackendConfig.model_validate(
+        {"model": {"refactor": "claude-haiku-4-5-20251001"}, "effort": {"driver": "xhigh"}}
+    )
+
+    assert backend.models() == RoleModels(
+        driver=ModelChoice(DEFAULT_MODEL, "xhigh"),
+        implement=ModelChoice(DEFAULT_MODEL, None),
+        refactor=ModelChoice("claude-haiku-4-5-20251001", None),
+    )
+
+
+@pytest.mark.parametrize("effort", EFFORTS)
+def test_every_effort_the_backend_takes_is_accepted(effort: str) -> None:
+    backend = BackendConfig.model_validate({"effort": {"implement": effort}})
+    assert backend.models().implement.effort == effort
+
+
+@pytest.mark.parametrize(
+    "effort", [{"driver": "huge"}, {"implementer": "low"}, {"refactor": ""}, {"driver": 3}]
+)
+def test_an_effort_out_of_shape_is_refused(effort: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        BackendConfig.model_validate({"effort": effort})
+
+
+def test_a_model_for_an_unknown_role_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        BackendConfig.model_validate({"model": {"implementer": DEFAULT_MODEL}})
+
+
+def test_one_model_for_every_role_is_refused_with_the_new_shape() -> None:
+    with pytest.raises(ValidationError) as raised:
+        BackendConfig.model_validate({"model": "claude-sonnet-5-5"})
+
+    message = str(raised.value)
+    assert "backend.model ya no es un valor para todos ('claude-sonnet-5-5')" in message
+    assert '"driver": "claude-sonnet-5-5"' in message
+
+
+def test_one_effort_for_every_role_is_refused_with_the_new_shape() -> None:
+    with pytest.raises(ValidationError) as raised:
+        BackendConfig.model_validate({"effort": "high"})
+
+    # It never took one: «no es», not «ya no es».
+    assert "backend.effort no es un valor para todos ('high')" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("effort", "told"),
+    [
+        (
+            {"driver": "huge"},
+            "backend.effort.driver no admite 'huge': puede ser low, medium, high, xhigh, max",
+        ),
+        (
+            {"reviewer": "low"},
+            "backend.effort.reviewer no es un papel: los papeles son driver, implement, refactor",
+        ),
+    ],
+)
+def test_a_wrong_effort_is_told_in_a_sentence(effort: dict[str, object], told: str) -> None:
+    with pytest.raises(ValidationError, match=re.escape(told)):
+        BackendConfig.model_validate({"effort": effort})
+
+
+def test_role_types_list_every_role() -> None:
+    """`AGENT_ROLES` is the one list: a new role is an entry there and a field in each type."""
+    domain = [tuple(f.name for f in fields(kind)) for kind in (TurnLimits, RoleModels)]
+    config = [
+        tuple(kind.model_fields) for kind in (TurnLimitsConfig, RoleModelsConfig, RoleEffortsConfig)
+    ]
+
+    assert all(names == AGENT_ROLES for names in (*domain, *config))
+    assert tuple(ROLE_TEXT) == AGENT_ROLES
 
 
 def test_each_role_has_its_own_turn_limit_by_default() -> None:
@@ -467,7 +564,8 @@ def test_one_turn_limit_for_every_role_is_refused_with_the_new_shape() -> None:
 
 def test_the_default_model_is_a_full_id_the_validator_accepts() -> None:
     # Pydantic doesn't validate defaults: this is what checks the one `lictor init` writes.
-    assert BackendConfig(model=DEFAULT_MODEL).model == DEFAULT_MODEL
+    model = {role: DEFAULT_MODEL for role in AGENT_ROLES}
+    assert BackendConfig.model_validate({"model": model}).models().driver.model == DEFAULT_MODEL
 
 
 def test_detect_profile_by_pyproject_toml(tmp_path: Path) -> None:
@@ -496,17 +594,17 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     cfg = init_config_file(tmp_path)
     config_path = tmp_path / "lictor.json"
     assert config_path.is_file()
-    assert cfg.profile_name == "python-uv@0.4"
+    assert cfg.profile_name == "python-uv@0.5"
     assert cfg.to_write == ()
 
     raw_disk = json.loads(config_path.read_text(encoding="utf-8"))
     assert "detect" not in raw_disk
     assert "status" not in raw_disk
-    assert raw_disk["profile"] == "python-uv@0.4"
+    assert raw_disk["profile"] == "python-uv@0.5"
 
     loaded = load_config(tmp_path)
     assert loaded.version == "0.1"
-    assert loaded.profile == "python-uv@0.4"
+    assert loaded.profile == "python-uv@0.5"
     profile = _profile_with_src()
     assert loaded.paths == profile.paths
     assert loaded.controls == profile.controls
@@ -517,17 +615,20 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     with pytest.raises(ConfigError) as exc_info:
         init_config_file(tmp_path, model="claude-opus-4-6", force=False)
     assert exc_info.value.exit_code == ExitCode.PRECONDITION
-    assert load_config(tmp_path).backend.model == cfg.model
+    assert load_config(tmp_path).backend.model.driver == cfg.model
 
     # Con force=True sí sobrescribe
     updated = init_config_file(tmp_path, model="claude-opus-4-6", force=True)
     assert updated.model == "claude-opus-4-6"
-    assert load_config(tmp_path).backend.model == "claude-opus-4-6"
+    # The chosen model goes to every role.
+    assert load_config(tmp_path).backend.models() == RoleModels(
+        *(ModelChoice("claude-opus-4-6") for _ in AGENT_ROLES)
+    )
 
 
 def test_load_config_from_repo_root_lictor_json() -> None:
     cfg = load_config(REPO_ROOT / "lictor.json")
-    assert cfg.profile == "python-uv@0.4"
+    assert cfg.profile == "python-uv@0.5"
     assert cfg.paths.writable == ["src/", "tests/unit/"]
     assert any(c.id == "architecture" for c in cfg.controls)
 
@@ -643,7 +744,7 @@ def test_load_config_errors_on_missing_or_invalid_json(tmp_path: Path) -> None:
         load_config(bad_json)
 
     invalid_cfg = tmp_path / "invalid.json"
-    invalid_cfg.write_text(json.dumps({"profile": "python-uv@0.4", "backend": {"model": "opus"}}))
+    invalid_cfg.write_text(json.dumps({"profile": "python-uv@0.5", "backend": {"model": "opus"}}))
     with pytest.raises(ConfigError):
         load_config(invalid_cfg)
 
@@ -672,7 +773,7 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
     config.write_text(
         json.dumps(
             {
-                "profile": "python-uv@0.4",
+                "profile": "python-uv@0.5",
                 "acceptance": {"run": "otra {out}"},
             }
         ),
@@ -688,7 +789,7 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
 def _project_acceptance(tmp_path: Path, acceptance: dict[str, object]) -> LictorConfig:
     config = tmp_path / "lictor.json"
     config.write_text(
-        json.dumps({"profile": "python-uv@0.4", "acceptance": acceptance}), encoding="utf-8"
+        json.dumps({"profile": "python-uv@0.5", "acceptance": acceptance}), encoding="utf-8"
     )
     return load_config(config)
 
@@ -732,10 +833,12 @@ def test_profile_declares_how_verification_stays_out_of_the_agents_reach() -> No
     assert "--no-install-workspace" in profile.verification.prepare
     assert "--all-packages" in profile.verification.prepare
     assert "--frozen" in profile.verification.prepare
+    assert "--compile-bytecode" in profile.verification.prepare
     assert env["UV_PROJECT_ENVIRONMENT"] == "{env_dir}"
     assert env["UV_LINK_MODE"] == "copy"
     assert env["UV_NO_SYNC"] == "1"
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert env["PYC_INVALIDATION_MODE"] == "UNCHECKED_HASH"
     assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
     assert env["PYTHONNOUSERSITE"] == "1"
     assert env["UV_NO_ENV_FILE"] == "1"
@@ -757,6 +860,7 @@ def test_profile_reaches_the_sources_only_after_the_tool_has_started() -> None:
         "lictor_doubles.py",
         "lictor_complexity.py",
         "lictor_duplication.py",
+        "lictor_structure.py",
         "lictor_coverage.py",
         "lictor_survey.py",
         "lictor_api.py",
@@ -886,8 +990,9 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
             },
         ),
         (lictor_doubles.__file__, {"collections", "math", "pytest", "sys"}),
-        (lictor_targets.__file__, {"collections", "json", "os", "pytest", "typing"}),
+        (lictor_targets.__file__, {"collections", "json", "os", "pytest", "re", "typing"}),
         (lictor_complexity.__file__, {"ast", "collections", "json", "pathlib", "sys"}),
+        (lictor_structure.__file__, {"ast", "collections", "json", "pathlib", "sys"}),
         (
             lictor_api.__file__,
             {"argparse", "ast", "collections", "dataclasses", "json", "pathlib", "sys"},
@@ -1046,7 +1151,7 @@ def test_invalid_banned_pattern_is_rejected() -> None:
 
 def _project(tmp_path: Path, **fields: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", **fields}), encoding="utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", **fields}), encoding="utf-8")
     return path
 
 
@@ -1135,7 +1240,11 @@ def test_a_project_adds_what_it_needs_on_top_of_the_profile(tmp_path: Path) -> N
 
     spec = resolve_defences(config).verification
 
-    assert spec.env == profile.env | {"MI_BASE": "sqlite://", "LICTOR_SOURCES": "src"}
+    assert spec.env == profile.env | {
+        "MI_BASE": "sqlite://",
+        "LICTOR_SOURCES": "src",
+        "LICTOR_DRIVER": "tests/acceptance/",
+    }
     assert list(spec.inherit) == [*profile.inherit, "MI_TOKEN"]
     assert list(spec.prepare_inherit) == [*profile.prepare_inherit, "MI_ESPEJO"]
     assert spec.prepare == profile.prepare
@@ -1199,6 +1308,7 @@ def test_a_new_defence_reaches_a_project_initialized_before_it(tmp_path: Path) -
         lictor_doubles.__file__,
         lictor_complexity.__file__,
         lictor_duplication.__file__,
+        lictor_structure.__file__,
         lictor_coverage.__file__,
         lictor_survey.__file__,
         lictor_api.__file__,
@@ -1331,6 +1441,19 @@ def test_fingerprint_ignores_the_turn_limits(tmp_path: Path) -> None:
     raised = {"max_turns": {"driver": 150, "implement": 120}}
     assert _fingerprint(_project(tmp_path, backend=raised)) == before
     assert _fingerprint(_project(tmp_path, backend={"timeout_s": 900})) != before
+
+
+def test_fingerprint_changes_with_one_roles_model_or_effort(tmp_path: Path) -> None:
+    """They change what the agent does: a resume with another is refused."""
+    before = _fingerprint(_project(tmp_path))
+    model = {"model": {"refactor": "claude-haiku-4-5-20251001"}}
+    effort = {"effort": {"driver": "high"}}
+
+    assert _fingerprint(_project(tmp_path, backend=model)) != before
+    assert _fingerprint(_project(tmp_path, backend=effort)) != before
+    assert _fingerprint(_project(tmp_path, backend=model)) != _fingerprint(
+        _project(tmp_path, backend={"model": {"implement": "claude-haiku-4-5-20251001"}})
+    )
 
 
 def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> None:
@@ -1793,7 +1916,7 @@ def test_hints_left_to_the_profile_also_name_the_project_s_python(tmp_path: Path
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\nrequires-python = ">=3.13"\n', encoding="utf-8"
     )
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.4"}', encoding="utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.5"}', encoding="utf-8")
 
     assert load_config(tmp_path).hints.startswith("Python >=3.13,")
 
@@ -1832,7 +1955,7 @@ def test_a_lictor_json_that_asks_for_the_retired_profile_is_told_what_changed(
 
     assert refused.value.exit_code == ExitCode.PRECONDITION
     assert str(refused.value) == (
-        "El perfil python-uv@0.1 ya no existe: usa python-uv@0.4, que mide la cobertura en la "
+        "El perfil python-uv@0.1 ya no existe: usa python-uv@0.5, que mide la cobertura en la "
         "ejecución de unit (ver el CHANGELOG)"
     )
 
@@ -1933,6 +2056,28 @@ def test_turning_the_refactor_off_changes_the_fingerprint(tmp_path: Path) -> Non
     before = _fingerprint(_project(tmp_path))
 
     assert _fingerprint(_project(tmp_path, refactor={"enabled": False})) != before
+
+
+def test_the_consolidation_takes_two_attempts_unless_the_project_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    """The amendment of 0.36.0: on by default, with up to two more calls; 0 turns it off."""
+    assert load_config(_project(tmp_path)).refactor.consolidation.attempts == 2
+    off = _project(tmp_path, refactor={"consolidation": {"attempts": 0}})
+    assert load_config(off).refactor.consolidation.attempts == 0
+
+
+def test_a_negative_number_of_consolidation_attempts_is_refused(tmp_path: Path) -> None:
+    path = _project(tmp_path, refactor={"consolidation": {"attempts": -1}})
+
+    with pytest.raises(ConfigError, match="attempts"):
+        load_config(path)
+
+
+def test_changing_the_consolidation_attempts_changes_the_fingerprint(tmp_path: Path) -> None:
+    before = _fingerprint(_project(tmp_path))
+
+    assert _fingerprint(_project(tmp_path, refactor={"consolidation": {"attempts": 1}})) != before
 
 
 def test_the_refactor_hints_are_the_profiles_and_in_the_fingerprint(tmp_path: Path) -> None:

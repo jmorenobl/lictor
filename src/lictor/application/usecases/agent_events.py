@@ -10,7 +10,7 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
 from lictor.domain.controls import whole_acceptance_runs
-from lictor.domain.model import AgentResult, AgentRole, AgentTask, Event
+from lictor.domain.model import AgentResult, AgentRole, AgentTask, Effort, Event
 
 
 def tokens_data(result: AgentResult) -> dict[str, int]:
@@ -30,26 +30,20 @@ def denial_targets(result: AgentResult) -> list[dict[str, str]]:
 
 def tamper_event(finished: Event, changes: Sequence[str]) -> Event:
     """Record what the agent's call changed outside its copy, which has just been restored."""
-    return Event(
-        id=uuid.uuid4().hex,
-        type="lictor.state.tampered.v1",
-        source=finished.source,
-        time=finished.time,
-        runid=finished.runid,
-        scenarioid=finished.scenarioid,
-        data={
-            "role": finished.data["role"],
-            "attempt": finished.data["attempt"],
-            "changes": list(changes),
-        },
-    )
+    return _after_call(finished, "lictor.state.tampered.v1", {"changes": list(changes)})
 
 
 def denial_event(result: AgentResult, finished: Event) -> Event:
     """Record that the agent was refused something, even if the call itself succeeded."""
+    return _after_call(finished, "lictor.agent.denied.v1", {"denials": denial_targets(result)})
+
+
+def _after_call(finished: Event, event_type: str, data: Mapping[str, object]) -> Event:
+    """An event about a finished call: its role, its attempt and its phase, if it has one."""
+    phase = {"phase": finished.data["phase"]} if "phase" in finished.data else {}
     return Event(
         id=uuid.uuid4().hex,
-        type="lictor.agent.denied.v1",
+        type=event_type,
         source=finished.source,
         time=finished.time,
         runid=finished.runid,
@@ -57,7 +51,8 @@ def denial_event(result: AgentResult, finished: Event) -> Event:
         data={
             "role": finished.data["role"],
             "attempt": finished.data["attempt"],
-            "denials": denial_targets(result),
+            **data,
+            **phase,
         },
     )
 
@@ -78,9 +73,16 @@ class AgentCall:
     project_root: Path
     prompt: Mapping[str, str] | None = None  # the file the prompt was saved to, and its hash
     max_turns: int = 0  # the call's limit, which the report sets its turns against
+    effort: Effort | None = None  # what the call asked of its model; None: the backend's own
     # The acceptance as the run has it: what the agent's whole runs of it are counted against.
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it: a run with it isn't a whole one
+    # What the call is part of when it belongs to no scenario nor the driver: `consolidation`.
+    phase: str | None = None
+
+    def phase_data(self) -> dict[str, str]:
+        """What its events add to tell its phase: nothing for a scenario's or the driver's."""
+        return {"phase": self.phase} if self.phase else {}
 
 
 class CallRequest(Protocol):
@@ -118,6 +120,7 @@ def started_call(
         project_root=request.project_root,
         prompt=prompt,
         max_turns=task.max_turns,
+        effort=task.effort,
         acceptance_run=request.acceptance_run,
         acceptance_select=request.acceptance_select,
     )
@@ -141,6 +144,7 @@ def agent_started_event(
             "attempt": call.attempt,
             "max_attempts": max_attempts,
             "prompt": dict(call.prompt) if call.prompt else None,
+            **call.phase_data(),
             **(extra or {}),
         },
     )
@@ -167,6 +171,7 @@ def agent_finished_event(
             "exit_code": result.exit_code,
             "permission_denials": denial_targets(result),
             "model": call.model,
+            "effort": call.effort,
             "cli_version": call.cli_version,
             "tokens": tokens_data(result),
             "cost_usd": result.cost_usd or 0.0,
@@ -184,6 +189,7 @@ def agent_finished_event(
                 relative_to_project(stderr_path, call.project_root) if stderr_path else None
             ),
             **({"project_skills": list(result.project_skills)} if result.project_skills else {}),
+            **call.phase_data(),
             **(extra or {}),
         },
     )

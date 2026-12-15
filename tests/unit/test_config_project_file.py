@@ -24,7 +24,18 @@ from lictor.domain.errors import ConfigError, ExitCode
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WRITTEN_BY_0_2_0 = REPO_ROOT / "tests" / "fixtures" / "lictor_0_2_0.json"
-PROFILE_IDS = ["lint", "format", "types", "unit", "coverage", "complexity", "duplication", "api"]
+PROFILE_IDS = [
+    "lint",
+    "format",
+    "types",
+    "unit",
+    "coverage",
+    "complexity",
+    "duplication",
+    "structure",
+    "api",
+    "suite",
+]
 ADDED = {"id": "audit", "level": "L4", "run": "pip-audit", "report": "exit-code"}
 
 
@@ -38,7 +49,7 @@ def _python_project(root: Path) -> Path:
 
 def _with_controls(tmp_path: Path, controls: list[dict[str, object]]) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", "controls": controls}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "controls": controls}), "utf-8")
     return path
 
 
@@ -58,7 +69,9 @@ def test_init_writes_only_what_the_person_decides(tmp_path: Path) -> None:
 
     written = json.loads((root / "lictor.json").read_text(encoding="utf-8"))
     assert set(written) == {"version", "profile", "backend", "hints"}
-    assert written["backend"] == {"model": DEFAULT_MODEL}
+    assert written["backend"] == {
+        "model": {"driver": DEFAULT_MODEL, "implement": DEFAULT_MODEL, "refactor": DEFAULT_MODEL}
+    }
     assert "3.12" in written["hints"]
 
 
@@ -83,7 +96,13 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
 
     data["backend"]["max_turns"] = {"implement": 40}
     copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.4"):
+    # 0.36.0 gives each role its own model: one for all is refused with the shape.
+    with pytest.raises(ConfigError, match=r"backend\.model ya no es un valor para todos"):
+        load_config(copied)
+
+    data["backend"]["model"] = {"implement": data["backend"]["model"]}
+    copied.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.5"):
         load_config(copied)
 
 
@@ -115,11 +134,20 @@ def test_a_control_of_the_profile_changes_only_the_fields_written(tmp_path: Path
     assert _ids(path) == PROFILE_IDS
 
 
-def test_every_control_of_the_profile_runs_in_each_attempt(tmp_path: Path) -> None:
+def test_every_control_of_the_profile_runs_in_each_attempt_but_the_whole_suite(
+    tmp_path: Path,
+) -> None:
+    """`suite` runs what pytest without arguments runs, all together, only in `lictor check`."""
     root = _python_project(tmp_path)
     init_config_file(root)
 
-    assert {c.stage for c in load_config(root).controls} == {"attempt"}
+    controls = load_config(root).controls
+    suite = next(c for c in controls if c.id == "suite")
+
+    assert {c.stage for c in controls if c.id != "suite"} == {"attempt"}
+    assert isinstance(suite, CommandControlConfig)
+    assert (suite.stage, suite.mode, suite.level, suite.report) == ("check", "block", "L2", "junit")
+    assert suite.run == "uv run pytest -q --junitxml {out}"
 
 
 def test_the_stage_of_a_profile_control_is_written_by_id(tmp_path: Path) -> None:
@@ -190,7 +218,17 @@ def test_the_stage_of_a_control_enters_the_fingerprint(tmp_path: Path) -> None:
 def test_enabled_false_drops_a_control_of_the_profile(tmp_path: Path) -> None:
     path = _with_controls(tmp_path, [{"id": "types", "enabled": False}])
 
-    assert _ids(path) == ["lint", "format", "unit", "coverage", "complexity", "duplication", "api"]
+    assert _ids(path) == [
+        "lint",
+        "format",
+        "unit",
+        "coverage",
+        "complexity",
+        "duplication",
+        "structure",
+        "api",
+        "suite",
+    ]
 
 
 def test_an_id_the_profile_lacks_adds_a_control_at_the_end(tmp_path: Path) -> None:
@@ -212,14 +250,17 @@ def test_an_added_control_goes_after_the_one_written_before_it(tmp_path: Path) -
         "coverage",
         "complexity",
         "duplication",
+        "structure",
         "api",
+        "suite",
     ]
 
 
 def test_the_repository_resolves_its_controls_in_its_own_order() -> None:
     raw = json.loads((REPO_ROOT / "lictor.json").read_text(encoding="utf-8"))
 
-    assert _ids(REPO_ROOT / "lictor.json") == [control["id"] for control in raw["controls"]]
+    written = [control["id"] for control in raw["controls"] if control.get("enabled") is not False]
+    assert _ids(REPO_ROOT / "lictor.json") == written
 
 
 def test_an_added_control_needs_what_the_profile_cant_give(tmp_path: Path) -> None:
@@ -307,7 +348,7 @@ def test_a_limit_goes_with_a_complexity_report_and_nothing_else(
 
 def _with_api(tmp_path: Path, api: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", "api": api}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "api": api}), "utf-8")
     return path
 
 
@@ -351,7 +392,7 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     still stop a run."""
     path = tmp_path / "lictor.json"
     payload = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "api": {"base": "origin/main"},
         "controls": [{"id": "api", "enabled": False}],
     }

@@ -29,7 +29,15 @@ a command of it has run in its clean clone, which is still there. In the mode `r
 the driver's first attempt adds a suppression, which L0 rejects, and its retry, finding that
 attempt in its copy, takes it out: the point `build_driver:reparando` is inside that retry. Its
 resume repeats the call from the same attempt; one from HEAD would add the suppression again and
-run out of attempts.
+run out of attempts. In the modes `head` and `head_rejected` (0.36.0) HEAD already holds a
+driver that names every pending scenario, so the red check judges it with no agent call first
+(attempt 0): in `head` it seals, and in `head_rejected` it has no test of IVA-003 and the
+mapping rejects it, so the driver's call repairs it. Their points: `red_check:head_durante`, a
+command of attempt 0 has run in its clean clone; `red_check:head_sellado`, attempt 0 sealed and
+not in the checkpoint; `red_check:head_rejected`, attempt 0 rejected and not in it.
+In the mode `consolidate` (0.36.0) each green plants a finding its refactor
+leaves, and the consolidation at the end of the run removes them all in one attempt: its points
+are `consolidate:*`, `verify_consolidation:*` and `commit_consolidation:*`.
 """
 
 import os
@@ -52,15 +60,18 @@ from lictor.bootstrap import BootstrapResult, bootstrap_runtime
 from lictor.domain.conflict_pause import Decision, split_ids
 from lictor.domain.errors import LictorError
 from lictor.domain.model import AgentStatus, AgentTask
-from lictor.orchestration.graph import _GraphNodes
+from lictor.orchestration.graph import _from_head, _GraphNodes
 from tests.integration.repro.harness import (
     DRIVER,
     DRIVER_PATH,
+    GOOD_BY_SCENARIO,
+    MODULE_PATH,
     Agent,
     good_driver,
     good_impl,
     good_refactor,
     planted_impl,
+    write,
     write_driver_over_code,
 )
 
@@ -76,6 +87,9 @@ NODES = (
     "refactor",
     "verify_refactor",
     "commit_refactor",
+    "consolidate",
+    "verify_consolidation",
+    "commit_consolidation",
     "quarantine",
     "pause",
     "report",
@@ -97,6 +111,7 @@ class _Stall:
         self.done = False
         self.node = ""
         self.waiting = False
+        self.head = False  # the red check running judges HEAD's driver, attempt 0 (0.36.0)
 
     def enter(self, node: str) -> None:
         self.node = node
@@ -106,7 +121,7 @@ class _Stall:
         """The branch moved: inside the red check it registered, elsewhere it committed."""
         if self.node == "red_check":
             self.at("red_check:registro")
-        elif self.node in ("commit", "commit_refactor"):
+        elif self.node in ("commit", "commit_refactor", "commit_consolidation"):
             self.at(f"{self.node}:durante")
 
     def second_run(self, running: bool) -> None:
@@ -116,6 +131,17 @@ class _Stall:
     def ran_in_second_run(self) -> None:
         if self.waiting and self.node == "assert_scenarios":
             self.at("assert_scenarios:segunda_pasada")
+
+    def inside_head(self) -> None:
+        """A command of attempt 0 ran in its clean clone, which is still there."""
+        if self.node == "red_check" and self.head:
+            self.at("red_check:head_durante")
+
+    def judged_head(self, sealed: bool) -> None:
+        """Attempt 0 is judged, sealed or rejected, and the checkpoint doesn't know."""
+        if self.head:
+            self.head = False
+            self.at("red_check:head_sellado" if sealed else "red_check:head_rejected")
 
     def inside(self, node: str) -> None:
         """Stop at `<node>:durante` only while that node runs: the same call happens elsewhere."""
@@ -146,6 +172,20 @@ def _around(owner: Any, name: str, before: Callable[[], None], after: Callable[[
 
 def _nothing() -> None:
     """Leave one side of a wrapped call alone."""
+
+
+def _around_attempt_0(stall: _Stall, name: str = "red_check") -> None:
+    """Tell the stall when the red check judges HEAD's driver, and how it ended (0.36.0)."""
+    original = getattr(_GraphNodes, name)
+
+    @wraps(original)
+    def wrapper(self: _GraphNodes, state: Any) -> Any:
+        stall.head = _from_head(state)
+        result = original(self, state)
+        stall.judged_head(bool((result.get("last_verify") or {}).get("ok")))
+        return result
+
+    setattr(_GraphNodes, name, wrapper)
 
 
 def _install(stall: _Stall) -> None:
@@ -183,9 +223,14 @@ def _install(stall: _Stall) -> None:
     _around(GitCli, "advance_head", _nothing, stall.advanced)
     # A command of the refactor's verification ran in its clean clone, which is still there.
     _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_refactor"))
+    # A command of the consolidation's verification ran in its clean clone (0.36.0).
+    _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_consolidation"))
     # A command of the second run at the end ran in its clean clone, which is still there.
     _around(WaitedRun, "_pass", partial(stall.second_run, True), partial(stall.second_run, False))
     _around(VerificationEnvironment, "run", _nothing, stall.ran_in_second_run)
+    # Attempt 0: a command of it ran in its clean clone, and how it ended (0.36.0).
+    _around(VerificationEnvironment, "run", _nothing, stall.inside_head)
+    _around_attempt_0(stall)
 
 
 def _driver(mode: str, stall: _Stall) -> Callable[[AgentTask, int], None]:
@@ -209,7 +254,7 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         if mode == "pausa" and scenario_id == "IVA-002" and not flag.exists():
             flag.touch()
             return "rate_limited"
-        if mode == "refactor":
+        if mode in ("refactor", "consolidate"):
             # A finding on each green's lines, or its refactor isn't called (0.31.0).
             planted_impl(task, scenario_id, attempt)
         elif mode != "cuarentena" or scenario_id != "IVA-003":
@@ -218,6 +263,11 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         return None
 
     def refactor(task: AgentTask, scenario_id: str, attempt: int) -> AgentStatus | None:
+        if not scenario_id:
+            # The consolidation at the end of the run: every planted finding goes (0.36.0).
+            write(task.cwd, MODULE_PATH, GOOD_BY_SCENARIO["IVA-003"])
+            stall.at("consolidate:durante")
+            return None
         if mode == "refactor":
             good_refactor(task, scenario_id, attempt)
         stall.at("refactor:durante")

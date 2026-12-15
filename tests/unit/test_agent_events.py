@@ -33,6 +33,7 @@ CALL = AgentCall(
     project_root=Path("/p"),
     prompt={"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
     max_turns=40,
+    effort="high",
     acceptance_run="suite tests/acceptance -q --junitxml {out}",
     acceptance_select="-k test_{scenario_name}",
 )
@@ -71,6 +72,7 @@ def test_agent_finished_event_records_the_whole_call() -> None:
         "exit_code": 0,
         "permission_denials": [{"tool": "Bash", "target": "git push"}],
         "model": "claude-x",
+        "effort": "high",
         "cli_version": "2.1.316",
         "tokens": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4},
         "cost_usd": 0.5,
@@ -170,6 +172,7 @@ def test_a_started_call_takes_the_run_from_its_request_and_the_rest_from_its_tas
         max_turns=40,
         timeout_s=1,
         raw_path=Path("/p/.lictor/runs/R1/IVA-001/002-implement.json"),
+        effort="high",
     )
 
     call = started_call(_Request(), task, "IVA-001", 2, CALL.prompt)

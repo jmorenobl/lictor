@@ -509,9 +509,11 @@ def test_lictor_json_cannot_weaken_the_profile(
     assert agent.calls == []
 
 
-def test_verification_venv_shares_nothing_and_has_no_bytecode(
+def test_verification_venv_shares_nothing_and_only_prepare_compiles_bytecode(
     make_project: ProjectFactory,
 ) -> None:
+    """`prepare` compiles what it installs; verifying writes no bytecode, of the profile's files
+    it imports every time nor of anything else, and the hash taken after `prepare` holds."""
     root = make_project()
 
     run_lictor(root, Agent())
@@ -519,7 +521,13 @@ def test_verification_venv_shares_nothing_and_has_no_bytecode(
     files = [p for p in (root / VERIFY_ENV).rglob("*") if p.is_file() and not p.is_symlink()]
     require(files, "la venv de verificación debía existir")
     assert [p for p in files if p.stat().st_nlink > 1] == []
-    assert [p for p in files if p.suffix == ".pyc"] == []
+    bytecode = [p for p in files if p.suffix == ".pyc"]
+    assert any(p.parent.parent.name == "_pytest" for p in bytecode), "prepare debía compilar"
+    assert [p for p in bytecode if p.name.startswith("lictor_")] == []
+    sourceless = [
+        p for p in bytecode if not (p.parent.parent / f"{p.name.split('.')[0]}.py").exists()
+    ]
+    assert sourceless == [], "cada .pyc debía ser de un fuente instalado"
     assert events_of(root, "env.tampered") == []
 
 

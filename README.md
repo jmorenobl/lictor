@@ -74,7 +74,7 @@ Para profundizar en el concepto:
 - 🔴🟢 **Ciclo Rojo → Verde Determinista:** Generación asistida del *driver* de aceptación (`pytest-bdd`), comprobación automática de la regla del rojo y sellado criptográfico en `.lictor/seal.json`. Un rojo solo vale si cada test ejecuta su escenario y falla por una aserción o por la interfaz sin implementar, y si deja de pasar cuando la interfaz devuelve una constante.
 - 🛡️ **Defensa en Profundidad (`L0`–`L5`):** Tubería secuencial desde integridad del arnés (`L0`), análisis estático y tipos estrictos (`L1`), tests unitarios (`L2`), aceptación sin regresiones (`L3`), arquitectura y seguridad (`L4`), hasta pruebas de mutación (`L5`).
 - ♻️ **Rojo → Verde → Refactor:** Tras el verde de cada escenario implementado en el que los controles del perfil encuentran algo que mejorar en sus líneas, una llamada aparte mejora el diseño sin cambiar el comportamiento; sin hallazgos, el refactor se omite sin llamar al agente. Se verifica como un intento: pasan los mismos controles, todos los verdes siguen en verde y no baja lo que medían los controles en el verde (casos que pasan y puntuaciones). Si pasa, entra como un commit `refactor(<ID>)` propio; si no, se descarta y el verde se queda. Nunca gasta intentos ni pone nada en cuarentena ([ADR-0010](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0010-refactor-tras-cada-escenario.md)).
-- 🧬 **Aislamiento, Commits Atómicos y Cuarentena:** Cada escenario verificado produce un `git commit` limpio. Si un escenario agota sus intentos o el agente declara conflicto de especificación (`LICTOR: SPEC_CONFLICT`), Lictor pone el escenario en **cuarentena** y continúa con el resto; si el código de un verde o un refactor posterior lo hace pasar, sale de ella como verde colateral. No hay nada que deshacer: el agente trabaja en una copia y la rama solo avanza con lo verificado.
+- 🧬 **Aislamiento, Commits Atómicos y Cuarentena:** Cada escenario verificado produce un `git commit` limpio. Si un escenario agota sus intentos, el agente declara conflicto de especificación (`LICTOR: SPEC_CONFLICT`) o termina dos intentos seguidos sin cambiar nada y sin declararlo (`sin_cambios`), Lictor pone el escenario en **cuarentena** y continúa con el resto; si el código de un verde o un refactor posterior lo hace pasar, sale de ella como verde colateral. No hay nada que deshacer: el agente trabaja en una copia y la rama solo avanza con lo verificado.
 - 📊 **Trazabilidad CloudEvents 1.0 e Informes Ejecutivos:** Bitácora append-only en `.lictor/journal.jsonl` y generación automática de `.lictor/report.md` con métricas de tokens, coste en USD, duración de agente vs. verificación y commits por escenario.
 - 🏛️ **Arquitectura Hexagonal Pura:** Dominio 100 % libre de frameworks (`langgraph`, `pydantic`, `typer` prohibidos en el núcleo), blindado con contratos de `import-linter`.
 
@@ -82,7 +82,7 @@ Para profundizar en el concepto:
 
 ## 🔄 Ciclo de Ejecución
 
-El motor de orquestación ejecuta un grafo de estados de **16 nodos** con persistencia transaccional en SQLite (`PRAGMA synchronous = FULL`):
+El motor de orquestación ejecuta un grafo de estados de **19 nodos** con persistencia transaccional en SQLite (`PRAGMA synchronous = FULL`):
 
 ```mermaid
 flowchart TD
@@ -105,6 +105,14 @@ flowchart TD
     red_check -->|Driver inválido| End
     red_check -->|Rojo verificado| pick_next["🎯 pick_next<br/>Selecciona siguiente escenario pendiente"]:::gate
     pick_next -->|Sin pendientes ni tests por afirmar| report["📊 report<br/>Genera .lictor/report.md"]:::green
+    pick_next -->|Sin pendientes, con refactor| consolidate["♻️ consolidate<br/>Agente cierra lo que el trabajo dejó abierto"]:::agent
+    consolidate -->|Cambios listos| verify_consolidation["🛡️ verify_consolidation<br/>Las mismas puertas que un refactor"]:::gate
+    consolidate -->|Nada abierto, intentos o presupuesto agotados| report
+    consolidate -->|Quedan tests por afirmar| assert_scenarios
+    consolidate -->|Cuota agotada| pause
+    verify_consolidation -->|Falla: se descarta| consolidate
+    verify_consolidation -->|Todo en verde| commit_consolidation["✅ commit_consolidation<br/>commit de la consolidación"]:::green
+    commit_consolidation --> consolidate
     pick_next -->|Quedan tests por afirmar| assert_scenarios["🔎 assert_scenarios<br/>Vuelve a probar sobre HEAD lo que queda por afirmar"]:::gate
     assert_scenarios -->|Nada que preguntar| report
     assert_scenarios -->|Test que falla, sin test o que no comprueba| End
@@ -189,14 +197,14 @@ uv add --dev pytest pytest-bdd ruff mypy      # las herramientas que usan los co
 ### 1️⃣ Inicializa el proyecto
 
 ```bash
-# Detecta automáticamente el perfil (ej. python-uv@0.4) y crea lictor.json
+# Detecta automáticamente el perfil (ej. python-uv@0.5) y crea lictor.json
 lictor init
 ```
 
 ```text
 Configuración inicializada en 'lictor.json':
-  Perfil: python-uv@0.4
-  Modelo: claude-sonnet-5-5 (backend.model; otro con --model)
+  Perfil: python-uv@0.5
+  Modelo: claude-sonnet-5-5 en cada papel (backend.model.<papel>; otro con --model)
   hints: «Python >=3.14, gestor uv, tests con pytest. El código va en src/<paquete>/.»
     Lo lee el agente en cada llamada: ajústalo a tu proyecto.
   .gitignore: añadidas .lictor/, __pycache__/, *.pyc, .venv/, .pytest_cache/, .mypy_cache/, .ruff_cache/, .coverage, .coverage.*
@@ -250,7 +258,7 @@ lictor doctor
 ```
 
 ```text
-✓ Configuración válida: perfil 'python-uv@0.4'
+✓ Configuración válida: perfil 'python-uv@0.5'
 ✓ Repositorio con commits
 ✓ Árbol git limpio
 ✓ Escenarios
@@ -423,14 +431,14 @@ Diseñados para integrarse de forma predecible en pipelines de CI/CD y scripts d
 
 | Código | Constante (`ExitCode`) | Significado |
 | :---: | :--- | :--- |
-| **`0`** | `OK` | Todos los escenarios (o controles en `lictor check`) pasaron en verde. |
+| **`0`** | `OK` | Todos los escenarios (o controles en `lictor check`) pasaron en verde. Desde la 0.36.0, un run sin nada pendiente (todo en verde para su texto de ahora y nada retirado) no llama a ningún agente: pasa la aceptación sobre HEAD y acaba con 0 diciendo «Nada pendiente» solo si todos los verdes pasan; un verde roto en HEAD acaba con 10. |
 | **`1`** | `INTERNAL_ERROR` | Error interno inesperado del runtime. |
 | **`10`** | `PRECONDITION` | Hay que cambiar algo del proyecto: árbol `git` sucio, configuración inválida o un comando vacío, spec/driver inválido o sello alterado (`SealTamperedError`). Desde la 0.33.0 también acaba con 10 un run con escenarios que la persona no afirmó en la pausa del final (quedan pendientes, y el run siguiente en ese worktree vuelve a preguntar), o con un test por afirmar que ya no se puede preguntar (no pasa, no existe, no comprueba el resultado o es de dos escenarios). En `lictor check`, un control bloqueante que falla. |
-| **`11`** | `SPEC_CONFLICT` | El agente declaró contradicción o imposibilidad (`LICTOR: SPEC_CONFLICT`): un escenario entró en cuarentena por ello y sigue en ella al terminar (una cuarentena de la que sale con el código de un verde posterior deja de contar, y el conflicto queda refutado), o el driver la declaró y la ejecución paró sin gastar los intentos restantes. Desde la 0.32.0 también es una **pausa**: el driver se selló con un conflicto que nombra un escenario pendiente que sigue sin pasar, y la ejecución espera, antes de implementar nada, a que una persona decida con `lictor run --branch <nombre> --conflict dismiss` (seguir) o `--conflict hold --hold <ID>` (retener escenarios, que no se implementan ni entran como colaterales; el run acaba con 11 y los nombra). La tercera vía es corregir el `.feature` y lanzar `lictor run --new --branch <nombre> --replace`. `lictor status --json` lo distingue con `awaiting_decision`. Desde la 0.33.0 también es la **pausa del final**: con todo lo demás hecho, hay tests que pasan en HEAD y que Lictor no pudo probar que comprueben el resultado (un resultado de la interfaz que no se puede alterar, un perfil sin impostor de la interfaz o un escenario reabierto), y la ejecución espera que una persona los afirme con `lictor run --branch <nombre> --assert <ID>` (con `--yes` sin terminal) o los deje pendientes con `--no-assert` (el run acaba con 10). Nunca los afirma el agente que orquesta. `lictor status --json` lo distingue con `awaiting_assertion`. |
-| **`30`** | `QUARANTINED` | Al menos un escenario sigue en cuarentena al terminar tras agotar `max_attempts`; uno que el código de un verde o un refactor posterior hace pasar sale de ella y no cuenta. Si todos sus intentos fallaron por un error del propio driver, el motivo es `driver_sospechoso`; si el agente dijo que el driver sellado le impide cumplirlo, `driver_declarado`, con lo que hace la persona: integrar la rama del run, corregir el driver en el checkout sin tocar el escenario y lanzar `lictor run --new`. |
+| **`11`** | `SPEC_CONFLICT` | El agente declaró contradicción, imposibilidad o un hueco de la especificación que decide una persona (`LICTOR: SPEC_CONFLICT`): un escenario entró en cuarentena por ello y sigue en ella al terminar (una cuarentena de la que sale con el código de un verde posterior deja de contar, y el conflicto queda refutado), o el driver la declaró y la ejecución paró sin gastar los intentos restantes. Desde la 0.32.0 también es una **pausa**: el driver se selló con un conflicto que nombra un escenario pendiente que sigue sin pasar, y la ejecución espera, antes de implementar nada, a que una persona decida con `lictor run --branch <nombre> --conflict dismiss` (seguir) o `--conflict hold --hold <ID>` (retener escenarios, que no se implementan ni entran como colaterales; el run acaba con 11 y los nombra). La tercera vía es corregir el `.feature` y lanzar `lictor run --new --branch <nombre> --replace`. `lictor status --json` lo distingue con `awaiting_decision`. Desde la 0.33.0 también es la **pausa del final**: con todo lo demás hecho, hay tests que pasan en HEAD y que Lictor no pudo probar que comprueben el resultado (un resultado de la interfaz que no se puede alterar, un perfil sin impostor de la interfaz o un escenario reabierto), y la ejecución espera que una persona los afirme con `lictor run --branch <nombre> --assert <ID>` (con `--yes` sin terminal) o los deje pendientes con `--no-assert` (el run acaba con 10). Nunca los afirma el agente que orquesta. `lictor status --json` lo distingue con `awaiting_assertion`. |
+| **`30`** | `QUARANTINED` | Al menos un escenario sigue en cuarentena al terminar: agotó `max_attempts`, o el agente terminó dos intentos seguidos sin cambiar nada y sin declarar un conflicto (`sin_cambios`: lee lo que respondió, en `report.md`; si pregunta algo, respóndelo en la especificación o en `hints` y lanza `lictor run --new`); uno que el código de un verde o un refactor posterior hace pasar sale de ella y no cuenta. Si todos sus intentos fallaron por un error del propio driver, el motivo es `driver_sospechoso`; si el agente dijo que el driver sellado le impide cumplirlo, `driver_declarado`, con lo que hace la persona: integrar la rama del run, corregir el driver en el checkout sin tocar el escenario y lanzar `lictor run --new`. |
 | **`40`** | `ENVIRONMENT_UNAVAILABLE` | No se pudo ejecutar por el entorno, al arrancar o a mitad de ejecución: el agente no tiene sesión o no responde, git no tiene identidad para los commits, falta un programa de los controles o de la aceptación, el directorio temporal no es privado, o no se pudo preparar el entorno de verificación. No es un fallo del trabajo y no penaliza escenarios: no gasta intentos ni pone nada en cuarentena. Arregla el entorno y relanza `lictor run`; `lictor doctor` dice qué falla. |
 | **`50`** | `RATE_LIMITED` | Ejecución pausada en checkpoint por límite de cuota de la suscripción/API. Reanudable ejecutando `lictor run`. |
-| **`60`** | `BUDGET` | Ejecución pausada entre escenarios porque esta invocación agotó su presupuesto (`--max-cost`, `--max-minutes` o `limits.budget`). Reanudable ejecutando `lictor run`, con un presupuesto nuevo. |
+| **`60`** | `BUDGET` | Ejecución pausada entre escenarios, o antes de llamar al driver, porque esta invocación agotó su presupuesto (`--max-cost`, `--max-minutes` o `limits.budget`). Reanudable ejecutando `lictor run`, con un presupuesto nuevo. |
 
 ---
 
@@ -462,7 +470,7 @@ Cada intento del agente atraviesa una tubería de verificación secuencial que *
 El archivo `lictor.json` define el perfil del proyecto, el backend del agente, los límites de intentos, las fronteras de rutas y los controles. Puedes consultar su esquema formal en [`schema/lictor.schema.json`](https://github.com/jmorenobl/lictor/blob/master/schema/lictor.schema.json).
 
 > [!IMPORTANT]
-> - **ID de modelo explícito:** `backend.model` exige el identificador completo con versión (p. ej. `claude-sonnet-5-5`) y rechaza alias mutables como `sonnet` o `latest`.
+> - **Modelo y esfuerzo por papel:** `backend.model` da el modelo de cada papel (`driver`, `implement`, `refactor`), y cada uno exige el identificador completo con versión (p. ej. `claude-sonnet-5-5`) y rechaza alias mutables como `sonnet` o `latest`. `backend.effort` da, si quieres, el esfuerzo de cada papel (`low`, `medium`, `high`, `xhigh` o `max`); sin darlo, el del backend. Qué esfuerzos admite un modelo, y cuál usa por defecto, depende del modelo: en el informe, «—» es el esfuerzo por defecto de ese modelo, que no es el mismo en todos. Basta con escribir los papeles que cambian, y `report.md` y `status --json` dan llamadas, turnos y coste por papel y modelo para comparar ejecuciones.
 > - **Fronteras disjuntas:** `paths.writable` nunca puede solaparse con `paths.driver`, ni con `paths.protected` salvo en un caso: una ruta protegida estrictamente dentro de una escribible, un fichero tuyo entre los del agente, que `L0-rutas` rechaza si cambia.
 > - **Marcador JUnit:** Todo control o suite de aceptación con `"report": "junit"` debe incluir `{out}` en su comando `run`.
 
@@ -476,8 +484,10 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 ```json
 {
   "version": "0.1",
-  "profile": "python-uv@0.4",
-  "backend": {"model": "claude-sonnet-5-5"},
+  "profile": "python-uv@0.5",
+  "backend": {
+    "model": {"driver": "claude-sonnet-5-5", "implement": "claude-sonnet-5-5", "refactor": "claude-sonnet-5-5"}
+  },
   "hints": "Python 3.12, gestor uv, tests con pytest. El código va en src/<paquete>/."
 }
 ```
@@ -486,7 +496,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 
 ```json
 {
-  "profile": "python-uv@0.4",
+  "profile": "python-uv@0.5",
   "controls": [
     {"id": "unit", "timeout_s": 900},
     {"id": "types", "enabled": false},
@@ -503,15 +513,21 @@ Un `lictor.json` con todo copiado, como los que escribía la 0.2.0, ya no vale: 
 {"controls": [{"id": "mutation", "stage": "check"}]}
 ```
 
-Un control `check` solo protege lo que integras si tu CI ejecuta `lictor check`. El run los nombra en «Controles solo en `lictor check`» de `report.md` y en el motivo final, si guardó algún verde; `lictor doctor` lo recuerda con un ⚠. Si `lictor check` falla después de un run, los escenarios siguen en verde y el arreglo es tuyo, como el de una CI que falla después de fusionar. Los controles del perfil `python-uv` van todos en cada intento; en el `lictor.json` de Lictor, `mutation` y `audit` van en `check`.
+Un control `check` solo protege lo que integras si tu CI ejecuta `lictor check`. El run los nombra en «Controles solo en `lictor check`» de `report.md` y en el motivo final, si guardó algún verde; `lictor doctor` lo recuerda con un ⚠, o con un ✓ cuando los únicos controles `check` son los que declara el perfil. Si `lictor check` falla después de un run, los escenarios siguen en verde y el arreglo es tuyo, como el de una CI que falla después de fusionar. Los controles del perfil `python-uv` van en cada intento salvo `suite`, que ejecuta `pytest` sin ruta, todos los tests juntos, solo en `lictor check`: un test que pasa en `unit` y en la aceptación por separado pero falla al correr con los demás hace fallar `lictor check`. En el `lictor.json` de Lictor, `mutation` y `audit` van en `check`, y `suite` está desactivado.
 
-**El refactor tras cada escenario está activado por defecto** ([ADR-0010](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0010-refactor-tras-cada-escenario.md)). Después de cada verde que implementó el agente en cuyas líneas los controles de medida (complejidad, duplicación) encuentran algo, una llamada aparte, con una copia nueva de HEAD, mejora el diseño sin cambiar el comportamiento, con los objetivos del perfil (`refactor_hints`: funciones cortas, complejidad baja, sin duplicación, un módulo por responsabilidad). Puede tocar `paths.writable`, los unitarios incluidos, pero se descarta si algún control JUnit pasa menos casos, o algún control con puntuación deja más sin probar (líneas o ramas sin cubrir, mutantes sin matar), o deja más complejidad por encima del límite o más código repetido, que en la verificación del verde (`L0-regresión`, [ADR-0013](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0013-control-de-complejidad.md) y [ADR-0014](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0014-control-de-duplicacion.md)). Quitar código que ya estaba probado baja el porcentaje, pero no cuenta. Tiene un solo intento: si falla, el verde se queda y el run sigue. Si un escenario pendiente pasa tras el refactor, queda en verde colateral. Se apaga con:
+**El refactor tras cada escenario está activado por defecto** ([ADR-0010](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0010-refactor-tras-cada-escenario.md)). Después de cada verde que implementó el agente en cuyas líneas los controles de medida (complejidad, duplicación, módulos muertos) encuentran algo, o que añadió un fichero con nombre provisional (`tmp`, `probe`, `scratch`, `debug`), una llamada aparte, con una copia nueva de HEAD, mejora el diseño sin cambiar el comportamiento, con los objetivos del perfil (`refactor_hints`: funciones cortas, complejidad baja, sin duplicación, un módulo por responsabilidad). Puede tocar `paths.writable`, los unitarios incluidos, pero se descarta si algún control JUnit pasa menos casos, o algún control con puntuación deja más sin probar (líneas o ramas sin cubrir, mutantes sin matar), o deja más complejidad por encima del límite o más código repetido, que en la verificación del verde (`L0-regresión`, [ADR-0013](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0013-control-de-complejidad.md) y [ADR-0014](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0014-control-de-duplicacion.md)). Quitar código que ya estaba probado baja el porcentaje, pero no cuenta. El umbral es su objetivo: lo que no alcanza queda abierto, con el motivo que el agente dé en una línea `LICTOR: OPEN`, y la última línea del run dice lo que queda por cerrar del diseño del trabajo, sin bloquear nunca un verde (o que no se midió, o que ningún control mide el código). Puede borrar ficheros con una orden de Lictor confinada a su copia. Tiene un solo intento: si falla, el verde se queda y el run sigue. Si un escenario pendiente pasa tras el refactor, queda en verde colateral. Se apaga con:
 
 ```json
 {"refactor": {"enabled": false}}
 ```
 
-Cambiarlo impide reanudar un run empezado con el otro valor. Los objetivos son solo del perfil: un `lictor.json` con `refactor_hints` no carga.
+Cuando no queda nada por implementar, el run **consolida el diseño de todo su trabajo** (enmienda de la 0.36.0): hasta dos llamadas más del agente de refactor cierran lo que el trabajo dejó abierto entre todos sus verdes (un clon que plantaron tres escenarios, un módulo que quedó muerto), con las mismas puertas que un refactor, y `report.md` dice lo que cerró y lo que queda. Se apaga, o se cambia el número de intentos, con:
+
+```json
+{"refactor": {"consolidation": {"attempts": 0}}}
+```
+
+Cambiar `refactor`, también `consolidation.attempts`, impide reanudar un run empezado con el otro valor. Los objetivos son solo del perfil: un `lictor.json` con `refactor_hints` no carga.
 
 **Qué manda cada lado** ([ADR-0020](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0020-perfil-generico-y-nivel-de-prueba.md)). El proyecto escribe lo que el perfil no declara, y solo añade a lo que declara. Lo que el perfil declara se lee de él en cada carga, así que un `lictor.json` no puede dejarlo obsoleto.
 
@@ -678,7 +694,7 @@ flowchart TB
 │   │   ├── readers/            # Lectores de informes: JUnit (defusedxml), cobertura y mutación, solo hechos
 │   │   ├── spec/               # Parser oficial de Gherkin (GherkinSource)
 │   │   ├── store/              # Bitácora CloudEvents JSONL y reloj del sistema
-│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.4)
+│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.5)
 │   ├── orchestration/          # Grafo de estados LangGraph y SqliteSaver
 │   ├── prompts/                # Plantillas de prompts del sistema (driver.md, implement.md)
 │   ├── bootstrap.py            # Raíz de composición e inyección de dependencias

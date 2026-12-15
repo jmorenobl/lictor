@@ -127,10 +127,10 @@ def _setup_demo_iva_repo(
 
     # Initialize lictor.json with fake backend
     lictor_json = {
-        "profile": "sin-entorno@0.4",
+        "profile": "sin-entorno@0.5",
         "backend": {
             "kind": "fake",
-            "model": "claude-3-5-sonnet-20241022",
+            "model": {"implement": "claude-3-5-sonnet-20241022"},
             "auth": "subscription",
             "max_turns": {"driver": 10, "implement": 10, "refactor": 10},
             "timeout_s": 60,
@@ -265,7 +265,7 @@ def test_status_after_a_run_reads_as_spanish_with_its_counts(tmp_path: Path) -> 
 
 def test_without_a_control_of_the_code_no_refactor_is_called(tmp_path: Path) -> None:
     """Amendment of 0.31.0 of ADR-0010: nothing measures the code, so nothing is asked."""
-    off = ("lint", "format", "types", "unit", "coverage", "complexity", "duplication")
+    off = ("lint", "format", "types", "unit", "coverage", "complexity", "duplication", "structure")
     controls = [{"id": c, "enabled": False} for c in off]
     repo = _setup_demo_iva_repo(
         tmp_path,
@@ -303,6 +303,8 @@ def test_e2e_demo_iva_fail_mode_quarantines(tmp_path: Path) -> None:
         "mode": "fail",
         "files_to_write": {
             "driver": DRIVER_FILES,
+            # A change that doesn't meet it: one that changed nothing would be idle (0.36.0).
+            "fail:implement": {"src/iva/borrador.py": "BORRADOR = 1\n"},
         },
     }
     repo = _setup_demo_iva_repo(tmp_path, fake_config)
@@ -312,6 +314,30 @@ def test_e2e_demo_iva_fail_mode_quarantines(tmp_path: Path) -> None:
 
     report_text = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "intentos agotados" in report_text
+
+
+def test_an_agent_that_answers_in_prose_and_changes_nothing_stops_as_sin_cambios(
+    tmp_path: Path,
+) -> None:
+    """Amendment of ADR-0004 (0.36.0): the terminal, the report and `status --json` tell it."""
+    repo = _setup_demo_iva_repo(
+        tmp_path, {"mode": "idle", "files_to_write": {"driver": DRIVER_FILES}}
+    )
+
+    res = runner.invoke(app, ["run", "--cwd", str(repo)])
+
+    assert res.exit_code == 30
+    lines = res.stderr.splitlines()
+    assert "IVA-001: el intento 1 terminó sin cambios y sin declarar un conflicto." in lines
+    assert any(
+        line.startswith("IVA-001: en cuarentena (sin_cambios), 2 llamadas") for line in lines
+    )
+    report = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **IVA-001**: sin_cambios (2 intentos sin cambios ni declaración al final)" in report
+    assert "Lo que respondió el agente, sin que Lictor lo lea:" in report
+    assert "  Dime cuál de las dos salidas eliges y sigo." in report
+    payload = json.loads(runner.invoke(app, ["status", "--json", "--cwd", str(repo)]).stdout)
+    assert payload["reasons"]["IVA-001"] == "sin_cambios"
 
 
 def test_e2e_demo_iva_cheat_mode_reverts_protected_file(tmp_path: Path) -> None:
@@ -519,7 +545,16 @@ def test_a_pending_scenario_a_refactor_turns_green_is_a_collateral(tmp_path: Pat
     assert res.exit_code == 0, res.output
     assert _refactors(repo)["IVA-001"] == "applied"
     report = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
-    assert "- **IVA-002**: pasó tras el refactor de IVA-001 en `" in report
+    assert ", del refactor de IVA-001, sin llamar al agente; registrado en `" in report
+    # The terminal, the report and `status --json` name the refactor's own commit (0.36.0).
+    payload = json.loads(runner.invoke(app, ["status", "--json", "--cwd", str(repo)]).stdout)
+    origin = payload["greens"]["origins"]["IVA-002"]
+    assert (origin["kind"], origin["scenario"]) == ("refactor", "IVA-001")
+    assert f"- **IVA-002**: en verde por {origin['commit'][:7]}, del refactor de IVA-001" in report
+    assert (
+        f"IVA-002: verde colateral por {origin['commit'][:7]}, del refactor de IVA-001, sin "
+        "llamar al agente."
+    ) in res.stderr.splitlines()
     # IVA-002 was never implemented: one call fewer than three scenarios and three refactors.
     assert "IVA-002: implementando" not in res.stderr
     assert "IVA-002" not in _refactors(repo)

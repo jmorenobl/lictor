@@ -1,8 +1,9 @@
 name: Suite completa
 
 # Everything a pull request leaves out: `repro` on every platform and every Python, and the
-# `exhaustive` cells of the matrices. Every night, by hand, and before every release (release.yml
-# calls it, and publishes only if it passes).
+# `exhaustive` cells of the matrices; and the audit of dependencies and secrets, which master
+# doesn't repeat. Every night, by hand, and before every release (release.yml calls it, and
+# publishes only if it passes).
 #
 # Two cells also measure, without blocking anything:
 # - Linux with Python 3.12 runs under coverage. A pull request enforces the coverage of everything
@@ -100,13 +101,40 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: go install gotest.tools/gotestsum@v1.13.0
+      # `generic`'s complexity recipe reads lizard from the PATH (0.36.0).
+      - run: uv tool install lizard==1.25.0
+      - run: echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
       - run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: uv sync --all-groups --frozen
       - run: uv run pytest tests -n auto --dist worksteal -q -m "toolchain"
 
+  # The same audit as a pull request's: an advisory published after the last pull request shows
+  # the next morning, and a release doesn't publish over one. Master doesn't run it (ci.yml).
+  supply-chain:
+    name: Dependencias y secretos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.18"
+      - run: uv sync --all-groups --frozen
+      - run: uv run python scripts/audit_dependencies.py
+      - name: Instalar gitleaks
+        run: |
+          curl -fsSLo gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum --check
+          tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP" gitleaks
+          rm gitleaks.tar.gz
+      - run: '"$RUNNER_TEMP/gitleaks" detect --no-banner'
+
   budget:
     name: Presupuesto
-    needs: [full, toolchains]
+    needs: [full, toolchains, supply-chain]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -126,4 +154,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           JOBS_ENDPOINT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
-        run: uv run --no-project --with defusedxml python scripts/ci_budget.py full-suite-jobs "$JOBS_ENDPOINT"
+        run: uv run --no-project --with defusedxml python scripts/ci_budget.py apart-jobs "$JOBS_ENDPOINT"

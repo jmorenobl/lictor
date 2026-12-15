@@ -91,9 +91,10 @@
           "type": "string"
         },
         "model": {
-          "default": "claude-sonnet-5-5",
-          "title": "Model",
-          "type": "string"
+          "$ref": "#/$defs/RoleModelsConfig"
+        },
+        "effort": {
+          "$ref": "#/$defs/RoleEffortsConfig"
         },
         "auth": {
           "default": "subscription",
@@ -171,6 +172,21 @@
     "CappedHints": {
       "type": "string"
     },
+    "ConsolidationConfig": {
+      "additionalProperties": false,
+      "description": "La consolidación del diseño del trabajo al final del run (ADR-0010, enmienda de 0.36.0).",
+      "properties": {
+        "attempts": {
+          "default": 2,
+          "description": "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. Usa el modelo, el esfuerzo y los turnos del refactor, y se para con el presupuesto.",
+          "minimum": 0,
+          "title": "Attempts",
+          "type": "integer"
+        }
+      },
+      "title": "ConsolidationConfig",
+      "type": "object"
+    },
     "ControlChange": {
       "additionalProperties": false,
       "description": "Un control escrito en lictor.json: cambia, quita o añade uno sobre los del perfil.\n\nCon el `id` de un control del perfil, cambia solo los campos escritos, y `enabled: false` lo\nquita. Con otro `id`, añade un control: uno que ejecuta necesita `level`, `report` y `run`, y\nuno que lee la ejecución de otro, `level`, `report: \"coverage\"`, `reads` y `adds`. `run`,\n`reads` y `adds` se escriben o no, pero nunca con null.",
@@ -219,8 +235,10 @@
             "mutation",
             "coverage",
             "complexity",
+            "lizard",
             "duplication",
-            "api"
+            "api",
+            "structure"
           ],
           "title": "Report",
           "type": "string"
@@ -341,7 +359,7 @@
             }
           ],
           "default": null,
-          "description": "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con report='complexity' (ADR-0013).",
+          "description": "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con report='complexity' o 'lizard' (ADR-0013).",
           "title": "Limit"
         },
         "max_skipped": {
@@ -413,7 +431,7 @@
         },
         "budget": {
           "$ref": "#/$defs/BudgetConfig",
-          "description": "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
+          "description": "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el escenario en curso y se pausa con la salida 60, o se pausa antes de llamar al driver; `lictor run` reanuda con otro igual."
         }
       },
       "title": "LimitsConfig",
@@ -526,6 +544,9 @@
           "default": true,
           "title": "Enabled",
           "type": "boolean"
+        },
+        "consolidation": {
+          "$ref": "#/$defs/ConsolidationConfig"
         }
       },
       "title": "RefactorConfig",
@@ -549,6 +570,100 @@
         }
       },
       "title": "RetentionConfig",
+      "type": "object"
+    },
+    "RoleEffortsConfig": {
+      "additionalProperties": false,
+      "description": "Esfuerzo que pide al modelo cada llamada al agente, por papel.",
+      "properties": {
+        "driver": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Esfuerzo del driver. Sin dar, el del backend.",
+          "title": "Driver"
+        },
+        "implement": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Esfuerzo de cada intento de implementación. Sin dar, el del backend.",
+          "title": "Implement"
+        },
+        "refactor": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Esfuerzo de cada refactor tras un verde. Sin dar, el del backend.",
+          "title": "Refactor"
+        }
+      },
+      "title": "RoleEffortsConfig",
+      "type": "object"
+    },
+    "RoleModelsConfig": {
+      "additionalProperties": false,
+      "description": "Modelo de cada llamada al agente, por papel.",
+      "properties": {
+        "driver": {
+          "default": "claude-sonnet-5-5",
+          "description": "Modelo del driver, que escribe los tests. ID completo con versión, nunca un alias corto.",
+          "title": "Driver",
+          "type": "string"
+        },
+        "implement": {
+          "default": "claude-sonnet-5-5",
+          "description": "Modelo de cada intento de implementación. ID completo con versión, nunca un alias corto.",
+          "title": "Implement",
+          "type": "string"
+        },
+        "refactor": {
+          "default": "claude-sonnet-5-5",
+          "description": "Modelo de cada refactor tras un verde. ID completo con versión, nunca un alias corto.",
+          "title": "Refactor",
+          "type": "string"
+        }
+      },
+      "title": "RoleModelsConfig",
       "type": "object"
     },
     "ScopedHintConfig": {

@@ -7,6 +7,201 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.36.0] - 2026-12-15
+
+### Añadido
+
+- **Modelo y esfuerzo por papel.** `backend.model` da el modelo de cada papel (`driver`,
+  `implement`, `refactor`), como ya hacía `backend.max_turns` con los turnos, y el nuevo
+  `backend.effort` el esfuerzo de cada uno (`low`, `medium`, `high`, `xhigh` o `max`), que llega
+  al agente como `--effort`; sin darlo, el del backend, y el que traiga la sesión desde la que se
+  lanza Lictor nunca llega. El modelo por defecto sigue siendo `claude-sonnet-5-5` para todos, y
+  cada papel conserva las comprobaciones del ID (completo, con versión, sin alias). Basta con
+  escribir los papeles que cambian. El modelo y el esfuerzo de cada papel entran en la huella de
+  la configuración; `doctor` mide el prompt del driver contra el contexto del modelo del driver.
+- **«Por papel y modelo» en `report.md` y `by_role_model` en `status --json`**: llamadas, turnos
+  y coste de cada papel por modelo y esfuerzo, para comparar ejecuciones con modelos distintos.
+  «Versiones» da los modelos que usó la ejecución, y `agent.finished` guarda el esfuerzo de cada
+  llamada.
+- **`lictor check` corre la suite entera, todo junto: control `suite` de `python-uv`.** Ejecuta
+  `uv run pytest` sin ruta, lo que recoge la configuración del proyecto, con su informe JUnit.
+  Un test que pasa en `unit` y en la aceptación por separado pero falla al correr con los demás
+  (estado que deja una suite a otra) hace fallar `lictor check` con 10. Es el primer control con
+  `"stage": "check"` que declara un perfil (enmienda de ADR-0007): un run no lo ejecuta y el
+  agente no lo recibe. Nivel L2, modo `block`; para solo verlo, `{"id": "suite", "mode":
+  "measure"}`, y para quitarlo, `{"id": "suite", "enabled": false}`. Corre en el entorno vacío de
+  la verificación: si recoge tests que necesitan un servicio, acota su `run` o quítalo. Llega con
+  `python-uv@0.5`.
+- **Complejidad con lizard en `generic` (enmienda de 0.36.0 del ADR-0010).** Un control con
+  `report: "lizard"` lee el CSV de `lizard --csv` como un informe de complejidad, con su `limit`:
+  mide, bloquea y alimenta el refactor como el de `python-uv`, en cualquier lenguaje que lizard
+  lea. La skill de `generic` trae la receta (lizard 1.25.0 en el `PATH`, la orden del agente, sus
+  límites y dos `banned_patterns`: `# lizard forgive`, que saca una función del informe, y
+  `GENERATED CODE`, que hace que lizard deje de leer el fichero). Un método conserva su clase
+  (`A::m`), como lo escribe la orden del agente.
+- **El umbral es el objetivo del refactor, y el run dice lo que quedó abierto (enmienda de 0.36.0
+  del ADR-0010).** El prompt del refactor numera cada hallazgo de lo que cambió su escenario
+  (`C1` una función por encima del límite, `D1` un clon, `M1` un módulo muerto, `N1` un nombre
+  provisional) y pide cerrarlo; lo que deje a propósito lo explica en una última línea
+  `LICTOR: OPEN {"C1": "motivo"}`. Lo abierto se mide, nunca se declara: un refactor que baja una
+  función sin llegar al límite se aplica, y el motivo solo lo lee la persona. `report.md` nombra
+  lo abierto de cada refactor y añade la sección «Diseño»; la última línea del run dice
+  «Diseño del trabajo: queda por cerrar 1 función por encima de 10 (ver report.md).»; «Diseño: sin
+  medir en este run.» si nada midió HEAD, y «Diseño: ningún control mide el código.» si ningún
+  control lo mide; `run.finished` lo guarda en `design_open` y `design_gap`. El diseño nunca
+  bloquea un verde ni cambia el código de salida. `lictor check` y `report.md` dicen cuántos
+  módulos muertos mide `structure`.
+- **El run consolida el diseño de su trabajo al final (enmienda de 0.36.0 del ADR-0010, punto
+  3).** Cuando no queda nada por implementar, un agente recibe todo lo que el trabajo dejó abierto
+  (funciones por encima del límite, clones, módulos muertos, nombres provisionales) y puede tocar
+  solo los ficheros que tienen un hallazgo y los otros sitios de sus clones, y crear ficheros
+  nuevos. Su cambio pasa las mismas puertas que el refactor de un verde, y se registra como
+  `refactor: consolidar el diseño del trabajo` con `Lictor-Consolidation`. Para cuando no queda
+  nada abierto, cuando se agotan los intentos (`refactor.consolidation.attempts`, 2 por defecto;
+  0 la apaga), cuando un intento aplicado no cierra ningún hallazgo o cuando se pasa el
+  presupuesto: entonces el run termina con normalidad y su última línea añade «Consolidación
+  detenida por presupuesto.». `report.md` añade la sección «Consolidación», el progreso cuenta sus
+  llamadas con las del refactor y `run.consolidated` guarda cada intento. Nunca cambia el código
+  de salida.
+- **Control `structure` en `python-uv@0.5`**: mide los módulos muertos, los que solo tienen su
+  docstring (salvo `__init__.py` y `conftest.py`) y los que tapa un paquete con su mismo nombre
+  (`x.py` junto a `x/__init__.py`). Mide sin bloquear, y un refactor no puede dejar más que su
+  verde. Un módulo tapado por un paquete que tocó el verde, el refactor puede borrarlo aunque el
+  verde no lo cambiara, y solo borrarlo.
+- **Nombres provisionales**: un fichero que añade un escenario con `tmp`, `probe`, `scratch` o
+  `debug` como palabra de su nombre (`test_tmp_probe.py`) se pide renombrar al refactor, en
+  cualquier perfil, si está en `paths.writable`, no es generado ni prohibido. Un fichero de tests
+  se renombra, nunca se borra.
+- **El agente puede borrar ficheros.** El implementador y el refactor reciben una orden de Lictor,
+  `lictor_remove.py`, que borra solo dentro de su copia (ni directorios, ni `.git`, ni `.lictor`;
+  todo o nada), y el prompt la nombra también entre lo que Bash admite. Mover un fichero es crearlo con Write y borrar el viejo.
+
+### Cambiado
+
+- **`backend.model` ya no es un texto para todos los papeles**: un `lictor.json` que lo escribe
+  así no carga, y el mensaje da la forma por papel. `lictor init` escribe el modelo elegido en
+  cada papel, y `--model` lo da para los tres.
+- **La mutación de Lictor va en tres partes.** Con dos, cada una tardaba unos 470 s en la CI, y un
+  cambio que hacía los tests más lentos llevó una a 807 s y cortó la otra en sus 900 s. La tercera
+  parte (`mutation-3`, «Mutación (parte 3 de 3)») las deja holgadas sin subir el corte, con el
+  mismo 95 % sobre los mutantes de cada una; se añade otra cuando una pase de unos 600 s.
+- **`lictor check` sale con 10 en un proyecto de `python-uv` cuyo `pytest` a secas falla**, donde
+  antes salía con 0.
+- **El motivo final de todo run de `python-uv` que commitea un verde** añade «Queda sin comprobar
+  suite, que solo corre en `lictor check`…», y `report.md` lo nombra en «Controles solo en
+  `lictor check`». `doctor` lo dice con ✓ («Momento de los controles») mientras los únicos
+  controles `check` sean los del perfil; con otro, sigue el ⚠.
+- **Solo lo que ejecutó una verificación responde de un fichero.** «Cambios que ningún control
+  ejecutó» ya no da por ejecutado un test, ni por leído un fichero, por un control que esa
+  verificación no corrió (un control `check` en un run, o lo que `check` no eligió).
+- **«Tests de la CI» cuenta los tests que un run no ejecuta y la CI sí**, también los que solo
+  ejecuta además `lictor check` («Tests que solo ejecutan la CI y `lictor check`»), y el agente
+  sigue oyendo que no puede ejecutarlos. Un test que ejecuta la CI ya no sale como «Tests que solo
+  ejecuta `lictor check`».
+- **Los tests del driver se reconocen por su ruta, no por el proceso:** cada orden recibe
+  `paths.driver` en `LICTOR_DRIVER`, y lo que la próxima versión mayor de pytest quitará deja de
+  fallar en ellos fuera de la aceptación, como en ella.
+- **Cada verde colateral dice qué commit lo puso en verde.** Un colateral se contaba sin su origen,
+  y quien revisaba el run no distinguía el trabajo de otro escenario de un escenario débil. Ahora
+  `scenario.green` lleva `origin`: el commit propio de la implementación o del refactor que lo hizo
+  pasar, con su escenario («TRA-006: verde colateral por db4787d, de RUN-018»), el de la
+  consolidación del final («…, de la consolidación del diseño»), o que el código ya lo cumplía antes
+  del run, cuando lo registra la comprobación del rojo con un driver sellado («ya se cumplía antes
+  del run: su test, del driver sellado, ya pasaba»), que ya no cuenta como colateral sino con los
+  que ya se cumplían. Lo dicen el terminal, una línea por commit; `status` («colateral por db4787d,
+  de RUN-018», o «ya se cumplía antes del run»); `status --json`, en `greens.origins` y
+  `greens.already_met_sealed`; y `report.md`, en «Verdes colaterales», «Salieron de cuarentena» y
+  «Ya se cumplían», con una columna propia en «Por fichero», de modo que el aviso de un fichero que
+  salió casi entero con el primero ya no cuenta lo que ya se cumplía. Solo lo que prueba la interfaz
+  al final del run o `lictor register` va sin `origin`: su `moment` ya dice cuándo. El evento deja
+  de llevar `with` y `after_refactor`, que `origin` sustituye.
+- **Un intento que no cambia nada para su escenario con su motivo** (enmienda de la ADR-0004).
+  En encina, 23 de 27 intentos fallidos acabaron en `L0-sin-cambios`, y 15 eran preguntas a una
+  persona escritas en la respuesta, que Lictor no lee: cada una gastó un intento. Ahora un
+  intento que termina su turno sin cambiar nada ni declarar un conflicto se reintenta una vez,
+  con un aviso que pide implementar y, si falta una decisión, declararla con la marca; el segundo
+  seguido deja el escenario en cuarentena `sin_cambios` sin gastar los intentos que quedan. Una
+  llamada cortada (`max_turns`) no cuenta. Toda cuarentena cuyo último intento no cambió nada
+  enseña en `report.md` el final de lo que respondió el agente. `implement.md` dice que una
+  decisión que la especificación no fija se declara con la marca, en `reason`, y el código 11
+  cubre también ese hueco. La skill avisa de no poner en `hints` reglas como «para y di qué falta
+  decidir».
+- **Verificar es más rápido.** El runner ya no espera 50 ms después de cada orden que terminó: con
+  las dos tuberías cerradas espera al proceso, que vuelve en cuanto acaba, y no un intervalo fijo.
+  El `prepare` de `python-uv` compila el bytecode de lo que instala (`--compile-bytecode`, con
+  `PYC_INVALIDATION_MODE=UNCHECKED_HASH`, así que el hash del entorno se repite al reconstruirlo con
+  el mismo lock), antes del hash del entorno, y cada pytest de la verificación ya no recompila
+  pytest y sus plugins; el proyecto, que no se instala, sigue sin bytecode, y verificar sigue sin
+  escribirlo. Un caso de `repro` tarda entre un 34 y un 37 % menos, medido. A cambio, `prepare`
+  tarda más (0,18 → 0,37 s en el proyecto de los casos, con la caché caliente) y el entorno ocupa
+  más (170 → 220 MB).
+- **Un run empezado con la 0.35.x no se reanuda con esta versión**: la huella de la configuración
+  cambia (el perfil pasa a `python-uv@0.5`, con otro `prepare` y otro entorno, y el modelo y el
+  esfuerzo de cada papel entran en ella). Integra la rama del run y lanza `lictor run --new`.
+- **El rechazo del driver nombra todos los escenarios sin test, no el primero.** Con escenarios
+  pendientes en varios ficheros, cada rechazo nombraba uno y el reintento arreglaba solo ese: dos
+  runs seguidos acababan con 10 sin implementar nada. Ahora el mapeo junta en un solo mensaje cada
+  escenario con varios casos, cada escenario sin test y cada test con un problema propio, una
+  línea por clase de problema, y el reintento lo lee dentro de `limits.error_max_chars`. Con el
+  driver sellado, el implementador también lee los demás escenarios con varios casos, por su
+  nombre, y los demás problemas.
+- **El prompt del driver empieza por la lista de escenarios pendientes, por fichero**, con su ID y
+  su nombre, antes de los `.feature` enteros. `doctor` la mide con el resto del prompt.
+- **Un run sin nada pendiente no llama a ningún agente.** Con todos los escenarios en verde para
+  su texto de ahora y ninguno retirado, el run no escribe driver: pasa la aceptación sobre HEAD y
+  acaba con 0 solo si todos los verdes pasan, diciendo «Nada pendiente: … No se ha llamado a
+  ningún agente.» y que esta ejecución no ha añadido commits a su rama. Si la rama tiene commits
+  que el checkout no tiene, dice cuántos y que se integren; `lictor retire` lo ofrece solo para un
+  worktree de Lictor. Un verde roto en HEAD acaba con 10 («Un verde no pasa en HEAD.» sin sello).
+  Antes, en un worktree nuevo, sin sello, escribía y sellaba un driver para nada.
+- **El presupuesto se comprueba también antes de cada llamada del driver** (enmienda de
+  ADR-0023): si la invocación ya lo gastó, el run se pausa antes del driver con salida 60, y el
+  mensaje dice que se detuvo antes de llamarlo.
+- **`run --new` juzga el driver de HEAD antes de llamar a ningún agente** (enmienda de ADR-0025).
+  Si ningún verde se reabre, nada se retira y los ficheros del driver de HEAD nombran cada
+  escenario pendiente, el rojo juzga ese driver tal como está, sin llamada: el intento 0, fuera
+  de `max_driver_attempts`. Es el juicio de un driver nuevo, entero y desde cero. Si lo sella, no
+  hay commit de driver: `driver.sealed` dice `no_driver_commit: true`, no atribuye ninguna interfaz a
+  HEAD y nombra los ficheros del driver cambiados desde el último commit de un run, y el informe
+  también. Si lo rechaza, la llamada del driver lo repara con ese rechazo: su copia es el driver
+  juzgado, y no cambia los tests que decide una persona. Un verde que no pasa en el intento 0
+  acaba con 10, como con el driver sellado. El informe, la terminal y el motivo de un driver
+  agotado lo llaman «driver de HEAD (sin agente)». Antes, cada `run --new` llamaba al driver
+  aunque HEAD ya tuviera sus tests. Los remedios que prometían que `--new` reescribe el driver
+  dicen ahora que lo vuelve a juzgar.
+- **`python-uv@0.4` ya no existe: usa `python-uv@0.5`**, que añade los controles `structure` y
+  `suite` y compila el bytecode de lo que instala `prepare`.
+- **El control `api` de `python-uv` no cuenta un módulo tapado por un paquete**: el import llega
+  al paquete, así que borrar el módulo no rompe ningún nombre público.
+- **La consolidación del final está encendida por defecto**: un run que guardó algún verde y
+  dejó algo abierto hace hasta dos llamadas más al agente de refactor antes de terminar. Se apaga
+  con `{"refactor": {"consolidation": {"attempts": 0}}}`. `refactor.consolidation` entra en
+  la huella: cambiarlo impide reanudar un run empezado con el otro valor.
+- **La CI de una pull request de Lictor corre solo en Linux.** macOS marcaba su camino crítico
+  (una parte de `repro` tardaba 18-20 min, Linux acaba en 10-15) y su cola (mediana de 9,7 min,
+  hasta 48,5). Ahora las puertas y `repro` en macOS corren al empujar a `master`, y la suite
+  completa de cada noche y de cada release sigue corriendo las seis plataformas. `master` ya no
+  repite los jobs de Linux: el ruleset exige la rama al día con `master` antes de integrar, así que
+  la pull request ya los pasó sobre el árbol que llega. Una pull request en borrador corre solo la
+  capa rápida (puertas de Linux con Python 3.12 y dependencias, unos 3 min), y la entera corre al
+  marcarla lista (`ready_for_review`). «CI passed» exige a cada capa sus jobs y que el resto se
+  salte; en `master`, un fallo de macOS la hace fallar, y en un borrador falla siempre, tras
+  comprobar la capa rápida, para que su éxito no deje integrar la PR antes de la CI completa. `ci_budget.py full-suite-jobs` pasa a
+  llamarse `apart-jobs`, porque también mide los jobs de macOS de `master`. «Dependencias y
+  secretos» deja `master` y entra en la suite completa: una alerta publicada tras la última pull
+  request se ve a la mañana siguiente, y una release no publica sobre ella.
+
+### Corregido
+
+- **Las ejecuciones del rojo que juzgan solos los tests nuevos vuelven a ir solas en proyectos
+  sin marcas de pytest-bdd.** `lictor_targets` elegía los tests por las marcas, y un proyecto
+  cuyo `pytest_bdd_apply_tag` devuelve `True` (para `--strict-markers`) no deja ninguna: cada
+  ejecución «sola» corría la aceptación entera. Ahora Lictor le pasa la identidad de cada test tal
+  como la dio el informe del rojo (`classname` y `name`), y las marcas quedan de respaldo; la
+  prueba del final del run hace lo mismo con su informe. `driver.measured` anota en `crowded`
+  cada ejecución que debía ir sola y corrió más tests (la prueba del final, en
+  `lictor.assertion.crowded.v1`), y el terminal y el informe lo dicen.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido
@@ -2132,7 +2327,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.35.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/jmorenobl/lictor/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jmorenobl/lictor/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jmorenobl/lictor/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/jmorenobl/lictor/compare/v0.33.0...v0.33.1

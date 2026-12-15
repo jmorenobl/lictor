@@ -29,6 +29,7 @@ from lictor.domain.reports import (
     JUnitReport,
     MutationReport,
     ReportOf,
+    StructureReport,
 )
 from lictor.domain.rewritten import LineOrigin
 from lictor.domain.run_standing import Link
@@ -173,6 +174,10 @@ class Vcs(Protocol):
         """Return each path `head` still has and that differs from `base`, with the lines it adds
         or changes in its own numbering; a path with no lines (an empty file added, a change of
         mode) is there with none."""
+        ...
+
+    def added_paths(self, base: str, head: str) -> list[str]:
+        """Return the paths `head` has and `base` didn't: the files a range added (0.36.0)."""
         ...
 
     def path_history(self, path: str, limit: int) -> list[str]:
@@ -397,8 +402,10 @@ class ReportReaders:
     coverage: ReportReader[CoverageReport]
     mutation: ReportReader[MutationReport]
     complexity: ReportReader[ComplexityReport]
+    lizard: ReportReader[ComplexityReport]  # the same kind, as lizard writes it (0.36.0)
     duplication: ReportReader[DuplicationReport]
     api: ReportReader[ApiReport]
+    structure: ReportReader[StructureReport]
 
 
 @runtime_checkable

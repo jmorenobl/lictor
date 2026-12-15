@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import json
+import re
 import stat
 import subprocess
 import sys
@@ -339,6 +340,9 @@ def test_the_shards_split_every_module_once_by_weight() -> None:
     assert split == [["a", "d", "f"], ["b", "c", "e"]]
     assert sorted(m for shard in split for m in shard) == sorted(weights)
     assert script.shards(weights, 1) == [sorted(weights)]
+    split = script.shards(weights, 3)
+    assert split == [["a"], ["b", "e"], ["c", "d", "f"]]
+    assert sorted(m for shard in split for m in shard) == sorted(weights)
 
 
 def test_the_weight_of_a_module_is_the_nodes_of_its_functions(tmp_path: Path) -> None:
@@ -509,13 +513,23 @@ def _named_by_os(job: dict[str, Any]) -> list[str]:
 def test_each_os_of_the_gates_has_a_cut_of_its_own_budget() -> None:
     """The cut is about 2.5 times the budget: macOS is slower than the runners usually differ."""
     ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
-    gates = ci["jobs"]["gates"]
     budget = _load("ci_budget")
 
-    assert gates["timeout-minutes"] == "${{ matrix.cut }}"
-    for cell in gates["strategy"]["matrix"]["include"]:
-        name = str(gates["name"]).replace("${{ matrix.os }}", cell["os"])
-        assert cell["cut"] == round(2.5 * budget.budget_of(name)), cell
+    for job in (ci["jobs"]["gates"], ci["jobs"]["gates-macos"]):
+        assert job["timeout-minutes"] == round(2.5 * budget.budget_of(str(job["name"]))), job
+
+
+def test_macos_runs_the_same_steps_as_linux() -> None:
+    """macOS left the pull request for master, not the steps it runs."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))[
+        "jobs"
+    ]
+
+    for linux, macos in (("gates", "gates-macos"), ("repro", "repro-macos")):
+        assert jobs[macos]["steps"] == jobs[linux]["steps"], macos
+        assert jobs[macos]["runs-on"].startswith("macos"), macos
+        assert jobs[linux]["runs-on"].startswith("ubuntu"), linux
+    assert jobs["repro-macos"]["strategy"] == jobs["repro"]["strategy"]
 
 
 def _answer(code: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
@@ -641,7 +655,8 @@ def test_the_ci_asks_the_api_through_the_script() -> None:
     """A step of its own around `gh api` failed the job on a 502, before the script ran."""
     ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
-    assert "ci_budget.py api-jobs" in ci
+    assert 'ci_budget.py "$COMMAND"' in ci
+    assert "'apart-jobs' || 'api-jobs'" in ci
     assert "gh api" not in ci
 
 
@@ -673,7 +688,7 @@ def test_the_full_suite_has_a_budget_per_job_and_no_critical_path(
     _fake_gh(tmp_path, f'cat "{answer}"')
     budget, step_summary = _api_jobs(tmp_path, monkeypatch)
 
-    assert budget.main(["full-suite-jobs", "repos/r/jobs"]) == 0
+    assert budget.main(["apart-jobs", "repos/r/jobs"]) == 0
 
     assert capsys.readouterr().out == (
         "::warning::Suite completa / Suite completa (macos-15, Python 3.12): 90.0 min, "
@@ -695,7 +710,7 @@ def test_the_full_suite_steals_work_and_checks_its_budget() -> None:
 
     assert len(runs) == 4
     assert all("-n auto --dist worksteal" in line for line in runs), runs
-    assert "ci_budget.py full-suite-jobs" in workflow
+    assert "ci_budget.py apart-jobs" in workflow
 
 
 # `ci_changes.py`: a change that touches only `site/` doesn't run the Python suite.
@@ -752,13 +767,13 @@ def _repository(root: Path) -> Path:
     return root
 
 
-def _suite(root: Path, event: str, before: str = "") -> tuple[int, str]:
+def _suite(root: Path, event: str, before: str = "", draft: str = "") -> tuple[int, str]:
     out = subprocess.run(
         # `-B`: with an exact environment its bytecode would land in the verification
         # environment, which `L0-entorno` then finds changed (testing.md).
         [sys.executable, "-I", "-B", str(REPO_ROOT / "scripts" / "ci_changes.py")],
         cwd=root,
-        env={"EVENT": event, "BEFORE": before, "PATH": "/usr/bin:/bin"},
+        env={"EVENT": event, "BEFORE": before, "DRAFT": draft, "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -772,7 +787,7 @@ def test_a_push_that_touches_only_site_skips_the_suite(tmp_path: Path) -> None:
     (root / "site" / "a.ts").write_text("b\n", encoding="utf-8")
     _git(root, "commit", "-qam", "web")
 
-    assert _suite(root, "push", before) == (0, "suite=false\n")
+    assert _suite(root, "push", before) == (0, "suite=false\nlayer=master\n")
 
 
 def test_moving_a_file_out_of_site_runs_the_suite(tmp_path: Path) -> None:
@@ -782,7 +797,7 @@ def test_moving_a_file_out_of_site_runs_the_suite(tmp_path: Path) -> None:
     _git(root, "mv", "site/a.ts", "a.ts")
     _git(root, "commit", "-qm", "fuera")
 
-    assert _suite(root, "push", before) == (0, "suite=true\n")
+    assert _suite(root, "push", before) == (0, "suite=true\nlayer=master\n")
 
 
 def test_a_pull_request_compares_the_merge_commit_with_its_base(tmp_path: Path) -> None:
@@ -796,20 +811,70 @@ def test_a_pull_request_compares_the_merge_commit_with_its_base(tmp_path: Path) 
     _git(root, "commit", "-qam", "python en master, ya probado")
     _git(root, "merge", "-q", "--no-ff", "-m", "merge", "rama")
 
-    assert _suite(root, "pull_request") == (0, "suite=false\n")
+    assert _suite(root, "pull_request") == (0, "suite=false\nlayer=pr\n")
 
 
 def test_a_before_git_cant_find_runs_the_suite(tmp_path: Path) -> None:
     """A force-push leaves `before` out of the history: no diff, so the whole suite."""
     root = _repository(tmp_path / "repo")
 
-    assert _suite(root, "push", "f" * 40) == (0, "suite=true\n")
-    assert _suite(root, "workflow_dispatch") == (0, "suite=true\n")
+    assert _suite(root, "push", "f" * 40) == (0, "suite=true\nlayer=master\n")
+    assert _suite(root, "workflow_dispatch") == (0, "suite=true\nlayer=pr\n")
+
+
+def test_a_draft_pull_request_runs_the_draft_layer(tmp_path: Path) -> None:
+    root = _repository(tmp_path / "repo")
+
+    assert _suite(root, "pull_request", draft="true") == (0, "suite=true\nlayer=draft\n")
+
+
+@pytest.mark.parametrize(
+    ("event", "draft", "layer"),
+    [
+        ("push", "", "master"),
+        ("pull_request", "true", "draft"),
+        # `ready_for_review` is a `pull_request` event whose pull request is no longer a draft.
+        ("pull_request", "false", "pr"),
+        ("pull_request", "", "pr"),
+        # An event nobody foresaw runs the whole pull request's layer, never less.
+        ("workflow_dispatch", "true", "pr"),
+        ("", "", "pr"),
+    ],
+)
+def test_each_event_runs_its_layer(event: str, draft: str, layer: str) -> None:
+    assert _load("ci_changes").layer(event, draft) == layer
+
+
+SUITE_RUNS = "needs.changes.outputs.suite != 'false'"
+# Each job of the suite and the layers it runs in (scripts/ci_changes.py), as its `if` says.
+LAYER_RUNS = {
+    "needs.changes.outputs.layer != 'master'": {"draft", "pr"},
+    "needs.changes.outputs.layer == 'pr'": {"pr"},
+    "needs.changes.outputs.layer == 'master'": {"master"},
+}
+
+
+def _layers_of(condition: str) -> set[str]:
+    """The layers a job's `if` runs it in: its suite condition and then one of LAYER_RUNS."""
+    suite, _, layer = condition.partition(" && ")
+    assert suite == SUITE_RUNS, condition
+    return LAYER_RUNS[layer]
+
+
+def _ci_passed_layers(script: str) -> dict[str, tuple[set[str], set[str]]]:
+    """Each layer of `CI passed`'s script, with the jobs of its suite and those that always run."""
+    layers = {}
+    for name, suite, always in re.findall(
+        r'^\s*(\w+)\) suite="([^"]*)"; always="([^"]*)" ;;$', script, re.MULTILINE
+    ):
+        layers[name] = (set(suite.split()), set(always.split()))
+    return layers
 
 
 def test_the_heavy_jobs_of_the_ci_depend_on_the_changes_and_ci_passed_on_all() -> None:
     """A new heavy job without the condition would run on every web change; one missing from
-    `CI passed` could fail without blocking a merge."""
+    `CI passed` could fail without blocking a merge; and `CI passed` expects each job in the
+    layers its `if` runs it in, or it would fail a layer that skips it by design."""
     ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
     jobs = ci["jobs"]
     always = {"changes", "supply-chain", "budget", "ci-passed"}
@@ -818,13 +883,91 @@ def test_the_heavy_jobs_of_the_ci_depend_on_the_changes_and_ci_passed_on_all() -
     assert heavy, "the suite's jobs"
     for name in heavy:
         assert jobs[name]["needs"] == "changes", name
-        assert jobs[name]["if"] == "needs.changes.outputs.suite != 'false'", name
+    assert jobs["supply-chain"]["if"] == "needs.changes.outputs.layer != 'master'"
     assert set(jobs["ci-passed"]["needs"]) == set(jobs) - {"budget", "ci-passed"}
     assert jobs["ci-passed"]["if"] == "always()"
-    step = jobs["ci-passed"]["steps"][0]["env"]
-    assert all(f"needs.{name}.result" in step["HEAVY"] for name in heavy)
-    assert step["ALWAYS"] == "${{ needs.changes.result }} ${{ needs.supply-chain.result }}"
+    step = jobs["ci-passed"]["steps"][0]
+    assert set(re.findall(r"\S+=\$\{\{ \S+ \}\}", step["env"]["RESULTS"])) == {
+        f"{name}=${{{{ needs.{name}.result }}}}" for name in jobs["ci-passed"]["needs"]
+    }
+    layers = _ci_passed_layers(step["run"])
+    assert set(layers) == {"draft", "pr", "master"}
+    for layer, (suite, runs_always) in layers.items():
+        assert suite == {name for name in heavy if layer in _layers_of(jobs[name]["if"])}, layer
+        assert runs_always == {"changes"} | ({"supply-chain"} if layer != "master" else set())
     assert jobs["changes"]["steps"][0]["with"]["fetch-depth"] == 0
+
+
+def _ci_passed(layer: str, ran: set[str]) -> subprocess.CompletedProcess[str]:
+    """Run `CI passed`'s script for `layer`, with the jobs in `ran` successful and the rest
+    skipped."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))[
+        "jobs"
+    ]
+    step = jobs["ci-passed"]["steps"][0]
+    results = " ".join(
+        f"{name}={'success' if name in ran else 'skipped'}" for name in jobs["ci-passed"]["needs"]
+    )
+    env = {"SUITE": "true", "LAYER": layer, "RESULTS": results, "PATH": "/usr/bin:/bin"}
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def test_a_drafts_ci_passed_fails_even_when_its_fast_layer_passes() -> None:
+    """Fable's review of 0.36.0: a draft's success would stand for the same SHA once the pull
+    request is ready, and could let it merge before the full layer finishes; it fails instead of
+    skipping, since a skipped required check counts as passed."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))[
+        "jobs"
+    ]
+    layers = _ci_passed_layers(jobs["ci-passed"]["steps"][0]["run"])
+
+    for layer, (suite, always) in layers.items():
+        passed = _ci_passed(layer, suite | always)
+        assert (passed.returncode == 0) is (layer != "draft"), (layer, passed.stdout)
+    draft = _ci_passed("draft", layers["draft"][0] | layers["draft"][1])
+    assert draft.stdout.strip() == (
+        "::error::Borrador: solo la capa rápida; marca la PR como lista para la CI completa"
+    )
+    failed = _ci_passed("draft", layers["draft"][1])
+    assert failed.returncode == 1
+    assert "In the 'draft' layer 'gates' ended as 'skipped', not 'success'" in failed.stdout
+
+
+def test_the_full_suite_audits_dependencies_and_secrets_as_a_pull_request_does() -> None:
+    """Master doesn't repeat the audit, so the nightly and each release run it: an advisory
+    published after the last pull request shows the next morning, and blocks a release."""
+    workflows = REPO_ROOT / ".github" / "workflows"
+    ci = yaml.safe_load((workflows / "ci.yml").read_text("utf-8"))["jobs"]["supply-chain"]
+    full = yaml.safe_load((workflows / "suite-completa.yml").read_text("utf-8"))["jobs"]
+
+    assert full["supply-chain"]["steps"] == ci["steps"]
+    assert full["supply-chain"]["name"] == ci["name"]
+    assert "if" not in full["supply-chain"]
+    assert "continue-on-error" not in full["supply-chain"]
+    assert "supply-chain" in full["budget"]["needs"]
+
+
+def test_macos_runs_on_master_alone_and_master_repeats_no_linux_job() -> None:
+    """macOS holds no pull request; and master, whose branch was up to date with it before the
+    merge, runs only what the pull request didn't."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))[
+        "jobs"
+    ]
+    heavy = {
+        name: _layers_of(job["if"])
+        for name, job in jobs.items()
+        if job.get("needs") == "changes" and name != "supply-chain"
+    }
+
+    for name, layers in heavy.items():
+        assert ("master" in layers) is str(jobs[name]["runs-on"]).startswith("macos"), name
+        assert layers == {"master"} or "master" not in layers, name
+    assert {name for name, layers in heavy.items() if "draft" in layers} == {"gates"}
+    gates_python = jobs["gates"]["strategy"]["matrix"]["python"]
+    assert "layer == 'draft'" in gates_python, gates_python
+    assert '["3.12"]' in gates_python, gates_python
 
 
 def test_a_skipped_job_doesnt_count_for_the_budget() -> None:

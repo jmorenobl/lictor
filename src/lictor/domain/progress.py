@@ -27,14 +27,31 @@ from lictor.domain.conflict_pause import (
     decided_line,
     paused_line,
 )
+from lictor.domain.consolidation import (
+    CONSOLIDATED,
+    CONSOLIDATION,
+    closed_text,
+    outcome_text,
+    stop_text,
+)
 from lictor.domain.declared_conflict import (
     conflict_from_record,
     conflict_subject,
     finished_line,
     sealed_line,
 )
+from lictor.domain.driver_measures import (
+    PROBE_CROWDED,
+    crowded_from_record,
+    crowded_text,
+    measures_from_record,
+)
+from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
 from lictor.domain.excluded import ExclusionReason, excluded_for
+from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.model import Event
+from lictor.domain.model_spend import SpendByModel
+from lictor.domain.open_findings import findings_of
 from lictor.domain.person_tests import person_tests_line, person_tests_status
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
@@ -78,6 +95,9 @@ _NODE_TEXT: Final[Mapping[str, str]] = {
     "refactor": "refactorizar",
     "verify_refactor": "verificar el refactor",
     "commit_refactor": "confirmar el refactor",
+    "consolidate": "consolidar el diseño del trabajo",
+    "verify_consolidation": "verificar la consolidación",
+    "commit_consolidation": "confirmar la consolidación",
     "quarantine": "poner en cuarentena",
     "pause": "pausa",
     "assert_scenarios": "probar lo que queda por afirmar",
@@ -88,9 +108,22 @@ REFACTOR_ROLE: Final[str] = "refactor"
 _REFACTOR_NODES: Final[frozenset[str]] = frozenset(
     {"refactor", "verify_refactor", "commit_refactor"}
 )
+CONSOLIDATION_NODES: Final[frozenset[str]] = frozenset(
+    {"consolidate", "verify_consolidation", "commit_consolidation"}
+)
 _MS_PER_S: Final[int] = 1000
 _S_PER_MIN: Final[int] = 60
 _MIN_PER_H: Final[int] = 60
+
+
+CONSOLIDATION_OWNER: Final[str] = "consolidación"
+
+
+def _owner_name(event: Event) -> str:
+    """Whose an agent call or a verification is: a scenario, the driver or the consolidation."""
+    if event.data.get("phase") == CONSOLIDATION:
+        return CONSOLIDATION_OWNER
+    return event.scenarioid or DRIVER_OWNER
 
 
 def status_text(status: str) -> str:
@@ -239,17 +272,49 @@ def api_warning(
     return None
 
 
+def _grouped[K](held: Iterable[tuple[str, K]]) -> dict[K, list[str]]:
+    """The scenarios held, by what they share, in the order they came."""
+    groups: dict[K, list[str]] = {}
+    for sid, key in held:
+        groups.setdefault(key, []).append(sid)
+    return groups
+
+
+def _collateral_line(sids: Sequence[str], origin: GreenOrigin | None) -> str:
+    """«A-002, A-003: verdes colaterales por db4787d, de A-001, sin llamar al agente.»"""
+    what = "verde colateral" if len(sids) == 1 else "verdes colaterales"
+    by = f" por {origin.by()}" if origin is not None else ""
+    return f"{', '.join(sids)}: {what}{by}, sin llamar al agente."
+
+
+def _met_line(sids: Sequence[str], proved: bool) -> str:
+    """Those the code already met: proved by the impostor of the interface, or passing a sealed
+    driver's test at the red check."""
+    one = len(sids) == 1
+    if proved:
+        what = (
+            "ya se cumplía; su test comprueba el resultado"
+            if one
+            else "ya se cumplían; sus tests comprueban el resultado"
+        )
+    else:
+        what = (
+            f"{BEFORE_RUN}: su test, del driver sellado, ya pasaba"
+            if one
+            else f"{BEFORE_RUN_MANY}: sus tests, del driver sellado, ya pasaban"
+        )
+    return f"{', '.join(sids)}: {what}, sin llamar al agente."
+
+
 def _number(raw: object) -> float:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else 0.0
 
 
 def released_how(data: Mapping[str, object]) -> str:
-    """What made a quarantined scenario pass (S70): a later green's code, or its refactor."""
-    after = data.get("after_refactor")
-    if after:
-        return f"pasa tras el refactor de {after}"
-    by = data.get("with")
-    return f"pasa con el código de {by}" if by else "pasa con el código de un verde posterior"
+    """What made a quarantined scenario pass (S70): a later green's commit, or its refactor's,
+    named with its scenario (0.36.0)."""
+    origin = GreenOrigin.of(data.get("origin"))
+    return origin.text() if origin is not None else "pasa con el código de un verde posterior"
 
 
 def fix_line(event: Event) -> list[str]:
@@ -258,7 +323,7 @@ def fix_line(event: Event) -> list[str]:
     if not isinstance(fixed, dict):
         return []
     named = ", ".join(_strings(fixed.get("controls")))
-    who = f"{event.scenarioid}: intento {event.data.get('attempt')}"
+    who = f"{_owner_name(event)}: intento {event.data.get('attempt')}"
     discarded = fixed.get("discarded")
     if isinstance(discarded, str):
         return [f"{who}: Lictor no aplicó el arreglo de {named} ({discarded})."]
@@ -307,9 +372,15 @@ class RunProgress:
     scenario_ids: list[str] = field(default_factory=list)
     previous: list[str] = field(default_factory=list)  # green before this run started
     implemented: list[str] = field(default_factory=list)
+    # Greens by a sibling's work: the commit of an implementation or a refactor of this run.
     collateral: list[str] = field(default_factory=list)
-    # New scenarios the code already met: the impostor of the interface proved it (ADR-0011).
+    # New scenarios the code already met: the impostor of the interface proved it (ADR-0011), or
+    # a sealed driver's test already passed at the red check, before any work of the run.
     already_met: list[str] = field(default_factory=list)
+    # Those of `already_met` the interface didn't prove: a sealed driver's test passed (0.36.0).
+    already_met_sealed: list[str] = field(default_factory=list)
+    # What turned each collateral green, and each one already met at the red check (0.36.0).
+    origins: dict[str, GreenOrigin] = field(default_factory=dict)
     unchecked: int = 0  # new tests the driver's own constants left unchecked (ADR-0021)
     reregistered: list[str] = field(default_factory=list)
     quarantined: list[str] = field(default_factory=list)
@@ -328,8 +399,12 @@ class RunProgress:
     _spend: dict[str, Spend] = field(default_factory=dict)
     # What the refactors cost, by scenario: apart, so a green's line tells only its own work.
     _refactor_spend: dict[str, Spend] = field(default_factory=dict)
-    _held: list[str] = field(default_factory=list)  # collateral greens not told yet
-    _held_met: list[str] = field(default_factory=list)  # those already met, not told yet
+    # What the calls spent by role, model and effort, so runs with other models compare.
+    by_model: SpendByModel = field(default_factory=SpendByModel)
+    # Collateral greens not told yet, with what turned each green.
+    _held: list[tuple[str, GreenOrigin | None]] = field(default_factory=list)
+    # Those already met, not told yet, and whether the impostor of the interface proved each.
+    _held_met: list[tuple[str, bool]] = field(default_factory=list)
     # What the passing verification of a scenario broke of the public API (ADR-0017), told with
     # its green.
     _api_broken: dict[str, str | None] = field(default_factory=dict)
@@ -382,24 +457,12 @@ class RunProgress:
         return [*told, *(handler(event) if handler else [])]
 
     def flush(self) -> list[str]:
-        """Tell the collateral greens held so far, on one line, and those already met on another."""
+        """Tell the collateral greens held so far, a line per commit that turned them green, and
+        those already met on another."""
         held, self._held = self._held, []
         met, self._held_met = self._held_met, []
-        lines: list[str] = []
-        if len(held) == 1:
-            lines.append(f"{held[0]}: verde colateral, sin llamar al agente.")
-        elif held:
-            lines.append(f"{', '.join(held)}: verdes colaterales, sin llamar al agente.")
-        if len(met) == 1:
-            lines.append(
-                f"{met[0]}: ya se cumplía; su test comprueba el resultado, sin llamar al agente."
-            )
-        elif met:
-            lines.append(
-                f"{', '.join(met)}: ya se cumplían; sus tests comprueban el resultado, sin llamar "
-                "al agente."
-            )
-        return lines
+        lines = [_collateral_line(sids, origin) for origin, sids in _grouped(held).items()]
+        return lines + [_met_line(sids, proved) for proved, sids in _grouped(met).items()]
 
     def _handlers(self) -> Mapping[str, Callable[[Event], list[str]]]:
         return {
@@ -409,6 +472,8 @@ class RunProgress:
             "lictor.agent.started.v1": self._agent_started,
             "lictor.agent.finished.v1": self._agent_finished,
             VERIFY_FINISHED: self._verify_finished,
+            "lictor.driver.measured.v1": self._driver_measured,
+            PROBE_CROWDED: self._probe_crowded,
             "lictor.driver.rejected.v1": self._driver_rejected,
             "lictor.driver.sealed.v1": self._driver_sealed,
             "lictor.scenario.reopened.v1": lambda event: [
@@ -419,15 +484,17 @@ class RunProgress:
             "lictor.scenario.green.v1": self._green,
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
+            CONSOLIDATED: self._consolidated,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
             ASSERTION_DECIDED: self._assertion_decided,
             SCENARIO_ASSERTED: self._asserted,
+            "lictor.driver.planned.v1": self._driver_planned,
         }
 
     def _owner(self, event: Event) -> Spend:
-        owner = event.scenarioid or DRIVER_OWNER
+        owner = _owner_name(event)
         if event.data.get("role") == REFACTOR_ROLE:
             return self._refactor_spend.setdefault(owner, Spend())
         return self._spend.setdefault(owner, Spend())
@@ -444,6 +511,11 @@ class RunProgress:
         return [f"Escenarios: {total} ({green} en verde, {_pending_text(total - green)})."]
 
     def _agent_started(self, event: Event) -> list[str]:
+        if event.data.get("phase") == CONSOLIDATION:
+            attempt = event.data.get("attempt")
+            return [
+                f"{CONSOLIDATION_OWNER}: consolidando el diseño del trabajo, intento {attempt}…"
+            ]
         if event.data.get("role") == REFACTOR_ROLE:
             return [f"{event.scenarioid}: refactorizando sin cambiar el comportamiento…"]
         attempt = f"intento {event.data.get('attempt')}"
@@ -459,7 +531,8 @@ class RunProgress:
         spend.calls += int(event.data.get("status") != "not_started")
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
-        owner = event.scenarioid or DRIVER_OWNER
+        self.by_model.add(event.data)
+        owner = _owner_name(event)
         lines: list[str] = []
         skills = event.data.get("project_skills")
         if isinstance(skills, list) and skills:
@@ -514,21 +587,55 @@ class RunProgress:
         fixed = fix_line(event)
         if event.data.get("ok") or event.data.get("role") == REFACTOR_ROLE:
             return fixed
+        attempt = f"{event.scenarioid}: el intento {event.data.get('attempt')}"
+        if event.data.get("idle"):
+            # Changed nothing and declared nothing (0.36.0): no failure of the code, a stop to be.
+            return [*fixed, f"{attempt} terminó sin cambios y sin declarar un conflicto."]
         failed_at = event.data.get("failed_at")
         where = f" en {failed_at}" if failed_at else ""
-        return [*fixed, f"{event.scenarioid}: el intento {event.data.get('attempt')} falló{where}."]
+        return [*fixed, f"{attempt} falló{where}."]
+
+    @staticmethod
+    def _driver_measured(event: Event) -> list[str]:
+        """The runs told to judge tests alone that ran more of them (0.36.0); nothing else."""
+        measures = measures_from_record(event.data)
+        told = crowded_text(measures.crowded) if measures is not None else None
+        return [f"⚠ driver: {told}"] if told else []
+
+    @staticmethod
+    def _probe_crowded(event: Event) -> list[str]:
+        """The same of the probe at the end of the run (0.36.0)."""
+        told = crowded_text(crowded_from_record(event.data.get("crowded")) or ())
+        return [f"⚠ prueba del final: {told}"] if told else []
+
+    @staticmethod
+    def _driver_planned(event: Event) -> list[str]:
+        """HEAD's driver judged first, with no agent call (attempt 0, 0.36.0); nothing else."""
+        if not event.data.get("head_first"):
+            return []
+        pending = _strings(event.data.get("pending"))
+        named = (
+            "el escenario pendiente"
+            if len(pending) == 1
+            else f"los {len(pending)} escenarios pendientes"
+        )
+        return [
+            "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran "
+            f"{named}."
+        ]
 
     def _driver_rejected(self, event: Event) -> list[str]:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")
         timing = red_timing_text(event.data)
         took = f"; {timing}" if timing else ""
-        return [f"driver: el intento {attempt} se rechazó ({reason}{took})."]
+        return [f"driver: {attempt_name(attempt)} se rechazó ({reason}{took})."]
 
     def _driver_sealed(self, event: Event) -> list[str]:
         spend = self.spend(DRIVER_OWNER)
         timing = red_timing_text(event.data)
         took = f", {timing}" if timing else ""
-        lines = [f"driver: sellado ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
+        what = "el de HEAD, sellado" if event.data.get("attempt") == HEAD_ATTEMPT else "sellado"
+        lines = [f"driver: {what} ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
         self.to_assert = _strings(event.data.get("to_assert"))
         if self.to_assert:
             lines.append(f"⚠ {to_assert_line(self.to_assert)}")
@@ -572,11 +679,23 @@ class RunProgress:
         self.reregistered.append(sid)
         return [f"{sid}: sigue pasando con la especificación nueva; registrado sin agente."]
 
+    def _met(self, sid: str, data: Mapping[str, object], origin: GreenOrigin | None) -> bool:
+        """Count a green the code already met, if it is one: not a sibling's work (0.36.0)."""
+        proved = data.get("proof") == "interface"
+        if not proved and (origin is None or not origin.before_run):
+            return False
+        self.already_met.append(sid)
+        if not proved:
+            self.already_met_sealed.append(sid)
+        self._held_met.append((sid, proved))
+        return True
+
     def _green(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
-        if event.data.get("proof") == "interface":
-            self.already_met.append(sid)
-            self._held_met.append(sid)
+        origin = GreenOrigin.of(event.data.get("origin"))
+        if origin is not None:
+            self.origins[sid] = origin
+        if self._met(sid, event.data, origin):
             return []
         released = event.data.get("quarantined")
         if event.data.get("collateral") and isinstance(released, str):
@@ -587,7 +706,7 @@ class RunProgress:
             return [f"{sid}: sale de cuarentena ({released}): {released_how(event.data)}."]
         if event.data.get("collateral"):
             self.collateral.append(sid)
-            self._held.append(sid)
+            self._held.append((sid, origin))
             return []
         self.implemented.append(sid)
         spend = self.spend(sid)
@@ -624,6 +743,24 @@ class RunProgress:
         failed_at = event.data.get("failed_at")
         where = f" en {failed_at}" if failed_at else ""
         return [f"{sid}: refactor descartado (falló{where}); el verde se queda, {took}."]
+
+    def _consolidated(self, event: Event) -> list[str]:
+        """An attempt of the consolidation at the end of the run, or why it stopped (0.36.0)."""
+        outcome, attempt = event.data.get("outcome"), event.data.get("attempt")
+        if outcome == "stopped":
+            return [f"{CONSOLIDATION_OWNER}: terminada, {stop_text(event.data.get('stopped'))}."]
+        spend = self._refactor_spend.get(CONSOLIDATION_OWNER, Spend())
+        took = f"{duration_text(spend.agent_ms + spend.verify_ms)}, {cost_text(spend.cost_usd)}"
+        line = f"{CONSOLIDATION_OWNER}: intento {attempt} {outcome_text(outcome)}"
+        if outcome == "applied":
+            asked = findings_of(event.data.get("asked")) or ()
+            closed = closed_text(asked, findings_of(event.data.get("open")))
+            warning = Rewritten.of(event.data.get("rewritten")).warning()
+            lines = [f"{line}, {closed}; llevaba {took}."]
+            return [*lines, f"⚠ {CONSOLIDATION_OWNER}: {warning}."] if warning else lines
+        failed_at = event.data.get("failed_at")
+        where = f" (falló en {failed_at})" if failed_at else ""
+        return [f"{line}{where}; llevaba {took}."]
 
     def _assertion_decided(self, event: Event) -> list[str]:
         decision = AssertionDecision.of(event.data)
@@ -760,14 +897,23 @@ def _step(view: StatusView) -> str | None:
     return resume if isinstance(resume, str) else None
 
 
+def _driver_attempt_line(node: str, values: Mapping[str, Any], limit: int) -> str:
+    """The driver's attempt in progress. Its call counts the attempt when it ends: the red check
+    judges that one. Attempt 0 judges HEAD's driver before any call, outside the agent's."""
+    done = int(values.get("driver_attempts") or 0)
+    if node == "red_check" and values.get("head_first") and done == HEAD_ATTEMPT:
+        return f"Driver: el {HEAD_DRIVER}, antes de los {limit} intentos del agente."
+    attempt = done + 1 if node == "build_driver" else max(done, 1)
+    return f"Driver: intento {attempt} de {limit}."
+
+
 def _attempt_line(view: StatusView) -> list[str]:
     """The step in progress, or the one a resume goes back to, with its attempt."""
     node, values = _step(view), view.values
     if node in _DRIVER_NODES:
-        # The driver's call counts its attempt when it ends: the red check judges that one.
-        done = int(values.get("driver_attempts") or 0)
-        attempt = done + 1 if node == "build_driver" else max(done, 1)
-        return [f"Driver: intento {attempt} de {view.max_driver_attempts}."]
+        return [_driver_attempt_line(node, values, view.max_driver_attempts)]
+    if node in CONSOLIDATION_NODES:
+        return [_consolidating_line(values)]
     current = values.get("current")
     if node not in _SCENARIO_NODES or not current:
         return []
@@ -776,6 +922,13 @@ def _attempt_line(view: StatusView) -> list[str]:
     done = int(values.get("attempt") or 0)
     attempt = done + 1 if node == "implement" else max(done, 1)
     return [f"Escenario en curso: {current}, intento {attempt} de {view.max_attempts}."]
+
+
+def _consolidating_line(values: Mapping[str, Any]) -> str:
+    """Where the consolidation at the end of the run stands (0.36.0)."""
+    done = int(values.get("consolidation_attempt") or 0)
+    made = "1 intento hecho" if done == 1 else f"{done} intentos hechos"
+    return f"Consolidando el diseño del trabajo: {made}."
 
 
 def _greens_line(view: StatusView, status: Mapping[str, str]) -> str:
@@ -878,7 +1031,7 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     kind = _green_kind(view, sid)
     if kind == "previous" and sid not in view.by_hand | view.asserted:
         return None
-    label = _LABELS.get(kind, "")
+    label = _origin_label(view.progress, sid, kind)
     if sid in view.by_hand:
         label = "registrado a mano"
     elif sid in view.asserted:
@@ -886,6 +1039,18 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     if sid == current and _step(view) in _REFACTOR_NODES:
         label = f"{label}, refactor en curso" if label else "refactor en curso"
     return label
+
+
+def _origin_label(progress: RunProgress, sid: str, kind: str) -> str:
+    """A collateral's label names whose commit turned it green; one a sealed driver's test met
+    before the run says so, apart from what the interface proved (0.36.0)."""
+    label = _LABELS.get(kind, "")
+    origin = progress.origins.get(sid)
+    if origin is None:
+        return label
+    if kind == "collateral":
+        return f"{label} por {origin.by()}"
+    return origin.text() if sid in progress.already_met_sealed else label
 
 
 def _labels(view: StatusView, current: object) -> dict[str, str]:

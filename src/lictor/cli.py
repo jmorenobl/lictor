@@ -97,7 +97,7 @@ from lictor.domain.assertion import (
 from lictor.domain.assertion import options_problem as assertion_options_problem
 from lictor.domain.assertion import pause_text as assertion_pause_text
 from lictor.domain.assertion import refusal_text as assertion_refusal_text
-from lictor.domain.budget import Budget
+from lictor.domain.budget import Budget, budget_pause_text
 from lictor.domain.complexity import describe_over, over_limit
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
@@ -136,6 +136,7 @@ from lictor.domain.reports import (
     ApiReport,
     ComplexityReport,
     DuplicationReport,
+    StructureReport,
 )
 from lictor.domain.results import (
     ControlEntry,
@@ -182,6 +183,7 @@ from lictor.domain.run_standing import (
     standing_note,
     unlinked_note,
 )
+from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
 from lictor.domain.verdicts import Passed
 from lictor.orchestration.graph import (
@@ -264,7 +266,7 @@ def describe_init(res: InitProjectResult) -> str:
     lines = [
         f"Configuración inicializada en '{res.config_path.name}':",
         f"  Perfil: {res.profile_name}{status}",
-        f"  Modelo: {res.model} (backend.model; otro con --model)",
+        f"  Modelo: {res.model} en cada papel (backend.model.<papel>; otro con --model)",
         f"  hints: «{res.hints}»",
         "    Lo lee el agente en cada llamada: ajústalo a tu proyecto.",
         _gitignore_line(res),
@@ -316,7 +318,7 @@ def init(
         typer.Option(
             "--model",
             "-m",
-            help="Identificador del modelo a utilizar",
+            help="Identificador del modelo de cada papel (driver, implement, refactor)",
         ),
     ] = None,
     force: Annotated[
@@ -760,6 +762,8 @@ def _executed_lines(
         score = (
             f": {describe_duplication(len(report.clones), report.in_clones, report.code_tokens)}"
         )
+    if isinstance(judgement.report, StructureReport):
+        score = f": {describe_structure(len(judgement.report.modules))}"
     score = _api_phrase(judgement.report) or score
     if isinstance(judgement.verdict, Passed):
         return [f"✓ {name}{stage} {took}{score}"]
@@ -830,7 +834,8 @@ def run(
             min=0.01,
             help=(
                 "Dólares que puede gastar esta invocación: al pasarlos termina el escenario en "
-                "curso y se pausa (salida 60). Manda sobre limits.budget de lictor.json"
+                "curso y se pausa (salida 60), o se pausa antes de llamar al driver. Manda sobre "
+                "limits.budget de lictor.json"
             ),
         ),
     ] = None,
@@ -1020,7 +1025,8 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
     if pause_reason == AWAITING_ASSERTION:
         return _assertion_paused(runtime, run_id, values)
     detail = str(interrupts[0].value.get("detail", ""))
-    code, reason, detail = _pause_explained(pause_reason, detail)
+    resume_to = interrupts[0].value.get("resume_to")
+    code, reason, detail = _pause_explained(pause_reason, detail, resume_to)
     # What is left to assert, never asked: the run asks at its end (M10).
     left = (
         []
@@ -1069,7 +1075,9 @@ def _conflict_pause_text(runtime: BootstrapResult, values: Any) -> str:
     return pause_text(sealed, pending, name=_run_name(root), report=report)
 
 
-def _pause_explained(pause_reason: object, detail: str) -> tuple[int, str, str]:
+def _pause_explained(
+    pause_reason: object, detail: str, resume_to: object = None
+) -> tuple[int, str, str]:
     """The exit code of a pause, what it says, and the detail that follows it."""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
@@ -1080,13 +1088,7 @@ def _pause_explained(pause_reason: object, detail: str) -> tuple[int, str, str]:
         )
         return code, reason, ""
     if pause_reason == "budget":
-        code = int(ExitCode.BUDGET)
-        reason = (
-            "Ejecución pausada por presupuesto, sin penalizar ningún escenario: terminó el "
-            f"escenario en curso y {detail}. Vuelve a lanzar "
-            "`lictor run` para seguir, con otro presupuesto si hace falta."
-        )
-        return code, reason, ""
+        return int(ExitCode.BUDGET), budget_pause_text(detail, resume_to == "build_driver"), ""
     if pause_reason == "agent_not_started":
         code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
         reason = (
@@ -2436,13 +2438,19 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
             "cost_usd": round(refactor.cost_usd, 6),
             "outcomes": dict(progress.refactors),
         },
+        # Calls, turns and cost by role, model and effort (aip §6.7).
+        "by_role_model": progress.by_model.record(),
         "greens": {
             "implemented": progress.implemented,
             "collateral": progress.collateral,
             "already_met": progress.already_met,
+            # Those of `already_met` no impostor proved: a sealed driver's test passed (0.36.0).
+            "already_met_sealed": progress.already_met_sealed,
             "reregistered": progress.reregistered,
             "asserted": progress.asserted,
             "previous": progress.previous,
+            # What turned each collateral green, or that the code already met it (0.36.0).
+            "origins": {sid: origin.record() for sid, origin in progress.origins.items()},
         },
         "registered_by_hand": by_hand,
         "asserted_by_person": sorted(view.asserted),

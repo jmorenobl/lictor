@@ -22,16 +22,18 @@ from lictor.application.usecases.agent_events import (
 )
 from lictor.application.usecases.agent_turn import AgentCopy
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
-from lictor.domain.controls import AgentFix, agent_command_lines, agent_tools_with_files
+from lictor.domain.controls import AgentFix, agent_command_lines, call_tools
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
-from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
+from lictor.domain.model import AgentResult, AgentSignal, AgentTask, Effort, TreeChange
 from lictor.domain.prompt_lists import (
+    PendingScenario,
     driver_greens_rule,
+    driver_pending_list,
     driver_person_tests_rule,
     filled,
     forbidden_rule,
@@ -67,13 +69,15 @@ class PrepareDriverRequest:
     hints: str
     green_ids: Sequence[str]
     driver_attempts: int
+    effort: Effort | None = None  # the role's effort; None: the backend's own
     # What `lictor.json` scopes to some feature files, and the files the driver writes for: those
     # with a scenario new or reopened. An integrated file picks nothing.
     scoped_hints: Sequence[ScopedHint] = ()
     pending_files: Sequence[str] = ()
     reopened_ids: Sequence[str] = ()
-    # The scenarios not green, new and reopened: the IDs a conflict it declares may name (N1).
-    pending_ids: Sequence[str] = ()
+    # The scenarios not green, new and reopened, in the specification's order: the prompt opens
+    # with them (0.36.0), and their IDs are those a conflict it declares may name (N1).
+    pending: Sequence[PendingScenario] = ()
     # Green in git and no longer in the specification: their tests go (S23).
     retired_ids: Sequence[str] = ()
     last_error: str | None = None
@@ -113,6 +117,11 @@ class PrepareDriverRequest:
     # The class names of the person's tests that wait for the scenarios it writes (ADR-0026,
     # point 5). Bounded in the prompt; out of `prompt_budget`'s measure of its worst case.
     person_tests: Sequence[str] = ()
+
+    @property
+    def pending_ids(self) -> tuple[str, ...]:
+        """The IDs of the scenarios not green."""
+        return tuple(scenario.id for scenario in self.pending)
 
     @property
     def guidance(self) -> Guidance:
@@ -164,7 +173,8 @@ def already_met_line(interface_impostor: bool) -> str:
 
 def _command_lines(request: PrepareDriverRequest) -> dict[str, str]:
     """The driver's commands: its checks, and the fixes to run before them on a line of its own."""
-    lines = agent_command_lines(request.allowed_tools, request.check_commands, request.fixes, None)
+    tools = call_tools(request.allowed_tools, None)
+    lines = agent_command_lines(tools, request.check_commands, request.fixes, None)
     fixes = lines["{arreglos}"]
     return {**lines, "{arreglos}": f"{fixes}\n" if fixes else ""}
 
@@ -291,8 +301,9 @@ class PrepareDriver:
             prompt_sha=prompt_sha,
             cwd=request.project_root,
             model=request.model,
+            effort=request.effort,
             # The driver measures nothing: a rule for the profile's files would allow nothing.
-            allowed_tools=agent_tools_with_files(request.allowed_tools, None),
+            allowed_tools=call_tools(request.allowed_tools, None),
             max_turns=request.max_turns,
             timeout_s=request.timeout_s,
             raw_path=raw_path,
@@ -393,14 +404,17 @@ class PrepareDriver:
 
         repair = ""
         start = base or request.base
-        # A copy that holds the attempt says so even without an error to tell (N8).
-        if request.driver_attempts > 0 and (request.last_error or start.tree):
+        # A copy that holds the attempt says so even without an error to tell (N8). After a
+        # rejection: of an agent's attempt, or of HEAD's driver judged with no call (attempt 0).
+        rejected = request.driver_attempts > 0 or bool(request.rejections)
+        if rejected and (request.last_error or start.holds_attempt):
             error = error_for_agent(request.failed_at, request.last_error or "", then="")
             repair = repair_block(start, request.rejections, error)
 
         replacements = {
             "{repo}": request.project_root.name,
             "{ya_cumplido}": already_met_line(request.interface_impostor),
+            "{pendientes}": driver_pending_list(request.pending),
             "{features}": all_features,
             "{driver_paths}": ", ".join(request.paths_driver),
             "{writable}": ", ".join(request.paths_writable),

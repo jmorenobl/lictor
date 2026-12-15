@@ -104,10 +104,12 @@ def test_the_refactor_hears_the_clones_its_green_left_and_removing_one_is_applie
 
     assert green_ids(root) == ALL
     [first] = agent.prompts["refactor:IVA-001"]
-    clone = next(line for line in first.splitlines() if line.startswith("- src/iva/__init__.py:"))
+    clone = next(
+        line for line in first.splitlines() if line.startswith("- D1 src/iva/__init__.py:")
+    )
     assert " y src/iva/__init__.py:" in clone
     assert clone.endswith(": 50 tokens")
-    assert "Quita los que sean lógica repetida" in first
+    assert "es tu objetivo" in first
     assert "más tokens en clones que el verde en todo el proyecto (100)" in first
     assert "{lictor_files}" not in first
     assert measured[0].splitlines()[1].startswith("100 tokens en clones")

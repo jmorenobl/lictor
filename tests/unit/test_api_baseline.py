@@ -19,6 +19,7 @@ from lictor.application.api_baseline import ApiBaseline, RunIn, api_control, res
 from lictor.application.ports import Vcs
 from lictor.application.usecases.verify_attempt import VerifyAttempt, VerifyAttemptRequest
 from lictor.domain.api import UnresolvedBase
+from lictor.domain.consolidation import RefactorTarget, green_target
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.model import CommandOutput
 from lictor.domain.refactor import Measure
@@ -30,6 +31,11 @@ from tests.unit.test_verify_attempt import FakeVcs, _setup_project
 
 _BASE = "b" * 40
 _PASSING = '<testsuite><testcase name="test_iva_001" classname="t"/></testsuite>'
+
+
+def _green(sha: str) -> RefactorTarget:
+    """The target of the refactor of the green `sha`, as the graph builds it."""
+    return green_target("run-001", "IVA-001", sha, "fake-green-parent")
 
 
 def _api(mode: ControlMode = "measure") -> CommandControl:
@@ -196,7 +202,7 @@ def _verify(
         all_scenario_ids=("IVA-001",),
         api_base=_BASE,
         role="refactor" if green is not None else "implement",
-        refactor_of="green-sha" if green is not None else "",
+        target=_green("green-sha") if green is not None else None,
         baseline=green or {},
     )
     return verifier, req

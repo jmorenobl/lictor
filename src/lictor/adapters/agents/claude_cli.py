@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from lictor.application.ports import InputCommandRunner
 from lictor.domain.declared_conflict import declaration_in
+from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
@@ -21,6 +22,7 @@ from lictor.domain.model import (
     Tokens,
 )
 from lictor.domain.person_tests import DUE_VARIABLE, due_value
+from lictor.domain.removal import REMOVE_ROOT_VARIABLE
 from lictor.domain.rules import SYNTHETIC_MODEL, model_responded
 from lictor.domain.sources import SOURCES_VARIABLE
 
@@ -258,6 +260,9 @@ class ClaudeCLI:
             "--verbose",
             "--model",
             task.model,
+            # The role's effort, by its flag: the caller's own (`CLAUDE_EFFORT`) never reaches the
+            # agent, `_prepare_env` drops it. None asks nothing: the backend's own.
+            *(("--effort", task.effort) if task.effort is not None else ()),
             "--max-turns",
             str(task.max_turns),
             # Only the listed tools exist for the agent: no web, subagents, schedules or messages.
@@ -281,7 +286,9 @@ class ClaudeCLI:
             "--no-session-persistence",
         ]
 
-    def _prepare_env(self, due: Sequence[str] | None = None) -> dict[str, str]:
+    def _prepare_env(
+        self, due: Sequence[str] | None = None, copy: Path | None = None
+    ) -> dict[str, str]:
         """The caller's environment, without what belongs to the caller's own session.
 
         Launched from a Claude Code session, the agent would inherit its variables
@@ -304,6 +311,10 @@ class ClaudeCLI:
         if due is not None:
             env[DUE_VARIABLE] = due_value(due)
         env.pop(SOURCES_VARIABLE, None)
+        # Where Lictor's delete command may delete: the call's copy, never the caller's (0.36.0).
+        env.pop(REMOVE_ROOT_VARIABLE, None)
+        if copy is not None:
+            env[REMOVE_ROOT_VARIABLE] = str(copy)
         env.update(self.lictor_env)
         return env
 
@@ -398,6 +409,7 @@ class ClaudeCLI:
 
         status = self._determine_status(data, rate_limit_status, exit_code)
         conflict = declaration_in(result_text)
+        declared_open = open_declaration_in(result_text)
 
         usage = data.get("usage") or {}
         tokens = Tokens(
@@ -417,6 +429,7 @@ class ClaudeCLI:
         return AgentResult(
             status=status,
             conflict=conflict,
+            declared_open=declared_open,
             text=result_text,
             session_id=str(session_id) if session_id is not None else None,
             duration_ms=effective_duration,
@@ -443,7 +456,7 @@ class ClaudeCLI:
             command,
             cwd=task.cwd,
             timeout_s=task.timeout_s,
-            env=self._prepare_env(task.due),
+            env=self._prepare_env(task.due, task.cwd),
             stdin=task.prompt,
         )
 

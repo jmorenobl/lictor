@@ -8,9 +8,21 @@ from lictor.domain.stages import (
     committed_greens,
     final_reason,
     integration_with_check_stage,
+    profile_check_controls_note,
     spoken_list,
     with_sentence,
 )
+
+
+def test_doctor_tells_the_profiles_check_controls_in_their_number() -> None:
+    assert profile_check_controls_note(["suite"]) == (
+        "suite solo corre en `lictor check`, como lo declara el perfil: un run no lo ejecuta, y "
+        "protege lo que integras si tu CI ejecuta `lictor check`."
+    )
+    assert profile_check_controls_note(["suite", "otro"]) == (
+        "suite y otro solo corren en `lictor check`, como lo declara el perfil: un run no los "
+        "ejecuta, y protegen lo que integras si tu CI ejecuta `lictor check`."
+    )
 
 
 def test_doctor_names_a_single_check_control_in_the_singular() -> None:
@@ -175,3 +187,38 @@ def test_a_linked_worktree_that_stops_early_without_commits_adds_nothing() -> No
     )
 
     assert reason == "Parado"
+
+
+@pytest.mark.parametrize(
+    ("result", "said"),
+    [
+        (
+            ResultBranch("lictor/x", "/w", reached_end=True, empty=True, retirable=True),
+            "`lictor retire x` retira el worktree.",
+        ),
+        (
+            ResultBranch("lictor/x", "/w", reached_end=True, empty=True, ahead=2, retirable=True),
+            "La rama tiene 2 commits que tu checkout no tiene: intégralos con "
+            "`git merge lictor/x` o con una pull request. Después, `lictor retire x` retira el "
+            "worktree.",
+        ),
+        (
+            ResultBranch("mia", "/w", reached_end=True, empty=True, ahead=1),
+            "La rama tiene 1 commit que tu checkout no tiene: intégralo con `git merge mia` o "
+            "con una pull request.",
+        ),
+        (ResultBranch("mia", "/w", reached_end=True, empty=True), ""),
+    ],
+    ids=["de-lictor", "con-commits", "de-la-persona-con-commits", "de-la-persona"],
+)
+def test_a_run_that_wrote_nothing_says_only_that_and_what_its_branch_holds(
+    result: ResultBranch, said: str
+) -> None:
+    """0.36.0, Fable's review: the run added nothing, which says nothing of what the branch
+    holds; `lictor retire` only for a worktree of the checkout's index."""
+    reason = final_reason("Nada pendiente.", check_ids=["audit"], committed=False, result=result)
+
+    fact = (
+        f"Nada pendiente. Esta ejecución no ha añadido commits a la rama {result.branch}, en `/w`."
+    )
+    assert reason == (f"{fact} {said}" if said else fact)

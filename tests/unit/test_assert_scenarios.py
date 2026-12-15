@@ -25,6 +25,7 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.assertion import ProbedTest
+from lictor.domain.driver_measures import PROBE_CROWDED, Crowded, crowded_from_record
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, CommandOutput
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
@@ -302,4 +303,42 @@ def test_a_registration_keeps_the_second_run_that_proved_it(tmp_path: Path) -> N
         ("IVA-001", _PROVED.record()),
         ("IVA-003", None),  # no test waited for it
         ("IVA-001", _PROVED.record()),
+    ]
+
+
+def test_the_probe_names_each_test_by_its_identity_and_tells_a_run_that_ran_more(
+    tmp_path: Path,
+) -> None:
+    report = _report(iva_001=PASSED, iva_002=PASSED)
+    use_case, _, event_log, interface = _use_case(tmp_path, report)
+    interface.crowded = [Crowded("viejo", 1, 9)]
+    seen: list[Any] = []
+
+    def prove(proving: Any) -> InterfaceRuns:
+        seen.append(proving.setup.identities)
+        interface.crowded.append(Crowded("impostor-1-solos", 2, 7))
+        return InterfaceRuns({"IVA-001": InterfaceProof("probado")}, {}, {})
+
+    interface.prove.side_effect = prove
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new"})
+
+    assert seen == [{"IVA-001": ("t", "test_iva_001"), "IVA-002": ("t", "test_iva_002")}]
+    assert probe.crowded == (Crowded("impostor-1-solos", 2, 7),), "never one of an earlier step"
+    told = [
+        e for e in [c.args[0] for c in event_log.append.call_args_list] if e.type == PROBE_CROWDED
+    ]
+    assert len(told) == 1
+    assert crowded_from_record(told[0].data["crowded"]) == probe.crowded
+
+
+def test_a_probe_whose_runs_were_alone_tells_nothing(tmp_path: Path) -> None:
+    use_case, _, event_log, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.crowded = [Crowded("viejo", 1, 9)]
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.crowded == ()
+    assert not [
+        e for e in [c.args[0] for c in event_log.append.call_args_list] if e.type == PROBE_CROWDED
     ]

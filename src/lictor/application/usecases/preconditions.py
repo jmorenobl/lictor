@@ -91,7 +91,7 @@ from lictor.domain.rules import (
 from lictor.domain.run_branches import uncommitted_left_out
 from lictor.domain.sources import SOURCES_CHECK, SourcesFacts, sources_check
 from lictor.domain.spec_rules import pending_order
-from lictor.domain.stages import check_controls_warning
+from lictor.domain.stages import check_controls_warning, profile_check_controls_note
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
 from lictor.domain.waited_proof import all_waits
@@ -244,6 +244,8 @@ class CheckPreconditions:
     commands: Mapping[str, str] = field(default_factory=dict)
     check_stage_ids: Sequence[str] = ()
     check_stage_commands: Mapping[str, str] = field(default_factory=dict)
+    # The ids the profile itself declares in `check`: only those, and doctor tells with ✓.
+    profile_check_ids: Sequence[str] = ()
     aside: VerificationEnvironment | None = None
     spec_source: SpecSource | None = None
     # The start contract (ADR-0015): what the acceptance needs, and how to read what is seen.
@@ -492,7 +494,16 @@ class CheckPreconditions:
         return None if warnings is None else PreconditionCheck(CONVENTIONS_CHECK, warnings=warnings)
 
     def _check_stage(self) -> PreconditionCheck:
-        """Warn, without stopping anything, that a run leaves some controls to `lictor check`."""
+        """Warn, without stopping anything, that a run leaves some controls to `lictor check`.
+
+        When every one is the profile's own `check` control, it is told with ✓: the person
+        didn't choose it, and a warning in every project would teach not to read them.
+        """
+        ids = list(self.check_stage_ids)
+        if all(cid in self.profile_check_ids for cid in ids):
+            return PreconditionCheck(
+                "Momento de los controles", detail=profile_check_controls_note(ids)
+            )
         return PreconditionCheck(
             "Momento de los controles",
             warnings=(check_controls_warning(list(self.check_stage_ids)),),

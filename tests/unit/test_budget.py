@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from lictor.domain.budget import Budget, budget_exceeded
+from lictor.domain.budget import Budget, budget_exceeded, budget_pause_text
 
 _START = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
 
@@ -43,4 +43,18 @@ def test_both_past_are_both_told() -> None:
     assert reason == (
         "esta invocación lleva 7,25 $ y su presupuesto es de 6,00 $, y lleva 45 min y su "
         "presupuesto es de 30 min"
+    )
+
+
+@pytest.mark.parametrize(
+    ("before_driver", "where"),
+    [(True, "se detuvo antes de llamar al driver"), (False, "terminó el escenario en curso")],
+)
+def test_a_pause_for_the_budget_says_where_it_stopped(before_driver: bool, where: str) -> None:
+    text = budget_pause_text("esta invocación lleva 1,00 $", before_driver)
+
+    assert text == (
+        f"Ejecución pausada por presupuesto, sin penalizar ningún escenario: {where} y esta "
+        "invocación lleva 1,00 $. Vuelve a lanzar `lictor run` para seguir, con otro presupuesto "
+        "si hace falta."
     )

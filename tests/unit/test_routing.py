@@ -6,17 +6,21 @@ from lictor.domain.results import VerifyResult, judges_conflict
 from lictor.domain.routing import (
     END,
     conflict_stands,
+    route_after_scenarios,
     route_assert_scenarios,
     route_build_driver,
     route_commit,
     route_commit_assertions,
+    route_commit_consolidation,
     route_commit_refactor,
+    route_consolidate,
     route_implement,
     route_load_spec,
     route_pause,
     route_red_check,
     route_refactor,
     route_verify,
+    route_verify_consolidation,
     route_verify_refactor,
 )
 
@@ -26,11 +30,38 @@ def test_route_load_spec_exit_code() -> None:
 
 
 def test_route_load_spec_seal_ok() -> None:
-    assert route_load_spec({"exit_code": None, "seal_ok": True}) == "red_check"
+    state = {"exit_code": None, "seal_ok": True, "driver_fresh": False}
+    assert route_load_spec(state) == "red_check"
 
 
 def test_route_load_spec_seal_not_ok() -> None:
-    assert route_load_spec({"exit_code": None, "seal_ok": False}) == "build_driver"
+    assert route_load_spec({"exit_code": None, "seal_ok": False, "driver_fresh": True}) == (
+        "build_driver"
+    )
+
+
+def test_route_load_spec_runs_heads_driver_with_nothing_pending_even_unsealed() -> None:
+    """0.36.0: nothing to write builds no driver; HEAD's runs, as a sealed one."""
+    state = {"seal_ok": False, "driver_fresh": False, "idle_reason": "Nada pendiente"}
+    assert route_load_spec(state) == "red_check"
+
+
+def test_route_load_spec_judges_heads_fresh_driver_first() -> None:
+    """0.36.0: attempt 0 enters the red check by the same rule, with no agent call."""
+    state = {"seal_ok": False, "driver_fresh": True, "head_first": True, "driver_attempts": 0}
+    assert route_load_spec(state) == "red_check"
+
+
+def test_route_load_spec_calls_the_agent_only_for_a_fresh_driver_head_doesnt_hold() -> None:
+    """One rule: the red check first, unless a fresh driver must be written by the agent."""
+    cases = [
+        ({"driver_fresh": True}, "build_driver"),
+        ({"driver_fresh": True, "head_first": False}, "build_driver"),
+        ({"driver_fresh": True, "head_first": True}, "red_check"),
+        ({"driver_fresh": False}, "red_check"),
+        ({"driver_fresh": False, "head_first": True}, "red_check"),
+    ]
+    assert [route_load_spec(state) for state, _ in cases] == [want for _, want in cases]
 
 
 def test_route_red_check_exit_code() -> None:
@@ -274,6 +305,7 @@ def test_route_commit_goes_on_otherwise() -> None:
     [
         ({"exit_code": 10, "agent_signal": "rejected"}, END),
         ({"agent_signal": "rate_limited"}, "pause"),
+        ({"agent_signal": "budget"}, "pause"),
         ({"agent_signal": "unavailable", "agent_failures": 2}, "pause"),
         ({"agent_signal": "rejected"}, "build_driver"),
         ({"agent_signal": "error", "agent_failures": 1}, "build_driver"),
@@ -379,3 +411,96 @@ def test_only_a_verification_can_be_ok() -> None:
 
 def test_an_empty_resume_target_resumes_the_implementation() -> None:
     assert route_pause({"resume_to": ""}) == "implement"
+
+
+_IDLE_VERIFY = {"ok": False, "failed_at": "L0-sin-cambios", "judged": True}
+
+
+@pytest.mark.parametrize(
+    ("idle", "attempt", "max_attempts", "route"),
+    [
+        (0, 1, 1, "quarantine"),
+        (1, 1, 1, "quarantine"),  # one attempt only: out of attempts, not `sin_cambios`
+        (1, 1, 2, "implement"),  # the first idle attempt is retried once
+        (2, 2, 2, "quarantine"),
+        (1, 1, 5, "implement"),
+        (2, 2, 5, "quarantine"),  # the second in a row stops, with three attempts left
+        (0, 3, 5, "implement"),  # real work in between broke the streak
+        (1, 4, 5, "implement"),
+    ],
+)
+def test_route_verify_stops_after_idle_attempts_in_a_row(
+    idle: int, attempt: int, max_attempts: int, route: str
+) -> None:
+    """Amendment of ADR-0004 (0.36.0): two idle attempts in a row stop, whatever is left."""
+    state = {
+        "agent_signal": "ok",
+        "last_verify": _IDLE_VERIFY,
+        "attempt": attempt,
+        "idle_attempts": idle,
+    }
+    assert route_verify(state, max_attempts=max_attempts) == route
+
+
+# The consolidation at the end of the run (0.36.0).
+
+
+def test_with_nothing_left_the_run_consolidates_first_when_it_is_on() -> None:
+    assert route_after_scenarios({}, consolidate=True) == "consolidate"
+    assert route_after_scenarios({"consolidation_outcome": "applied"}, True) == "consolidate"
+    assert route_after_scenarios({"consolidation_outcome": "discarded"}, True) == "consolidate"
+
+
+def test_with_nothing_left_and_the_consolidation_off_or_stopped_the_run_ends() -> None:
+    assert route_after_scenarios({}) == "report"
+    assert route_after_scenarios({"consolidation_outcome": "spent"}, True) == "report"
+    assert route_after_scenarios({"consolidation_outcome": "budget"}, True) == "report"
+
+
+def test_after_the_consolidation_a_person_asserts_what_is_left() -> None:
+    left = {"excluded": {"IVA-002": "to_assert"}, "status": {"IVA-002": "pending"}}
+
+    assert route_after_scenarios(left) == "assert_scenarios"
+    assert route_after_scenarios(left, consolidate=True) == "consolidate"
+    stopped = {**left, "consolidation_outcome": "nothing"}
+    assert route_after_scenarios(stopped, consolidate=True) == "assert_scenarios"
+    decided = {**stopped, "assertion_decision": {"asserted": []}}
+    assert route_after_scenarios(decided, consolidate=True) == "report"
+
+
+def test_route_consolidate() -> None:
+    assert route_consolidate({"exit_code": 10}) == END
+    assert route_consolidate({"agent_signal": "rate_limited"}) == "pause"
+    assert route_consolidate({"agent_signal": "unavailable"}) == "pause"
+    assert route_consolidate({"consolidation_outcome": "unchanged"}) == "report"
+    assert route_consolidate({"attempt_tree": "t"}) == "verify_consolidation"
+    # Discarded before verifying, or a backend error that keeps the attempt: called again.
+    assert route_consolidate({"attempt_tree": None, "agent_signal": "error"}) == "consolidate"
+    assert route_consolidate({"consolidation_outcome": "discarded"}) == "consolidate"
+    # A backend error with a tree no one finished never reaches verification (0.36.0).
+    failed = {"attempt_tree": "t", "agent_signal": "error", "agent_failures": 1}
+    assert route_consolidate(failed) == "consolidate"
+    # The second error in a row spends the attempt: its tree is verified (Fable's review of P3b).
+    again = {"attempt_tree": "t", "agent_signal": "error", "agent_failures": 0}
+    assert route_consolidate(again) == "verify_consolidation"
+
+
+def test_route_verify_consolidation() -> None:
+    assert route_verify_consolidation({"exit_code": 40}) == END
+    ok = {"last_verify": {"ok": True}}
+    assert route_verify_consolidation(ok) == "commit_consolidation"
+    assert route_verify_consolidation({"last_verify": {"ok": False}}) == "consolidate"
+    # Nothing to judge it against: the consolidation stopped, whatever the last verification said.
+    stopped = {"last_verify": {"ok": True}, "consolidation_outcome": "unmeasured"}
+    assert route_verify_consolidation(stopped) == "report"
+
+
+def test_route_commit_consolidation() -> None:
+    assert route_commit_consolidation({"agent_signal": "blocked"}) == "pause"
+    assert route_commit_consolidation({"consolidation_outcome": "applied"}) == "consolidate"
+    assert route_commit_consolidation({"consolidation_outcome": "closed_none"}) == "report"
+
+
+def test_a_pause_resumes_the_consolidation_where_it_stopped() -> None:
+    assert route_pause({"resume_to": "consolidate"}) == "consolidate"
+    assert route_pause({"resume_to": "commit_consolidation"}) == "commit_consolidation"

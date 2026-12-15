@@ -4,7 +4,8 @@ A reader turns a file into one of these and decides nothing: the verdict is a ru
 (`verdicts.py`). A report whose counts can't be true is not a report, so building one checks them.
 """
 
-from collections.abc import Mapping, Sequence
+import csv
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Literal
@@ -13,7 +14,15 @@ from lictor.domain.model import CoverageScore, MutationScore, TestCaseResult
 from lictor.domain.rules import coverage_score, mutation_score
 
 ReportFormat = Literal[
-    "exit-code", "junit", "coverage", "mutation", "complexity", "duplication", "api"
+    "exit-code",
+    "junit",
+    "coverage",
+    "mutation",
+    "complexity",
+    "lizard",
+    "duplication",
+    "api",
+    "structure",
 ]
 
 
@@ -103,6 +112,26 @@ class ComplexityReport:
     def total(self) -> int:
         """Every function's complexity, summed."""
         return sum(f.complexity for f in self.functions)
+
+
+ModuleKind = Literal["empty", "shadowed"]
+
+
+@dataclass(frozen=True)
+class DeadModule:
+    """A module no import reaches with code (0.36.0, ADR-0010): one with nothing but its
+    docstring, or one a package of the same name shadows (`x.py` beside `x/__init__.py`)."""
+
+    file: str  # relative to the tree that was measured
+    kind: ModuleKind
+    by: str | None = None  # the package's `__init__.py` that shadows it
+
+
+@dataclass(frozen=True)
+class StructureReport:
+    """Every module the structure command found dead: facts, no limit."""
+
+    modules: tuple[DeadModule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -270,6 +299,7 @@ type Report = (
     | MutationReport
     | ComplexityReport
     | DuplicationReport
+    | StructureReport
     | ApiReport
     | ApiComparison
     | MissingReport
@@ -364,22 +394,104 @@ def _function_place(index: int, raw: dict[str, object]) -> tuple[str, str] | Inv
     return path.as_posix(), name
 
 
+# lizard's CSV, by position: it writes no header (0.36.0, ADR-0010 point 5).
+_LIZARD_CCN, _LIZARD_FILE, _LIZARD_NAME, _LIZARD_START, _LIZARD_END = 1, 6, 7, 9, 10
+_LIZARD_COLUMNS = 11
+_LIZARD_DIGITS = 9  # no line or complexity lizard writes is longer; a longer one is corrupt
+
+
+def lizard_report(text: str) -> ComplexityReport | InvalidReport:
+    """The functions of a `lizard --csv` export, as a complexity report.
+
+    Its definition is lizard's own. In Python it resembles Lictor's but isn't the same: it counts
+    a final `case _`, doesn't see one-line methods, and an f-string with nested quotes shifts a
+    function's end, so Python has a profile of its own. A leading `./` goes, since git names
+    `pkg/b.py`: the path's normal form drops it. A method keeps its qualified name (`A::m`), as
+    the agent's command prints it, since `A::m` and `B::m` are two functions. Every row is read
+    by position, as CSV, because a signature holds quoted commas.
+    """
+    found: list[FunctionComplexity] = []
+    for index, row in enumerate(csv.reader(text.splitlines()), start=1):
+        function = _lizard_function(index, row)
+        if isinstance(function, InvalidReport):
+            return function
+        found.append(function)
+    return ComplexityReport(tuple(found))
+
+
+def _lizard_function(index: int, row: Sequence[str]) -> FunctionComplexity | InvalidReport:
+    if len(row) != _LIZARD_COLUMNS:
+        return InvalidReport(f"la fila {index} no tiene las {_LIZARD_COLUMNS} columnas de lizard")
+    raw = {
+        "file": row[_LIZARD_FILE],
+        "function": row[_LIZARD_NAME],
+        "complexity": _digits(row[_LIZARD_CCN]),
+        "line": _digits(row[_LIZARD_START]),
+        "end_line": _digits(row[_LIZARD_END]),
+    }
+    return _function_complexity(index, raw)
+
+
+def _digits(text: str) -> int | None:
+    """A number lizard wrote, or None: `isdigit` alone takes `²`, which `int` refuses."""
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= _LIZARD_DIGITS else None
+
+
 def complexity_report(data: object) -> ComplexityReport | InvalidReport:
     """The functions of a complexity export, or why they can't be what a real command measured.
 
     Every function has at least one path, so a complexity below 1 is no measure; a file outside
     the measured tree names code nobody verified.
     """
-    functions = data.get("functions") if isinstance(data, dict) else None
-    if not isinstance(functions, list):
-        return InvalidReport("no tiene 'functions'")
-    found: list[FunctionComplexity] = []
-    for index, raw in enumerate(functions, start=1):
-        function = _function_complexity(index, raw)
-        if isinstance(function, InvalidReport):
-            return function
-        found.append(function)
-    return ComplexityReport(tuple(found))
+    found = _each(data, "functions", _function_complexity)
+    return found if isinstance(found, InvalidReport) else ComplexityReport(found)
+
+
+def _each[T](
+    data: object, key: str, read: Callable[[int, object], T | InvalidReport]
+) -> tuple[T, ...] | InvalidReport:
+    """Every item of the list under `key`, read by its position; the first invalid one wins."""
+    items = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return InvalidReport(f"no tiene '{key}'")
+    found: list[T] = []
+    for index, raw in enumerate(items, start=1):
+        item = read(index, raw)
+        if isinstance(item, InvalidReport):
+            return item
+        found.append(item)
+    return tuple(found)
+
+
+_MODULE_KINDS: Mapping[str, ModuleKind] = {"empty": "empty", "shadowed": "shadowed"}
+
+
+def structure_report(data: object) -> StructureReport | InvalidReport:
+    """The dead modules of a structure export, or why they can't be what a command found.
+
+    A module outside the measured tree names code nobody verified; a shadowed one names the
+    package that shadows it, beside it.
+    """
+    found = _each(data, "modules", _dead_module)
+    return found if isinstance(found, InvalidReport) else StructureReport(found)
+
+
+def _dead_module(index: int, raw: object) -> DeadModule | InvalidReport:
+    if not isinstance(raw, dict):
+        return InvalidReport(f"el módulo {index} no es un objeto")
+    file, kind = _relative(raw.get("file")), _MODULE_KINDS.get(str(raw.get("kind")))
+    if file is None or not file.endswith(".py"):
+        return InvalidReport(f"el módulo {index} está fuera del árbol medido: {raw.get('file')!r}")
+    if kind is None:
+        return InvalidReport(f"el módulo {index} no dice qué le pasa: {raw.get('kind')!r}")
+    if kind == "empty":
+        return DeadModule(file, kind)
+    by = _relative(raw.get("by"))
+    if by is None or by != f"{file[: -len('.py')]}/__init__.py":
+        return InvalidReport(
+            f"el módulo {index} no nombra el paquete que lo tapa: {raw.get('by')!r}"
+        )
+    return DeadModule(file, kind, by)
 
 
 def _relative(file: object) -> str | None:

@@ -1,7 +1,8 @@
 """A project without a workspace resolves what `python-uv@0.3` resolved (ADR-0027, point 11).
 
 `tests/fixtures/python_uv_0_3_resolved.json` was captured with 0.34.0, before the profile
-learned its code roots. What may differ is listed in `_ALLOWED`, each with its point of the ADR.
+learned its code roots. What may differ is listed in `_ALLOWED`, each with its point of the ADR
+or the version that changed it.
 """
 
 import json
@@ -59,19 +60,39 @@ def _drop(payload: dict[str, object], dotted: str) -> None:
 # What ADR-0027 lets change for a project without a workspace, and what isn't the profile's.
 _ALLOWED = (
     "config.backend",  # Lictor's default model, not the profile's
-    "config.profile",  # point 11: python-uv@0.4
+    "config.profile",  # point 11: python-uv@0.5
     "config.sources",  # point 1: the resolved roots
+    "config.refactor.consolidation",  # 0.36.0: the consolidation at the end of the run
     "defences.driver_hints",  # point 7: reworded around the roots
     "defences.verification.prepare",  # point 5: one command for both shapes
     "defences.verification.env.LICTOR_SOURCES",  # point 3: the roots, for the modules
+    "defences.verification.env.LICTOR_DRIVER",  # 0.36.0: the driver's tests, told by path
+    "defences.verification.env.PYC_INVALIDATION_MODE",  # 0.36.0: prepare's bytecode, by hash
 )
+
+
+def _without_structure(payload: dict[str, object]) -> None:
+    """What `python-uv@0.5` adds after the fixture: the `structure` control (0.36.0)."""
+    config = payload["config"]
+    defences = payload["defences"]
+    assert isinstance(config, dict)
+    assert isinstance(defences, dict)
+    config["controls"] = [c for c in config["controls"] if c["id"] != "structure"]
+    config["agent_tools"] = [t for t in config["agent_tools"] if "lictor_structure" not in t]
+    verification = defences["verification"]
+    verification["files"] = [f for f in verification["files"] if f != "lictor_structure.py"]
 
 
 def test_a_project_without_a_workspace_resolves_what_0_3_did(tmp_path: Path) -> None:
     now = resolved_without_workspace(tmp_path / "demo")
+    _without_structure(now)
     before = json.loads(FIXTURE.read_text(encoding="utf-8"))
     for dotted in _ALLOWED:
         _drop(now, dotted)
         _drop(before, dotted)
+    # 0.36.0 adds `suite`, which only `lictor check` runs: not about code roots.
+    config = now["config"]
+    assert isinstance(config, dict)
+    config["controls"] = [c for c in config["controls"] if c["id"] != "suite"]
 
     assert now == before

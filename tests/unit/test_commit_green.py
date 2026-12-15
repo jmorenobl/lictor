@@ -110,14 +110,22 @@ def test_commit_green_names_for_each_green_the_commit_whose_trailer_names_it() -
     ]
     assert events[1].data["collateral"] is True
     assert events[1].data["attempt"] == 0
+    # The scenario's own commit turned it green, not the empty one that registers it (0.36.0).
+    assert events[1].data["origin"] == {
+        "kind": "implementation",
+        "commit": "5ce4a10",
+        "scenario": "IVA-001",
+    }
     assert "collateral" not in events[0].data
     assert "quarantined" not in events[1].data
     assert "fixed" not in events[0].data
 
 
 def test_commit_green_says_which_collateral_left_its_quarantine_and_with_whom() -> None:
-    """S70: one event, one fact: the collateral's green carries why it was in quarantine."""
-    use_case, _, event_log = _use_case()
+    """S70: one event, one fact: the collateral's green carries why it was in quarantine, and
+    0.36.0 the commit that made it pass, with its scenario."""
+    use_case, vcs, event_log = _use_case()
+    vcs.parent_of.return_value = "5ce4a10"
 
     use_case.execute(
         CommitGreenRequest(
@@ -132,14 +140,13 @@ def test_commit_green_says_which_collateral_left_its_quarantine_and_with_whom() 
 
     _, plain, released = [call.args[0] for call in event_log.append.call_args_list]
     assert "quarantined" not in plain.data
-    assert "with" not in plain.data
     assert released.data == {
         "commit": "c0ffee",
         "tree": "t1",
         "attempt": 0,
         "collateral": True,
         "quarantined": "intentos agotados",
-        "with": "IVA-001",
+        "origin": {"kind": "implementation", "commit": "5ce4a10", "scenario": "IVA-001"},
     }
 
 
@@ -309,3 +316,19 @@ def test_a_green_whose_rewritten_code_cant_be_read_stays_green_and_says_so() -> 
     data = event_log.append.call_args[0][0].data
     assert data["rewritten"]["unread"].startswith("CalledProcessError: ")
     assert "conflict_owners" not in data
+
+
+def test_a_consolidation_commit_rewritten_is_prior_code_with_no_owner() -> None:
+    """0.36.0: a consolidation's commit has neither `Scenario:` nor `Lictor-Refactor-Of`; its
+    lines are told as code before the base, and name no scenario rather than a wrong one."""
+    use_case, vcs, event_log = _rewriting()
+    consolidated = "k" * 40
+    vcs.line_origins.return_value = [
+        LineOrigin("src/b.py", 5, consolidated, "refactor: consolidar el diseño del trabajo"),
+    ]
+
+    use_case.execute(_rewriting_request())
+
+    data = event_log.append.call_args[0][0].data
+    assert data["rewritten"]["prior"] == {"src/b.py": [[5, 5]]}
+    assert data["rewritten"].get("owners", []) == []

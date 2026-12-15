@@ -563,6 +563,18 @@ def test_what_breaks_between_two_trees(
     assert found == breaks
 
 
+def test_deleting_a_module_a_package_shadows_breaks_no_public_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.36.0: the import reaches the package, so the refactor may delete the module beside it."""
+    package = {"pkg/__init__.py": "", "pkg/adapters/__init__.py": "def http(a):\n    pass\n"}
+    shadowed = {**package, "pkg/adapters.py": "def viejo(a):\n    pass\n"}
+    before = _report(tmp_path / "base", shadowed, monkeypatch)
+    after = _report(tmp_path / "head", package, monkeypatch)
+
+    assert all_breaks(before, after) == ()
+
+
 def test_a_break_reached_two_ways_is_told_once_by_its_shortest_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -11,8 +11,8 @@ from pydantic import ValidationError
 
 from lictor.adapters.config.json_text import set_member
 from lictor.adapters.config.models import (
+    DEFAULT_MODEL,
     AcceptanceConfig,
-    BackendConfig,
     CommandControlConfig,
     ControlChange,
     LictorConfig,
@@ -48,8 +48,16 @@ from lictor.domain.controls import complexity_limit_message
 from lictor.domain.errors import ConfigError, InternalLictorError
 from lictor.domain.generated import generator_tools
 from lictor.domain.interface_proof import InterfaceImpostor
+from lictor.domain.model import AGENT_ROLES
 from lictor.domain.refactor_scope import code_paths_problem
-from lictor.domain.rules import Impostors, MapLink, StubConstant, path_within
+from lictor.domain.rules import (
+    DRIVER_VARIABLE,
+    Impostors,
+    MapLink,
+    StubConstant,
+    driver_value,
+    path_within,
+)
 from lictor.domain.sources import (
     PROJECT_OWNER,
     SOURCE_PLACEHOLDER,
@@ -275,11 +283,12 @@ def _shown_hints(profile: Profile, project_root: Path, hints: str) -> str:
 
 def _init_payload(profile_ref: str, model: str, hints: str) -> str:
     """What `init` writes: what the person decides. The rest comes from the profile on each load,
-    so a fix to the profile reaches the project without editing its `lictor.json`."""
+    so a fix to the profile reaches the project without editing its `lictor.json`. The model is
+    each role's, the same for all: the person changes the role it wants."""
     written = {
         "version": "0.1",
         "profile": profile_ref,
-        "backend": {"model": model},
+        "backend": {"model": dict.fromkeys(AGENT_ROLES, model)},
         "hints": hints,
     }
     return json.dumps(written, indent=2, ensure_ascii=False) + "\n"
@@ -324,7 +333,7 @@ class ProfileConfigInitializer(ConfigInitializer):
             if profile_name is not None
             else detect_profile(project_root, self.profiles_dir)
         )
-        chosen = model if model is not None else BackendConfig().model
+        chosen = model if model is not None else DEFAULT_MODEL
         hints = render_hints(profile, project_root)
         reference = f"{profile.name}@{profile.version}"
         return ProfileInitConfig(
@@ -1012,7 +1021,7 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
         raise ConfigError(problem)
     return Defences(
         verification=_verification_spec(
-            profile.verification, config.verification, profiles_dir, roots
+            profile.verification, config.verification, profiles_dir, roots, config.paths.driver
         ),
         suppressions=_union(profile.suppressions, config.suppressions),
         banned_patterns=_union(profile.banned_patterns, config.banned_patterns),
@@ -1052,13 +1061,17 @@ def _verification_spec(
     project: ProjectVerification,
     profiles_dir: Path | None,
     roots: Sequence[str],
+    driver: Sequence[str] = (),
 ) -> VerificationEnvSpec:
     """The verification environment: the profile's, with what the project adds to it.
 
-    The roots go in its fixed variables, so every command gets them, the survey included, and
-    neither the project nor the caller can set them: `LICTOR_*` is reserved (ADR-0027, point 3).
+    The roots and the driver's paths go in its fixed variables, so every command gets them, the
+    survey included, and neither the project nor the caller can set them: `LICTOR_*` is reserved
+    (ADR-0027, point 3).
     """
     fixed = {SOURCES_VARIABLE: sources_value(roots)} if roots else {}
+    if driver:
+        fixed[DRIVER_VARIABLE] = driver_value(driver)
     return VerificationEnvSpec(
         prepare=profile.prepare or project.prepare,
         prepare_inherit=[*profile.prepare_inherit, *project.prepare_inherit],

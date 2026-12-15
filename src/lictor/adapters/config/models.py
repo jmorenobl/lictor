@@ -13,13 +13,16 @@ from pydantic import (
     Discriminator,
     Field,
     Tag,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic.config import JsonDict
 
 from lictor.domain.api import reference_name_problem
+from lictor.domain.consolidation import DEFAULT_ATTEMPTS as DEFAULT_CONSOLIDATION_ATTEMPTS
 from lictor.domain.controls import (
+    COMPLEXITY_REPORTS,
     CommandControl,
     Control,
     ReaderControl,
@@ -36,7 +39,7 @@ from lictor.domain.hints import (
     scoped_path_problem,
     scoped_too_long_message,
 )
-from lictor.domain.model import TurnLimits
+from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.rules import carved_out
 from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
@@ -44,7 +47,15 @@ from lictor.domain.survey import GROUPS_PLACEHOLDER
 
 ControlLevel = Literal["L1", "L2", "L4", "L5"]
 ReportFormat = Literal[
-    "exit-code", "junit", "mutation", "coverage", "complexity", "duplication", "api"
+    "exit-code",
+    "junit",
+    "mutation",
+    "coverage",
+    "complexity",
+    "lizard",
+    "duplication",
+    "api",
+    "structure",
 ]
 ControlMode = Literal["block", "measure"]
 # When a control runs: in every attempt of a run, or only in `lictor check` (ADR-0007).
@@ -696,7 +707,7 @@ def _check_max_skipped(control_id: str, report: str, max_skipped: int | None) ->
 
 LIMIT_DESCRIPTION = (
     "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con "
-    "report='complexity' (ADR-0013)."
+    "report='complexity' o 'lizard' (ADR-0013)."
 )
 
 AGENT_RUN_DESCRIPTION = (
@@ -765,7 +776,7 @@ class CommandControlConfig(BaseModel):
             raise ValueError(msg)
         _check_min_score(self.id, self.report, self.min_score)
         _check_max_skipped(self.id, self.report, self.max_skipped)
-        if (self.report == "complexity") != (self.limit is not None):
+        if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
             raise ValueError(complexity_limit_message(self.id, self.report))
         return self
 
@@ -1036,13 +1047,99 @@ class TurnLimitsConfig(BaseModel):
         return TurnLimits(driver=self.driver, implement=self.implement, refactor=self.refactor)
 
 
+_MODEL_ID = "ID completo con versión, nunca un alias corto."
+_EFFORT_TEXT = "Sin dar, el del backend."
+
+
+def _full_model_id(value: str, key: str) -> str:
+    """A model ID with its version, never a short alias that changes under the run."""
+    cleaned = value.strip()
+    if not cleaned:
+        msg = f"{key} no puede estar vacío"
+        raise ValueError(msg)
+    lowered = cleaned.lower()
+    if lowered in _SHORT_MODEL_ALIASES or lowered.endswith("-latest"):
+        msg = f"{key} no admite alias cortos ('{value}'); usa el ID completo"
+        raise ValueError(msg)
+    if "-" not in cleaned or not any(ch.isdigit() for ch in cleaned):
+        msg = f"{key} debe ser un ID completo con versión ('{value}')"
+        raise ValueError(msg)
+    return cleaned
+
+
+class RoleModelsConfig(BaseModel):
+    """Modelo de cada llamada al agente, por papel."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    driver: str = Field(
+        default=DEFAULT_MODEL, description=f"Modelo del driver, que escribe los tests. {_MODEL_ID}"
+    )
+    implement: str = Field(
+        default=DEFAULT_MODEL, description=f"Modelo de cada intento de implementación. {_MODEL_ID}"
+    )
+    refactor: str = Field(
+        default=DEFAULT_MODEL, description=f"Modelo de cada refactor tras un verde. {_MODEL_ID}"
+    )
+
+    @field_validator("*")
+    @classmethod
+    def _validate_full_model_id(cls, value: str, info: ValidationInfo) -> str:
+        return _full_model_id(value, f"backend.model.{info.field_name}")
+
+
+class RoleEffortsConfig(BaseModel):
+    """Esfuerzo que pide al modelo cada llamada al agente, por papel."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    driver: Effort | None = Field(default=None, description=f"Esfuerzo del driver. {_EFFORT_TEXT}")
+    implement: Effort | None = Field(
+        default=None, description=f"Esfuerzo de cada intento de implementación. {_EFFORT_TEXT}"
+    )
+    refactor: Effort | None = Field(
+        default=None, description=f"Esfuerzo de cada refactor tras un verde. {_EFFORT_TEXT}"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _explain_effort(cls, data: object) -> object:
+        """Each wrong key or value said in a sentence, with what it may be."""
+        if not isinstance(data, dict):
+            return data
+        roles = ", ".join(AGENT_ROLES)
+        efforts = ", ".join(EFFORTS)
+        for role, effort in data.items():
+            if role not in AGENT_ROLES:
+                msg = f"backend.effort.{role} no es un papel: los papeles son {roles}"
+                raise ValueError(msg)
+            if effort is not None and effort not in EFFORTS:
+                msg = f"backend.effort.{role} no admite {effort!r}: puede ser {efforts}"
+                raise ValueError(msg)
+        return data
+
+
+def _reject_one_for_all(key: str, value: object, example: str, *, was: bool = True) -> object:
+    """A value for every role isn't taken: the message gives the shape by role. `was`: the key
+    took one before, and the message says it no longer does."""
+    if isinstance(value, (int, str)) and not isinstance(value, bool):
+        not_one = "ya no es" if was else "no es"
+        msg = (
+            f"backend.{key} {not_one} un valor para todos ({value!r}): cada papel tiene "
+            f"el suyo, p. ej. {example}, y basta con dar los que cambian"
+        )
+        raise ValueError(msg)
+    return value
+
+
 class BackendConfig(BaseModel):
     """Configuración del backend de agente."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: BackendKind = "claude-cli"
-    model: str = DEFAULT_MODEL
+    model: RoleModelsConfig = Field(default_factory=RoleModelsConfig)
+    effort: RoleEffortsConfig = Field(default_factory=RoleEffortsConfig)
     auth: BackendAuth = "subscription"
     max_turns: TurnLimitsConfig = Field(default_factory=TurnLimitsConfig)
     timeout_s: int = Field(default=1800, gt=0)
@@ -1059,21 +1156,25 @@ class BackendConfig(BaseModel):
             raise ValueError(msg)
         return value
 
-    @field_validator("model")
+    @field_validator("model", mode="before")
     @classmethod
-    def _validate_full_model_id(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            msg = "backend.model no puede estar vacío"
-            raise ValueError(msg)
-        lowered = cleaned.lower()
-        if lowered in _SHORT_MODEL_ALIASES or lowered.endswith("-latest"):
-            msg = f"backend.model no admite alias cortos ('{value}'); usa el ID completo"
-            raise ValueError(msg)
-        if "-" not in cleaned or not any(ch.isdigit() for ch in cleaned):
-            msg = f"backend.model debe ser un ID completo con versión ('{value}')"
-            raise ValueError(msg)
-        return cleaned
+    def _reject_one_model_for_all(cls, value: object) -> object:
+        example = f'{{"driver": "{DEFAULT_MODEL}", "implement": "{DEFAULT_MODEL}"}}'
+        return _reject_one_for_all("model", value, example)
+
+    @field_validator("effort", mode="before")
+    @classmethod
+    def _reject_one_effort_for_all(cls, value: object) -> object:
+        example = '{"driver": "high", "refactor": "low"}'
+        return _reject_one_for_all("effort", value, example, was=False)
+
+    def models(self) -> RoleModels:
+        """Each role's model and effort, as the domain takes them."""
+        return RoleModels(
+            driver=ModelChoice(self.model.driver, self.effort.driver),
+            implement=ModelChoice(self.model.implement, self.effort.implement),
+            refactor=ModelChoice(self.model.refactor, self.effort.refactor),
+        )
 
 
 class BudgetConfig(BaseModel):
@@ -1098,12 +1199,14 @@ class LimitsConfig(BaseModel):
     max_driver_attempts: int = Field(default=2, gt=0)
     # Below this the reason and the first failed case no longer fit, and the agent retries blind.
     error_max_chars: int = Field(default=4000, ge=500)
-    # Checked between scenarios; outside the fingerprint, so changing it never blocks a resume.
+    # Checked between scenarios and before each driver call; outside the fingerprint, so
+    # changing it never blocks a resume.
     budget: BudgetConfig = Field(
         default_factory=BudgetConfig,
         description=(
             "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el "
-            "escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
+            "escenario en curso y se pausa con la salida 60, o se pausa antes de llamar al "
+            "driver; `lictor run` reanuda con otro igual."
         ),
     )
 
@@ -1295,12 +1398,29 @@ class Profile(BaseModel):
         return self
 
 
+class ConsolidationConfig(BaseModel):
+    """La consolidación del diseño del trabajo al final del run (ADR-0010, enmienda de 0.36.0)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempts: int = Field(
+        default=DEFAULT_CONSOLIDATION_ATTEMPTS,
+        ge=0,
+        description=(
+            "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones "
+            "por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. "
+            "Usa el modelo, el esfuerzo y los turnos del refactor, y se para con el presupuesto."
+        ),
+    )
+
+
 class RefactorConfig(BaseModel):
     """El paso de refactor tras cada escenario implementado (ADR-0010)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     enabled: bool = True
+    consolidation: ConsolidationConfig = Field(default_factory=ConsolidationConfig)
 
 
 def refactor_hints_message() -> str:

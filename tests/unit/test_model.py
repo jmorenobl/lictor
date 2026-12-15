@@ -6,6 +6,7 @@ import pytest
 
 from lictor.domain.errors import ExitCode, PreconditionError, SpecError
 from lictor.domain.model import (
+    AGENT_ROLES,
     AgentResult,
     AgentRole,
     AgentTask,
@@ -13,7 +14,9 @@ from lictor.domain.model import (
     ConflictDeclaration,
     Event,
     Health,
+    ModelChoice,
     MutationScore,
+    RoleModels,
     Scenario,
     ScenarioId,
     Statement,
@@ -24,6 +27,7 @@ from lictor.domain.model import (
     TreeChange,
     TurnLimits,
     UndefinedStep,
+    role_text,
     statements_from_text,
     statements_text,
     step_property,
@@ -409,6 +413,25 @@ def test_a_role_takes_its_own_turn_limit_and_no_other() -> None:
     roles: tuple[AgentRole, ...] = ("driver", "implement", "refactor")
 
     assert [limits.for_role(role) for role in roles] == [7, 8, 9]
+
+
+def test_a_role_takes_its_own_model_and_effort_and_no_other() -> None:
+    models = RoleModels(
+        driver=ModelChoice("m-d-1", "max"),
+        implement=ModelChoice("m-i-1"),
+        refactor=ModelChoice("m-r-1", "low"),
+    )
+
+    assert [models.for_role(role) for role in AGENT_ROLES] == [
+        ModelChoice("m-d-1", "max"),
+        ModelChoice("m-i-1", None),
+        ModelChoice("m-r-1", "low"),
+    ]
+
+
+def test_a_role_is_named_by_its_text_and_an_unknown_one_by_itself() -> None:
+    assert [role_text(role) for role in AGENT_ROLES] == ["driver", "implementación", "refactor"]
+    assert role_text("otro") == "otro"
 
 
 def test_a_case_reads_the_undefined_steps_of_its_scenario() -> None:

@@ -19,11 +19,15 @@ import pytest
 
 from lictor.application.run_files import _scratch_root
 from lictor.application.run_index import read_run_index
+from lictor.domain.consolidation import CONSOLIDATION_SUBJECT
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
+    DRIVER,
+    DRIVER_PATH,
     GOOD_1,
     GOOD_3,
     MODULE_PATH,
+    STUB,
     events_of,
     false_greens,
     git,
@@ -46,14 +50,24 @@ MATRIX_ENV = "LICTOR_KILL_MATRIX"
 ALL_GREEN = ["IVA-001", "IVA-002", "IVA-003"]
 MOMENTS = ("antes", "durante", "despues")
 REFACTOR_NODES = ("refactor", "verify_refactor", "commit_refactor")
+# The consolidation at the end of the run (0.36.0).
+CONSOLIDATION_NODES = ("consolidate", "verify_consolidation", "commit_consolidation")
 MODE_BY_NODE = {
     "quarantine": "cuarentena",
     "pause": "pausa",
     **dict.fromkeys(REFACTOR_NODES, "refactor"),
+    **dict.fromkeys(CONSOLIDATION_NODES, "consolidate"),
+}
+# The configuration each mode's project changes: a case runs without the refactor (ADR-0010)
+# and without the consolidation unless its point is in one.
+CONFIG_BY_MODE: dict[str, dict[str, Any]] = {
+    "refactor": {"refactor": {"enabled": True}},
+    "consolidate": {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}},
 }
 EXPECTED = {
     "verde": (0, ALL_GREEN, []),
     "refactor": (0, ALL_GREEN, []),
+    "consolidate": (0, ALL_GREEN, []),
     "pausa": (0, ALL_GREEN, []),
     "cuarentena": (30, ALL_GREEN[:2], ["IVA-003"]),
     "conflicto": (0, ALL_GREEN, []),
@@ -61,6 +75,10 @@ EXPECTED = {
     "afirmar": (0, [*ALL_GREEN, "IVA-001"], []),
     # The driver's first attempt rejected by L0, and its retry repairing it (0.33.0).
     "reparar": (0, ALL_GREEN, []),
+    # HEAD's driver judged with no agent call first (attempt 0, 0.36.0): sealed, or rejected
+    # for a test it lacks and repaired by the driver's one call.
+    "head": (0, ALL_GREEN, []),
+    "head_rejected": (0, ALL_GREEN, []),
 }
 # A run that pauses for its driver's conflict (0.32.0), by point: the decision of the launch that
 # gets killed and of the relaunch, as `LICTOR_KILL_CONFLICT` gives them. Killed short of the
@@ -92,6 +110,16 @@ REPROBED = frozenset(
 )
 # Inside the driver's retry, which works on a copy of the attempt L0 rejected (0.33.0).
 REPAIR_POINTS = ("build_driver:reparando",)
+# Attempt 0 (0.36.0), by point, with the mode whose HEAD holds the driver it judges: during it,
+# after its seal, and after its rejection, none in the checkpoint yet.
+HEAD_POINTS: dict[str, str] = {
+    "red_check:head_durante": "head",
+    "red_check:head_sellado": "head",
+    "red_check:head_rejected": "head_rejected",
+}
+# The driver calls each of those modes makes, whatever the kill: none for HEAD's sealed driver,
+# and the one repair of a rejected one; never the call a fresh worktree made before 0.36.0.
+HEAD_DRIVER_CALLS = {"head": 0, "head_rejected": 1}
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
 NOT_A_MOMENT = {"pick_next:durante", "pause:despues"}
 NODES = (
@@ -104,6 +132,7 @@ NODES = (
     "verify",
     "commit",
     *REFACTOR_NODES,
+    *CONSOLIDATION_NODES,
     "quarantine",
     "pause",
     "report",
@@ -119,6 +148,7 @@ POINTS = [
     *DECISION_POINTS,
     *ASSERT_POINTS,
     *REPAIR_POINTS,
+    *HEAD_POINTS,
 ]
 # Each class is one recovery mechanism: what the kill leaves and what the resume has to do with it.
 # The first point of each one runs in every PR; the rest only in the exhaustive matrix (nightly and
@@ -190,7 +220,30 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     # The second run before asking about a test a person's test waits for (ADR-0026) outlives
     # Lictor in its clean clone: the clone goes, and the probe and its second run repeat.
     "segunda pasada a medias": ("assert_scenarios:segunda_pasada",),
+    # Attempt 0 runs in a clean clone that outlives Lictor: the clone goes, and attempt 0
+    # repeats with no agent call (0.36.0).
+    "intento 0 a medias": ("red_check:head_durante",),
+    # Attempt 0 sealed HEAD's driver with no commit, and the checkpoint doesn't know: it is
+    # judged again, and sealed over HEAD again.
+    "sello del intento 0 sin registrar": ("red_check:head_sellado",),
+    # Attempt 0 rejected, and the checkpoint doesn't know: it is judged again, and its rejection
+    # reaches the driver's one call.
+    "rechazo del intento 0 sin registrar": ("red_check:head_rejected",),
     "informe": ("report:durante", "report:antes", "report:despues"),
+    # The consolidation at the end of the run (0.36.0): its call, verification and commit recover
+    # as a refactor's, but over the whole work and with no scenario; its branch moved without the
+    # checkpoint is read back from git (what it was asked and left), so that cell runs in a PR.
+    "consolidación": (
+        "commit_consolidation:durante",
+        "consolidate:antes",
+        "consolidate:durante",
+        "consolidate:despues",
+        "verify_consolidation:antes",
+        "verify_consolidation:durante",
+        "verify_consolidation:despues",
+        "commit_consolidation:antes",
+        "commit_consolidation:despues",
+    ),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
 
@@ -284,6 +337,12 @@ def _refactored(root: Path) -> list[str]:
     return [
         s.removeprefix("refactor(").split(")")[0] for s in subjects if s.startswith("refactor(")
     ]
+
+
+def _consolidations(root: Path) -> int:
+    """How many consolidation commits the branch has (0.36.0)."""
+    subjects = git(root, "log", "--format=%s").splitlines()
+    return subjects.count(CONSOLIDATION_SUBJECT)
 
 
 def _record(cell: Cell) -> None:
@@ -424,19 +483,21 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     mode = "conflicto" if point in DECISION_POINTS else MODE_BY_NODE.get(node, "verde")
     mode = "afirmar" if point in ASSERT_POINTS else mode
     mode = "reparar" if point in REPAIR_POINTS else mode
+    mode = HEAD_POINTS.get(point, mode)
     marker = tmp_path / "alcanzado"
     in_a_command = point == "verify:durante"
     extra = [_control_killed_midway(marker)] if in_a_command else []
     extra += [PERSON_CONTROL] if mode == "afirmar" else []
     root = make_project(
         extra_controls=extra or None,
-        # A case runs without the refactor (ADR-0010) unless its point is in one.
-        config_changes={"refactor": {"enabled": True}} if mode == "refactor" else None,
+        config_changes=CONFIG_BY_MODE.get(mode),
     )
 
     if mode == "afirmar":
         _waiting_for_iva_001(root)
         _reopened_by_hand(root)
+    if mode in HEAD_DRIVER_CALLS:
+        _a_person_wrote_the_driver(root, complete=mode == "head")
     head = git(root, "rev-parse", "HEAD")
 
     exit_code, relaunches, left_by_the_kill = _kill_and_relaunch(
@@ -455,10 +516,14 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert sorted(set(quarantined(worktree))) == expected_quarantine
     expected_refactors = expected_greens if mode == "refactor" else []
     assert _refactored(worktree) == expected_refactors, "un refactor por verde, ni doble ni perdido"
+    consolidated = 1 if mode == "consolidate" else 0
+    assert _consolidations(worktree) == consolidated, "una consolidación, ni doble ni perdida"
     assert not git(worktree, "status", "--short"), "no debe quedar nada a medias en el árbol"
     assert (worktree / ".lictor" / "report.md").is_file()
     if mode == "reparar":
         _repaired_twice_from_one_tree(worktree)
+    if mode in HEAD_DRIVER_CALLS:
+        _heads_driver_judged_first(worktree, HEAD_DRIVER_CALLS[mode])
     if mode == "afirmar":
         _second_run_proved_it(root, point, left_by_the_kill)
         message = git(worktree, "log", "-1", "--format=%B")
@@ -476,6 +541,38 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
             sorted(set(quarantined(worktree))),
         )
     )
+
+
+# HEAD's driver without IVA-003's test, which it names only in a comment: the hint says it holds
+# the driver, and attempt 0's mapping rejects it.
+_WITHOUT_IVA_003 = DRIVER.replace(
+    '@scenario(FEATURE, "Importe negativo")\ndef test_iva_003():\n    pass\n\n\n',
+    "# test_iva_003: por escribir\n\n\n",
+)
+
+
+def _a_person_wrote_the_driver(root: Path, *, complete: bool) -> None:
+    """Before the run, a person committed the interface and the driver of every scenario, or of
+    all but IVA-003, which the driver only names (0.36.0)."""
+    require(_WITHOUT_IVA_003 != DRIVER, "the driver had to lose IVA-003's test")
+    write(root, MODULE_PATH, STUB)
+    write(root, DRIVER_PATH, DRIVER if complete else _WITHOUT_IVA_003)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "test: el driver, escrito por una persona")
+
+
+def _heads_driver_judged_first(worktree: Path, calls: int) -> None:
+    """Attempt 0 judged HEAD's driver before any call, and no relaunch called the agent again
+    nor made a driver commit for a driver HEAD holds."""
+    planned = [e["data"]["head_first"] for e in events_of(worktree, "driver.planned")]
+    assert planned == [True]
+    started = [e["data"] for e in events_of(worktree, "agent.started")]
+    assert len([d for d in started if d["role"] == "driver"]) == calls
+    subjects = git(worktree, "log", "--format=%s").splitlines()
+    assert subjects.count("chore(lictor): driver de aceptación") == calls
+    sealed = events_of(worktree, "driver.sealed")
+    assert sealed, "sealed once at least: a relaunch may seal it again"
+    assert {e["data"]["attempt"] for e in sealed} == {calls}
 
 
 def _repaired_twice_from_one_tree(worktree: Path) -> None:
@@ -614,6 +711,30 @@ def test_kill_9_while_the_baseline_registers_a_collateral_green(
     assert not git(root, "status", "--short")
     assert not [e for e in events_of(root, "run.stopped") if e["data"]["exit_code"] == 10]
     _record(Cell(point, "linea-base", relaunches, exit_code, green_ids(root), []))
+
+
+def test_kill_9_in_the_red_check_of_a_run_with_nothing_pending_calls_no_agent(
+    make_project: ProjectFactory, tmp_path: Path
+) -> None:
+    """Fable's review of #116: a run with nothing pending, killed while HEAD's driver runs, is
+    relaunched to 0 running the greens on HEAD again, and no agent is called on either launch."""
+    root = make_project()
+    require(_relaunch(root, tmp_path, "verde", in_place=True)[0] == 0, "todo debía quedar verde")
+    calls = len(events_of(root, "agent.started"))
+    head = git(root, "rev-parse", "HEAD")
+    point = "red_check:durante"
+
+    _kill_at(root, "verde", point, tmp_path / "alcanzado", in_place=True)
+    exit_code, relaunches = _relaunch(root, tmp_path, "verde", in_place=True)
+
+    assert exit_code == 0
+    assert len(events_of(root, "agent.started")) == calls, "ningún agente en ningún lanzamiento"
+    assert events_of(root, "run.finished")[-1]["data"]["reason"].startswith("Nada pendiente")
+    assert git(root, "rev-parse", "HEAD") == head, "nada que escribir"
+    assert green_ids(root) == ALL_GREEN
+    assert false_greens(root) == []
+    assert not git(root, "status", "--short")
+    _record(Cell(point, "nada-pendiente", relaunches, exit_code, green_ids(root), []))
 
 
 def test_a_lock_left_by_a_killed_git_stops_and_explains(

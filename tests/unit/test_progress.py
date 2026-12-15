@@ -5,7 +5,9 @@ from typing import Any
 
 import pytest
 
+from lictor import cli
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
+from lictor.domain.driver_measures import Crowded, DriverMeasures, measures_record
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import ConflictDeclaration, Event
 from lictor.domain.progress import (
@@ -16,8 +18,10 @@ from lictor.domain.progress import (
     cost_text,
     describe_status,
     duration_text,
+    fix_line,
     id_ranges,
     node_text,
+    person_tests_of,
     status_text,
     to_assert_line,
 )
@@ -174,6 +178,34 @@ def test_a_call_that_never_started_is_no_call_of_the_agent() -> None:
     assert lines == ["driver: sellado (1 llamada, 0,03 $)."]
 
 
+def test_the_progress_adds_each_finished_call_by_role_and_model() -> None:
+    progress = RunProgress()
+    _lines(
+        progress,
+        _event("agent.finished", None, role="driver", model="m-d-1", turns=4, cost_usd=0.5),
+        _event("agent.finished", "A", role="implement", model="m-i-1", effort="low", turns=2),
+    )
+
+    assert progress.by_model.record() == [
+        {
+            "role": "driver",
+            "model": "m-d-1",
+            "effort": None,
+            "calls": 1,
+            "turns": 4,
+            "cost_usd": 0.5,
+        },
+        {
+            "role": "implement",
+            "model": "m-i-1",
+            "effort": "low",
+            "calls": 1,
+            "turns": 2,
+            "cost_usd": 0.0,
+        },
+    ]
+
+
 _TIMED = {
     "duration_ms": 75_000,
     "phases": {
@@ -198,6 +230,48 @@ def test_a_rejected_driver_says_how_long_its_red_took() -> None:
     assert RunProgress().observe(event) == [
         "driver: el intento 1 se rechazó (sobrevive; rojo en 1 min 15 s: aceptación 9 s; "
         "interfaz 16 s en 2 ejecuciones)."
+    ]
+
+
+def test_the_terminal_warns_of_runs_told_to_be_alone_that_ran_more() -> None:
+    """0.36.0: what the report says, also as it happens, of the red check and the probe."""
+    crowded = DriverMeasures(red={}, crowded=(Crowded("impostor-1-solos", 1, 17),))
+    measured = _event("driver.measured", attempt=1, **measures_record(crowded))
+    alone = _event("driver.measured", attempt=1, **measures_record(DriverMeasures(red={})))
+    probe = _event("assertion.crowded", crowded=[{"run": "interfaz-mas", "told": 1, "ran": 3}])
+
+    assert RunProgress().observe(measured) == [
+        "⚠ driver: Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: "
+        "`impostor-1-solos` corrió 17 tests de 1."
+    ]
+    assert RunProgress().observe(alone) == []
+    assert RunProgress().observe(_event("driver.measured", attempt=1)) == []
+    assert RunProgress().observe(probe) == [
+        "⚠ prueba del final: Ejecuciones que debían juzgar solos los tests nuevos y corrieron "
+        "más: `interfaz-mas` corrió 3 tests de 1."
+    ]
+    assert RunProgress().observe(_event("assertion.crowded", crowded="x")) == []
+
+
+def test_heads_driver_judged_first_is_told_and_its_seal_and_rejection_say_so() -> None:
+    """0.36.0, attempt 0: the terminal says no agent was called before the red check."""
+    one = _event("driver.planned", head_first=True, pending=["IVA-003"], named=["IVA-003"])
+    two = _event("driver.planned", head_first=True, pending=["A", "B"], named=["A", "B"])
+
+    assert RunProgress().observe(one) == [
+        "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran el "
+        "escenario pendiente."
+    ]
+    assert RunProgress().observe(two) == [
+        "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran los "
+        "2 escenarios pendientes."
+    ]
+    assert RunProgress().observe(_event("driver.planned", head_first=False, pending=["A"])) == []
+    assert RunProgress().observe(_event("driver.rejected", attempt=0, reason="mapeo")) == [
+        "driver: el driver de HEAD (sin agente) se rechazó (mapeo)."
+    ]
+    assert RunProgress().observe(_event("driver.sealed", attempt=0)) == [
+        "driver: el de HEAD, sellado (0 llamadas, 0,00 $)."
     ]
 
 
@@ -245,6 +319,112 @@ def test_collateral_greens_go_on_one_line_once_they_end() -> None:
         "A-004: implementando, intento 1 de 3…",
     ]
     assert progress.collateral == ["A-002", "A-003"]
+
+
+def _by(kind: str, commit: str, scenario: str) -> dict[str, str]:
+    return {"kind": kind, "commit": commit, "scenario": scenario}
+
+
+def test_each_collateral_names_the_commit_that_turned_it_green_and_its_scenario() -> None:
+    """0.36.0: a line per commit, so the person reads whose work each collateral was."""
+    progress = RunProgress()
+
+    held = _lines(
+        progress,
+        _event(
+            "scenario.green",
+            "A-003",
+            collateral=True,
+            origin=_by("implementation", "db4787d0", "A-002"),
+        ),
+        _event(
+            "scenario.green",
+            "A-004",
+            collateral=True,
+            origin=_by("implementation", "db4787d0", "A-002"),
+        ),
+        _event(
+            "scenario.green", "A-005", collateral=True, origin=_by("refactor", "fe12abc9", "A-002")
+        ),
+    )
+
+    assert held == []
+    assert progress.flush() == [
+        "A-003, A-004: verdes colaterales por db4787d, de A-002, sin llamar al agente.",
+        "A-005: verde colateral por fe12abc, del refactor de A-002, sin llamar al agente.",
+    ]
+    assert progress.collateral == ["A-003", "A-004", "A-005"]
+    assert progress.origins["A-005"].kind == "refactor"
+
+
+def test_a_green_the_code_met_before_the_run_is_no_collateral() -> None:
+    """0.36.0: a sealed driver's test passing at the red check is a weak scenario, not a
+    sibling's work: it counts with those already met."""
+    progress = RunProgress()
+    before = {"kind": "before_run", "commit": "aaaaaaa1"}
+
+    _lines(
+        progress,
+        _event("scenario.green", "A-002", collateral=True, origin=before),
+        _event("scenario.green", "A-003", collateral=True, origin=before),
+        _event("scenario.green", "A-004", collateral=True, proof="interface", origin=before),
+    )
+
+    assert progress.flush() == [
+        "A-002, A-003: ya se cumplían antes del run: sus tests, del driver sellado, ya pasaban, "
+        "sin llamar al agente.",
+        "A-004: ya se cumplía; su test comprueba el resultado, sin llamar al agente.",
+    ]
+    assert (progress.collateral, progress.already_met) == ([], ["A-002", "A-003", "A-004"])
+
+
+def test_a_single_green_the_code_met_before_the_run_is_singular() -> None:
+    progress = RunProgress()
+    progress.observe(
+        _event(
+            "scenario.green",
+            "A-002",
+            collateral=True,
+            origin={"kind": "before_run", "commit": "aaaaaaa1"},
+        )
+    )
+
+    assert progress.flush() == [
+        "A-002: ya se cumplía antes del run: su test, del driver sellado, ya pasaba, sin llamar "
+        "al agente."
+    ]
+    assert progress.already_met_sealed == ["A-002"]
+
+
+def test_status_tells_a_green_the_code_met_before_the_run_from_one_the_interface_proved() -> None:
+    """0.36.0: both are «ya se cumplía»; only the interface's was proved by an impostor."""
+    before = {"kind": "before_run", "commit": "aaaaaaa1"}
+    progress = _folded(
+        _spec("A-001", "A-002"),
+        _event("scenario.green", "A-001", collateral=True, origin=before),
+        _event("scenario.green", "A-002", collateral=True, proof="interface", origin=before),
+    )
+    status = {"A-001": "green", "A-002": "green"}
+    view = StatusView(
+        run_id="R1",
+        next_nodes=[],
+        values={"status": status},
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+
+    lines = describe_status(view)
+    payload = cli._status_payload(view, [])
+
+    assert lines[lines.index("Escenarios:") + 1 :] == [
+        "  - A-001: verde (ya se cumplía antes del run)",
+        "  - A-002: verde (ya se cumplía)",
+    ]
+    assert payload["greens"]["already_met"] == ["A-001", "A-002"]
+    assert payload["greens"]["already_met_sealed"] == ["A-001"]
+    assert payload["greens"]["origins"]["A-001"] == {"kind": "before_run", "commit": "aaaaaaa1"}
 
 
 def test_a_single_collateral_green_is_singular_and_flush_releases_it() -> None:
@@ -361,13 +541,13 @@ def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_o
             "A-001",
             collateral=True,
             quarantined="intentos agotados",
-            **{"with": "A-002"},
+            origin={"kind": "implementation", "commit": "db4787d1", "scenario": "A-002"},
         ),
         _event("run.finished", exit_code=0),
     )
 
     assert lines[-2:] == [
-        "A-001: sale de cuarentena (intentos agotados): pasa con el código de A-002.",
+        "A-001: sale de cuarentena (intentos agotados): en verde por db4787d, de A-002.",
         "Total: 0 llamadas, 0,00 $; 2 en verde, 0 en cuarentena, 1 pendiente.",
     ]
     assert progress.quarantined == []
@@ -384,11 +564,13 @@ def test_a_quarantine_a_refactor_makes_pass_says_so() -> None:
             "A-001",
             collateral=True,
             quarantined="spec_conflict",
-            after_refactor="A-002",
+            origin={"kind": "refactor", "commit": "1a2b3c4d", "scenario": "A-002"},
         )
     )
 
-    assert lines == ["A-001: sale de cuarentena (spec_conflict): pasa tras el refactor de A-002."]
+    assert lines == [
+        "A-001: sale de cuarentena (spec_conflict): en verde por 1a2b3c4, del refactor de A-002."
+    ]
 
 
 def test_lictors_fix_of_an_attempt_is_told_with_its_verification() -> None:
@@ -420,6 +602,19 @@ def test_a_discarded_fix_says_why() -> None:
     assert RunProgress().observe(event) == [
         "A-001: intento 1: Lictor no aplicó el arreglo de format (no cambió nada).",
         "A-001: el intento 1 falló en format.",
+    ]
+
+
+def test_lictors_fix_of_the_consolidation_names_it() -> None:
+    fixed = {"controls": ["format"], "commands": ["fmt"], "files": ["src/a.py"], "discarded": None}
+    event = replace(
+        _verified("A-001", 1, ok=True),
+        scenarioid=None,
+        data={"attempt": 1, "ok": True, "fixed": fixed, "phase": "consolidation"},
+    )
+
+    assert fix_line(event) == [
+        "consolidación: intento 1: Lictor aplicó `fmt` (format, 1 fichero) y verificó de nuevo."
     ]
 
 
@@ -504,7 +699,12 @@ def test_status_of_a_run_in_progress_names_the_scenario_and_its_attempt() -> Non
         _finished(None, 0.07, 10),
         _finished("A-001", 0.05, 10),
         _event("scenario.green", "A-001", attempt=1),
-        _event("scenario.green", "A-002", collateral=True),
+        _event(
+            "scenario.green",
+            "A-002",
+            collateral=True,
+            origin={"kind": "implementation", "commit": "db4787d0", "scenario": "A-001"},
+        ),
         _finished("A-003", 0.01, 10),
     )
     values = {
@@ -523,7 +723,7 @@ def test_status_of_a_run_in_progress_names_the_scenario_and_its_attempt() -> Non
         "Agente: 3 llamadas, 0,13 $ (driver: 1 llamada, 0,07 $).",
         "Escenarios:",
         "  - A-001: verde (implementado)",
-        "  - A-002: verde (colateral)",
+        "  - A-002: verde (colateral por db4787d, de A-001)",
         "  - A-003: pendiente (en curso)",
         "  - A-004: pendiente",
     ]
@@ -630,6 +830,17 @@ def test_status_of_a_red_check_gives_the_driver_attempt_being_checked() -> None:
     lines = _status(["red_check"], {"driver_attempts": 1, "status": {}})
 
     assert "Driver: intento 1 de 2." in lines
+
+
+def test_status_of_attempt_0_names_heads_driver_not_an_agents_attempt() -> None:
+    """Fable's review (B2): attempt 0 is outside the agent's attempts."""
+    head = {"driver_attempts": 0, "head_first": True, "status": {}}
+
+    assert "Driver: el driver de HEAD (sin agente), antes de los 2 intentos del agente." in (
+        _status(["red_check"], head)
+    )
+    assert "Driver: intento 1 de 2." in _status(["build_driver"], head)
+    assert "Driver: intento 1 de 2." in _status(["red_check"], {**head, "driver_attempts": 1})
 
 
 def test_status_of_a_paused_run_names_where_it_resumes() -> None:
@@ -1312,6 +1523,34 @@ def test_status_of_a_run_waiting_for_an_assertion() -> None:
     assert any("`lictor run --branch f10 --no-assert`" in line for line in lines)
 
 
+def test_the_persons_tests_that_wait_come_from_the_state() -> None:
+    """ADR-0026: by class name, those whose scenario isn't green yet, with what held them."""
+    waits = {
+        "B": [{"control": "people", "classname": "tests.b", "name": "test_b"}],
+        "A": [{"control": "people", "classname": "tests.a", "name": "test_a"}],
+    }
+
+    def view(values: dict[str, Any]) -> StatusView:
+        return StatusView(
+            run_id="R1",
+            next_nodes=[],
+            values=values,
+            progress=RunProgress(),
+            by_hand=frozenset(),
+            max_attempts=3,
+            max_driver_attempts=2,
+        )
+
+    found = person_tests_of(
+        view({"person_waits": waits, "person_held": {"B": "falla"}}), {"A": "green"}
+    )
+
+    assert found == [{"classname": "tests.b", "control": "people", "waits": "B", "held": "falla"}]
+    held_badly = view({"person_waits": waits, "person_held": ["B"]})
+    assert person_tests_of(held_badly, {})[1]["held"] is None
+    assert person_tests_of(view({}), {}) == []
+
+
 def test_status_tells_an_asserted_green_apart() -> None:
     lines = describe_status(
         StatusView(
@@ -1432,3 +1671,70 @@ def test_status_tells_what_the_person_did_not_assert() -> None:
     lines = _status([], values, progress)
 
     assert "Verdes: 1 de 2. En cuarentena: 0. Pendientes: 1 (1 sin afirmar)." in lines
+
+
+def test_an_idle_attempt_is_told_as_one_not_as_a_failure() -> None:
+    """0.36.0: it changed nothing and declared nothing; the quarantine says the rest."""
+    event = _verified("A-001", 1, ok=False, failed_at="L0-sin-cambios")
+    idle = replace(event, data={**event.data, "idle": 1})
+
+    assert RunProgress().observe(idle) == [
+        "A-001: el intento 1 terminó sin cambios y sin declarar un conflicto."
+    ]
+    assert RunProgress().observe(event) == ["A-001: el intento 1 falló en L0-sin-cambios."]
+
+
+# The consolidation at the end of the run (0.36.0).
+
+
+def _consolidation_call(kind: str, **data: Any) -> Event:
+    return _event(kind, None, role="refactor", phase="consolidation", attempt=1, **data)
+
+
+def _finding(path: str) -> dict[str, object]:
+    return {"kind": "empty", "path": path, "subject": path, "key": path}
+
+
+def test_the_consolidations_calls_are_its_own_and_count_as_the_refactors() -> None:
+    progress = RunProgress()
+
+    started = progress.observe(_consolidation_call("agent.started"))
+    progress.observe(_consolidation_call("agent.finished", cost_usd=0.2, duration_ms=1000))
+    applied = progress.observe(
+        _event(
+            "run.consolidated",
+            attempt=1,
+            outcome="applied",
+            asked=[_finding("a.py"), _finding("b.py")],
+            open=[_finding("b.py"), _finding("c.py")],
+            rewritten=None,
+        )
+    )
+    stopped = progress.observe(
+        _event("run.consolidated", attempt=1, outcome="stopped", stopped="nothing")
+    )
+
+    assert started == ["consolidación: consolidando el diseño del trabajo, intento 1…"]
+    assert applied == [
+        "consolidación: intento 1 aplicado, cerró 1 de 2; 2 quedan abiertos; llevaba 1 s, 0,20 $."
+    ]
+    assert stopped == ["consolidación: terminada, nada del trabajo sigue abierto."]
+    assert progress.refactor_spend().calls == 1
+    assert "driver" not in progress._spend
+
+
+def test_a_discarded_attempt_says_where_it_failed() -> None:
+    lines = RunProgress().observe(
+        _event("run.consolidated", attempt=2, outcome="discarded", failed_at="L0-alcance")
+    )
+
+    assert lines == [
+        "consolidación: intento 2 descartado (falló en L0-alcance); llevaba 0 s, 0,00 $."
+    ]
+
+
+def test_status_says_the_run_is_consolidating() -> None:
+    lines = _status(["consolidate"], {"consolidation_attempt": 1})
+
+    assert "Consolidando el diseño del trabajo: 1 intento hecho." in lines
+    assert any("consolidar el diseño del trabajo" in line for line in lines)

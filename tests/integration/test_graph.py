@@ -1,16 +1,18 @@
 import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import FrameType, SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +21,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from lictor.adapters.agents.fake import FakeExecutor, FakeMode
+import lictor.orchestration.graph as graph_module
+from lictor.adapters.agents.fake import IDLE_ANSWER, FakeExecutor, FakeMode
 from lictor.adapters.config.models import CommandControlConfig
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.adapters.runner.fake import FakeRunner
@@ -37,11 +40,15 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
+from lictor.application.usecases.commit_consolidation import CommitConsolidation
 from lictor.application.usecases.commit_green import CommitGreen
+from lictor.application.usecases.commit_refactor import CommitRefactor
+from lictor.application.usecases.consolidate_run import ConsolidateRun
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.preconditions import CheckPreconditions
 from lictor.application.usecases.prepare_driver import PrepareDriver, PrepareDriverResult
 from lictor.application.usecases.quarantine import Quarantine
+from lictor.application.usecases.refactor_scenario import RefactorScenario
 from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
@@ -57,8 +64,11 @@ from lictor.domain.driver_repair import (
     HeadReason,
     RepairBase,
 )
-from lictor.domain.errors import ExitCode
+from lictor.domain.errors import CandidateError, ExitCode
+from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.hints import ScopedHint
+from lictor.domain.idle import IDLE_RETRY
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
@@ -66,11 +76,15 @@ from lictor.domain.model import (
     AgentTask,
     CommandOutput,
     Health,
+    ModelChoice,
+    RoleModels,
     Scenario,
     TurnLimits,
 )
 from lictor.domain.progress import node_text
+from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
+from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
     GraphContext,
@@ -147,26 +161,17 @@ class DynamicTestRunner(FakeRunner):
             iva_code = cwd / "src" / "iva.py"
             code_content = iva_code.read_text(encoding="utf-8") if iva_code.is_file() else ""
 
-            # Check if IVA-001 or IVA-002 are implemented
-            iva_001_passed = "IVA-001: OK" in code_content
-            iva_002_passed = "IVA-002: OK" in code_content
-
+            # One case per test the driver defines (IVA-001 and IVA-002 without a driver file),
+            # passing once the code says its scenario is implemented.
             xml_cases = []
-            if iva_001_passed:
-                xml_cases.append('<testcase name="test_iva_001" classname="test_iva" />')
-            else:
-                xml_cases.append(
-                    '<testcase name="test_iva_001" classname="test_iva">'
-                    '<failure message="Not implemented">TODO</failure></testcase>'
-                )
-
-            if iva_002_passed:
-                xml_cases.append('<testcase name="test_iva_002" classname="test_iva" />')
-            else:
-                xml_cases.append(
-                    '<testcase name="test_iva_002" classname="test_iva">'
-                    '<failure message="Not implemented">TODO</failure></testcase>'
-                )
+            for number in _driver_tests(cwd):
+                case = f'<testcase name="test_iva_{number}" classname="test_iva"'
+                if f"IVA-{number}: OK" in code_content:
+                    xml_cases.append(f"{case} />")
+                else:
+                    xml_cases.append(
+                        f'{case}><failure message="Not implemented">TODO</failure></testcase>'
+                    )
 
             xml_content = (
                 f'<testsuites><testsuite name="suite">{"".join(xml_cases)}</testsuite></testsuites>'
@@ -174,6 +179,14 @@ class DynamicTestRunner(FakeRunner):
             out_path.write_text(xml_content, encoding="utf-8")
 
         return CommandOutput(returncode=0, stdout="OK", stderr="", duration_ms=10)
+
+
+def _driver_tests(cwd: Path) -> list[str]:
+    """The number of each test the driver file defines; IVA-001 and IVA-002 without one."""
+    driver = cwd / "tests" / "acceptance" / "test_iva.py"
+    if not driver.is_file():
+        return ["001", "002"]
+    return re.findall(r"^def test_iva_(\d+)\(", driver.read_text(encoding="utf-8"), re.M)
 
 
 # `true` starts on any machine, as the check of the controls on HEAD asks; the runner fakes it.
@@ -308,7 +321,7 @@ Característica: IVA de facturas
         suppressions=["# noqa", "# type: ignore"],
         driver_hints="Escribe tests en tests/acceptance/",
         hints="Python 3.12",
-        model="fake-agent",
+        models=RoleModels(*(ModelChoice("fake-agent") for _ in range(3))),
         allowed_tools=["Bash(*)"],
         max_turns=TurnLimits(),
         timeout_s=600,
@@ -355,7 +368,7 @@ def test_every_node_of_the_graph_has_a_text_for_status(tmp_path: Path) -> None:
 
     nodes = [node for node in graph.get_graph().nodes if not node.startswith("__")]
 
-    assert len(nodes) == 16
+    assert len(nodes) == 19
     assert [node for node in nodes if node_text(node) == node] == []
 
 
@@ -425,7 +438,7 @@ def _run_to_the_end(context: GraphContext, run_id: str) -> dict[str, Any]:
     graph = create_graph(
         context, checkpointer=get_sqlite_saver(context.project_root / ".lictor" / "c.sqlite")
     )
-    return cast(
+    final = cast(
         dict[str, Any],
         graph.invoke(
             {"run_id": run_id, "config_hash": "h", "driver_attempts": 0, "status": {}},
@@ -433,6 +446,25 @@ def _run_to_the_end(context: GraphContext, run_id: str) -> dict[str, Any]:
             durability=DURABILITY,
         ),
     )
+    _collaterals_name_their_origin(context.project_root)
+    return final
+
+
+def _collaterals_name_their_origin(root: Path) -> None:
+    """0.36.0: every collateral green of the run's own steps names a readable origin; only a
+    proof at the end of the run or by `lictor register` (`moment`) has none."""
+    journal = root / ".lictor" / "journal.jsonl"
+    if not journal.exists():
+        return
+    events = [json.loads(line) for line in journal.read_text("utf-8").splitlines() if line]
+    for event in events:
+        data = event.get("data") or {}
+        if event["type"] != "lictor.scenario.green.v1" or not data.get("collateral"):
+            continue
+        if "moment" in data:
+            assert "origin" not in data, event
+        else:
+            assert GreenOrigin.of(data.get("origin")) is not None, event
 
 
 def test_the_implementer_hears_the_acceptance_narrowed_to_its_scenario(tmp_path: Path) -> None:
@@ -475,6 +507,43 @@ def test_each_call_takes_its_roles_turn_limit_and_the_refactors_request_too(
     assert refactor_call["max_turns"] == 9
 
 
+_UNMEASURED_CODE = CommandControl(
+    id="clones", level="L1", run="repetido {out}", report="duplication", mode="measure"
+)
+
+
+def test_each_call_takes_its_roles_model_and_effort(tmp_path: Path) -> None:
+    """The driver, the implementer and the refactor each get their role's, from the context."""
+    calls: set[tuple[str, str, str | None]] = set()
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        calls.add((task.role, task.model, task.effort))
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    base = _setup_test_environment(tmp_path, executor)
+    vcs, event_log = GitCli(tmp_path), JsonlEventLog(tmp_path / ".lictor" / "journal.jsonl")
+    clock = FixedClock(datetime(2026, 10, 30, 15, 0, 0, tzinfo=UTC))
+    context = replace(
+        base,
+        models=RoleModels(
+            driver=ModelChoice("model-d-1", "max"),
+            implement=ModelChoice("model-i-1", "medium"),
+            refactor=ModelChoice("model-r-1", "low"),
+        ),
+        refactor_scenario=RefactorScenario(vcs, executor, GherkinSource(), event_log, clock),
+        commit_refactor=CommitRefactor(vcs, event_log, clock),
+        # A measure of the code that leaves no report: the refactor is called, not skipped.
+        controls=(*base.controls, _UNMEASURED_CODE),
+    )
+
+    assert _run_to_the_end(context, "run-models").get("exit_code") == 0
+    assert calls == {
+        ("driver", "model-d-1", "max"),
+        ("implement", "model-i-1", "medium"),
+        ("refactor", "model-r-1", "low"),
+    }
+
+
 def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Path) -> None:
     executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
     context = dataclasses.replace(
@@ -485,8 +554,9 @@ def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Pa
 
     assert final["exit_code"] == 0
     assert final["exit_reason"] == (
-        "Ejecución completada: 2 escenarios en verde. Quedan sin comprobar mutation y audit, "
-        "que solo corren en `lictor check`: ejecútalo antes de integrar."
+        "Ejecución completada: 2 escenarios en verde. Diseño: ningún control mide el código. "
+        "Quedan sin comprobar mutation y audit, que solo corren en `lictor check`: ejecútalo "
+        "antes de integrar."
     )
     events = context.event_log.events(run_id="20261113-100000-0001")
     started = next(e for e in events if e.type == "lictor.run.started.v1")
@@ -523,16 +593,17 @@ def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     context = dataclasses.replace(
         _setup_test_environment(tmp_path, executor),
         check_controls=CHECK_CONTROLS,
-        result_branch="lictor/iva",
+        result=ResultBranch("lictor/iva", str(tmp_path), reached_end=False),
     )
 
     final = _run_to_the_end(context, "20261113-100000-0002")
 
     assert final["exit_reason"] == (
-        f"Ejecución completada: 2 escenarios en verde. El resultado está en la rama lictor/iva, "
-        f"en `{tmp_path}`. Quedan sin comprobar mutation y audit, que solo corren en "
-        "`lictor check`: ejecútalo en ese worktree, o deja que lo haga la CI de la pull "
-        "request, antes de integrarlo con `git merge lictor/iva` o con una pull request."
+        "Ejecución completada: 2 escenarios en verde. Diseño: ningún control mide el código. "
+        f"El resultado está en la rama lictor/iva, en `{tmp_path}`. Quedan sin comprobar "
+        "mutation y audit, que solo corren en `lictor check`: ejecútalo en ese worktree, o deja "
+        "que lo haga la CI de la pull request, antes de integrarlo con `git merge lictor/iva` o "
+        "con una pull request."
     )
 
 
@@ -562,7 +633,8 @@ def test_graph_mode_fail(tmp_path: Path) -> None:
             "driver": {
                 "tests/acceptance/test_iva.py": DRIVER_TEST_CODE,
             },
-            "fail": {
+            # Only the implementer's: the driver's commit holding it left every attempt idle.
+            "fail:implement": {
                 "src/iva.py": "# Unfinished implementation\n",
             },
         },
@@ -637,9 +709,49 @@ def test_a_quarantine_a_later_greens_tree_makes_pass_leaves_it_and_the_run_exits
             "attempt": 0,
             "collateral": True,
             "quarantined": "intentos agotados",
-            "with": "IVA-002",
+            # IVA-002's own commit, under the empty one that registers IVA-001 (0.36.0).
+            "origin": {
+                "kind": "implementation",
+                "commit": context.vcs.parent_of(context.vcs.get_head_sha()),
+                "scenario": "IVA-002",
+            },
         }
     ]
+
+
+def test_a_scenario_a_sealed_drivers_red_check_finds_met_is_green_before_the_run(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: a second run, with the driver sealed, finds IVA-002 met by code a person committed
+    between runs: green at the red check, `origin` before the run, never a sibling's collateral."""
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-002": "fail"},
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "fail": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    first = _run_to_the_end(context, "20261215-100000-0001")
+    assert first["status"] == {"IVA-001": "green", "IVA-002": "quarantined"}
+    (tmp_path / "src" / "iva.py").write_text("# IVA-001: OK\n# IVA-002: OK\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "fix: a mano"], cwd=tmp_path, check=True)
+    head = context.vcs.get_head_sha()
+    calls = len(executor.calls)
+
+    second_run = "20261215-110000-0002"
+    second = _run_to_the_end(context, second_run)
+
+    assert second["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert executor.calls[calls:] == [], "neither the sealed driver nor IVA-002 is called"
+    [green] = [
+        e.data
+        for e in context.event_log.events(run_id=second_run)
+        if e.type == "lictor.scenario.green.v1"
+    ]
+    assert green["origin"] == {"kind": "before_run", "commit": head}
 
 
 class _FormattingRunner(DynamicTestRunner):
@@ -675,11 +787,545 @@ def test_a_green_lictors_fix_saved_leaves_its_reports_where_its_readers_look(
     final = _run_to_the_end(context, "20261208-100000-0071")
 
     assert final["exit_code"] == 0, final.get("exit_reason")
-    for key in ("verified_step", "refactor_baseline_step"):
-        step = tmp_path / final[key]
+    for key, value in (
+        ("verified_step", final["verified_step"]),
+        ("head_measures", final["head_measures"]["step"]),
+    ):
+        step = tmp_path / value
         assert step.name == "fixed-verify", key
         assert (step / "acceptance.xml").is_file(), key
         assert (step / "control_unit.xml").is_file(), key
+
+
+class _StructureRunner(DynamicTestRunner):
+    """`estructura {out}` reports every empty module under `src/`, as the profile's would."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if list(cmd)[:1] == ["estructura"]:
+            modules = [
+                {"file": path.relative_to(cwd).as_posix(), "kind": "empty"}
+                for path in sorted((cwd / "src").glob("*.py"))
+                if not path.read_text(encoding="utf-8").strip()
+            ]
+            Path(cmd[1]).write_text(json.dumps({"modules": modules}), encoding="utf-8")
+            return CommandOutput(returncode=0, stdout="", stderr="", duration_ms=1)
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def _with_structure(
+    tmp_path: Path, files: dict[str, dict[str, str]], executor: FakeExecutor | None = None
+) -> GraphContext:
+    context = _setup_test_environment(tmp_path, executor or FakeExecutor(files_to_write=files))
+    structure = CommandControl("structure", "L1", "estructura {out}", "structure", mode="measure")
+    context = replace(
+        context, controls=[*context.controls, structure], code_paths=CodePaths(("src/",))
+    )
+    context.verify_attempt.environment = PlainEnvironment(_StructureRunner(tmp_path))
+    return context
+
+
+def test_a_run_that_leaves_a_finding_open_exits_0_and_its_last_line_names_it(
+    tmp_path: Path,
+) -> None:
+    """0.36.0, ADR-0010 point 4: the run never blocks a green for design; it tells what stayed."""
+    files = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+    context = _with_structure(tmp_path, files)
+
+    final = _run_to_the_end(context, "20261215-100000-0001")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert (
+        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
+        in (final["exit_reason"])
+    )
+    [finished] = [
+        json.loads(line)
+        for line in (tmp_path / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if '"lictor.run.finished.v1"' in line
+    ]
+    [open_module] = finished["data"]["design_open"]
+    assert (open_module["kind"], open_module["path"]) == ("empty", "src/vacio.py")
+
+
+def test_a_run_whose_work_leaves_nothing_open_says_nothing_of_its_design(tmp_path: Path) -> None:
+    final = _run_to_the_end(_with_structure(tmp_path, GOOD_FILES), "20261215-100000-0002")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño" not in final["exit_reason"]
+
+
+def _with_refactor(context: GraphContext) -> GraphContext:
+    """The context with the refactor after each green wired, as `bootstrap` wires it."""
+    refactor = RefactorScenario(
+        context.vcs, context.executor, context.spec_source, context.event_log, context.clock
+    )
+    commit = CommitRefactor(context.vcs, context.event_log, context.clock)
+    return replace(context, refactor_scenario=refactor, commit_refactor=commit)
+
+
+def _journal(root: Path, kind: str) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)
+        for line in (root / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if f'"{kind}"' in line
+    ]
+
+
+_DEAD_AT_IVA_002 = {
+    **GOOD_FILES,
+    "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n", "src/vacio.py": ""},
+}
+
+
+def test_an_applied_refactor_leaves_heads_measures_its_own_tree_and_step(tmp_path: Path) -> None:
+    """0.36.0: `verify_refactor` leaves its measures in `last_verify`, `commit_refactor` promotes
+    them; without either, HEAD's measures would be the green's, or none."""
+    executor = FakeExecutor(
+        files_to_write=_DEAD_AT_IVA_002, files_to_delete={"refactor:IVA-002": ["src/vacio.py"]}
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+
+    final = _run_to_the_end(context, "20261215-100000-0003")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [_, refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert (refactored["scenarioid"], refactored["data"]["outcome"]) == ("IVA-002", "applied")
+    assert refactored["data"]["open"] == []
+    head = context.vcs.get_head_sha()
+    assert final["head_measures"]["tree"] == context.vcs.get_tree(head)
+    assert final["head_measures"]["step"].endswith("-refactor-verify")
+    assert final["head_measures"]["measures"]["structure"]["misses"] == {"modules": 0}
+    assert "Diseño" not in final["exit_reason"]
+
+
+def test_a_commit_by_hand_after_the_last_measure_leaves_the_design_unmeasured(
+    tmp_path: Path,
+) -> None:
+    """What was measured isn't HEAD's tree: «nothing open» would be a guess (0.36.0)."""
+    files = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+    context = _with_structure(tmp_path, files)
+    final = _run_to_the_end(context, "20261215-100000-0004")
+    assert "1 módulo muerto" in final["exit_reason"]
+    (tmp_path / "src" / "otro.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "a mano"], cwd=tmp_path, check=True, capture_output=True)
+
+    ended = _GraphNodes(context)._finish(cast(GraphState, final), 0, "Hecho.", at="end")
+
+    assert "Hecho. Diseño: sin medir en este run." in ended["exit_reason"]
+    finished = _journal(tmp_path, "lictor.run.finished.v1")[-1]
+    assert (finished["data"]["design_open"], finished["data"]["design_gap"]) == (
+        None,
+        "unmeasured",
+    )
+
+
+def test_a_run_with_no_verified_commit_says_its_design_went_unmeasured(tmp_path: Path) -> None:
+    files = {
+        "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+        "IVA-001": {"src/iva.py": "# nada\n"},
+        "IVA-002": {"src/iva.py": "# nada\n"},
+    }
+    context = _with_structure(tmp_path, files)
+
+    final = _run_to_the_end(context, "20261215-100000-0005")
+
+    assert final["status"] == {"IVA-001": "quarantined", "IVA-002": "quarantined"}
+    assert final.get("head_measures") is None
+    assert "Diseño: sin medir en este run." in final["exit_reason"]
+    finished = _journal(tmp_path, "lictor.run.finished.v1")[-1]
+    assert (finished["data"]["design_open"], finished["data"]["design_gap"]) == (
+        None,
+        "unmeasured",
+    )
+
+
+def test_a_run_with_no_control_of_the_code_says_so_not_that_nothing_is_open(
+    tmp_path: Path,
+) -> None:
+    """`generic` declares none: nothing measured the design (0.36.0, `refactor_need`'s rule)."""
+    context = _setup_test_environment(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+
+    final = _run_to_the_end(context, "20261215-100000-0006")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño: ningún control mide el código." in final["exit_reason"]
+    finished = _journal(tmp_path, "lictor.run.finished.v1")[-1]
+    assert (finished["data"]["design_open"], finished["data"]["design_gap"]) == (
+        None,
+        "no_controls",
+    )
+
+
+def _declaring_run(tmp_path: Path, answers: dict[str, str]) -> tuple[dict[str, Any], Path]:
+    """A run whose refactor of IVA-002 changes a comment and leaves its dead module open."""
+    tmp_path.mkdir()
+    executor = FakeExecutor(
+        files_to_write={
+            **_DEAD_AT_IVA_002,
+            "refactor:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n# ordenado\n"},
+        },
+        answers=answers,
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    return _run_to_the_end(context, "20261215-100000-0007"), tmp_path
+
+
+def test_a_declared_reason_changes_nothing_but_its_own_text(tmp_path: Path) -> None:
+    """Invariant (i) of `LICTOR: OPEN`: no route, outcome, gate or count reads it (0.36.0)."""
+    line = 'LICTOR: OPEN {"M1": "lo carga un plugin por su ruta"}'
+    plain, plain_root = _declaring_run(tmp_path / "sin", {})
+    declared, declared_root = _declaring_run(tmp_path / "con", {"refactor:IVA-002": line})
+
+    def projected(final: dict[str, Any], root: Path) -> dict[str, Any]:
+        refactored = _journal(root, "lictor.scenario.refactored.v1")
+        return {
+            "exit_code": final["exit_code"],
+            "exit_reason": final["exit_reason"],
+            "status": final["status"],
+            "refactor_outcome": final.get("refactor_outcome"),
+            "measures": final["head_measures"]["measures"],
+            "outcomes": [(e["scenarioid"], e["data"]["outcome"]) for e in refactored],
+            "open": [[{**f, "reason": None} for f in e["data"]["open"] or []] for e in refactored],
+            "events": [json.loads(x)["type"] for x in _lines(root)],
+            "finished": _journal(root, "lictor.run.finished.v1")[-1]["data"]["design_open"],
+        }
+
+    assert projected(plain, plain_root) == projected(declared, declared_root)
+    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in plain["exit_reason"]
+    [_, said] = _journal(declared_root, "lictor.scenario.refactored.v1")
+    assert said["data"]["outcome"] == "applied"
+    assert said["data"]["declared"] == {"M1": "lo carga un plugin por su ruta"}
+    assert [f["reason"] for f in said["data"]["open"]] == ["lo carga un plugin por su ruta"]
+    [_, silent] = _journal(plain_root, "lictor.scenario.refactored.v1")
+    assert [f["reason"] for f in silent["data"]["open"]] == [None]
+
+
+class _UnreadableOpenVcs(GitCli):
+    """Git that fails to diff only while `commit_refactor` reads what the refactor left open."""
+
+    reader = "_left_open_told"
+
+    def changed_lines(self, base: str, head: str) -> dict[str, tuple[LineSpan, ...]]:
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == self.reader:
+                raise subprocess.CalledProcessError(128, ["git", "diff"])
+            frame = frame.f_back
+        return super().changed_lines(base, head)
+
+
+def test_a_refactor_whose_open_list_cant_be_read_is_still_committed_saying_why(
+    tmp_path: Path,
+) -> None:
+    """M3: what stayed open only tells; reading it never keeps a verified refactor out."""
+    executor = FakeExecutor(
+        files_to_write={
+            **_DEAD_AT_IVA_002,
+            "refactor:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n# ordenado\n"},
+        }
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    context = replace(context, vcs=_UnreadableOpenVcs(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-100000-0008")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [_, refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert refactored["data"]["outcome"] == "applied"
+    assert refactored["data"]["open"] is None
+    assert refactored["data"]["open_error"].startswith("CalledProcessError: Command")
+    assert context.vcs.get_head_sha() == refactored["data"]["commit"]
+
+
+class _UnreadableConsolidationVcs(_UnreadableOpenVcs):
+    """The same, while `commit_consolidation` reads what it asked and what stays open."""
+
+    reader = "_asked_and_left"
+
+
+def test_a_consolidation_whose_open_list_cant_be_read_is_committed_and_the_last(
+    tmp_path: Path,
+) -> None:
+    """M3 for the consolidation (Fable's review of P3b): reading what stays open never keeps a
+    verified attempt out, and the attempt stops as unmeasured, never as one that closed none."""
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    context = replace(_consolidating(tmp_path, executor), vcs=_UnreadableConsolidationVcs(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-110000-0010")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls.count("consolidation") == 1
+    assert final["consolidation_outcome"] == "closed_unmeasured"
+    [applied] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["stopped"]) == ("applied", "closed_unmeasured")
+    assert (applied["asked"], applied["open"]) == ([], None)
+    assert applied["open_error"].startswith("CalledProcessError: Command")
+    assert context.vcs.get_head_sha() == applied["commit"]
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "fue el último, porque no se pudo medir lo que cerró" in report
+    assert "no cerró ninguno" not in report
+
+
+def test_report_finishing_again_tells_the_design_and_the_check_note_once(tmp_path: Path) -> None:
+    """`report` finishes again with the reason of a node that already finished."""
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    context = replace(_setup_test_environment(tmp_path, executor), check_controls=CHECK_CONTROLS)
+    final = _run_to_the_end(context, "20261215-100000-0009")
+
+    again = _GraphNodes(context).report(cast(GraphState, final))
+
+    reason = again["exit_reason"]
+    assert reason == final["exit_reason"]
+    assert reason.count("Diseño: ningún control mide el código.") == 1
+    assert reason.count("Quedan sin comprobar mutation y audit") == 1
+
+
+def test_a_refactor_skipped_for_no_measures_keeps_null_open(tmp_path: Path) -> None:
+    """`generic` measures no code: «nothing open» would be a guess (0.36.0)."""
+    context = _with_refactor(
+        _setup_test_environment(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    )
+
+    final = _run_to_the_end(context, "20261215-100000-0010")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    refactored = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert [(e["data"]["skipped"], e["data"]["open"]) for e in refactored] == [
+        ("no_measures", None),
+        ("no_measures", None),
+    ]
+
+
+def _lines(root: Path) -> list[str]:
+    return (root / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+
+
+def _consolidating(tmp_path: Path, executor: FakeExecutor, attempts: int = 2) -> GraphContext:
+    """A run with the refactor and the consolidation on (0.36.0), measuring dead modules."""
+    context = _with_structure(tmp_path, {})
+    vcs, log, clock = context.vcs, context.event_log, context.clock
+    spec = context.spec_source
+    return replace(
+        context,
+        executor=executor,
+        prepare_driver=replace_executor(context.prepare_driver, executor),
+        implement_scenario=replace_executor(context.implement_scenario, executor),
+        refactor_scenario=RefactorScenario(vcs, executor, spec, log, clock),
+        commit_refactor=CommitRefactor(vcs, log, clock),
+        consolidate_run=ConsolidateRun(vcs, executor, spec, log, clock),
+        commit_consolidation=CommitConsolidation(vcs, log, clock),
+        consolidation_attempts=attempts,
+        build_report=BuildReport(log),
+    )
+
+
+def replace_executor(use_case: Any, executor: FakeExecutor) -> Any:
+    use_case.executor = executor
+    return use_case
+
+
+def _journal_data(tmp_path: Path, kind: str) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)["data"]
+        for line in (tmp_path / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if f'"{kind}"' in line
+    ]
+
+
+_DEAD = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+
+
+def test_the_consolidation_closes_what_the_work_left_open_and_stops_when_nothing_is_left(
+    tmp_path: Path,
+) -> None:
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0001")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño" not in final["exit_reason"]
+    assert executor.calls.count("consolidation") == 1
+    head = subprocess.run(
+        ["git", "log", "-1", "--format=%B"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert head.startswith("refactor: consolidar el diseño del trabajo")
+    assert "Lictor-Consolidation: 1" in head
+    assert "Scenario:" not in head
+    assert "Lictor-Refactor-Of" not in head
+    assert not (tmp_path / "src" / "vacio.py").exists()
+    applied, stopped = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["attempt"], applied["stopped"]) == ("applied", 1, None)
+    assert [f["path"] for f in applied["asked"]] == ["src/vacio.py"]
+    assert applied["open"] == []
+    assert (stopped["outcome"], stopped["stopped"]) == ("stopped", "nothing")
+    [finished] = _journal_data(tmp_path, "lictor.run.finished.v1")
+    assert finished["design_open"] == []
+    verified = [d for d in _journal_data(tmp_path, VERIFY_FINISHED) if d.get("phase")]
+    assert [(d["phase"], d["role"], d["ok"]) for d in verified] == [
+        ("consolidation", "refactor", True)
+    ]
+    assert (tmp_path / ".lictor" / "runs" / "20261215-110000-0001" / "consolidation").is_dir()
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "## Consolidación" in report
+    assert "- Intento 1: aplicado" in report
+    assert "- Terminada: nada del trabajo sigue abierto." in report
+
+
+def test_the_consolidation_takes_the_refactor_roles_model_and_effort(tmp_path: Path) -> None:
+    """It is the refactor's agent at the end of the run: same role, so same model and effort."""
+    calls: list[tuple[str | None, str, str, str | None]] = []
+
+    def keep(task: AgentTask, scenario_id: str | None, _calls: int) -> None:
+        calls.append((scenario_id, task.role, task.model, task.effort))
+
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}, effect=keep
+    )
+    context = replace(
+        _consolidating(tmp_path, executor),
+        models=RoleModels(
+            driver=ModelChoice("model-d-1", "max"),
+            implement=ModelChoice("model-i-1", "medium"),
+            refactor=ModelChoice("model-r-1", "low"),
+        ),
+    )
+
+    final = _run_to_the_end(context, "20261215-110000-0009")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    consolidation = [c for c in calls if c[0] is None and c[1] == "refactor"]
+    assert consolidation == [(None, "refactor", "model-r-1", "low")]
+
+
+def test_an_applied_attempt_that_closes_nothing_is_the_last_and_the_run_says_what_stays(
+    tmp_path: Path,
+) -> None:
+    files = {**_DEAD, "consolidation": {"src/otro.py": "X = 1\n"}}
+    executor = FakeExecutor(files_to_write=files)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0002")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls.count("consolidation") == 1
+    assert (
+        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
+        in (final["exit_reason"])
+    )
+    [applied] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["stopped"]) == ("applied", "closed_none")
+    assert final["consolidation_outcome"] == "closed_none"
+
+
+def test_a_consolidation_that_changes_nothing_stops_and_one_discarded_tries_again(
+    tmp_path: Path,
+) -> None:
+    """The first attempt leaves the scope, and is discarded at L0-alcance; the second changes
+    nothing: two attempts, the default, and the run ends with what stays open."""
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role == "refactor" and sid is None and count == 1:
+            (task.cwd / "src" / "iva.py").write_text("# fuera del alcance\n", encoding="utf-8")
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0003")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    discarded, unchanged = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (discarded["outcome"], discarded["failed_at"]) == ("discarded", "L0-alcance")
+    assert (unchanged["outcome"], unchanged["attempt"]) == ("unchanged", 2)
+    started = [d for d in _journal_data(tmp_path, "lictor.agent.started.v1") if d.get("phase")]
+    assert [d["attempt"] for d in started] == [1, 2]
+    prompt = (tmp_path / started[1]["prompt"]["path"]).read_text(encoding="utf-8")
+    assert "El intento anterior se descartó en L0-alcance" in prompt
+
+
+def test_a_backend_error_repeats_the_consolidations_call_and_never_verifies_its_tree(
+    tmp_path: Path,
+) -> None:
+    """A call the backend cut short with a partial change is made again from HEAD: its tree is
+    never verified nor committed, and the attempt it kept is the one counted (0.36.0)."""
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role != "refactor" or sid is not None:
+            return None
+        if count == 1:
+            (task.cwd / "src" / "a_medias.py").write_text("X = 1\n", encoding="utf-8")
+            return "error"
+        (task.cwd / "src" / "vacio.py").unlink()
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0006")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls.count("consolidation") == 2
+    applied, stopped = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["attempt"]) == ("applied", 1)
+    assert stopped["stopped"] == "nothing"
+    assert not (tmp_path / "src" / "a_medias.py").exists()
+    assert not (tmp_path / "src" / "vacio.py").exists()
+    verified = [d for d in _journal_data(tmp_path, VERIFY_FINISHED) if d.get("phase")]
+    assert len(verified) == 1
+
+
+def test_past_its_budget_the_consolidation_stops_and_the_run_ends_normally(
+    tmp_path: Path,
+) -> None:
+    holder: list[GraphContext] = []
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role == "implement" and sid == "IVA-002":
+            # The last scenario spends past the budget: no pick_next checks it after it.
+            holder[0].invocation.begin(-100.0, holder[0].clock.now())
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = replace(_consolidating(tmp_path, executor), budget=Budget(cost_usd=1.0))
+    holder.append(context)
+
+    final = _run_to_the_end(context, "20261215-110000-0004")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "consolidation" not in executor.calls
+    assert final["exit_reason"].endswith("Consolidación detenida por presupuesto.")
+    [stopped] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (stopped["outcome"], stopped["stopped"]) == ("stopped", "budget")
+
+
+def test_with_the_consolidation_off_the_run_still_says_what_stays_open(tmp_path: Path) -> None:
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    context = _consolidating(tmp_path, executor, attempts=0)
+
+    final = _run_to_the_end(context, "20261215-110000-0005")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "consolidation" not in executor.calls
+    assert _journal_data(tmp_path, "lictor.run.consolidated.v1") == []
+    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in final["exit_reason"]
 
 
 def test_graph_mode_cheat(tmp_path: Path) -> None:
@@ -1198,6 +1844,388 @@ def test_a_run_past_its_budget_pauses_between_scenarios_and_resumes_with_another
     assert graph.get_state(config=config).values["status"]["IVA-002"] == "green"
 
 
+def _fresh_state(run_id: str) -> dict[str, object]:
+    return {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+
+
+def test_a_budget_already_spent_pauses_before_the_driver_is_called(tmp_path: Path) -> None:
+    """aip §9.1 (0.36.0): the budget is checked before the driver's call too."""
+    executor = FakeExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), budget=Budget(cost_usd=0.0))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    run_id = "20261030-150000-0062"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+
+    context.invocation.begin(0.0, context.clock.now())
+    graph.invoke(_fresh_state(run_id), config=config, durability=DURABILITY)
+    paused = graph.get_state(config=config)
+
+    (interrupt,) = [i for task in paused.tasks for i in task.interrupts]
+    assert interrupt.value["reason"] == "budget"
+    assert interrupt.value["resume_to"] == "build_driver"
+    assert executor.calls == []
+
+    context = replace(context, budget=Budget())
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    final_state = graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+
+    assert final_state["exit_code"] == 0, final_state.get("exit_reason")
+    assert executor.calls[0] == "driver"
+
+
+def _all_green_once(tmp_path: Path) -> tuple[GraphContext, FakeExecutor]:
+    executor = FakeExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    done = create_graph(context).invoke(_fresh_state("20261030-150000-0063"))
+    assert done["exit_code"] == 0, done.get("exit_reason")
+    return context, executor
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
+def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool) -> None:
+    """aip §9.1 (0.36.0): every scenario green and none retired calls no agent, also in a
+    worktree without the seal of the run that made them green; HEAD still runs the greens."""
+    context, executor = _all_green_once(tmp_path)
+    calls = list(executor.calls)
+    if not sealed:
+        (tmp_path / ".lictor" / "seal.json").unlink()
+
+    again = create_graph(context).invoke(_fresh_state("20261030-150000-0064"))
+
+    assert executor.calls == calls
+    assert again["exit_code"] == 0
+    assert again["exit_reason"].startswith(
+        "Nada pendiente: sus 2 escenarios siguen en verde en HEAD, con la aceptación pasada sobre "
+        "HEAD, y ninguno se ha retirado. No se ha llamado a ningún agente."
+    )
+    assert not (tmp_path / ".lictor" / "seal.json").exists() or sealed
+    assert again["seal_ok"] is sealed, "never a seal the run didn't write"
+
+
+def test_a_run_with_nothing_pending_in_a_worktree_says_what_its_branch_holds(
+    tmp_path: Path,
+) -> None:
+    """Fable's review of #116: only the fact that the run added no commit, the commits the branch
+    holds that the checkout lacks, and `lictor retire` for a worktree of the index."""
+    context, _ = _all_green_once(tmp_path)
+    branch = ResultBranch("lictor/iva", str(tmp_path), reached_end=False, ahead=3, retirable=True)
+
+    again = create_graph(dataclasses.replace(context, result=branch)).invoke(
+        _fresh_state("20261030-150000-0066")
+    )
+
+    assert again["exit_code"] == 0
+    assert again["exit_reason"].endswith(
+        "No se ha llamado a ningún agente. Diseño: sin medir en este run. Esta ejecución no ha "
+        f"añadido commits a la rama lictor/iva, en `{tmp_path}`. La rama tiene 3 commits que tu "
+        "checkout no tiene: intégralos con `git merge lictor/iva` o con una pull request. Después, "
+        "`lictor retire iva` retira el worktree."
+    )
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
+def test_a_run_with_nothing_pending_never_claims_a_green_broken_on_head(
+    tmp_path: Path, sealed: bool
+) -> None:
+    """Fable's review of #116: no green is claimed without running it on HEAD."""
+    context, executor = _all_green_once(tmp_path)
+    calls = list(executor.calls)
+    if not sealed:
+        (tmp_path / ".lictor" / "seal.json").unlink()
+    (tmp_path / "src" / "iva.py").write_text("# IVA-001: OK\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "rompe IVA-002"], cwd=tmp_path, check=True)
+
+    again = create_graph(context).invoke(_fresh_state("20261030-150000-0065"))
+
+    assert executor.calls == calls
+    assert again["exit_code"] == int(ExitCode.PRECONDITION), again.get("exit_reason")
+    assert "test_iva_002" in again["exit_reason"]
+    assert "Nada pendiente" not in again["exit_reason"]
+    headline = "El driver sellado no es válido." if sealed else "Un verde no pasa en HEAD."
+    assert headline in again["exit_reason"]
+
+
+_IVA_003 = """
+  @IVA-003
+  Escenario: Importe negativo
+    Dado una factura de -5
+    Cuando aplico IVA general
+    Entonces es un error
+"""
+_ALL_THREE = "# IVA-001: OK\n# IVA-002: OK\n# IVA-003: OK\n"
+_DRIVER_OF_THREE = DRIVER_TEST_CODE + "def test_iva_003(): pass\n"
+
+
+def _commit_all(root: Path, message: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, capture_output=True)
+
+
+def _run_events(root: Path, run_id: str, kind: str) -> list[dict[str, Any]]:
+    events = JsonlEventLog(root / ".lictor" / "journal.jsonl").events(run_id=run_id)
+    return [e.data for e in events if e.type == f"lictor.{kind}.v1"]
+
+
+def _a_person_adds_iva_003(root: Path, driver: str, code: str | None = None) -> None:
+    """After a run that greened IVA-001 and IVA-002, a person adds IVA-003 with `driver` as
+    the driver file, and the run's seal goes, as in a new worktree (`run --new`)."""
+    with (root / "features" / "iva.feature").open("a", encoding="utf-8") as feature:
+        feature.write(_IVA_003)
+    (root / "tests" / "acceptance" / "test_iva.py").write_text(driver, encoding="utf-8")
+    if code is not None:
+        (root / "src" / "iva.py").write_text(code, encoding="utf-8")
+    _commit_all(root, "test: IVA-003, escrito por una persona")
+    (root / ".lictor" / "seal.json").unlink()
+
+
+def test_a_driver_head_already_holds_is_judged_before_any_agent_writes_one(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: encina's run 3. A person wrote the pending scenario's test, and edited a green's:
+    the red check judges HEAD's driver with no driver call, seals it with no driver commit, and
+    the report names the driver file changed since the last commit of a run."""
+    context, executor = _all_green_once(tmp_path)
+    context = replace(context, build_report=BuildReport(context.event_log))
+    executor.files_to_write["IVA-003"] = {"src/iva.py": _ALL_THREE}
+    edited = _DRIVER_OF_THREE.replace("def test_iva_001", "# editado\ndef test_iva_001")
+    _a_person_adds_iva_003(tmp_path, edited)
+    head = context.vcs.get_head_sha()
+    calls = len(executor.calls)
+    run_id = "20261215-120000-0001"
+
+    final = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls[calls:] == ["IVA-003"], "no driver call"
+    [planned] = _run_events(tmp_path, run_id, "driver.planned")
+    assert planned == {"head_first": True, "pending": ["IVA-003"], "named": ["IVA-003"]}
+    [sealed] = _run_events(tmp_path, run_id, "driver.sealed")
+    assert (sealed["attempt"], sealed["commit"], sealed["no_driver_commit"]) == (0, head, True)
+    assert sealed["public_names"] is None
+    assert sealed["driver_changed"] == ["tests/acceptance/test_iva.py"]
+    assert context.vcs.parent_of(context.vcs.get_head_sha()) == head, "only IVA-003's commit"
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "sellado sin llamar a ningún agente" in report
+    assert (
+        "- Ficheros del driver cambiados desde el último commit de un run: "
+        "`tests/acceptance/test_iva.py`." in report
+    )
+    assert "- driver de HEAD (sin agente), sellado:" in report
+
+
+def test_a_green_that_fails_on_heads_driver_stops_with_10_and_no_call(tmp_path: Path) -> None:
+    """Fable's review of point 3: no agent touched anything at attempt 0, so a green that fails
+    is HEAD's, as with a sealed driver; the driver's agent may not rewrite a green's test."""
+    context, executor = _all_green_once(tmp_path)
+    _a_person_adds_iva_003(tmp_path, _DRIVER_OF_THREE, code="# IVA-001: OK\n")
+    calls = len(executor.calls)
+
+    final = create_graph(context).invoke(_fresh_state("20261215-120000-0002"))
+
+    assert final["exit_code"] == int(ExitCode.PRECONDITION), final.get("exit_reason")
+    assert "Un escenario en verde no pasa en HEAD" in final["exit_reason"]
+    assert "test_iva_002" in final["exit_reason"]
+    assert executor.calls[calls:] == []
+
+
+def _head_driver_without_iva_003(tmp_path: Path, max_attempts: int = 2) -> GraphContext:
+    """HEAD's driver names IVA-003 in a comment and has no test of it: the hint says it holds
+    the driver, and the red check's mapping rejects attempt 0."""
+    context, executor = _all_green_once(tmp_path)
+    executor.files_to_write["driver"] = {"tests/acceptance/test_iva.py": _DRIVER_OF_THREE}
+    executor.files_to_write["IVA-003"] = {"src/iva.py": _ALL_THREE}
+    _a_person_adds_iva_003(tmp_path, DRIVER_TEST_CODE + "# IVA-003: por escribir\n")
+    return replace(context, max_driver_attempts=max_attempts)
+
+
+def test_attempt_0_rejected_reaches_the_drivers_call_as_the_attempt_to_repair(
+    tmp_path: Path,
+) -> None:
+    """Fable's review: the call after attempt 0 hears its rejection, and its copy is the judged
+    driver, not a start over; attempt 0 is outside `max_driver_attempts`."""
+    context = _head_driver_without_iva_003(tmp_path)
+    prompts: list[str] = []
+    executor = cast(FakeExecutor, context.executor)
+    executor.effect = lambda task, _sid, _n: (
+        prompts.append(task.prompt) if task.role == ("driver") else None
+    )
+    run_id = "20261215-120000-0003"
+
+    final = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [rejected] = _run_events(tmp_path, run_id, "driver.rejected")
+    assert (rejected["attempt"], rejected["reason"]) == (0, "mapeo")
+    [prompt] = prompts
+    assert "Tu copia tiene el driver del proyecto, que Lictor ya juzgó" in prompt
+    assert "El driver del proyecto falló:" in prompt
+    assert "IVA-003" in prompt.split("El driver del proyecto falló:")[1]
+    [sealed] = _run_events(tmp_path, run_id, "driver.sealed")
+    assert sealed["attempt"] == 1
+    assert final["driver_attempts"] == 1
+
+
+def test_with_one_driver_attempt_attempt_0_still_leaves_the_agent_its_call(
+    tmp_path: Path,
+) -> None:
+    """`max_driver_attempts: 1`: attempt 0 rejected, one call, and a stop that names both."""
+    context = _head_driver_without_iva_003(tmp_path, max_attempts=1)
+    executor = cast(FakeExecutor, context.executor)
+    executor.files_to_write["driver"] = {
+        "tests/acceptance/test_iva.py": DRIVER_TEST_CODE + "# IVA-003: sigue sin test\n"
+    }
+    calls = len(executor.calls)
+
+    final = create_graph(context).invoke(_fresh_state("20261215-120000-0004"))
+
+    assert final["exit_code"] == int(ExitCode.PRECONDITION), final.get("exit_reason")
+    assert executor.calls[calls:] == ["driver"]
+    assert "Driver rechazado tras 1 intento y el driver de HEAD:" in final["exit_reason"]
+    assert "- Driver de HEAD (sin agente): un test no se pudo asociar" in final["exit_reason"]
+    assert "- Intento 1: " in final["exit_reason"]
+
+
+def test_attempt_0_is_only_the_first_red_and_a_later_rejection_is_repaired_from_its_attempt(
+    tmp_path: Path,
+) -> None:
+    """Fable's review (M2): attempt 0 rejected, attempt 1 rejected too; the second call repairs
+    attempt 1's tree, never HEAD's driver again, and nothing is told as a green broken on HEAD."""
+    context = _head_driver_without_iva_003(tmp_path)
+    executor = cast(FakeExecutor, context.executor)
+    attempt_1 = DRIVER_TEST_CODE + "# IVA-003: todavía sin test\n"
+
+    calls: list[str] = []
+
+    def first_call_without_the_test(task: Any, _sid: str | None, _n: int) -> None:
+        calls.append(task.role)
+        if task.role == "driver" and calls.count("driver") == 1:
+            (task.cwd / "tests" / "acceptance" / "test_iva.py").write_text(attempt_1, "utf-8")
+
+    executor.effect = first_call_without_the_test
+    run_id = "20261215-120000-0006"
+
+    final = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert [r["attempt"] for r in _run_events(tmp_path, run_id, "driver.rejected")] == [0, 1]
+    started = [d for d in _run_events(tmp_path, run_id, "agent.started") if d["role"] == "driver"]
+    assert [d["attempt"] for d in started] == [1, 2]
+    assert started[0]["from"] == "HEAD", "the copy of HEAD is the judged driver"
+    assert started[1]["from"] not in ("HEAD", context.vcs.get_tree("HEAD"))
+    assert "no pasa en HEAD" not in str(final.get("exit_reason"))
+    [sealed] = _run_events(tmp_path, run_id, "driver.sealed")
+    assert sealed["attempt"] == 2
+
+
+def test_a_sealed_driver_never_judges_heads_driver_first(tmp_path: Path) -> None:
+    """Fable's review (M2): a sealed worktree with a pending scenario its driver names is no
+    attempt 0: nothing is planned, and its red check is a sealed driver's."""
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-002": "fail"},
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "fail": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    first = create_graph(context).invoke(_fresh_state("20261215-120000-0007"))
+    assert first["status"]["IVA-002"] != "green", first.get("exit_reason")
+    run_id = "20261215-120000-0008"
+
+    again = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert again["seal_ok"] is True
+    assert _run_events(tmp_path, run_id, "driver.planned") == []
+    assert not again.get("head_first")
+
+
+def test_the_hint_reads_only_regular_driver_files_and_never_a_feature(tmp_path: Path) -> None:
+    """Fable's review (B3): a submodule under `paths.driver` has no text to read, and a `.feature`
+    there names its scenarios without being a test of them."""
+    context, executor = _all_green_once(tmp_path)
+    executor.files_to_write["driver"] = {"tests/acceptance/test_iva.py": _DRIVER_OF_THREE}
+    executor.files_to_write["IVA-003"] = {"src/iva.py": _ALL_THREE}
+    (tmp_path / "tests" / "acceptance" / "iva.feature").write_text(_IVA_003, encoding="utf-8")
+    head = context.vcs.get_head_sha()
+    subprocess.run(
+        ["git", "update-index", "--add", "--cacheinfo", f"160000,{head},tests/acceptance/sub"],
+        cwd=tmp_path,
+        check=True,
+    )
+    _a_person_adds_iva_003(tmp_path, DRIVER_TEST_CODE)
+    run_id = "20261215-120000-0009"
+
+    final = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [planned] = _run_events(tmp_path, run_id, "driver.planned")
+    assert planned == {"head_first": False, "pending": ["IVA-003"], "named": []}
+
+
+@pytest.mark.parametrize("hint", ["falso-positivo", "falso-negativo"])
+def test_a_wrong_hint_gives_the_same_judgement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hint: str
+) -> None:
+    """Fable's review: what HEAD's driver files name only picks whether an agent is called
+    first. Wrong either way, the run ends as the right hint's, with the same seal."""
+
+    def outcome(
+        root: Path, wrong: bool
+    ) -> tuple[tuple[int, dict[str, str], dict[str, Any]], list[bool]]:
+        root.mkdir()
+        context, executor = _all_green_once(root)
+        executor.files_to_write["driver"] = {"tests/acceptance/test_iva.py": _DRIVER_OF_THREE}
+        executor.files_to_write["IVA-003"] = {"src/iva.py": _ALL_THREE}
+        holds = hint == "falso-negativo"
+        _a_person_adds_iva_003(root, _DRIVER_OF_THREE if holds else DRIVER_TEST_CODE)
+        if wrong:
+            named = frozenset() if holds else frozenset({"IVA-003"})
+            monkeypatch.setattr(graph_module, "named_in", lambda _texts, _ids: named)
+        run_id = "20261215-120000-0005"
+        final = create_graph(context).invoke(_fresh_state(run_id))
+        monkeypatch.undo()
+        [sealed] = _run_events(root, run_id, "driver.sealed")
+        planned = [p["head_first"] for p in _run_events(root, run_id, "driver.planned")]
+        return (final["exit_code"], final["status"], sealed["scenarios"]), planned
+
+    right, right_path = outcome(tmp_path / "pista-buena", wrong=False)
+    wrong, wrong_path = outcome(tmp_path / "pista-mala", wrong=True)
+
+    assert right_path == [hint == "falso-negativo"]
+    assert wrong_path == [hint == "falso-positivo"], "the wrong hint took the other path"
+    assert right[0] == 0
+    assert wrong == right
+
+
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:
     executor = FakeExecutor(
         mode="rate_limit",
@@ -1469,6 +2497,8 @@ def test_the_worst_drivers_prompt_is_the_next_drivers_with_a_full_error(
 
     assert "@IVA-001" in prompt
     assert "x" * context.error_max_chars in prompt
+    # The list of what is pending is measured too, with each scenario's name (0.36.0).
+    assert "(2 en 1 fichero):\nfeatures/iva.feature\n- IVA-001: " in prompt
     # The repair at its worst (0.33.0): every pending one accepted and left to a person, and a
     # problem of the whole driver.
     assert "el rojo aceptó los tests de IVA-001, IVA-002." in prompt
@@ -1723,6 +2753,7 @@ def test_verify_files_its_evidence_under_the_attempt_of_the_call(
 
 def test_build_driver_hands_the_forbidden_paths_to_the_use_case() -> None:
     context = MagicMock(forbidden_paths=("*.pth",), driver_exempt_paths=("conftest.py",))
+    context.invocation.at = None  # no budget: the call goes ahead
     context.prepare_driver.execute.return_value = MagicMock(
         agent_result=MagicMock(
             text="", duration_ms=0, cost_usd=0.0, tokens=MagicMock(input=0, output=0)
@@ -2756,7 +3787,7 @@ def test_a_test_left_to_assert_a_persons_test_fails_with_stops_the_run_with_10(
     reason = final["exit_reason"]
     assert reason.startswith("No se puede preguntar a una persona por IVA-002")
     assert "la segunda pasada no lo probó: un test que lo espera falla" in reason
-    assert "átalo a otro, o rehaz el driver con `--new`" in reason
+    assert "átalo a otro, o corrige el driver en el checkout y lanza `--new`" in reason
     assert reason.endswith("IVA-002 no está en verde, y lo esperan tests.people.test_iva.")
     assert final["status"]["IVA-002"] == "pending"
     assert "IVA-002" not in context.vcs.get_trailers("Scenario")
@@ -2841,6 +3872,34 @@ def test_a_held_collateral_its_implementer_cant_change_is_quarantined_saying_why
     assert executor.calls.count("IVA-002") == context.max_attempts
 
 
+def test_a_held_collateral_whose_implementer_changes_nothing_stops_as_sin_cambios(
+    tmp_path: Path,
+) -> None:
+    """ADR-0026 and 0.36.0: a held scenario whose implementer answers without changing anything
+    stops at the second attempt, and its text keeps the person's notes before the idle one."""
+    context, executor, _ = _people_run(
+        tmp_path,
+        {"driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE}, "IVA-001": _BOTH},
+    )
+    executor.scenario_modes["IVA-002"] = "idle"
+
+    final = _run_to_the_end(context, _PEOPLE_RUN)
+
+    assert final["exit_code"] == ExitCode.QUARANTINED
+    assert final["reasons"]["IVA-002"] == "sin_cambios"
+    assert executor.calls.count("IVA-002") == 2
+    told = _quarantined_event(context, "IVA-002")["details"]
+    marks = [
+        "El árbol ya cumplía la aceptación de IVA-002, pero la segunda pasada",
+        "tests.people.test_iva esperaban a IVA-002",
+        "el agente terminó 2 intentos seguidos sin cambiar nada",
+        "Falló L0-sin-cambios",
+    ]
+    where = [told.find(mark) for mark in marks]
+    assert -1 not in where, told
+    assert where == sorted(where), told
+
+
 def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with(
     tmp_path: Path,
 ) -> None:
@@ -2873,3 +3932,308 @@ def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with
     assert checked["waited"]["candidates"] == ["IVA-002"]
     assert checked["waited"]["held"] == {"IVA-002": "falla"}
     assert second["person_held"] == {"IVA-002": "falla"}
+
+
+# Amendment of ADR-0004 (0.36.0): an attempt that changes nothing stops its scenario.
+_IDLE_FILES = {
+    "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+    "good:IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+    "good:IVA-002": {"src/iva.py": "# IVA-002: OK\n"},  # doesn't meet IVA-001
+}
+
+
+def _idle_run(
+    tmp_path: Path,
+    effect: Callable[[AgentTask, str | None, int], AgentStatus | None] | None = None,
+    max_attempts: int = 3,
+    mode: FakeMode = "idle",
+) -> tuple[GraphContext, FakeExecutor, dict[str, Any]]:
+    """IVA-001 answers in prose and changes nothing; IVA-002 is implemented."""
+    executor = FakeExecutor(
+        mode="good", scenario_modes={"IVA-001": mode}, files_to_write=_IDLE_FILES, effect=effect
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=max_attempts)
+    return context, executor, _run_to_the_end(context, "20261215-120000-0036")
+
+
+def _quarantined_event(context: GraphContext, sid: str) -> dict[str, Any]:
+    [found] = [
+        e.data
+        for e in context.event_log.events()
+        if e.type == "lictor.scenario.quarantined.v1" and e.scenarioid == sid
+    ]
+    return found
+
+
+def test_two_idle_attempts_in_a_row_stop_the_scenario_as_sin_cambios(tmp_path: Path) -> None:
+    context, executor, final = _idle_run(tmp_path, max_attempts=5)
+
+    assert final["status"] == {"IVA-001": "quarantined", "IVA-002": "green"}
+    assert final["reasons"]["IVA-001"] == "sin_cambios"
+    assert executor.calls.count("IVA-001") == 2, "the three attempts left are not spent"
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert quarantined["idle_attempts"] == 2
+    assert quarantined["answer"] == IDLE_ANSWER
+    assert quarantined["details"].startswith("el agente terminó 2 intentos seguidos")
+    verified = [
+        e.data
+        for e in context.event_log.events()
+        if e.type == VERIFY_FINISHED and e.data.get("idle")
+    ]
+    assert [v["idle"] for v in verified] == [1, 2]
+
+
+def test_the_retry_after_an_idle_attempt_hears_how_to_stop_and_only_then(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, scenario_id: str | None, _calls: int) -> None:
+        if task.role == "implement" and scenario_id == "IVA-001":
+            prompts.append(task.prompt)
+
+    _idle_run(tmp_path, effect=keep)
+
+    assert IDLE_RETRY not in prompts[0]
+    assert IDLE_RETRY in prompts[1]
+
+
+def test_an_idle_attempt_then_a_declaration_stops_as_a_conflict(tmp_path: Path) -> None:
+    executor: FakeExecutor
+
+    def declare_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "conflict"
+
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-001": "idle"},
+        files_to_write=_IDLE_FILES,
+        effect=declare_next,
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    final = _run_to_the_end(context, "20261215-120000-0037")
+
+    assert final["reasons"]["IVA-001"] == "spec_conflict"
+    assert executor.calls.count("IVA-001") == 2
+    assert "answer" not in _quarantined_event(context, "IVA-001"), "the last one declared"
+
+
+def test_a_declaration_with_no_tree_after_an_idle_attempt_carries_no_idle_count(
+    tmp_path: Path,
+) -> None:
+    """A declared conflict whose copy can't be read goes to quarantine without `verify`: it must
+    not carry the count, nor the answer, of the idle attempt before it."""
+    executor: FakeExecutor
+    real_capture = GitCli.capture
+    declared = False
+
+    def declare_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        nonlocal declared
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "conflict"
+        declared = scenario_id == "IVA-001" and calls == 2  # this call's copy can't be read
+
+    def unreadable_once(self: GitCli, *args: Any, **kwargs: Any) -> str:
+        nonlocal declared
+        if declared:
+            declared = False
+            raise CandidateError("copia ilegible")
+        return real_capture(self, *args, **kwargs)
+
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-001": "idle"},
+        files_to_write=_IDLE_FILES,
+        effect=declare_next,
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    with patch.object(GitCli, "capture", unreadable_once):
+        final = _run_to_the_end(context, "20261215-120000-0041")
+
+    assert final["reasons"]["IVA-001"] == "spec_conflict"
+    assert executor.calls.count("IVA-001") == 2
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert quarantined["reason"] == "spec_conflict"
+    assert "idle_attempts" not in quarantined
+    assert "answer" not in quarantined
+
+
+def test_an_idle_attempt_then_an_implementation_is_green(tmp_path: Path) -> None:
+    executor: FakeExecutor
+
+    def implement_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "good"
+
+    both = {**_IDLE_FILES, "good:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"}}
+    executor = FakeExecutor(
+        mode="good", scenario_modes={"IVA-001": "idle"}, files_to_write=both, effect=implement_next
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    final = _run_to_the_end(context, "20261215-120000-0038")
+
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["exit_code"] == 0
+
+
+def test_calls_cut_short_that_changed_nothing_are_never_idle(tmp_path: Path) -> None:
+    """`max_turns`: nothing says the agent gave up; its attempts run out as before."""
+    context, executor, final = _idle_run(
+        tmp_path, effect=lambda _t, sid, _c: "max_turns" if sid == "IVA-001" else None
+    )
+
+    assert final["reasons"]["IVA-001"] == "intentos agotados"
+    assert executor.calls.count("IVA-001") == 3
+    assert "idle_attempts" not in _quarantined_event(context, "IVA-001")
+
+
+def test_an_empty_declaration_that_changed_nothing_is_idle(tmp_path: Path) -> None:
+    """N2: «nothing to declare» is `ok`, so it is idle like an answer in prose."""
+    _, executor, final = _idle_run(tmp_path, mode="conflict_empty")
+
+    assert final["reasons"]["IVA-001"] == "sin_cambios"
+    assert executor.calls.count("IVA-001") == 2
+
+
+def test_one_attempt_only_ends_exhausted_and_still_shows_the_answer(tmp_path: Path) -> None:
+    """With `max_attempts` 1 no `sin_cambios` happens; the answer must not depend on the class."""
+    context, _, final = _idle_run(tmp_path, max_attempts=1)
+
+    assert final["reasons"]["IVA-001"] == "intentos agotados"
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert (quarantined["idle_attempts"], quarantined["answer"]) == (1, IDLE_ANSWER)
+
+
+def test_a_sin_cambios_a_later_green_meets_leaves_it_and_the_run_exits_0(tmp_path: Path) -> None:
+    """S70: a quarantine is not final within the run, whatever its class."""
+    files = {**_IDLE_FILES, "good:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"}}
+    executor = FakeExecutor(mode="good", scenario_modes={"IVA-001": "idle"}, files_to_write=files)
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+
+    final = _run_to_the_end(context, "20261215-120000-0039")
+
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["exit_code"] == 0
+    assert executor.calls.count("IVA-001") == 2, "it went to quarantine before IVA-002"
+    assert _quarantined_event(context, "IVA-001")["reason"] == "sin_cambios"
+
+
+def test_a_cut_after_the_first_idle_verification_resumes_with_the_same_count(
+    tmp_path: Path,
+) -> None:
+    executor = FakeExecutor(
+        mode="good", scenario_modes={"IVA-001": "idle"}, files_to_write=_IDLE_FILES
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=5)
+    run_id = "20261215-120000-0040"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    saver = tmp_path / ".lictor" / "c.sqlite"
+    state = {"run_id": run_id, "config_hash": "h", "driver_attempts": 0, "status": {}}
+
+    first = create_graph(context, checkpointer=get_sqlite_saver(saver))
+    first.invoke(state, config=config, durability=DURABILITY, interrupt_after=["verify"])
+    assert first.get_state(config).values["idle_attempts"] == 1
+
+    again = create_graph(context, checkpointer=get_sqlite_saver(saver))
+    final = cast(dict[str, Any], again.invoke(None, config=config, durability=DURABILITY))
+
+    assert final["reasons"]["IVA-001"] == "sin_cambios"
+    assert executor.calls.count("IVA-001") == 2
+
+
+def test_a_discarded_consolidation_attempt_is_followed_by_an_applied_one(tmp_path: Path) -> None:
+    """The first attempt leaves its scope and is discarded at L0-alcance; the second, from HEAD,
+    deletes the dead module and is applied with its own number (0.36.0)."""
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role != "refactor" or sid is not None:
+            return None
+        if count == 1:
+            (task.cwd / "src" / "iva.py").write_text("# fuera del alcance\n", encoding="utf-8")
+        else:
+            (task.cwd / "src" / "vacio.py").unlink()
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0007")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    discarded, applied, stopped = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (discarded["outcome"], discarded["attempt"]) == ("discarded", 1)
+    assert (applied["outcome"], applied["attempt"]) == ("applied", 2)
+    assert stopped["stopped"] == "nothing"
+    assert "Lictor-Consolidation: 2" in _last_message(tmp_path)
+
+
+class _IvaAsked(_StructureRunner):
+    """Also reports `src/iva.py` as dead while it lacks IVA-002: the consolidation may touch it."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        done = super().run(cmd, cwd, timeout_s, env)
+        if list(cmd)[:1] == ["estructura"]:
+            report = json.loads(Path(cmd[1]).read_text(encoding="utf-8"))
+            if "IVA-002: OK" not in (cwd / "src" / "iva.py").read_text(encoding="utf-8"):
+                report["modules"].append({"file": "src/iva.py", "kind": "empty"})
+            Path(cmd[1]).write_text(json.dumps(report), encoding="utf-8")
+        return done
+
+
+def test_a_quarantine_the_consolidation_meets_leaves_it_as_a_collateral(tmp_path: Path) -> None:
+    """IVA-002's implementer never changes anything and is quarantined; the consolidation's
+    tree meets it, so it turns green on top of the consolidation's commit (0.36.0)."""
+    files = {
+        "driver": GOOD_FILES["driver"],
+        "IVA-001": GOOD_FILES["IVA-001"],
+        "IVA-002": GOOD_FILES["IVA-001"],
+        "consolidation": GOOD_FILES["IVA-002"],
+    }
+    context = _consolidating(tmp_path, FakeExecutor(files_to_write=files))
+    context.verify_attempt.environment = PlainEnvironment(_IvaAsked(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-110000-0008")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    greens = [d for d in _journal_data(tmp_path, "lictor.scenario.green.v1") if d.get("collateral")]
+    assert [d["origin"]["kind"] for d in greens] == ["consolidation"]
+    [applied, _] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert applied["collateral"] == ["IVA-002"]
+
+
+def test_an_applied_consolidation_is_followed_by_the_probe_on_its_new_head(
+    tmp_path: Path,
+) -> None:
+    """What is left to assert is probed over the consolidation's commit, never the green's."""
+    graph, config, context, executor = _left_to_assert(tmp_path)
+    executor.files_to_write["IVA-001"] = {**executor.files_to_write["IVA-001"], "src/vacio.py": ""}
+    executor.files_to_delete = {"consolidation": ["src/vacio.py"]}
+    vcs, log, clock, spec = context.vcs, context.event_log, context.clock, context.spec_source
+    structure = CommandControl("structure", "L1", "estructura {out}", "structure", mode="measure")
+    context = replace(
+        context,
+        controls=[*context.controls, structure],
+        code_paths=CodePaths(("src/",)),
+        refactor_scenario=RefactorScenario(vcs, executor, spec, log, clock),
+        commit_refactor=CommitRefactor(vcs, log, clock),
+        consolidate_run=ConsolidateRun(vcs, executor, spec, log, clock),
+        commit_consolidation=CommitConsolidation(vcs, log, clock),
+        consolidation_attempts=2,
+    )
+    context.verify_attempt.environment = PlainEnvironment(_StructureRunner(tmp_path))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "consolidated.sqlite")
+    )
+
+    paused = _start(graph, config, _ASSERT_RUN)
+
+    assert executor.calls.count("consolidation") == 1
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    assert _last_message(tmp_path).startswith("refactor: consolidar el diseño del trabajo")
+    assert paused["assertion_probe"]["head"] == context.vcs.get_head_sha()

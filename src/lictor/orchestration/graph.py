@@ -2,9 +2,10 @@
 
 import hashlib
 import sqlite3
+import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, TypedDict
@@ -27,6 +28,13 @@ from lictor.application.ports import (
     Vcs,
     VerificationCommands,
 )
+from lictor.application.refactor_scope import (
+    FindingRules,
+    declared_reasons,
+    design_open,
+    open_after,
+    target_scope,
+)
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.agent_events import tokens_data
@@ -39,12 +47,18 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.usecases.build_report import BuildReport, BuildReportRequest
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
+from lictor.application.usecases.commit_consolidation import (
+    CommitConsolidation,
+    CommitConsolidationRequest,
+    consolidated_event,
+)
 from lictor.application.usecases.commit_green import CommitGreen, CommitGreenRequest
 from lictor.application.usecases.commit_refactor import (
     CommitRefactor,
     CommitRefactorRequest,
     refactored_event,
 )
+from lictor.application.usecases.consolidate_run import ConsolidateRun, ConsolidateRunRequest
 from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
@@ -88,6 +102,7 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
+from lictor.domain.complexity import OverLimit
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
     SEALED_CONFLICT,
@@ -96,11 +111,24 @@ from lictor.domain.conflict_pause import (
     pausing_ids,
     with_decided_conflict,
 )
+from lictor.domain.consolidation import (
+    CONSOLIDATION,
+    AttemptOutcome,
+    ConsolidationRecord,
+    ConsolidationStop,
+    RefactorTarget,
+    consolidation_stop,
+    green_target,
+    run_target,
+    stop_line,
+    told_stop,
+)
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
     AgentCommands,
     Control,
     agent_commands,
+    code_controls,
     granted_tools,
     scenario_check,
 )
@@ -113,7 +141,10 @@ from lictor.domain.declared_conflict import (
     rejection_note,
     state_record,
 )
+from lictor.domain.declared_open import reasons_by_key
+from lictor.domain.driver_head import judges_head_first, may_judge_head_first, named_in
 from lictor.domain.driver_rejections import (
+    HEAD_ATTEMPT,
     DriverRejection,
     driver_conflict_reason,
     driver_exhausted_reason,
@@ -148,15 +179,35 @@ from lictor.domain.excluded import (
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import ScopedHint
+from lictor.domain.idle import (
+    IDLE_CLASS,
+    NO_CHANGES,
+    answer_excerpt,
+    idle_note,
+    idle_streak,
+    is_idle,
+    quarantine_class,
+)
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
+    AgentSignal,
     AgentStatus,
     Candidate,
+    Effort,
+    RoleModels,
     Scenario,
     ScenarioId,
     TurnLimits,
+)
+from lictor.domain.open_findings import (
+    Design,
+    OpenFinding,
+    design_gap,
+    design_line,
+    design_record,
+    with_reasons,
 )
 from lictor.domain.person_tests import (
     WaitingTest,
@@ -172,6 +223,7 @@ from lictor.domain.person_tests import (
     waits_record,
 )
 from lictor.domain.progress import api_start_record
+from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
     Added,
@@ -184,7 +236,13 @@ from lictor.domain.refactor import (
     refactor_additions,
     settled_without_verifying,
 )
-from lictor.domain.refactor_scope import NO_CODE, CodePaths
+from lictor.domain.refactor_scope import (
+    NO_CODE,
+    CodePaths,
+    RefactorScope,
+    refactor_need,
+    scope_findings,
+)
 from lictor.domain.reports import ApiComparison
 from lictor.domain.results import (
     VERIFY_FINISHED,
@@ -195,27 +253,34 @@ from lictor.domain.results import (
 )
 from lictor.domain.routing import (
     conflict_stands,
+    route_after_scenarios,
     route_assert_scenarios,
     route_build_driver,
     route_commit,
     route_commit_assertions,
+    route_commit_consolidation,
     route_commit_refactor,
+    route_consolidate,
     route_implement,
     route_load_spec,
     route_pause,
     route_red_check,
     route_refactor,
     route_verify,
+    route_verify_consolidation,
     route_verify_refactor,
 )
 from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    ScenarioClass,
     broken_guarded,
     collateral_candidates,
     guarded_quarantine_note,
     integrated_files,
+    nothing_pending_reason,
+    path_within,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
@@ -227,7 +292,8 @@ from lictor.domain.rules import (
     with_mapping,
 )
 from lictor.domain.run_standing import Checkpoint
-from lictor.domain.stages import ResultBranch, committed_greens, final_reason
+from lictor.domain.scratch import ScratchArea
+from lictor.domain.stages import ResultBranch, committed_greens, final_reason, with_sentence
 from lictor.domain.unexecuted import UNEXECUTED, UNREAD_BY_PROFILE, unexecuted_record
 
 
@@ -262,6 +328,16 @@ def reduce_totals(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
     return base
 
 
+def _from_head(state: Mapping[str, Any]) -> bool:
+    """Whether the red check judges HEAD's driver with no agent call before it (attempt 0): only
+    a fresh driver's first red, never a sealed one's nor a later attempt's."""
+    return (
+        bool(state.get("head_first"))
+        and bool(state.get("driver_fresh", True))
+        and state.get("driver_attempts") == HEAD_ATTEMPT
+    )
+
+
 class GraphState(TypedDict, total=False):
     """LangGraph state for Lictor v0.1 sequential execution graph."""
 
@@ -289,6 +365,9 @@ class GraphState(TypedDict, total=False):
     attempt_slot: int
     last_error: str | None
     last_failed_at: str | None
+    # Idle attempts in a row of the current scenario (amendment of ADR-0004, 0.36.0): written by
+    # `verify` from the state it read, no reducer, so repeating it after a cut writes the same.
+    idle_attempts: int
     last_verify: dict[str, Any] | None
     attempt_tree: str | None
     anchor: dict[str, str]
@@ -315,6 +394,10 @@ class GraphState(TypedDict, total=False):
     assertion_probe: dict[str, Any] | None
     assertion_decision: dict[str, Any] | None
     seal_ok: bool
+    # Why a run with nothing pending ends with 0, once HEAD passed every green (0.36.0).
+    idle_reason: str | None
+    # A fresh driver judged as HEAD holds it before any agent writes one: attempt 0 (0.36.0).
+    head_first: bool
     resume_to: str | None
     reopened: list[str]
     retired: list[str]  # green in git, no longer in the specification (S23)
@@ -331,14 +414,23 @@ class GraphState(TypedDict, total=False):
     rejected_paths: list[list[str] | None]
     # Per verification of the implementer in the whole run, never per scenario (G1 of 0.23.2).
     ambiguous_scenarios: list[str | None]
-    # The refactor after the current scenario's green (ADR-0010): the green's own commit, what its
-    # verification measured, and how the refactor ended once settled.
+    # The refactor after the current scenario's green (ADR-0010): the green's own commit, and how
+    # the refactor ended once settled.
     refactor_of: str | None
-    refactor_baseline: dict[str, dict[str, Any]]
-    # Where that verification left its evidence: the refactor compares its coverage with the
-    # green's own report there (F71).
-    refactor_baseline_step: str | None
+    # What HEAD measured (0.36.0): the tree of the last commit of the run that a verification
+    # passed, what it measured and where it left its reports. Each verification leaves its own in
+    # `last_verify`, and its commit promotes them here; the refactor compares with it, its coverage
+    # with the green's report there (F71), and the end of the run tells its design from it.
+    head_measures: dict[str, Any] | None
     refactor_outcome: str | None
+    # The reasons the refactor declared on `LICTOR: OPEN`, by id: only the person reads them.
+    refactor_declared: dict[str, str]
+    # The consolidation at the end of the run (0.36.0): the attempts it counted, how the last one
+    # ended or why it stopped (`ConsolidationStop`), and where the last discarded one failed, for
+    # the next one to hear (`failed_at`, `error`).
+    consolidation_attempt: int
+    consolidation_outcome: str | None
+    consolidation_failure: dict[str, Any] | None
     # The run's base: where HEAD left `api.base`, or without it the commit the run started from.
     # The public API is compared with it (ADR-0017), and what a refactor rewrote is told apart by
     # it (S88). Only its SHA; its report is measured again from git, never read from `runs/`.
@@ -391,6 +483,7 @@ class _AgentLimits(TypedDict):
     """How every agent call is made: with what model and tools, and for how long."""
 
     model: str
+    effort: Effort | None
     allowed_tools: Sequence[str]
     max_turns: int
     timeout_s: int
@@ -421,7 +514,7 @@ class GraphContext:
     suppressions: Sequence[str]
     driver_hints: str
     hints: str
-    model: str
+    models: RoleModels  # each role's model and effort
     allowed_tools: Sequence[str]
     max_turns: TurnLimits
     timeout_s: int
@@ -450,8 +543,9 @@ class GraphContext:
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
-    # The branch of a linked worktree, which the person integrates; "" in a normal checkout.
-    result_branch: str = ""
+    # The branch of a linked worktree, which the person integrates, as the run starts (its end
+    # fills `reached_end` and `empty`); None in a normal checkout.
+    result: ResultBranch | None = None
     build_report: BuildReport | None = None
     acceptance_failure_exit_codes: Sequence[int] = (1,)
     forbidden_paths: Sequence[str] = ()
@@ -472,6 +566,10 @@ class GraphContext:
     commit_refactor: CommitRefactor | None = None
     refactor_hints: str = ""
     code_paths: CodePaths = NO_CODE  # where the code is: a refactor stays in its own (F84)
+    # The consolidation of the work's design at the end of the run (0.36.0), with the refactor on.
+    consolidate_run: ConsolidateRun | None = None
+    commit_consolidation: CommitConsolidation | None = None
+    consolidation_attempts: int = 0
     # The profile's files, copied next to an agent call whose `agent_run` names them (ADR-0013).
     agent_files: Sequence[Path] = ()
     # The project's rules of code (F79): every agent gets them, and nothing checks them.
@@ -492,6 +590,16 @@ class GraphContext:
     def refactor(self) -> bool:
         """Whether every implemented green goes through a refactor."""
         return self.refactor_scenario is not None and self.commit_refactor is not None
+
+    @property
+    def consolidate(self) -> bool:
+        """Whether the run consolidates its work's design before its end (0.36.0)."""
+        return (
+            self.refactor
+            and self.consolidate_run is not None
+            and self.commit_consolidation is not None
+            and self.consolidation_attempts > 0
+        )
 
 
 def _conventions_record(text: str) -> dict[str, str] | None:
@@ -524,25 +632,89 @@ def _waits_after(res: VerifyResult) -> dict[str, Any]:
     return update
 
 
-def _baseline_of(res: VerifyResult) -> dict[str, Any]:
-    """What a green's verification leaves for its refactor: what it measured, and where (F71)."""
+def _measured(res: VerifyResult) -> dict[str, Any]:
+    """What a verification that passed measured, and where, for its commit to promote (0.36.0);
+    one that failed leaves nothing."""
     if not res.ok:
-        return {"refactor_baseline": {}, "refactor_baseline_step": None}
+        return {}
+    return {"measures": measures_record(oracle_measures(res.controls)), "step": res.reports}
+
+
+def _refactor_verified(res: VerifyResult, baseline: Mapping[str, Measure]) -> dict[str, Any]:
+    """What a refactor's verification, a green's or the consolidation's, leaves for its commit:
+    the verdict, the candidate, the collaterals and the public names it added (0.36.0)."""
     return {
-        "refactor_baseline": measures_record(oracle_measures(res.controls)),
-        "refactor_baseline_step": res.reports,
+        "ok": res.ok,
+        "failed_at": res.failed_at,
+        "condensed_error": res.condensed_error,
+        "candidate": asdict(res.candidate) if res.candidate else None,
+        "collateral": list(res.collateral),
+        "added": refactor_additions(baseline, oracle_measures(res.controls)).record(),
+        **_measured(res),
     }
 
 
+def _refactor_update(res: RefactorScenarioResult, resume_to: str) -> dict[str, Any]:
+    """What a refactor's call, a green's or the consolidation's, leaves in the state."""
+    return {
+        "attempt_tree": res.tree,
+        **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, resume_to),
+        "refactor_declared": dict(res.declared),
+    }
+
+
+def _agent_update(
+    result: AgentResult, signal: AgentSignal, failures: int, resume_to: str
+) -> dict[str, Any]:
+    """What an agent's call leaves in the state: how it ended, what it cost, where to resume."""
+    return {
+        "agent_signal": signal,
+        "agent_failures": failures,
+        "agent_detail": result.text,
+        "agent_status": result.status,
+        "totals": _agent_totals(result),
+        "resume_to": resume_to,
+    }
+
+
+def _blocked(exc: CandidateError, resume_to: str) -> dict[str, Any]:
+    """A branch that can't take a verified refactor waits for the user at a pause."""
+    return {"agent_signal": "blocked", "agent_detail": str(exc), "resume_to": resume_to}
+
+
+def _promoted(last_verify: Mapping[str, Any]) -> dict[str, Any]:
+    """What a commit leaves as HEAD's measures: its verification's, with the tree it measured.
+
+    In the same update as the commit, so a commit repeated after a kill writes the same.
+    """
+    candidate, measures = last_verify.get("candidate"), last_verify.get("measures")
+    if not isinstance(candidate, Mapping) or not isinstance(measures, Mapping):
+        return {"head_measures": None}
+    return {
+        "head_measures": {
+            "tree": candidate.get("tree"),
+            "measures": dict(measures),
+            "step": last_verify.get("step"),
+        }
+    }
+
+
+def _limits(state: GraphState) -> list[int]:
+    """The complexity limits HEAD was measured with, for the run's last line."""
+    return [
+        m.findings.limit for m in _baseline(state).values() if isinstance(m.findings, OverLimit)
+    ]
+
+
 def _baseline_step(project_root: Path, state: GraphState) -> Path | None:
-    """The directory of the current green's verification, where its reports are."""
-    step = state.get("refactor_baseline_step")
+    """The directory of HEAD's verification, where its reports are."""
+    step = (state.get("head_measures") or {}).get("step")
     return project_root / step if step else None
 
 
 def _baseline(state: GraphState) -> dict[str, Measure]:
-    """What the current green's verification measured, for its refactor to compare with."""
-    return measures_from_record(state.get("refactor_baseline") or {})
+    """What HEAD's verification measured: the green's, for its refactor to compare with."""
+    return measures_from_record((state.get("head_measures") or {}).get("measures") or {})
 
 
 # Each step is on disk before the next one starts. With the default, a background thread writes the
@@ -596,7 +768,9 @@ class _GraphNodes:
             return verified / name
 
         evidence = self.ctx.project_root / ".lictor" / "runs" / state["run_id"] / "unexecuted"
-        found = finder.execute(environment, (started, head), evidence, reports)
+        # What this run verified with: its `attempt` controls and the acceptance, never `check`'s.
+        executed = (*(c.id for c in self.ctx.controls), ACCEPTANCE_ID)
+        found = finder.execute(environment, (started, head), evidence, reports, executed)
         self.ctx.event_log.append(
             new_event(
                 self.ctx.clock,
@@ -628,6 +802,11 @@ class _GraphNodes:
         if at == "early" and not state.get("assertion_decision"):
             left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
             reason = f"{reason} {unasked_note(left, ending=True)}" if left else reason
+        # What stayed open of the design, before what waits and what is left to check.
+        design = self._design(state)
+        reason = self._with_design(reason, design, state, told=at != "early")
+        consolidation = stop_line(state.get("consolidation_outcome"))
+        reason = f"{reason} {consolidation}" if consolidation else reason
         reason = _with_waiting(reason, code, state)
         reason = final_reason(
             with_decided_conflict(
@@ -636,8 +815,12 @@ class _GraphNodes:
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
-                ResultBranch(self.ctx.result_branch, str(self.ctx.project_root), at != "early")
-                if self.ctx.result_branch
+                replace(
+                    self.ctx.result,
+                    reached_end=at != "early",
+                    empty=bool(state.get("idle_reason")) and code == int(ExitCode.OK),
+                )
+                if self.ctx.result
                 else None
             ),
         )
@@ -649,6 +832,10 @@ class _GraphNodes:
             data={
                 "exit_code": code,
                 "reason": reason,
+                # What stays open on what the work wrote; None: nothing measured it, and
+                # `design_gap` says why (0.36.0).
+                "design_open": design_record(design),
+                "design_gap": design_gap(design),
                 "totals": state.get("totals", {}),
                 # What still waits, and what the probe's second run held (ADR-0026).
                 "person_waits": state.get("person_waits") or {},
@@ -661,6 +848,55 @@ class _GraphNodes:
                 BuildReportRequest(project_root=self.ctx.project_root, run_id=state["run_id"])
             )
         return {"exit_code": code, "exit_reason": reason}
+
+    def _with_design(self, reason: str, design: Design, state: GraphState, *, told: bool) -> str:
+        """The reason with what stays open of the design; a run that stopped before any work,
+        and moved nothing, says nothing of what it didn't measure."""
+        line = design_line(
+            design,
+            told=told or self._moved(state),
+            limits=_limits(state),
+            ref=self.ctx.api_base_ref or "",
+        )
+        # `report` finishes again with the reason of a node that already finished: once is enough.
+        return with_sentence(reason, line) if line and line not in reason else reason
+
+    def _design(self, state: GraphState) -> Design:
+        """What stays open on what the work wrote, as HEAD measured it; `unmeasured` when what
+        was measured isn't HEAD's tree (no verified commit of the run, a commit by hand at a
+        pause)."""
+        measures = self._head_measures(state)
+        base = state.get("api_base")
+        if measures is None or not base:
+            return "unmeasured"
+        return design_open(self.ctx.vcs, base, measures, self._finding_rules())
+
+    def _finding_rules(self) -> FindingRules:
+        """What decides a change's findings beside the change, as every verification judges."""
+        return FindingRules(
+            self.ctx.code_paths,
+            ScratchArea(
+                tuple(self.ctx.paths_writable),
+                tuple(self.ctx.paths_protected),
+                tuple(self.ctx.generated.paths),
+                tuple(self.ctx.forbidden_paths),
+            ),
+            code_controls(self.ctx.controls),
+        )
+
+    def _head_measures(self, state: GraphState) -> dict[str, Measure] | None:
+        """What HEAD measured, when the state's measures are of HEAD's tree; None otherwise."""
+        measured = state.get("head_measures")
+        if not measured:
+            return None
+        if measured.get("tree") != self.ctx.vcs.get_tree(self.ctx.vcs.get_head_sha()):
+            return None
+        return measures_from_record(measured.get("measures") or {})
+
+    def _moved(self, state: GraphState) -> bool:
+        """Whether the run moved its branch: then its last line tells its design."""
+        started = state.get("started_at")
+        return bool(started) and self.ctx.vcs.get_head_sha() != started
 
     def preflight(self, state: GraphState) -> dict[str, Any]:
         if state.get("exit_code") is not None:
@@ -770,17 +1006,8 @@ class _GraphNodes:
         )
         self.ctx.event_log.append(event)
 
-        return {
-            "scenarios": [
-                {
-                    "id": s.id.value,
-                    "name": s.name,
-                    "file": s.file,
-                    "line": s.line,
-                    "spec_hash": s.spec_hash,
-                }
-                for s in scenarios
-            ],
+        loaded: dict[str, Any] = {
+            "scenarios": _scenario_records(scenarios),
             "status": {
                 sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()
             },
@@ -790,6 +1017,53 @@ class _GraphNodes:
             "seal_ok": seal_ok,
             "driver_fresh": not seal_ok,
         }
+        # Nothing for any agent to write (aip §9.1, 0.36.0): no driver is built, and HEAD's is
+        # only run, as a sealed one, so that no green is claimed without passing on HEAD.
+        idle = nothing_pending_reason(classes, retired)
+        if idle is not None:
+            return {**loaded, "driver_fresh": False, "idle_reason": idle}
+        if seal_ok:
+            return loaded
+        return {**loaded, **self._head_first(state, classes, retired)}
+
+    def _head_first(
+        self, state: GraphState, classes: Mapping[str, ScenarioClass], retired: Sequence[str]
+    ) -> dict[str, Any]:
+        """Whether a fresh driver is judged as HEAD holds it before any agent writes one
+        (attempt 0, 0.36.0): what HEAD's driver files name is only a hint for that choice."""
+        pending = [sid for sid, cls in classes.items() if cls != "green"]
+        eligible = may_judge_head_first(classes, retired)
+        named = named_in(self._driver_texts(), pending) if eligible else frozenset()
+        head_first = judges_head_first(classes, retired, named)
+        self.ctx.event_log.append(
+            new_event(
+                self.ctx.clock,
+                "lictor.driver.planned.v1",
+                state["run_id"],
+                data={
+                    "head_first": head_first,
+                    "pending": pending,
+                    "named": sorted(named) if eligible else None,
+                },
+            )
+        )
+        # The red check's node counts from 1 without it: attempt 0 is outside the limit.
+        return {"head_first": True, "driver_attempts": HEAD_ATTEMPT} if head_first else {}
+
+    def _driver_texts(self) -> Iterator[str]:
+        """The text of each regular file under the driver's paths at HEAD, but the `.feature`
+        files. A submodule or a link has no text of its own, and a file that can't be read names
+        nothing: the hint never stops a run."""
+        vcs = self.ctx.vcs
+        for entry in vcs.tree_entries("HEAD"):
+            path = entry.path
+            if entry.is_file and path_within(path, self.ctx.paths_driver):
+                if path.endswith(".feature"):
+                    continue
+                try:
+                    yield vcs.read_bytes("HEAD", path).decode("utf-8", errors="replace")
+                except (subprocess.CalledProcessError, OSError):
+                    continue
 
     def _scenario_event(self, state: GraphState, kind: str, sid: str, commit: str) -> None:
         self.ctx.event_log.append(
@@ -818,8 +1092,10 @@ class _GraphNodes:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
     def _agent_limits(self, role: AgentRole) -> _AgentLimits:
+        choice = self.ctx.models.for_role(role)
         return _AgentLimits(
-            model=self.ctx.model,
+            model=choice.model,
+            effort=choice.effort,
             allowed_tools=self._agent_tools(),
             max_turns=self.ctx.max_turns.for_role(role),
             timeout_s=self.ctx.timeout_s,
@@ -851,6 +1127,9 @@ class _GraphNodes:
         )
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:
+        # Checked before each call of the driver too, not only between scenarios (aip §9.1).
+        if (over := self._over_budget(state)) is not None:
+            return {"agent_signal": "budget", "agent_detail": over, "resume_to": "build_driver"}
         res = self.ctx.prepare_driver.execute(self.driver_request(state))
         return self._driver_outcome(state, res)
 
@@ -878,11 +1157,7 @@ class _GraphNodes:
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
-            pending_ids=[
-                s["id"]
-                for s in state.get("scenarios", [])
-                if state.get("status", {}).get(s["id"]) != "green"
-            ],
+            pending=_pending_scenarios(state),
             retired_ids=state.get("retired", []),
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
@@ -937,13 +1212,8 @@ class _GraphNodes:
             **rejected,
             "attempt_tree": res.tree,
             "driver_attempts": res.driver_attempts,
-            "agent_signal": res.agent_signal,
-            "agent_failures": res.agent_failures,
-            "agent_detail": res.agent_result.text,
-            "agent_status": res.agent_result.status,
+            **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, "build_driver"),
             "conflict": state_record(res.conflict),
-            "totals": _agent_totals(res.agent_result),
-            "resume_to": "build_driver",
         }
 
     def red_check(self, state: GraphState) -> dict[str, Any]:
@@ -956,6 +1226,7 @@ class _GraphNodes:
                     acceptance_run=self.ctx.acceptance_run,
                     driver_fresh=state.get("driver_fresh", True),
                     driver_attempts=state.get("driver_attempts", 1),
+                    from_head=_from_head(state),
                     max_driver_attempts=self.ctx.max_driver_attempts,
                     driver_paths=self.ctx.paths_driver,
                     all_scenario_ids=all_sids,
@@ -982,6 +1253,7 @@ class _GraphNodes:
                     repair_from=state.get("driver_from"),
                     waits=_waits(state),
                     person_waits=_person_waits(state),
+                    sealed=bool(state.get("seal_ok")),
                 )
             )
         except DriverError as exc:
@@ -1003,7 +1275,8 @@ class _GraphNodes:
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
                 **FROM_HEAD.record(),
-                "seal_ok": True,
+                # With nothing pending HEAD's driver ran as sealed, but no seal was written.
+                "seal_ok": bool(state.get("seal_ok")) or not state.get("idle_reason"),
                 "agent_signal": None,
                 "anchor": self._anchor(),
                 **self._conflict_pause(state, sealed, res.scenario_status),
@@ -1017,7 +1290,11 @@ class _GraphNodes:
         rejections = rejections_from_record(state.get("driver_rejections"))
         head = self.ctx.vcs.get_tree("HEAD")
         base = base_after_red(
-            res.failed_at, state.get("attempt_tree"), head, state.get("driver_discarded", [])
+            res.failed_at,
+            state.get("attempt_tree"),
+            head,
+            state.get("driver_discarded", []),
+            judged_head=_from_head(state),
         )
         return {
             "last_verify": {"ok": False},
@@ -1116,6 +1393,7 @@ class _GraphNodes:
                     "rejected_paths": [],
                     "last_error": None,
                     "last_failed_at": None,
+                    "idle_attempts": 0,
                     "last_agent_status": None,
                     "refactor_of": None,
                     "refactor_outcome": None,
@@ -1173,6 +1451,7 @@ class _GraphNodes:
                     conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),
                     failed_at=state.get("last_failed_at"),
+                    idle_attempts=state.get("idle_attempts", 0),
                     agent_failures=state.get("agent_failures", 0),
                     last_agent_status=state.get("last_agent_status"),
                     forbidden_paths=self.ctx.forbidden_paths,
@@ -1237,6 +1516,7 @@ class _GraphNodes:
             "last_verify": {"ok": False, "failed_at": failed_at, "condensed_error": error},
             "last_error": error,
             "last_failed_at": failed_at,
+            "idle_attempts": 0,  # rejected before any verification: not idle
             "failures": [*state.get("failures", []), None],
             "attempt_signs": [*state.get("attempt_signs", []), None],
             "rejected_paths": [*state.get("rejected_paths", []), None],
@@ -1280,7 +1560,7 @@ class _GraphNodes:
         )
 
         verify_duration = verification_duration(res.controls, res.acceptance)
-        self._verified(state, current_id, "implement", state.get("attempt", 0), res)
+        idle = self._verified(state, current_id, "implement", state.get("attempt", 0), res)
         discarded = list(res.reverted_files) if res.failed_at == "L0-rutas" else None
         rejected_paths = [*state.get("rejected_paths", []), discarded]
         needed = (
@@ -1304,12 +1584,13 @@ class _GraphNodes:
                 "collateral": list(res.collateral),
                 "fixed": list(res.fixed.controls) if res.fixed and res.fixed.applied else None,
                 **_guarded_broken(state, res),
+                **_measured(res),
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
+            "idle_attempts": idle,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
-            **_baseline_of(res),
             **_verified_step(res),
             **_waits_after(res),
             "totals": _verify_totals(verify_duration),
@@ -1351,6 +1632,8 @@ class _GraphNodes:
             "anchor": self._anchor(),
             "refactor_of": committed.scenario_commit,
             "refactor_outcome": None,
+            "refactor_declared": {},
+            **_promoted(last_verify),
         }
 
     def refactor(self, state: GraphState) -> dict[str, Any]:
@@ -1376,26 +1659,9 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
-                    **self._agent_call(state, "refactor"),
-                    green_ids=_greens(state),
-                    guarded_ids=_guarded(state),
-                    check_commands=self._agent_commands().checks,
-                    fixes=self._agent_commands().fixes,
-                    hints=self.ctx.hints,
-                    scoped_hints=self.ctx.scoped_hints,
-                    conventions=self.ctx.conventions,
-                    refactor_hints=self.ctx.refactor_hints,
+                    **self._refactor_call(state),
                     code_paths=self.ctx.code_paths,
-                    forbidden_paths=self.ctx.forbidden_paths,
-                    controls=self.ctx.controls,
-                    installed_plugins=(
-                        self.ctx.environment.installed_plugins if self.ctx.environment else ()
-                    ),
-                    agent_failures=state.get("agent_failures", 0),
                     baseline=_baseline(state),
-                    baseline_step=_baseline_step(self.ctx.project_root, state),
-                    agent_files=self.ctx.agent_files,
-                    due=attempt_due(_greens(state)),
                 )
             )
         except SealTamperedError as exc:
@@ -1403,16 +1669,7 @@ class _GraphNodes:
 
         if isinstance(res, RefactorSkipped):
             return self._skipped_refactor(state, scenario, res)
-        update: dict[str, Any] = {
-            "attempt_tree": res.tree,
-            "agent_signal": res.agent_signal,
-            "agent_failures": res.agent_failures,
-            "agent_detail": res.agent_result.text,
-            "agent_status": res.agent_result.status,
-            "refactor_outcome": None,
-            "totals": _agent_totals(res.agent_result),
-            "resume_to": "refactor",
-        }
+        update = _refactor_update(res, "refactor")
         update["refactor_outcome"] = self._settled_refactor(state, scenario, res)
         return update
 
@@ -1424,14 +1681,63 @@ class _GraphNodes:
             return None
         settled = settled_without_verifying(res.agent_signal, res.agent_result.status, res.changed)
         if settled is not None:
-            failed_at = res.failed_at or ("L0-sin-cambios" if settled == "discarded" else None)
+            failed_at = res.failed_at or (NO_CHANGES if settled == "discarded" else None)
             self._refactored(
                 state,
                 RefactorRecord(
-                    scenario.id.value, settled, self._green_slot(state), failed_at=failed_at
+                    scenario.id.value,
+                    settled,
+                    self._green_slot(state),
+                    failed_at=failed_at,
+                    **self._left_open(state, dict(res.declared)),
                 ),
             )
         return settled
+
+    def _left_open(
+        self,
+        state: GraphState,
+        declared: Mapping[str, str],
+        result: str | None = None,
+        measures: Mapping[str, Measure] | None = None,
+    ) -> dict[str, Any]:
+        """What a refactor left open, measured on what it left, with what it declared (0.36.0).
+
+        Without `result` it left the green: what stays open is the green's own findings.
+        """
+        refactor_of = state.get("refactor_of")
+        if not refactor_of:
+            return {"open": None, "declared": dict(declared)}
+        baseline = _baseline(state)
+        rules = self._finding_rules()
+        reasons = declared_reasons(self.ctx.vcs, refactor_of, baseline, rules, declared)
+        found = open_after(
+            self.ctx.vcs,
+            (refactor_of, result or refactor_of),
+            baseline if measures is None else measures,
+            rules,
+            reasons,
+        )
+        return {"open": found, "declared": dict(declared)}
+
+    def _left_open_told(self, state: GraphState, last_verify: Mapping[str, Any]) -> dict[str, Any]:
+        """What a verified refactor left open, before its commit: it only tells, so a failure
+        reading it is told as unmeasured and never keeps the refactor from its commit (M3)."""
+        declared = state.get("refactor_declared") or {}
+        verified = last_verify.get("candidate")
+        try:
+            return self._left_open(
+                state,
+                declared,
+                verified.get("sha") if isinstance(verified, Mapping) else None,
+                measures_from_record(last_verify.get("measures") or {}),
+            )
+        except Exception as error:  # told with the refactor as unmeasured, and why (M3)
+            return {
+                "open": None,
+                "declared": dict(declared),
+                "open_error": f"{type(error).__name__}: {error}",
+            }
 
     def _skipped_refactor(
         self, state: GraphState, scenario: Scenario, skipped: RefactorSkipped
@@ -1443,24 +1749,60 @@ class _GraphNodes:
             self._green_slot(state),
             skipped=skipped.reason,
             outside=skipped.outside,
+            # Nothing measures the code: not «nothing open» (0.36.0).
+            open=None if skipped.reason == "no_measures" else (),
         )
         self._refactored(state, record)
         return {"attempt_tree": None, "agent_signal": None, "refactor_outcome": "skipped"}
 
-    def verify_refactor(self, state: GraphState) -> dict[str, Any]:
-        """Verify the refactor's tree with no scenario of its own: every green must stay green."""
-        current_id = state.get("current")
-        if not current_id:
-            return {}
-        refactor_of = state.get("refactor_of")
-        if not refactor_of:
-            reason = f"El refactor de {current_id} no sabe de qué verde parte"
-            return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
+    def _refactor_call(self, state: GraphState) -> dict[str, Any]:
+        """What a green's refactor and the consolidation ask the agent with alike (0.36.0)."""
+        return {
+            **self._agent_call(state, "refactor"),
+            "green_ids": _greens(state),
+            "guarded_ids": _guarded(state),
+            "check_commands": self._agent_commands().checks,
+            "fixes": self._agent_commands().fixes,
+            "hints": self.ctx.hints,
+            "scoped_hints": self.ctx.scoped_hints,
+            "conventions": self.ctx.conventions,
+            "refactor_hints": self.ctx.refactor_hints,
+            "forbidden_paths": self.ctx.forbidden_paths,
+            "controls": self.ctx.controls,
+            "installed_plugins": self._installed(),
+            "agent_failures": state.get("agent_failures", 0),
+            "baseline_step": _baseline_step(self.ctx.project_root, state),
+            "agent_files": self.ctx.agent_files,
+            "due": attempt_due(_greens(state)),
+        }
+
+    def _advanced(
+        self, collateral: Sequence[str], last_verify: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The state after the branch took a verified refactor: its collaterals green, the anchor
+        moved and HEAD's measures promoted."""
+        return {
+            "status": dict.fromkeys(collateral, "green"),
+            "agent_signal": None,
+            "anchor": self._anchor(),
+            **_promoted(last_verify),
+        }
+
+    def _verify_as_refactor(
+        self,
+        state: GraphState,
+        scenario_id: str,
+        attempt: int,
+        target: RefactorTarget,
+        baseline: Mapping[str, Measure],
+    ) -> VerifyResult:
+        """Verify a refactor's tree, a green's or the consolidation's, with no scenario of its
+        own: every green must stay green, and the gates judge both alike (0.36.0)."""
         status = state.get("status", {})
         all_sids = [s["id"] for s in state.get("scenarios", [])]
-        res = self.ctx.verify_attempt.execute(
+        return self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
-                scenario_id=current_id,
+                scenario_id=scenario_id,
                 run_id=state["run_id"],
                 role="refactor",
                 **self._write_rules(),
@@ -1475,35 +1817,46 @@ class _GraphNodes:
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
-                attempt=self._green_slot(state),
+                attempt=attempt,
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
-                refactor_of=refactor_of,
-                baseline=_baseline(state),
+                target=target,
+                baseline=baseline,
                 code_paths=self.ctx.code_paths,
                 api_base=state.get("api_base"),
                 waits=_waits(state),
                 person_waits=_person_waits(state),
             )
         )
+
+    def verify_refactor(self, state: GraphState) -> dict[str, Any]:
+        """Verify the refactor's tree with no scenario of its own: every green must stay green."""
+        current_id = state.get("current")
+        if not current_id:
+            return {}
+        refactor_of = state.get("refactor_of")
+        if not refactor_of:
+            reason = f"El refactor de {current_id} no sabe de qué verde parte"
+            return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
+        target = green_target(
+            state["run_id"], current_id, refactor_of, self.ctx.vcs.parent_of(refactor_of)
+        )
+        res = self._verify_as_refactor(
+            state, current_id, self._green_slot(state), target, _baseline(state)
+        )
         self._verified(state, current_id, "refactor", self._green_slot(state), res)
         if not res.ok:
             record = RefactorRecord(
-                current_id, "discarded", self._green_slot(state), failed_at=res.failed_at
+                current_id,
+                "discarded",
+                self._green_slot(state),
+                failed_at=res.failed_at,
+                **self._left_open(state, state.get("refactor_declared") or {}),
             )
             self._refactored(state, record)
         return {
-            "last_verify": {
-                "ok": res.ok,
-                "failed_at": res.failed_at,
-                "condensed_error": res.condensed_error,
-                "candidate": asdict(res.candidate) if res.candidate else None,
-                "collateral": list(res.collateral),
-                "added": refactor_additions(
-                    _baseline(state), oracle_measures(res.controls)
-                ).record(),
-            },
+            "last_verify": _refactor_verified(res, _baseline(state)),
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
             **_waits_after(res),
@@ -1519,6 +1872,7 @@ class _GraphNodes:
         last_verify = state.get("last_verify") or {}
         verified = last_verify.get("candidate")
         collateral = list(last_verify.get("collateral") or [])
+        left = self._left_open_told(state, last_verify)
         try:
             committer.execute(
                 CommitRefactorRequest(
@@ -1534,31 +1888,273 @@ class _GraphNodes:
                     added=Added.of(last_verify.get("added")),
                     base=state.get("api_base"),
                     base_ref=self.ctx.api_base_ref,
+                    open=left["open"],
+                    declared=left["declared"],
+                    open_error=left.get("open_error"),
                 )
             )
         except CandidateError as exc:
-            return {
-                "agent_signal": "blocked",
-                "agent_detail": str(exc),
-                "resume_to": "commit_refactor",
-            }
+            return _blocked(exc, "commit_refactor")
+        return {**self._advanced(collateral, last_verify), "refactor_outcome": "applied"}
+
+    def consolidate(self, state: GraphState) -> dict[str, Any]:
+        """Ask the refactor's agent to close what the work left open, in a fresh copy of HEAD
+        (0.36.0, ADR-0010, point 3); first decide whether there is anything to ask, and whether
+        attempts and budget are left."""
+        consolidate = self.ctx.consolidate_run
+        attempt = state.get("consolidation_attempt") or 0
+        work = self._work(state, attempt + 1)
+        if consolidate is None or work is None:
+            return self._stop_consolidation(state, "unmeasured", attempt, None)
+        scope, measures, base, _ = work
+        need = refactor_need(scope, measures, code_controls(self.ctx.controls))
+        stop = consolidation_stop(
+            need,
+            attempt=attempt,
+            attempts=self.ctx.consolidation_attempts,
+            over_budget=self._over_budget(state) is not None,
+        )
+        found = scope_findings(scope, measures)
+        if stop is not None:
+            return self._stop_consolidation(state, stop, attempt, tuple(f for _, f in found))
+        number = attempt + 1
+        try:
+            res = consolidate.execute(
+                ConsolidateRunRequest(
+                    project_root=self.ctx.project_root,
+                    run_id=state["run_id"],
+                    attempt=number,
+                    attempts=self.ctx.consolidation_attempts,
+                    base=base,
+                    base_ref=self.ctx.api_base_ref,
+                    scope=scope,
+                    **self._refactor_call(state),
+                    feature_files=sorted({s["file"] for s in state.get("scenarios", [])}),
+                    baseline=measures,
+                    previous_failure=state.get("consolidation_failure"),
+                )
+            )
+        except SealTamperedError as exc:
+            return self._finish(state, int(ExitCode.PRECONDITION), str(exc))
+        update = _refactor_update(res, "consolidate")
+        if res.keeps:
+            # The backend failed, not the work: the attempt isn't counted, and its tree, which
+            # no one finished, is never verified.
+            return {**update, "attempt_tree": None}
+        update["consolidation_attempt"] = number
+        return {**update, **self._settled_consolidation(state, res, number, found)}
+
+    def _settled_consolidation(
+        self,
+        state: GraphState,
+        res: RefactorScenarioResult,
+        number: int,
+        found: Sequence[tuple[str, OpenFinding]],
+    ) -> dict[str, Any]:
+        """How an attempt ends before any verification, recorded; nothing settled when its tree
+        is verified. A discarded one tells the next attempt where it failed."""
+        settled = settled_without_verifying(res.agent_signal, res.agent_result.status, res.changed)
+        if settled is None:
+            return {"consolidation_outcome": None}
+        outcome: AttemptOutcome = "unchanged" if settled == "unchanged" else "discarded"
+        failed_at = res.failed_at or (NO_CHANGES if settled == "discarded" else None)
+        asked = tuple(finding for _, finding in found)
+        reasons = reasons_by_key(res.declared, {i: f.key for i, f in found})
+        self._consolidated(
+            state,
+            ConsolidationRecord(
+                number,
+                outcome,
+                stopped="unchanged" if outcome == "unchanged" else None,
+                failed_at=failed_at,
+                asked=asked,
+                open=with_reasons(asked, reasons),
+                declared=dict(res.declared),
+            ),
+        )
+        failure = {"failed_at": failed_at, "error": res.error} if outcome == "discarded" else None
         return {
-            "status": dict.fromkeys(collateral, "green"),
-            "agent_signal": None,
-            "anchor": self._anchor(),
-            "refactor_outcome": "applied",
+            "attempt_tree": None,
+            "consolidation_outcome": outcome,
+            "consolidation_failure": failure,
         }
+
+    def _work(
+        self, state: GraphState, attempt: int
+    ) -> tuple[RefactorScope, dict[str, Measure], str, str] | None:
+        """The consolidation's scope over what the work wrote since its base, with HEAD's
+        measures and the range; None when nothing measured HEAD."""
+        base = state.get("api_base")
+        measures = self._head_measures(state)
+        if not base or measures is None:
+            return None
+        head = self.ctx.vcs.get_head_sha()
+        target = run_target(state["run_id"], attempt, base, head)
+        scope = target_scope(
+            self.ctx.vcs, target, measures, self.ctx.code_paths, self._finding_rules().area
+        )
+        return scope, measures, base, head
+
+    def _stop_consolidation(
+        self,
+        state: GraphState,
+        stop: ConsolidationStop,
+        attempt: int,
+        left: tuple[OpenFinding, ...] | None,
+    ) -> dict[str, Any]:
+        """End the consolidation, told after an attempt or by the budget; the run goes on to its
+        end, and never with another exit for it."""
+        if told_stop(stop, attempt):
+            self._consolidated(
+                state, ConsolidationRecord(attempt, "stopped", stopped=stop, open=left)
+            )
+        return {"consolidation_outcome": stop, "attempt_tree": None, "agent_signal": None}
+
+    def verify_consolidation(self, state: GraphState) -> dict[str, Any]:
+        """Verify the consolidation's tree as a refactor, with the work as its target."""
+        attempt = state.get("consolidation_attempt") or 1
+        base = state.get("api_base")
+        measures = self._head_measures(state)
+        if not base or measures is None:
+            # HEAD's measures aren't its tree's (a commit by hand at a pause): nothing to judge
+            # the attempt against, so the consolidation stops; the run goes on to its end.
+            return self._stop_consolidation(state, "unmeasured", attempt, None)
+        head = self.ctx.vcs.get_head_sha()
+        target = run_target(state["run_id"], attempt, base, head)
+        res = self._verify_as_refactor(state, CONSOLIDATION, attempt, target, measures)
+        self._verified(state, CONSOLIDATION, "refactor", attempt, res)
+        verified = {
+            "last_verify": _refactor_verified(res, measures),
+            **_verified_step(res),
+            **_waits_after(res),
+            "totals": _verify_totals(verification_duration(res.controls, res.acceptance)),
+        }
+        if res.ok:
+            return {**verified, "consolidation_outcome": None}
+        asked = self._findings(state, base, head, measures)
+        self._consolidated(
+            state,
+            ConsolidationRecord(
+                attempt,
+                "discarded",
+                failed_at=res.failed_at,
+                asked=asked,
+                open=with_reasons(asked, self._reasons(state, base, head, measures)),
+                declared=dict(state.get("refactor_declared") or {}),
+            ),
+        )
+        return {
+            **verified,
+            "attempt_tree": None,
+            "consolidation_outcome": "discarded",
+            "consolidation_failure": {"failed_at": res.failed_at, "error": res.condensed_error},
+        }
+
+    def commit_consolidation(self, state: GraphState) -> dict[str, Any]:
+        """Move the branch to the verified consolidation; one that closed nothing is the last.
+
+        What it was asked and left is drawn from git and the state, never from HEAD's tree: after
+        a kill that moved the branch, the commit repeats and tells the same.
+        """
+        committer = self.ctx.commit_consolidation
+        if committer is None:
+            return {}
+        last_verify = state.get("last_verify") or {}
+        verified = last_verify.get("candidate")
+        candidate = Candidate(**verified) if isinstance(verified, Mapping) else None
+        collateral = list(last_verify.get("collateral") or [])
+        base = state.get("api_base")
+        try:
+            asked, left = self._asked_and_left(state, candidate, last_verify)
+            open_error = None
+        except Exception as error:  # told as unmeasured with the attempt, and why (M3)
+            asked, left = (), None
+            open_error = f"{type(error).__name__}: {error}"
+        try:
+            committed = committer.execute(
+                CommitConsolidationRequest(
+                    run_id=state["run_id"],
+                    attempt=state.get("consolidation_attempt") or 1,
+                    candidate=candidate,
+                    collateral=collateral,
+                    released=released_from_quarantine(
+                        collateral, state.get("status", {}), state.get("reasons", {})
+                    ),
+                    base=base,
+                    base_ref=self.ctx.api_base_ref,
+                    asked=asked,
+                    open=left,
+                    declared=dict(state.get("refactor_declared") or {}),
+                    added=Added.of(last_verify.get("added")),
+                    open_error=open_error,
+                )
+            )
+        except CandidateError as exc:
+            return _blocked(exc, "commit_consolidation")
+        return {
+            **self._advanced(collateral, last_verify),
+            "consolidation_outcome": committed.stopped or "applied",
+            "consolidation_failure": None,
+        }
+
+    def _asked_and_left(
+        self, state: GraphState, candidate: Candidate | None, last_verify: Mapping[str, Any]
+    ) -> tuple[tuple[OpenFinding, ...], tuple[OpenFinding, ...] | None]:
+        """What the attempt was asked, on its parent's measures, and what stays open on its own,
+        with the reasons it declared; nothing known without a base or a candidate."""
+        base = state.get("api_base")
+        if not base or candidate is None:
+            return (), None
+        before = _baseline(state)
+        after = measures_from_record(last_verify.get("measures") or {})
+        asked = self._findings(state, base, candidate.parent, before)
+        reasons = self._reasons(state, base, candidate.parent, before)
+        return asked, with_reasons(self._findings(state, base, candidate.sha, after), reasons)
+
+    def _findings(
+        self, state: GraphState, base: str, head: str, measures: Mapping[str, Measure]
+    ) -> tuple[OpenFinding, ...]:
+        """The findings on what the work wrote in `base..head`, as these measures found them."""
+        target = run_target(state["run_id"], 0, base, head)
+        scope = target_scope(
+            self.ctx.vcs, target, measures, self.ctx.code_paths, self._finding_rules().area
+        )
+        return tuple(finding for _, finding in scope_findings(scope, measures))
+
+    def _reasons(
+        self, state: GraphState, base: str, head: str, measures: Mapping[str, Measure]
+    ) -> dict[str, str]:
+        """The reasons the attempt declared, by the key of the finding each id named: the ids
+        are drawn again from what it was asked, which git and the state keep."""
+        declared = state.get("refactor_declared") or {}
+        if not declared:
+            return {}
+        target = run_target(state["run_id"], 0, base, head)
+        scope = target_scope(
+            self.ctx.vcs, target, measures, self.ctx.code_paths, self._finding_rules().area
+        )
+        return reasons_by_key(declared, {i: f.key for i, f in scope_findings(scope, measures)})
+
+    def _consolidated(self, state: GraphState, record: ConsolidationRecord) -> None:
+        self.ctx.event_log.append(consolidated_event(self.ctx.clock, state["run_id"], record))
 
     def _verified(
         self, state: GraphState, sid: str, role: str, attempt: int, res: VerifyResult
-    ) -> None:
-        """Record how a verification ended, an attempt's or a refactor's."""
+    ) -> int:
+        """Record how a verification ended, an attempt's, a refactor's or the consolidation's,
+        and whether an attempt was idle, with the idle attempts in a row it makes (0.36.0), which
+        it returns: 0 for anything but an implement attempt."""
+        idle = (
+            idle_streak(state.get("idle_attempts", 0), state.get("agent_signal"), res.failed_at)
+            if role == "implement"
+            else 0
+        )
         self.ctx.event_log.append(
             new_event(
                 self.ctx.clock,
                 VERIFY_FINISHED,
                 state["run_id"],
-                scenario_id=sid,
+                scenario_id=None if sid == CONSOLIDATION else sid,
                 data={
                     "role": role,
                     "attempt": attempt,
@@ -1574,12 +2170,16 @@ class _GraphNodes:
                     "tree": res.candidate.tree if res.candidate else None,
                     "collateral": list(res.collateral),
                     "fixed": res.fixed.record() if res.fixed else None,
+                    # The consolidation's has no scenario: its phase says whose it is (0.36.0).
+                    **({"phase": CONSOLIDATION} if sid == CONSOLIDATION else {}),
                     **_held_passed(state, res),
                     # The second run before its collaterals turned green (ADR-0026).
                     **({"waited": res.waited.record()} if res.waited else {}),
+                    **({"idle": idle} if idle else {}),
                 },
             )
         )
+        return idle
 
     def _green_slot(self, state: GraphState) -> int:
         """The attempt that turned the current scenario green; its refactor is filed with it."""
@@ -1593,17 +2193,12 @@ class _GraphNodes:
         if not current_id:
             return {}
 
-        failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
         same = _never_moved(state, current_id)
         conflict = conflict_stands(state)
-        reason: QuarantineReason = "intentos agotados"
-        details = state.get("last_error") or ""
-        if conflict:
-            reason, details = _conflict_quarantine(state, current_id)
-        elif suspicious_driver(failures, self.ctx.paths_driver):
-            reason = "driver_sospechoso"
-            origin = next(f[1] for f in reversed(failures) if f is not None)
-            details = f"{_SUSPICIOUS_DRIVER.format(sid=current_id, origin=origin)}\n{details}"
+        idle = _last_idle(state)
+        reason, details = _quarantine_reason(
+            state, current_id, conflict, idle, self.ctx.paths_driver
+        )
         details, told = _told_same_as_red(state, current_id, same, conflict, details)
         details = _told_waiting(state, current_id, details)
         broken = (state.get("last_verify") or {}).get("guarded_broken") or []
@@ -1618,6 +2213,9 @@ class _GraphNodes:
                 reason=reason,
                 details=details,
                 same_as_red=same,
+                # The last attempt was idle: the person reads what the agent answered (0.36.0).
+                idle_attempts=idle,
+                answer=_idle_answer(state, idle, self.ctx.error_max_chars),
             )
         )
         return {
@@ -1851,6 +2449,9 @@ class _GraphNodes:
             state.get("excluded", {}),
             state.get("same_as_red", []),
         )
+        idle = state.get("idle_reason")
+        if idle and code == int(ExitCode.OK):
+            reason = idle
         return self._finish(state, code, reason, at="end")
 
 
@@ -1863,6 +2464,46 @@ def _green_of(
     record = records[sid]
     green = {"commit": record.commit, "by_lictor": record.by_lictor, "run": record.run}
     return {"green": {**green, "asserted_by": record.asserted_by}}
+
+
+def _last_idle(state: GraphState) -> int:
+    """The idle attempts in a row the scenario ends with, only if its last call was idle.
+
+    A quarantine that doesn't go through `verify` (a declared conflict with no tree to verify)
+    would otherwise carry the count, and the answer, of the attempt before it.
+    """
+    if not is_idle(state.get("agent_signal"), state.get("last_failed_at")):
+        return 0
+    return state.get("idle_attempts", 0)
+
+
+def _quarantine_reason(
+    state: GraphState, sid: str, conflict: bool, idle: int, paths_driver: Sequence[str]
+) -> tuple[QuarantineReason, str]:
+    """Why the scenario goes to quarantine, by `quarantine_class`'s precedence, and its text."""
+    failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
+    kind = quarantine_class(
+        conflict=conflict, idle_attempts=idle, suspicious=suspicious_driver(failures, paths_driver)
+    )
+    details = state.get("last_error") or ""
+    if kind == "conflict":
+        return _conflict_quarantine(state, sid)
+    if kind == IDLE_CLASS:
+        return IDLE_CLASS, f"{idle_note(idle)}\n{details}"
+    if kind == "driver_sospechoso":
+        origin = next(f[1] for f in reversed(failures) if f is not None)
+        return (
+            "driver_sospechoso",
+            f"{_SUSPICIOUS_DRIVER.format(sid=sid, origin=origin)}\n{details}",
+        )
+    return "intentos agotados", details
+
+
+def _idle_answer(state: GraphState, idle: int, max_chars: int) -> str | None:
+    """The end of the agent's last answer when its last attempt was idle (0.36.0), else None."""
+    if not idle:
+        return None
+    return answer_excerpt(state.get("agent_detail") or "", max_chars)
 
 
 def _conflict_quarantine(state: GraphState, sid: str) -> tuple[QuarantineReason, str]:
@@ -1911,7 +2552,7 @@ def _told_waiting(state: GraphState, sid: str, details: str) -> str:
     the second run couldn't prove the tree already met it."""
     notes = []
     held = state.get("person_held", {}).get(sid)
-    if held is not None and state.get("last_failed_at") == "L0-sin-cambios":
+    if held is not None and state.get("last_failed_at") == NO_CHANGES:
         notes.append(unproved_note(sid, held))
     modules = waiting_modules(_person_waits(state), (sid,))
     if modules:
@@ -2019,6 +2660,24 @@ def _pending_files(state: GraphState) -> list[str]:
             s["file"] for s in state.get("scenarios", []) if status.get(s["id"]) != "green"
         )
     )
+
+
+def _scenario_records(scenarios: Sequence[Scenario]) -> list[dict[str, Any]]:
+    """What the state keeps of each scenario of the specification."""
+    return [
+        {"id": s.id.value, "name": s.name, "file": s.file, "line": s.line, "spec_hash": s.spec_hash}
+        for s in scenarios
+    ]
+
+
+def _pending_scenarios(state: GraphState) -> list[PendingScenario]:
+    """Each scenario not green, in the specification's order (0.36.0)."""
+    status = state.get("status", {})
+    return [
+        PendingScenario(s["file"], s["id"], s.get("name", ""))
+        for s in state.get("scenarios", [])
+        if status.get(s["id"]) != "green"
+    ]
 
 
 def _scenario_files(state: GraphState) -> dict[str, str]:
@@ -2169,7 +2828,7 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     )
     state = GraphState(
         run_id="doctor",
-        scenarios=[{"id": s.id.value, "file": s.file} for s in scenarios],
+        scenarios=[{"id": s.id.value, "file": s.file, "name": s.name} for s in scenarios],
         status={sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()},
         reopened=[sid for sid, cls in classes.items() if cls == "reopened"],
         driver_attempts=1,
@@ -2181,11 +2840,50 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     return ctx.prepare_driver.prompt(_GraphNodes(ctx).driver_request(state))
 
 
+def _add_consolidation(
+    builder: StateGraph[Any, Any, Any, Any],
+    nodes: _GraphNodes,
+    untrusted: Callable[[_Node], _Node],
+) -> None:
+    """The consolidation at the end of the run (0.36.0): its three nodes and their edges. Its
+    call and its verification run what the agent left, held off the checkpoint."""
+    builder.add_node("consolidate", untrusted(nodes.consolidate))
+    builder.add_node("verify_consolidation", untrusted(nodes.verify_consolidation))
+    builder.add_node("commit_consolidation", nodes.commit_consolidation)
+    builder.add_conditional_edges(
+        "consolidate",
+        route_consolidate,
+        {
+            "pause": "pause",
+            "consolidate": "consolidate",
+            "verify_consolidation": "verify_consolidation",
+            "assert_scenarios": "assert_scenarios",
+            "report": "report",
+            END: END,
+        },
+    )
+    builder.add_conditional_edges(
+        "verify_consolidation",
+        route_verify_consolidation,
+        {"commit_consolidation": "commit_consolidation", "consolidate": "consolidate", END: END},
+    )
+    builder.add_conditional_edges(
+        "commit_consolidation",
+        route_commit_consolidation,
+        {
+            "pause": "pause",
+            "consolidate": "consolidate",
+            "assert_scenarios": "assert_scenarios",
+            "report": "report",
+        },
+    )
+
+
 def create_graph(
     context: GraphContext,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Build and compile the 16-node LangGraph execution graph."""
+    """Build and compile the 19-node LangGraph execution graph."""
     nodes = _GraphNodes(context)
 
     def route_preflight(state: GraphState) -> str:
@@ -2201,9 +2899,9 @@ def create_graph(
             return "pause"
         if state.get("current") is not None:
             return "implement"
-        # Nothing left to implement: a person asserts what passes unproved, before the end.
-        left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
-        return "assert_scenarios" if left and not state.get("assertion_decision") else "report"
+        # Nothing left to implement: the work's design is consolidated (0.36.0), then a person
+        # asserts what passes unproved, before the end.
+        return route_after_scenarios(state, consolidate=context.consolidate)
 
     def route_verify_edge(state: GraphState) -> str:
         return route_verify(state, max_attempts=context.max_attempts)
@@ -2227,6 +2925,7 @@ def create_graph(
     builder.add_node("refactor", untrusted(nodes.refactor))
     builder.add_node("verify_refactor", untrusted(nodes.verify_refactor))
     builder.add_node("commit_refactor", nodes.commit_refactor)
+    _add_consolidation(builder, nodes, untrusted)
     builder.add_node("quarantine", nodes.quarantine)
     builder.add_node("pause", nodes.pause)
     # It runs the whole acceptance, as the red check does: project code, held off the checkpoint.
@@ -2264,6 +2963,7 @@ def create_graph(
             "report": "report",
             "pause": "pause",
             "assert_scenarios": "assert_scenarios",
+            "consolidate": "consolidate",
         },
     )
     builder.add_conditional_edges(
@@ -2329,6 +3029,8 @@ def create_graph(
             "red_check": "red_check",
             "refactor": "refactor",
             "commit_refactor": "commit_refactor",
+            "consolidate": "consolidate",
+            "commit_consolidation": "commit_consolidation",
             "pick_next": "pick_next",
             "pause": "pause",
             "assert_scenarios": "assert_scenarios",

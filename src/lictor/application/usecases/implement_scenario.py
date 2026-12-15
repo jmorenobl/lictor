@@ -8,8 +8,10 @@ from pathlib import Path
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.run_files import (
+    LictorTools,
     agent_files_dir,
     attempt_prefix,
+    lictor_tools_dir,
     save_prompt,
     unused_path,
 )
@@ -27,7 +29,6 @@ from lictor.domain.controls import (
     agent_command_lines,
     agent_measures,
     agent_measures_text,
-    agent_tools_with_files,
     code_controls,
     runnable_command,
 )
@@ -36,7 +37,14 @@ from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
-from lictor.domain.model import AgentResult, AgentSignal, AgentStatus, AgentTask, Scenario
+from lictor.domain.model import (
+    AgentResult,
+    AgentSignal,
+    AgentStatus,
+    AgentTask,
+    Effort,
+    Scenario,
+)
 from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
     filled,
@@ -47,6 +55,7 @@ from lictor.domain.prompt_lists import (
     person_tests_rule,
     suppressions_rule,
 )
+from lictor.domain.removal import remove_text
 from lictor.domain.rules import error_for_agent
 
 _STOPPED_EARLY_NOTES: dict[str, str] = {
@@ -74,6 +83,7 @@ class ImplementScenarioRequest:
     green_ids: Sequence[str]
     check_commands: Sequence[str]  # what checks its work, from the controls (F83)
     hints: str
+    effort: Effort | None = None  # the role's effort; None: the backend's own
     # What `lictor.json` scopes to some feature files: the scenario's file picks what it hears.
     scoped_hints: Sequence[ScopedHint] = ()
     fixes: Sequence[AgentFix] = ()  # what it runs after its last change, before the checks
@@ -81,6 +91,8 @@ class ImplementScenarioRequest:
     guarded_ids: Sequence[str] = ()
     last_error: str | None = None
     failed_at: str | None = None
+    # Idle attempts in a row before this one (amendment of ADR-0004, 0.36.0): told how to stop.
+    idle_attempts: int = 0
     prompt_template: str | None = None
     agent_failures: int = 0
     last_agent_status: AgentStatus | None = None
@@ -164,9 +176,12 @@ class ImplementScenario:
 
         # Only a control of the code that blocks is the implementer's to meet (ADR-0013, 0014).
         blocking = tuple(c for c in code_controls(request.controls) if c.mode == "block")
-        with agent_files_dir(request.project_root, _profile_files(request, blocking)) as files_dir:
+        with (
+            agent_files_dir(request.project_root, _profile_files(request, blocking)) as files_dir,
+            lictor_tools_dir(request.project_root) as tools,
+        ):
             files = str(files_dir) if files_dir is not None else None
-            prompt = self._prompt(request, raw_template, blocking, files)
+            prompt = self._prompt(request, raw_template, blocking, files, tools)
 
             prefix = attempt_prefix(
                 request.project_root, request.run_id, request.scenario.id.value, request.attempt + 1
@@ -183,7 +198,8 @@ class ImplementScenario:
                 prompt_sha=prompt_sha,
                 cwd=request.project_root,
                 model=request.model,
-                allowed_tools=agent_tools_with_files(request.allowed_tools, files),
+                effort=request.effort,
+                allowed_tools=tools.call_rules(request.allowed_tools, files),
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
@@ -224,6 +240,7 @@ class ImplementScenario:
         template: str,
         blocking: Sequence[CommandControl],
         files: str | None,
+        tools: LictorTools,
     ) -> str:
         measures = [
             replace(measure, command=command)
@@ -241,12 +258,13 @@ class ImplementScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "implement"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "implement"),
+            "{regla_borrar}": remove_text(tools.remove),
             "{regla_verdes}": greens_rule(len(request.green_ids), "implement")
             + guarded_rule(request.guarded_ids),
             "{regla_tests_persona}": person_tests_rule(request.person_tests),
             "{bucle}": loop_rule(request.scenario_check, request.failed_at == "acceptance"),
             **agent_command_lines(
-                request.allowed_tools,
+                tools.call_rules(request.allowed_tools, files),
                 request.check_commands,
                 request.fixes,
                 files,
@@ -273,7 +291,7 @@ def _error_block(request: ImplementScenarioRequest) -> str:
         return block
     failure = (
         f"El intento anterior falló en {request.failed_at or 'verificación'}:\n"
-        f"{error_for_agent(request.failed_at, request.last_error)}"
+        f"{error_for_agent(request.failed_at, request.last_error, idle=request.idle_attempts > 0)}"
     )
     return f"{block}\n{failure}".strip()
 

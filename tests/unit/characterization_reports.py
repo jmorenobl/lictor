@@ -27,7 +27,9 @@ from lictor.adapters.readers.complexity import ComplexityReader
 from lictor.adapters.readers.coverage import CoverageReader
 from lictor.adapters.readers.duplication import DuplicationReader
 from lictor.adapters.readers.junit import JUnitReader
+from lictor.adapters.readers.lizard import LizardReader
 from lictor.adapters.readers.mutation import MutationReader
+from lictor.adapters.readers.structure import StructureReader
 from lictor.application.control_reports import read_and_judge
 from lictor.application.ports import ReportReaders
 from lictor.application.run_files import describe_crash
@@ -53,8 +55,10 @@ READERS = ReportReaders(
     coverage=CoverageReader(),
     mutation=MutationReader(),
     complexity=ComplexityReader(),
+    lizard=LizardReader(),
     duplication=DuplicationReader(),
     api=ApiReader(),
+    structure=StructureReader(),
 )
 
 RAISES = "raises"

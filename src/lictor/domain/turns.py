@@ -11,7 +11,7 @@ the agent ran the whole acceptance, which its loop should do once.
 from dataclasses import dataclass, field
 from typing import Final
 
-from lictor.domain.model import AgentRole, TurnLimits
+from lictor.domain.model import AGENT_ROLES, ROLE_TEXT, AgentRole, TurnLimits
 from lictor.domain.progress import cost_text
 
 # A call at this share of its limit or past it is close to being cut.
@@ -19,7 +19,6 @@ NEAR_SHARE: Final = 0.8
 # `doctor`'s line with each role's limit: never a warning.
 TURN_LIMITS_CHECK: Final = "Turnos por llamada"
 
-_ROLE_TEXT: Final = {"driver": "driver", "implement": "implementación", "refactor": "refactor"}
 _HEADER: Final = (
     "| Papel | Llamadas | Turnos (máximo) | Límite | Desde el 80 % | Cortadas | Perdidas | "
     "Coste perdido | Aceptación entera |",
@@ -86,7 +85,7 @@ class Turns:
 
     def lines(self) -> list[str]:
         """The section of `report.md`: a row for each role, and a warning if any came close."""
-        roles = [(name, self._by_role[name]) for name in _ROLE_TEXT if name in self._by_role]
+        roles = [(name, self._by_role[name]) for name in AGENT_ROLES if name in self._by_role]
         if not roles:
             return ["- *Ninguna llamada al agente.*"]
         rows = [self._row(name, role) for name, role in roles]
@@ -95,7 +94,7 @@ class Turns:
             return [*_HEADER, *rows]
         return [*_HEADER, *rows, "", _warning(near)]
 
-    def _row(self, name: str, role: RoleTurns) -> str:
+    def _row(self, name: AgentRole, role: RoleTurns) -> str:
         limit = str(role.limit) if role.limit else "—"
         lost = {key: cost for key, cost in role.cut.items() if key not in self._verified}
         if name == "driver":
@@ -103,18 +102,17 @@ class Turns:
         else:
             lost_text = f"{len(lost)} | {cost_text(sum(lost.values()))}"
         return (
-            f"| {_ROLE_TEXT[name]} | {role.calls} | {role.most} | {limit} | {role.near} | "
+            f"| {ROLE_TEXT[name]} | {role.calls} | {role.most} | {limit} | {role.near} | "
             f"{len(role.cut)} | {lost_text} | {role.whole_acceptance} |"
         )
 
 
 def limits_detail(limits: TurnLimits) -> str:
     """What `doctor` says of each role's limit, as `report.md` names the roles."""
-    roles: tuple[AgentRole, ...] = ("driver", "implement", "refactor")
-    return " · ".join(f"{_ROLE_TEXT[role]} {limits.for_role(role)}" for role in roles)
+    return " · ".join(f"{ROLE_TEXT[role]} {limits.for_role(role)}" for role in AGENT_ROLES)
 
 
-def _warning(near: list[tuple[str, int]]) -> str:
+def _warning(near: list[tuple[AgentRole, int]]) -> str:
     """Name the limit of each role that came close: each role has its own."""
     total = sum(calls for _, calls in near)
     calls = "1 llamada llegó" if total == 1 else f"{total} llamadas llegaron"

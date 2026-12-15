@@ -20,12 +20,12 @@ Every declaration but an empty one is told: in the journal, in `report.md` and, 
 that was sealed with it, in the line every exit ends with.
 """
 
-import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
 from lictor.domain.errors import ExitCode
+from lictor.domain.marked_line import json_object, marked_text
 from lictor.domain.model import AgentRole, ConflictDeclaration
 from lictor.domain.rules import DRIVER_DECLARED_REMEDY, path_within
 
@@ -87,32 +87,18 @@ def _declared(raw: Mapping[str, object], text: str, readable: bool) -> ConflictD
     return ConflictDeclaration(text, readable, scenarios, rules, driver, reason.strip())
 
 
-def _unquoted(text: str) -> str:
-    """The text without the backticks that wrap it, if they do."""
-    if len(text) > 1 and text.startswith("`") and text.endswith("`"):
-        return text.strip("`").strip()
-    return text
-
-
 def read_declaration(text: str) -> ConflictDeclaration:
     """Read what follows the mark: the JSON object, maybe wrapped in backticks, or nothing."""
     written = text.strip()
-    try:
-        raw = json.loads(_unquoted(written))
-    except ValueError:
-        raw = None
-    found = _declared(raw, written, True) if isinstance(raw, dict) else None
+    raw = json_object(written)
+    found = _declared(raw, written, True) if raw is not None else None
     return found if found is not None else ConflictDeclaration(written, readable=False)
 
 
 def declaration_in(answer: str) -> ConflictDeclaration | None:
     """The last declaration of an agent's answer, from a line that starts with the mark."""
-    found: ConflictDeclaration | None = None
-    for line in answer.splitlines():
-        stripped = line.strip().strip("`").strip()
-        if stripped.startswith(CONFLICT_MARK):
-            found = read_declaration(stripped[len(CONFLICT_MARK) :])
-    return found
+    text = marked_text(answer, CONFLICT_MARK)
+    return read_declaration(text) if text is not None else None
 
 
 def _checked_kind(

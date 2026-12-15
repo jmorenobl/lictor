@@ -8,11 +8,12 @@ template has the placeholder at the start of the line that follows.
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
+from lictor.domain.model import AgentRole
 from lictor.domain.person_tests import WaitingTest
 
-Role = Literal["driver", "implement", "refactor"]
+Role = AgentRole  # the role of the prompt a rule goes to
 
 _KEEP_MOVED: Final = (
     "Mover o juntar las que ya hay no cuenta, aunque sea a otro fichero; cambiar su texto, sí."
@@ -128,6 +129,38 @@ def driver_greens_rule(listed: Sequence[str], integrated: int) -> str:
         f"- Los {integrated} escenarios de los ficheros integrados ya funcionan y sus tests "
         "deben pasar.\n"
     )
+
+
+class PendingScenario(NamedTuple):
+    """A scenario not green, as the driver's prompt names it: its file, its ID and its name."""
+
+    file: str
+    id: str
+    name: str
+
+
+def driver_pending_list(pending: Sequence[PendingScenario]) -> str:
+    """Every scenario the driver must cover, grouped by its feature file (aip §7.1, 0.36.0).
+
+    `pending` holds each scenario not green, in the specification's order.
+    The features come whole further down, among the greens: without this list at the start the
+    driver found its scenarios as it read, and a rejection named the one it missed, one a run.
+    """
+    if not pending:
+        return ""
+    by_file: dict[str, list[str]] = {}
+    for file, sid, name in pending:
+        by_file.setdefault(file, []).append(f"- {sid}: {name}" if name else f"- {sid}")
+    count = len(pending)
+    files = len(by_file)
+    head = (
+        "Escenario pendiente, que necesita su test:"
+        if count == 1
+        else f"Escenarios pendientes, cada uno necesita su test ({count} en "
+        f"{'1 fichero' if files == 1 else f'{files} ficheros'}):"
+    )
+    groups = "\n".join(f"{file}\n" + "\n".join(lines) for file, lines in by_file.items())
+    return f"{head}\n{groups}\n\n"
 
 
 def loop_rule(scenario_check: str | None, after_acceptance: bool) -> str:

@@ -15,8 +15,8 @@ import difflib
 import posixpath
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
 
+from lictor.domain.model import AgentRole
 from lictor.domain.stages import spoken_list
 
 # A prompt spends it every call, and the rules of code of the projects measured fit well below.
@@ -26,7 +26,8 @@ UNVERIFIED_NOTE = "Lictor las da a los agentes y no comprueba que se sigan."
 # What `doctor` shows of a diff since the review: enough to judge, not a whole file (S26).
 MAX_DIFF_LINES = 40
 
-PromptRole = Literal["driver", "implement", "refactor"]
+# Every role's call gets a prompt: its role is an agent role.
+PromptRole = AgentRole
 
 
 _FILE_MODES = ("100644", "100755")

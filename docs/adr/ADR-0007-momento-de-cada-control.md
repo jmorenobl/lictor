@@ -110,3 +110,67 @@ El plan aprobado (decisión 8) fija la primera versión: un campo `stage: attemp
 - **Que `doctor` detecte si la CI ejecuta `lictor check`.** Es una heurística que solo vería algunos sistemas de CI, y su silencio se leería como una garantía.
 - **Comprobar en el `preflight` del run, o en la reanudación, los programas de los controles `check`.** Pararía un run por un programa que no va a usar.
 - **La frase del motivo en cualquier salida.** Con una salida sin commits no queda nada que comprobar, y la frase sería ruido.
+
+## Amendment for 0.36.0 (2026-12-15): `python-uv` declares a `check` control, `suite`
+
+**Status.** Accepted (2026-12-15), after Fable's review of PR #117; Jorge delegated the choice of
+`block`.
+
+**Context.** In plantilla-django (`MEDICION.md`) `uv run pytest` failed 5 tests that depend on the
+order (one suite leaves state another needs clean), while `unit` and the acceptance, run apart,
+both passed: no control of the profile runs everything together, and a run can't see it.
+
+**Decision.**
+
+1. **`python-uv` adds `suite`:** `uv run pytest -q --junitxml {out}`, what the runner collects
+   without a path by the project's configuration, level L2, `report: "junit"`, `mode: "block"`,
+   `"stage": "check"`, `empty_exit_codes: [5]`, `timeout_s: 1800` (`unit` and the acceptance at
+   their 600 each, with room). Point 1 foresaw a profile doing so; point 8, «el perfil
+   `python-uv` no cambia de valores», no longer holds.
+2. **Why `check`:** by point 1's criterion. It repeats what every attempt already runs, so it
+   doesn't fit the attempt's budget, and what it adds (a dependence between suites) is not a
+   failure the agent of one scenario needs to see to correct its work. It costs `check` a second
+   run of `unit` and of the acceptance.
+3. **Why `block` and not `measure`:** a test that fails is a failed test, whichever command runs
+   it. With `measure` a CI that runs `lictor check` exits 0 with the suite red, which is exactly
+   plantilla-django's case. Nothing in a run blocks on it; `lictor check` exits 10. A person can
+   write `"mode": "measure"` or `"enabled": false` by `id`.
+4. **Point 6 accepted a permanent ⚠ when the person chose a `check` control; now the profile
+   chooses it for every project.** So `doctor` tells it with ✓ and a detail while the only `check`
+   controls are the profile's own, and keeps the ⚠ once the person puts any other in `check`. The
+   sentence of the final reason (point 4) stays: what `suite` checks is still unchecked after a
+   run.
+5. **Every mechanism that asks which control runs a file asks only of the controls that ran.**
+   `suite` names every test and loads every helper, and the survey sees it as any other command.
+   Without this it silenced, in every run of the profile:
+   - «tests que un control nombra y no ejecutó» and «Python fuera del código que ningún control
+     lee» (H2): a command with no report read as «trust the survey». Now `unexecuted_changes`
+     gets only what the verification ran (a run's `attempt` controls and the acceptance, or what
+     `check` executed);
+   - «Tests de la CI» and the agent's rule on them (S58), computed over the tests no control
+     names. Now they are computed over the tests a run doesn't execute; when `check` runs all of
+     them too they are «de la CI y `lictor check`», and a test the CI runs is never `solo_check`.
+6. **`check` doesn't fail on what the run accepted.** `lictor_deprecations` set the driver's
+   tests aside by process (`LICTOR_ACCEPTANCE`), so a sealed driver test that warned of what the
+   next pytest removes passed the acceptance and failed `suite`. Now it tells them by path: every
+   command gets `paths.driver` in `LICTOR_DRIVER`, and the plugin lifts its filter around each
+   of their tests. What does still differ is the environment: `suite` runs in the empty
+   verification environment, so tests the skill sends to the CI (services, other databases) run
+   there and may fail it. The skill and `controls.md` say what to do at adoption: run
+   `lictor check --control suite`, and narrow its `run` or drop it.
+7. **Workspaces:** from the root it collects every member's tests; two members with a test file of
+   the same name stop it with «import file mismatch», as they stop the person's `pytest`, which
+   `doctor` already warns of («Nombres de módulo de los tests»).
+8. **The profile stays `python-uv@0.4`.** What a run verifies doesn't change: its attempts, HEAD
+   before it and the driver's commit run the same controls. ADR-0008's point 1 versions what a
+   change makes a run verify differently; `suite` only adds to what `lictor check` verifies, and
+   only fails what the person's `pytest` already fails. One edge does change: a person's `attempt`
+   control that collects `paths.driver` (as `unit` changed to a bare `pytest`) no longer fails on
+   what the next pytest removes in the driver's tests, which are now told by path everywhere. The configuration's fingerprint changes,
+   so a run half done with 0.35.0 doesn't resume.
+
+**Consequences.** `lictor check` goes from 0 to 10 for every `python-uv` project whose bare
+`pytest` fails; every run that commits a green names `suite` in its final reason and in
+`report.md`. Lictor's own `lictor.json` drops it (its `coverage` already runs every test but
+`repro` together, and a bare `pytest` would add the whole `repro`), and so does the light project
+of the repro cases; `test_v0_36_0_suite.py` runs with it on.

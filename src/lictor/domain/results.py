@@ -37,6 +37,7 @@ from lictor.domain.reports import (
     MissingReport,
     Report,
     ReportOf,
+    StructureReport,
 )
 from lictor.domain.rules import score_from_record
 from lictor.domain.verdicts import (
@@ -528,6 +529,7 @@ class RecordedJudged:
     api: RecordedApi | None = None
     # The first skipped cases of a JUnit report; a journal from before 0.27.0 has none (S33).
     skipped: tuple[SkippedCase, ...] = ()
+    structure: int | None = None  # the dead modules of a structure report (0.36.0)
 
 
 @dataclass(frozen=True)
@@ -610,6 +612,7 @@ def control_record(entry: ControlEntry) -> dict[str, object]:
                 **_complexity_record(entry.control, judged.report),
                 **_duplication_record(judged.report),
                 **_api_record(judged.report),
+                **_structure_record(judged.report),
             }
         case Read(reads=reads, verdict=verdict) as read:
             return {
@@ -656,6 +659,16 @@ def _duplication_record(report: Report | None) -> dict[str, object]:
             "code_tokens": report.code_tokens,
         }
     }
+
+
+def _structure_record(report: Report | None) -> dict[str, object]:
+    if not isinstance(report, StructureReport):
+        return {}
+    return {"structure": {"modules": len(report.modules)}}
+
+
+def _structure_from(raw: object) -> int | None:
+    return _int(raw, "modules") if isinstance(raw, dict) else None
 
 
 def _api_record(report: Report | None) -> dict[str, object]:
@@ -814,7 +827,7 @@ def _judgement_from(raw: Mapping[str, object]) -> RecordedJudged | RecordedUnjud
     skipped = _skipped_from(raw.get("skipped_cases", []))
     if skipped is None:
         return None
-    score, complexity, duplication, api = measured
+    score, complexity, duplication, api, structure = measured
     return RecordedJudged(
         was_passed,
         _text(raw, "reason"),
@@ -824,6 +837,7 @@ def _judgement_from(raw: Mapping[str, object]) -> RecordedJudged | RecordedUnjud
         duplication,
         api,
         skipped,
+        structure,
     )
 
 
@@ -844,7 +858,11 @@ def _skipped_case(item: object) -> SkippedCase | None:
 
 
 type _Measured = tuple[
-    Score | None, RecordedComplexity | None, RecordedDuplication | None, RecordedApi | None
+    Score | None,
+    RecordedComplexity | None,
+    RecordedDuplication | None,
+    RecordedApi | None,
+    int | None,
 ]
 
 
@@ -852,20 +870,22 @@ def _measured_from(raw: Mapping[str, object]) -> _Measured | None:
     """What a judged record keeps of what it measured; None if one is there and unreadable."""
     score_raw = raw.get("score")
     complexity_raw, duplication_raw = raw.get("complexity"), raw.get("duplication")
-    api_raw = raw.get("api")
+    api_raw, structure_raw = raw.get("api"), raw.get("structure")
     score = score_from_record(score_raw) if score_raw is not None else None
     complexity = _complexity_from(complexity_raw)
     duplication = _duplication_from(duplication_raw)
     api = _api_from(api_raw)
+    structure = _structure_from(structure_raw)
     found = (
         (score_raw, score),
         (complexity_raw, complexity),
         (duplication_raw, duplication),
         (api_raw, api),
+        (structure_raw, structure),
     )
     if any((written is None) != (read is None) for written, read in found):
         return None
-    return score, complexity, duplication, api
+    return score, complexity, duplication, api, structure
 
 
 def recorded_from_failed_run(read: RecordedRead, recorded: Mapping[str, RecordedControl]) -> bool:

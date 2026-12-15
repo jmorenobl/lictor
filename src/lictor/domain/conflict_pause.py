@@ -228,7 +228,9 @@ def pause_text(sealed: object, pending: Sequence[str], *, name: str | None, repo
         f"{subject}. Decide y reanuda: {dismiss} (seguir así), o {hold} (retenerlos; puedes "
         "nombrar cualquier pendiente). Para corregir los .feature: haz un commit con la "
         "corrección en tu checkout sin integrar la rama de la ejecución y empieza de nuevo con "
-        f"`lictor run --new{branch} --replace` (el driver empieza de cero). Detalle en {report}"
+        f"`lictor run --new{branch} --replace`, que juzga de nuevo el driver: el de HEAD tal "
+        f"como esté, si nombra todos los pendientes, o uno que escribe el agente. Detalle en "
+        f"{report}"
     )
 
 

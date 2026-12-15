@@ -706,6 +706,59 @@ def test_the_tests_only_the_ci_runs_are_told_apart_and_not_as_a_blind_spot() -> 
     )
 
 
+def test_the_tests_a_run_leaves_to_the_ci_and_check_are_the_cis_not_a_blind_spot() -> None:
+    """S58 with `python-uv`'s `suite`: every test is named by a `check` control; what the run
+    doesn't execute is still judged by the run's controls, and the CI's are told apart."""
+    suite = SurveyedCommand("suite", True, tests=True, paths=("tests",))
+    report = _report(
+        commands=(UNIT, ACCEPTANCE, LINT, suite),
+        ci=(_step(35, "uv run pytest tests/e2e", "pytest"),),
+        tests=(
+            SurveyedTests("tests/unit/test_a.py", 3, ("unit", "suite")),
+            SurveyedTests("tests/e2e/test_b.py", 2, ("suite",), (0,)),
+            SurveyedTests("tests/otros/test_c.py", 1, ("suite",)),
+        ),
+    )
+    rules = StartRules(RULES.writable, RULES.driver, FORBIDDEN, check_only=("suite",))
+
+    spots = blind_spots(report, rules)
+
+    assert _kinds(spots) == {"solo_check": ("tests/otros/test_c.py",)}
+    assert spots.in_ci is not None
+    assert spots.in_ci.detail == (
+        "Tests que solo ejecutan la CI y `lictor check`: tests/e2e/test_b.py, 2 tests, con "
+        f"`uv run pytest tests/e2e` ({WORKFLOW}:35). Un run no los ejecuta: un cambio del agente "
+        "puede romperlos y solo lo verán la CI y `lictor check`."
+    )
+    assert ci_only_rule(spots) == (
+        "- Hay tests que solo ejecutan la CI y `lictor check`, después del run, y ni la "
+        "verificación de tu intento ni tú podéis ejecutar: tests/e2e/test_b.py, 2 tests, con "
+        f"`uv run pytest tests/e2e` ({WORKFLOW}:35). Si cambias algo que usan, léelos y "
+        "mantenlos en pie: un fallo ahí no lo verás en el run.\n"
+    )
+
+
+def test_a_ci_group_check_runs_only_in_part_reads_as_the_cis() -> None:
+    suite = SurveyedCommand("suite", True, tests=True, paths=("tests/e2e",))
+    report = _report(
+        commands=(UNIT, ACCEPTANCE, LINT, suite),
+        ci=(_step(35, "uv run pytest", "pytest"),),
+        tests=(
+            SurveyedTests("tests/e2e/test_b.py", 2, ("suite",), (0,)),
+            SurveyedTests("tests/otros/test_c.py", 1, (), (0,)),
+        ),
+    )
+    rules = StartRules(RULES.writable, RULES.driver, FORBIDDEN, check_only=("suite",))
+
+    spots = blind_spots(report, rules)
+
+    assert spots.in_ci is not None
+    assert spots.in_ci.detail.startswith(
+        "Tests que solo ejecuta la CI: tests/e2e/test_b.py, tests/otros/test_c.py, 3 tests"
+    )
+    assert _kinds(spots) == {}
+
+
 def test_without_tests_only_the_ci_runs_the_agent_hears_nothing() -> None:
     assert ci_only_rule(None) == ""
     assert ci_only_rule(blind_spots(_report(), RULES)) == ""

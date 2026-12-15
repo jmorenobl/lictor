@@ -8,13 +8,16 @@ may raise neither; one that lowers them without reaching the limit improves the 
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
 
-from lictor.domain.code_measures import ALONE, WHOLE_PROJECT, RefactorBlock
+from lictor.domain.code_measures import (
+    ALONE,
+    GREEN_SUBJECT,
+    WHOLE_PROJECT,
+    RefactorBlock,
+    Subject,
+    named_lines,
+)
 from lictor.domain.reports import ComplexityReport, FunctionComplexity
-
-# How many functions a message names before it only counts the rest.
-NAMED: Final[int] = 20
 
 
 @dataclass(frozen=True)
@@ -51,12 +54,10 @@ def function_line(function: FunctionComplexity) -> str:
     return f"{function.file}:{function.line} `{function.function}`: {function.complexity}"
 
 
-def named_functions(functions: Sequence[FunctionComplexity]) -> list[str]:
-    """The lines of a list of functions, the first `NAMED` by name and the rest counted."""
-    lines = [f"- {function_line(f)}" for f in functions[:NAMED]]
-    if len(functions) > NAMED:
-        lines.append(f"- y {len(functions) - NAMED} más")
-    return lines
+def named_functions(functions: Sequence[FunctionComplexity], ids: Sequence[str] = ()) -> list[str]:
+    """The lines of a list of functions, the first `NAMED` by name, each with its id if given,
+    and the rest counted."""
+    return named_lines(functions, function_line, ids)
 
 
 def over_limit_reason(over: OverLimit) -> str:
@@ -71,7 +72,11 @@ def over_limit_reason(over: OverLimit) -> str:
 
 
 def refactor_complexity_text(
-    over: OverLimit | None, named: Sequence[FunctionComplexity], command: str | None
+    over: OverLimit | None,
+    named: Sequence[FunctionComplexity],
+    command: str | None,
+    ids: Sequence[str] = (),
+    subject: Subject = GREEN_SUBJECT,
 ) -> str:
     """The lines of the refactor's prompt on complexity: what the green left, and how to measure.
 
@@ -79,16 +84,19 @@ def refactor_complexity_text(
     what is asked; the rest is counted apart. With no measure of the green there is nothing to
     name, and saying the list is empty would be false. With one, an empty list is said: kept
     silent, the agent estimates by eye (F60). The rule is said with it: the refactor feared the
-    discard more than anything (F60).
+    discard more than anything (F60). Every function named is the goal (0.36.0): the threshold,
+    not «at least one».
     """
     if over is None:
         return ""
     return RefactorBlock(
-        f"Complejidad, con un límite de {over.limit} por función, en lo que cambió este "
-        "escenario, medida en la verificación del verde:",
-        named_functions(named),
-        "Baja al menos una; no hace falta arreglarlas todas ahora.",
-        "- Ninguna función de lo que cambió este escenario supera el límite.",
+        f"Complejidad, con un límite de {over.limit} por función, en {subject.changed}, medida "
+        f"en {subject.measured}:",
+        named_functions(named, ids),
+        f"Cada una es tu objetivo: tiene que quedar en {over.limit} o menos. Si una no puede "
+        "bajar sin cambiar el comportamiento, salir de lo que puedes tocar o empeorar otra "
+        "medida, déjala y di por qué en la línea LICTOR: OPEN (abajo).",
+        f"- Ninguna función de {subject.changed} supera el límite.",
         "La verificación descarta el refactor si deja por encima del límite más que el verde, en "
         "total o en la peor función, en todo el proyecto, o si sube la complejidad total del "
         f"proyecto (la suma de todas sus funciones{_green_total(over)}) sin quitar código "

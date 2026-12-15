@@ -1,5 +1,6 @@
 """BuildReport use case for generating .lictor/report.md from event log."""
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -30,21 +31,37 @@ from lictor.domain.conflict_pause import (
     HeldScenarios,
     decision_clause,
 )
+from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
+    PROBE_CROWDED,
+    Crowded,
     DriverMeasures,
     InterfaceMeasure,
     StubMeasure,
+    crowded_from_record,
+    crowded_text,
     lone_catches,
     measures_from_record,
 )
+from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
-from lictor.domain.model import Event, JournalDamage
+from lictor.domain.green_origin import GreenOrigin
+from lictor.domain.model import Event, JournalDamage, role_text
+from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
+from lictor.domain.open_findings import (
+    Design,
+    OpenFinding,
+    design_of,
+    findings_of,
+    with_reasons,
+)
 from lictor.domain.progress import (
+    CONSOLIDATION_OWNER,
     DRIVER_OWNER,
     REFACTOR_ROLE,
     calls_by_role,
@@ -94,6 +111,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
+from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
 from lictor.domain.unexecuted import (
@@ -126,24 +144,25 @@ def _owner_totals(owners: list[dict[str, Any]]) -> dict[str, int | float]:
 
 
 def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> None:
-    """What a call says of the prompt, the model and the CLI it ran with."""
+    """What a call says of the prompt and the CLI it ran with; its model goes by role."""
     sha = data.get("prompt_sha")
     if role and sha:
         info["prompt_shas"][role] = str(sha)
-    if data.get("model"):
-        info["model"] = str(data.get("model"))
     if data.get("cli_version"):
         info["cli_version"] = str(data.get("cli_version"))
 
 
-_FILE_KINDS = ("implementado", "colateral", "cuarentena", "pendiente")
+_FILE_KINDS = ("implementado", "colateral", "ya_se_cumplia", "cuarentena", "pendiente")
 # A file this small tells nothing by its collaterals: one implemented and one along is normal.
 _FEW_SCENARIOS = 3
 
 
 def _file_kind(scenario: Mapping[str, Any]) -> str:
     if scenario["status"] == "green":
-        return "colateral" if scenario["collateral"] or scenario["already_met"] else "implementado"
+        # The code already met it (0.36.0): no sibling's work, so no collateral either.
+        if scenario["already_met"]:
+            return "ya_se_cumplia"
+        return "colateral" if scenario["collateral"] else "implementado"
     return "cuarentena" if scenario["status"] == "quarantined" else "pendiente"
 
 
@@ -154,8 +173,9 @@ def _file_lines(info: Mapping[str, Any], total_cost: float) -> list[str]:
     if not by_file:
         return ["- *Ningún escenario en esta ejecución.*"]
     lines = [
-        "| Fichero | Implementados | Colaterales | Cuarentena | Pendientes | Coste |",
-        "|---|---|---|---|---|---|",
+        "| Fichero | Implementados | Colaterales | Ya se cumplían | Cuarentena | Pendientes "
+        "| Coste |",
+        "|---|---|---|---|---|---|---|",
     ]
     for file, counts in sorted(by_file.items()):
         cells = " | ".join(str(counts[kind]) for kind in _FILE_KINDS)
@@ -206,6 +226,28 @@ def _seconds_between(start: str, end: str) -> int | None:
     return int(elapsed.total_seconds() * _MS_PER_SECOND)
 
 
+def _verification_of(
+    info: dict[str, Any], ev: Event, *, refactor: bool
+) -> tuple[str, str, dict[str, Any] | None]:
+    """Whose a verification is: its name in the report, the label of a refactor's attempt, and
+    the record its time adds to; the consolidation's is its own (0.36.0)."""
+    if ev.data.get("phase") == CONSOLIDATION:
+        return CONSOLIDATION_OWNER, CONSOLIDATION_OWNER, info["consolidation"]
+    sid = ev.scenarioid
+    return str(sid), "refactor", _verified_owner(info, sid, refactor=refactor)
+
+
+def _verified_outcome(data: Mapping[str, Any]) -> str:
+    """A verification's cell in the attempts table: green, or where it failed."""
+    return "verde" if data.get("ok") else str(data.get("failed_at") or "falló")
+
+
+def _error_cell(data: Mapping[str, Any]) -> str:
+    """Where a verification's full error is, or a dash."""
+    error_path = data.get("error_path")
+    return f"`{error_path}`" if error_path else "-"
+
+
 def _verified_owner(
     info: dict[str, Any], sid: str | None, *, refactor: bool
 ) -> dict[str, Any] | None:
@@ -230,7 +272,7 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     if timing is None:
         return
     attempt = ev.data.get("attempt")
-    which = f"intento {attempt}, " if attempt is not None else ""
+    which = f"{attempt_label(attempt)}, " if attempt is not None else ""
     took = ev.data.get("duration_ms")
     info["red_checks"].append(
         (f"- {which}{outcome}: {timing}", took if isinstance(took, int) else 0)
@@ -249,13 +291,54 @@ def _released_line(
     sid: str, reason: str, data: Mapping[str, Any], commit: str, left: Mapping[str, Any]
 ) -> str:
     """A scenario that left its quarantine: why it went there, and what made it pass (S70)."""
-    line = f"- **{sid}**: estaba en cuarentena ({reason}); {released_how(data)} en `{commit}`"
+    line = (
+        f"- **{sid}**: estaba en cuarentena ({reason}); {released_how(data)}, registrado en "
+        f"`{commit}`"
+    )
     if reason != "spec_conflict":
         return line
     # F54 judges a declared conflict by the tree, not by its text: this one refuted it.
     declared = str(left.get("last_error") or "").strip()
     refuted = f"{line}. El conflicto que declaró quedó refutado por ese árbol"
     return f"{refuted}:\n  ```\n  {declared}\n  ```" if declared else refuted
+
+
+def _without_agent_line(
+    who: str, data: Mapping[str, Any], origin: GreenOrigin | None, commit: str
+) -> tuple[str, str] | None:
+    """The section and line of a green the agent wasn't called for: what the interface proved,
+    what the code met before the run, or a collateral with the commit that turned it green."""
+    if data.get("proof") == "interface":
+        return "already_met", (
+            f"{who}: el código ya lo cumplía; su test falla cuando la interfaz devuelve otro "
+            f"valor, y pasó sin llamar al agente en `{commit}`"
+        )
+    if origin is not None and origin.before_run:
+        # Not a sibling's work (0.36.0): the sealed driver's test passed when the run began.
+        return "already_met", (
+            f"{who}: {origin.text()}: el test del driver sellado ya pasaba en "
+            f"`{origin.commit[:12]}`, y se registró sin llamar al agente en `{commit}`"
+        )
+    if not data.get("collateral"):
+        return None
+    how = f"{origin.text()}, sin llamar al agente" if origin else "sin llamar al agente"
+    return "collateral", f"{who}: {how}; registrado en `{commit}`"
+
+
+def _already_met(data: Mapping[str, Any], origin: GreenOrigin | None) -> bool:
+    """Whether the code already met it: the interface proved it, or it passed before the run."""
+    return data.get("proof") == "interface" or (origin is not None and origin.before_run)
+
+
+def _mark_green(row: dict[str, Any], data: Mapping[str, Any], *, already_met: bool) -> None:
+    """A scenario's row once green: its commit, how it got there and its attempts."""
+    row["status"] = "green"
+    row["commit"] = str(data.get("commit", "-"))
+    row["collateral"] = bool(data.get("collateral"))
+    row["already_met"] = already_met
+    raw_attempts = data.get("attempt", data.get("attempts", 1))
+    if isinstance(raw_attempts, (int, str)):
+        row["attempts"] = max(row["attempts"], int(raw_attempts))
 
 
 def _released_lines(info: dict[str, Any]) -> list[str]:
@@ -339,13 +422,32 @@ def _quarantine_lines(info: dict[str, Any]) -> list[str]:
         return ["- *Ningún escenario en cuarentena.*"]
     lines: list[str] = []
     for q_id, q_data in sorted(info["quarantines"].items()):
-        lines.append(f"- **{q_id}**: {q_data['reason']}")
+        lines.append(f"- **{q_id}**: {q_data['reason']}{_idle_count(q_data.get('idle_attempts'))}")
         if q_data.get("last_error"):
             lines.extend(["  ```", f"  {q_data['last_error']}", "  ```"])
+        lines.extend(_answer_lines(q_data.get("answer")))
     if any(m.declared for *_, m in info["driver_measures"]):
         # The stubs a quarantined scenario still has carry Lictor's mark in the branch (ADR-0021).
         lines.append(f"- *{QUARANTINED_STUBS_NOTE}*")
     return lines
+
+
+def _idle_count(idle: object) -> str:
+    """How many attempts in a row ended idle, as the quarantine's event counted them (0.36.0)."""
+    if not isinstance(idle, int) or isinstance(idle, bool) or idle < 1:
+        return ""
+    return f" ({idle} {'intento' if idle == 1 else 'intentos'} sin cambios ni declaración al final)"
+
+
+def _answer_lines(answer: object) -> list[str]:
+    """The end of the agent's last answer, when its last attempt was idle: for the person only."""
+    if not isinstance(answer, str) or not answer.strip():
+        return []
+    body = [f"  {line}" for line in answer.splitlines()]
+    # A fence longer than any run of backticks in the answer: its own ``` don't close the block.
+    longest = max((len(run) for run in re.findall(r"`+", answer)), default=0)
+    fence = "  " + "`" * max(4, longest + 1)
+    return ["  Lo que respondió el agente, sin que Lictor lo lea:", fence, *body, fence]
 
 
 def _red_check_lines(info: dict[str, Any]) -> list[str]:
@@ -361,7 +463,12 @@ def _total_duration(info: dict[str, Any]) -> str:
     verification environment, so the wall clock is the one that matches what the person waited.
     """
     owners = _owner_totals(
-        [*info["scenarios"].values(), info["driver"], *info["refactors"].values()]
+        [
+            *info["scenarios"].values(),
+            info["driver"],
+            *info["refactors"].values(),
+            info["consolidation"],
+        ]
     )
     split = (
         f"agente {duration_text(int(owners['agent_ms']))}, "
@@ -416,6 +523,8 @@ def _refactor_of(info: dict[str, Any], sid: str) -> dict[str, Any]:
         "outside": NOTHING_OUTSIDE,
         "rewritten": NOTHING_REWRITTEN,
         "added": NOTHING_ADDED,
+        "open": (),
+        "open_error": "",
     }
     return refactors.setdefault(sid, {**_new_owner(), **blank})
 
@@ -444,7 +553,75 @@ def _refactor_lines(info: Mapping[str, Any]) -> list[str]:
         if outside.text():
             lines.append(f"  - Fuera de lo que cambió su escenario: {outside.text()}")
         lines.extend([*refactor["added"].report_lines(), *refactor["rewritten"].report_lines()])
+        lines.extend(_open_lines(refactor))
     return lines or ["- *Ningún refactor.*"]
+
+
+def _open_lines(refactor: Mapping[str, Any]) -> list[str]:
+    """What a refactor left open; one that was called but whose open list nothing measured says
+    so, never «nothing open» (0.36.0)."""
+    found: tuple[OpenFinding, ...] | None = refactor["open"]
+    if found is not None:
+        return [f"  - Abierto: {finding.text()}" for finding in found]
+    if refactor["status"] == "skipped":
+        return []
+    why = f" ({refactor['open_error']})" if refactor["open_error"] else ""
+    return [f"  - Abierto: sin medir{why}"]
+
+
+def _owners(info: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Whoever spent in the run: each scenario, the driver, each refactor and the consolidation."""
+    consolidation = info["consolidation"]
+    return [
+        *info["scenarios"].values(),
+        *([info["driver"]] if info["driver_seen"] else []),
+        *info["refactors"].values(),
+        *([consolidation] if consolidation["calls"] or consolidation["verify_ms"] else []),
+    ]
+
+
+def _consolidation_section(info: Mapping[str, Any]) -> list[str]:
+    """«Consolidación»: each attempt at the end of the run and why it stopped, with its cost
+    (0.36.0); nothing when the run never consolidated."""
+    consolidation = info["consolidation"]
+    if not consolidation["lines"] and not consolidation["calls"]:
+        return []
+    spent = duration_text(consolidation["agent_ms"] + consolidation["verify_ms"])
+    cost = (
+        f"- Coste: {calls_text(consolidation['calls'])}, "
+        f"{cost_text(consolidation['cost_usd'], _COST_DECIMALS)}, {spent}"
+    )
+    return [*consolidation["lines"], cost]
+
+
+def _design_section(info: Mapping[str, Any]) -> list[str]:
+    """«Diseño», once the run reached its end: before it, nothing measured what it left."""
+    return ["", "## Diseño", *_design_lines(info)] if info["reached_finish"] else []
+
+
+def _design_lines(info: Mapping[str, Any]) -> list[str]:
+    """What stays open on what the work wrote, with the reasons the refactors gave (0.36.0).
+
+    A refactor's reason follows its finding's key; the run's end measures afresh, so the reason
+    of the last refactor that declared one for that key is the one told.
+    """
+    found: Design = info["design_open"]
+    if found == "unmeasured":
+        return ["- *Sin medir en este run.*"]
+    if found == "no_controls":
+        return ["- *Ningún control mide el código.*"]
+    if not found:
+        return ["- *Nada abierto en lo que cambió el trabajo.*"]
+    reasons = {
+        **{
+            f.key: f.reason
+            for refactor in info["refactors"].values()
+            for f in refactor["open"] or ()
+            if f.reason
+        },
+        **info["consolidation"]["reasons"],
+    }
+    return [f"- {with_reasons([f], reasons)[0].text()}" for f in found]
 
 
 def _add_call(owner: dict[str, Any], data: Mapping[str, Any], *, count_attempt: bool) -> None:
@@ -492,6 +669,8 @@ def _judged_score(judged: RecordedJudged) -> str:
     if judged.duplication is not None:
         d = judged.duplication
         return f", {describe_duplication(d.clones, d.in_clones, d.code_tokens)}"
+    if judged.structure is not None:
+        return f", {describe_structure(judged.structure)}"
     if judged.api is not None:
         a = judged.api
         described = describe_api(a.symbols, a.base, len(a.broken), len(a.accepted), a.problem)
@@ -705,12 +884,35 @@ def _note_durations(
 
 
 def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
-    """The public names a sealed driver created (S64), by its commit; nothing if unmeasured."""
+    """The public names a sealed driver created (S64), by its commit; nothing if unmeasured.
+
+    A driver sealed as HEAD holds it has no commit of its own: nothing is put down to it, and
+    the driver files changed since the newest commit of a run are named instead (0.36.0).
+    """
+    if sealed.get("no_driver_commit"):
+        return _no_commit_lines(sealed)
     names = sealed.get("public_names")
     if not isinstance(names, list):
         return []
     named = ", ".join(f"`{n}`" for n in names) or "ningún nombre público nuevo"
     return [f"- `{_short(str(sealed.get('commit', '')))}`: {named}"]
+
+
+def _no_commit_lines(sealed: Mapping[str, Any]) -> list[str]:
+    """A driver sealed as HEAD holds it: attempt 0, with no agent called, or an attempt whose
+    call changed nothing. Either way it has no commit of its own."""
+    head = _short(str(sealed.get("commit", "")))
+    attempt = sealed.get("attempt")
+    if attempt == HEAD_ATTEMPT:
+        said = f"- Driver de HEAD (`{head}`), sellado sin llamar a ningún agente: "
+    else:
+        said = f"- El intento {attempt} no cambió nada; se selló el driver de HEAD (`{head}`): "
+    lines = [f"{said}no tiene commit propio, y ninguna interfaz se le atribuye."]
+    changed = sealed.get("driver_changed")
+    if isinstance(changed, list):
+        named = ", ".join(f"`{path}`" for path in changed) or "ninguno"
+        lines.append(f"- Ficheros del driver cambiados desde el último commit de un run: {named}.")
+    return lines
 
 
 def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | None:
@@ -767,6 +969,7 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Tests que prueba un solo valor",
         *_lone_catch_lines(info["driver_measures"]),
+        *_crowded_lines(info["driver_measures"], info["probe_crowded"]),
         "",
         "## Datos de un Dado que no llegan al código",
         *_unused_given_lines(info["driver_measures"]),
@@ -834,6 +1037,22 @@ def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[st
         "",
         *(f"- **{sid}**: solo con `{name}`" for sid, name in sorted(lone.items())),
     ]
+
+
+def _crowded_lines(
+    entries: list[tuple[int, str, DriverMeasures]], probe: Sequence[Crowded] = ()
+) -> list[str]:
+    """The runs that should have judged tests alone and ran more (0.36.0), of the last red check
+    and of the probe at the end: told under the section of what the constants proved, which
+    those runs measured."""
+    last = max(entries, key=lambda entry: entry[:2])[2].crowded if entries else ()
+    told = (crowded_text(last), _probe_crowded_text(probe))
+    return [line for text in told if text for line in ("", f"*{text}*")]
+
+
+def _probe_crowded_text(probe: Sequence[Crowded]) -> str | None:
+    told = crowded_text(probe)
+    return f"En la prueba del final: {told[0].lower()}{told[1:]}" if told else None
 
 
 def _retired_lines(info: Mapping[str, Any]) -> list[str]:
@@ -931,7 +1150,12 @@ def _driver_measure_lines(
     lines = [_MEASURES_NOTE]
     for attempt, step, measures in sorted(entries, key=lambda entry: entry[:2]):
         where = f" (`{step}`)" if step else ""
-        lines += ["", f"### Intento {attempt}{where}", *_measure_totals(measures), ""]
+        lines += [
+            "",
+            f"### {attempt_label(attempt, capital=True)}{where}",
+            *_measure_totals(measures),
+            "",
+        ]
         lines += [
             "| Escenario | Rojo | Stubs, por constante | Con C | Interfaz | "
             "Falla en, por modo | "
@@ -948,7 +1172,7 @@ def _status_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
     lines = [_UNCLASSIFIED_NOTE]
     for attempt, step, measures in sorted(entries, key=lambda entry: entry[:2]):
         where = f" (`{step}`)" if step else ""
-        lines += ["", f"### Intento {attempt}{where}", ""]
+        lines += ["", f"### {attempt_label(attempt, capital=True)}{where}", ""]
         declared = measures.declared
         if declared is None:
             lines += ["| Escenario | Rojo |", "|---|---|"]
@@ -1160,6 +1384,9 @@ def _scenario_table(
     if refactors:
         spent = {**_new_owner(), **_owner_totals(refactors)}
         lines.append(_row("refactor", "Todos los refactors", "-", spent))
+    consolidation = info["consolidation"]
+    if consolidation["calls"] or consolidation["lines"]:
+        lines.append(_row(CONSOLIDATION_OWNER, "Consolidación del diseño", "-", consolidation))
     if not owners:
         return lines
     tokens = f"{totals['tokens_in']} / {totals['tokens_out']}"
@@ -1230,6 +1457,9 @@ class BuildReport:
                 if isinstance(evidence, dict)
                 else ev.data.get("step") or ev.data.get("raw")
             )
+            # An attempt of the consolidation and the stop after it share their number (0.36.0).
+            if ev.type == CONSOLIDATED:
+                where = ev.data.get("outcome")
             key = (ev.type, ev.runid, ev.scenarioid, ev.data.get("role"), attempt, where)
             seen[key] = ev
         return list(seen.values())
@@ -1262,7 +1492,7 @@ class BuildReport:
         info: dict[str, Any] = {
             "lictor_version": "0.1.0",
             "cli_version": "desconocido",
-            "model": "desconocido",
+            "by_model": SpendByModel(),
             "profile": "desconocido",
             "prompt_shas": {},
             "exit_code": 0,
@@ -1292,6 +1522,7 @@ class BuildReport:
             "skipped_cases": {},
             "rejected_drivers": [],
             "driver_measures": [],
+            "probe_crowded": (),
             "red_checks": [],
             "reopened": [],
             "reregistered": [],
@@ -1318,6 +1549,10 @@ class BuildReport:
             "driver": {**_new_owner(), "status": "-"},
             # What each refactor ended in and cost, by scenario (ADR-0010): apart from its green.
             "refactors": {},
+            # What the consolidation at the end of the run cost, and its attempts (0.36.0).
+            "consolidation": {**_new_owner(), "lines": [], "reasons": {}},
+            # What stays open on what the work wrote, from `run.finished` (0.36.0).
+            "design_open": "unmeasured",
             "driver_seen": False,
             # The person's tests that wait for a scenario, and the second runs (ADR-0026).
             "person_tests": PersonTestsReport(),
@@ -1348,10 +1583,12 @@ class BuildReport:
             "lictor.scenario.reopened.v1": self._on_scenario_reopened,
             "lictor.scenario.reregistered.v1": self._on_scenario_reregistered,
             REFACTORED: self._on_scenario_refactored,
+            CONSOLIDATED: self._on_consolidated,
             UNEXECUTED: self._on_unexecuted,
             CONFLICT_DECIDED: self._on_conflict_decided,
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
+            PROBE_CROWDED: self._on_probe_crowded,
         }
         handler = handlers.get(ev.type)
         if handler is not None:
@@ -1404,35 +1641,22 @@ class BuildReport:
         sid = ev.scenarioid
         commit = str(ev.data.get("commit", ""))[:12]
         released = ev.data.get("quarantined")
+        origin = GreenOrigin.of(ev.data.get("origin"))
         if sid and isinstance(released, str):
             # It left its quarantine (S70): no longer counted there, and told apart.
             left = info["quarantines"].pop(sid, {})
             info["released"].append(_released_line(sid, released, ev.data, commit, left))
-        elif ev.data.get("proof") == "interface":
-            info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
-            info["already_met"].append(
-                f"- **{sid}**: el código ya lo cumplía; su test falla cuando la interfaz devuelve "
-                f"otro valor, y pasó sin llamar al agente en `{commit}`"
-            )
-        elif ev.data.get("collateral"):
-            after = ev.data.get("after_refactor")
-            how = f"tras el refactor de {after}" if after else "sin llamar al agente"
-            info["collateral"].append(
-                f"- **{sid}**: pasó {how} en `{str(ev.data.get('commit', ''))[:12]}`"
-            )
+        else:
+            if ev.data.get("proof") == "interface":
+                info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
+            told = _without_agent_line(f"- **{sid}**", ev.data, origin, commit)
+            if told is not None:
+                info[told[0]].append(told[1])
         if sid and not ev.data.get("collateral"):
             info["green_rewrites"].green(sid, ev.data)
         if sid and sid in info["scenarios"]:
-            info["scenarios"][sid]["status"] = "green"
-            info["scenarios"][sid]["commit"] = str(ev.data.get("commit", "-"))
-            info["scenarios"][sid]["collateral"] = bool(ev.data.get("collateral"))
-            info["scenarios"][sid]["already_met"] = ev.data.get("proof") == "interface"
+            _mark_green(info["scenarios"][sid], ev.data, already_met=_already_met(ev.data, origin))
             info["conflicts"].scenario(sid, "verde")
-            raw_attempts = ev.data.get("attempt", ev.data.get("attempts", 1))
-            if isinstance(raw_attempts, (int, str)):
-                info["scenarios"][sid]["attempts"] = max(
-                    info["scenarios"][sid]["attempts"], int(raw_attempts)
-                )
 
     @staticmethod
     def _on_scenario_asserted(ev: Event, info: dict[str, Any]) -> None:
@@ -1466,6 +1690,9 @@ class BuildReport:
             info["quarantines"][sid] = {
                 "reason": str(ev.data.get("reason", "cuarentena")),
                 "last_error": str(ev.data.get("last_error") or ev.data.get("details") or ""),
+                # The idle attempts in a row, and what the agent answered last (0.36.0).
+                "idle_attempts": ev.data.get("idle_attempts"),
+                "answer": ev.data.get("answer"),
             }
 
     @staticmethod
@@ -1508,6 +1735,10 @@ class BuildReport:
         info["driver_seen"] = True
         info["driver"]["status"] = "comprobado"
 
+    @staticmethod
+    def _on_probe_crowded(ev: Event, info: dict[str, Any]) -> None:
+        info["probe_crowded"] = crowded_from_record(ev.data.get("crowded")) or ()
+
     def _on_driver_measured(self, ev: Event, info: dict[str, Any]) -> None:
         measures = measures_from_record(ev.data)
         if measures is not None:
@@ -1524,7 +1755,7 @@ class BuildReport:
         if ev.data.get("final"):
             info["driver"]["status"] = "rechazado"
         info["rejected_drivers"].append(
-            f"- Intento {ev.data.get('attempt')}: {ev.data.get('reason')} "
+            f"- {attempt_label(ev.data.get('attempt'), capital=True)}: {ev.data.get('reason')} "
             f"(`{ev.data.get('error_path')}`)"
         )
 
@@ -1556,13 +1787,27 @@ class BuildReport:
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
             info["totals"] = totals
+        info["design_open"] = design_of(ev.data.get("design_open"), ev.data.get("design_gap"))
+
+    @staticmethod
+    def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
+        """An attempt of the consolidation, or why it stopped (0.36.0)."""
+        info["consolidation"]["lines"].extend(consolidation_lines(ev.data))
+        # The reasons it declared, which «Diseño» tells after the refactors' (0.36.0).
+        for finding in findings_of(ev.data.get("open")) or ():
+            if finding.reason:
+                info["consolidation"]["reasons"][finding.key] = finding.reason
+        commit = ev.data.get("commit")
+        if isinstance(commit, str) and commit:
+            info["consolidation"]["commit"] = commit
 
     def _on_agent_denied(self, ev: Event, info: dict[str, Any]) -> None:
         denials = ev.data.get("denials")
         if not isinstance(denials, list):
             return
         # The owner says the role: a scenario's calls implement it, the driver's write it (F15).
-        where = f"{ev.scenarioid or DRIVER_OWNER}, intento {ev.data.get('attempt', '?')}"
+        owner = CONSOLIDATION_OWNER if ev.data.get("phase") == CONSOLIDATION else None
+        where = f"{owner or ev.scenarioid or DRIVER_OWNER}, intento {ev.data.get('attempt', '?')}"
         for denial in denials:
             if isinstance(denial, dict):
                 tool = str(denial.get("tool", "")) or "?"
@@ -1579,10 +1824,20 @@ class BuildReport:
             refactor["added"] = Added.of(ev.data.get("added"))
             refactor["skipped"] = skip_reason_of(ev.data.get("skipped"))
             refactor["outside"] = Outside.of(ev.data.get("outside"))
+            refactor["open"] = findings_of(ev.data.get("open"))
+            refactor["open_error"] = str(ev.data.get("open_error") or "")
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
         _note_versions(info, role, ev.data)
+        if ev.data.get("phase") == CONSOLIDATION:
+            # The consolidation's call: the refactor's role, no scenario and no driver (0.36.0).
+            if ev.data.get("status") == "not_started":
+                info["not_started"] += 1
+                return
+            info["turns"].add(_turns_call(role, None, ev.data))
+            _add_call(info["consolidation"], ev.data, count_attempt=False)
+            return
         sid = ev.scenarioid
         if sid is None:
             info["driver_seen"] = True
@@ -1592,6 +1847,7 @@ class BuildReport:
             info["not_started"] += 1
             return
         info["turns"].add(_turns_call(role, sid, ev.data))
+        info["by_model"].add(ev.data)
         scen = info["driver"] if sid is None else info["scenarios"].get(sid)
         if sid is not None and role == REFACTOR_ROLE:
             scen = _refactor_of(info, sid)
@@ -1599,6 +1855,8 @@ class BuildReport:
             _add_call(scen, ev.data, count_attempt=role != REFACTOR_ROLE)
 
     def _process_verify_finished(self, ev: Event, info: dict[str, Any]) -> None:
+        """A verification of a scenario's attempt, of its refactor or of the consolidation
+        (0.36.0): one body for all, so nothing they measured drops by omission."""
         sid = ev.scenarioid
         controls = recorded_controls(ev.data.get("controls"))
         acceptance = acceptance_from_record(ev.data.get("acceptance"))
@@ -1606,8 +1864,8 @@ class BuildReport:
         attempt = ev.data.get("attempt")
         if ev.data.get("ok") and isinstance(attempt, int):
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
-        info["held"].verified(str(sid), ev.data)
-        owner = _verified_owner(info, sid, refactor=refactor)
+        name, label, owner = _verification_of(info, ev, refactor=refactor)
+        info["held"].verified(name, ev.data)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info["durations"], controls, acceptance)
@@ -1617,16 +1875,13 @@ class BuildReport:
         if not ev.data.get("ok") and not refactor and failed_at:
             info["failed_by_level"][str(failed_at)] += 1
 
-        attempt = f"{ev.data.get('attempt')} (refactor)" if refactor else ev.data.get("attempt")
-        outcome = "verde" if ev.data.get("ok") else str(ev.data.get("failed_at") or "falló")
-        outcome += _note_fix(info, str(sid), attempt, ev.data)
-        error_path = ev.data.get("error_path")
-        error_cell = f"`{error_path}`" if error_path else "-"
-        info["attempts"].append(f"| {sid} | {attempt} | {outcome} | {error_cell} |")
-        info["person_tests"].second_run(f"de {sid}, intento {attempt}", ev.data.get("waited"))
+        attempt = f"{attempt} ({label})" if refactor else attempt
+        outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
+        info["attempts"].append(f"| {name} | {attempt} | {outcome} | {_error_cell(ev.data)} |")
+        info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 
         for control_id, recorded in controls.items():
-            where = f"**{control_id}** ({sid}, intento {attempt})"
+            where = f"**{control_id}** ({name}, intento {attempt})"
             self._process_control(info, where, recorded, controls)
             _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
         if ev.data.get("ok"):
@@ -1679,16 +1934,13 @@ class BuildReport:
         waiting = _to_assert_waiting(info)
         pending = len(info["scenarios"]) - greens - quarantined - held_count
         refactors = list(info["refactors"].values())
-        owners = [
-            *info["scenarios"].values(),
-            *([info["driver"]] if info["driver_seen"] else []),
-            *refactors,
-        ]
+        consolidation = info["consolidation"]
+        owners = _owners(info)
         totals = _owner_totals(owners)
         split = calls_by_role(
             driver=info["driver"]["calls"],
             implement=_calls_of(info["scenarios"].values()),
-            refactor=_calls_of(refactors),
+            refactor=_calls_of([*refactors, consolidation]),
         )
 
         lines = [
@@ -1730,7 +1982,13 @@ class BuildReport:
                 info["green_rewrites"].section_lines(),
             )
         )
-        lines.extend(["", "## Refactors", *_refactor_lines(info)])
+        lines.extend(
+            [
+                *["", "## Refactors", *_refactor_lines(info)],
+                *_section("Consolidación", _consolidation_section(info)),
+                *_design_section(info),
+            ]
+        )
 
         lines.extend(["", "## Denegaciones"])
         lines.extend(info["denials"] or ["- *El backend no denegó nada al agente.*"])
@@ -1738,6 +1996,7 @@ class BuildReport:
         lines.extend(_attempt_sections(info))
 
         lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
+        lines.extend(["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])])
         lines.extend(["", "## Turnos del agente", *info["turns"].lines()])
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
@@ -1795,7 +2054,7 @@ class BuildReport:
                 "## Versiones",
                 f"- **Lictor**: {info['lictor_version']}",
                 f"- **CLI**: {info['cli_version']}",
-                f"- **Modelo**: {info['model']}",
+                f"- **Modelos**: {', '.join(info['by_model'].models()) or UNKNOWN_MODEL}",
                 f"- **Perfil**: {info['profile']}",
             ]
         )
@@ -1807,6 +2066,27 @@ class BuildReport:
 
         lines.append("")
         return "\n".join(lines)
+
+
+_MODEL_SPEND_HEADER: Final = (
+    "| Papel | Modelo | Esfuerzo | Llamadas | Turnos | Coste |",
+    "|---|---|---|---|---|---|",
+)
+
+
+def _model_spend_lines(by_model: SpendByModel) -> list[str]:
+    """Calls, turns and cost of each role by model and effort: runs with other models compare."""
+    rows = by_model.rows()
+    if not rows:
+        return ["- *Ninguna llamada al agente.*"]
+    return [
+        *_MODEL_SPEND_HEADER,
+        *(
+            f"| {role_text(role)} | {model} | {effort or '—'} | {spend.calls} | "
+            f"{spend.turns} | {cost_text(spend.cost_usd, _COST_DECIMALS)} |"
+            for (role, model, effort), spend in rows
+        ),
+    ]
 
 
 def _held_summary(held: int) -> list[str]:

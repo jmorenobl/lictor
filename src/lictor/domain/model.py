@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal, get_args
 
 from lictor.domain.errors import SpecError
 
@@ -141,6 +141,53 @@ class Totals:
 
 
 AgentRole = Literal["driver", "implement", "refactor"]
+# The one list of the roles: each per-role type has a field of each, in this order (a test holds
+# it), so a new role is a new entry here and a field in each.
+AGENT_ROLES: Final[tuple[AgentRole, ...]] = get_args(AgentRole)
+# The effort a role's call asks of the model, the values the backend's `--effort` takes.
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+EFFORTS: Final[tuple[Effort, ...]] = get_args(Effort)
+# How the reports and `doctor` name each role, in Spanish: a key for each of `AGENT_ROLES`.
+ROLE_TEXT: Final[Mapping[AgentRole, str]] = {
+    "driver": "driver",
+    "implement": "implementación",
+    "refactor": "refactor",
+}
+
+
+def role_text(role: str) -> str:
+    """How a role read from the journal is named: its text, or itself if no role has it."""
+    return next((text for known, text in ROLE_TEXT.items() if known == role), role)
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """The model a role's calls use, and the effort they ask of it."""
+
+    model: str
+    effort: Effort | None = None  # None: the backend's own effort, nothing asked
+
+
+@dataclass(frozen=True)
+class RoleModels:
+    """The model and the effort of each role's calls: every role may have its own.
+
+    The driver writes the tests of a whole phase, the implementer one scenario and the refactor
+    tidies a green: a cheaper model or a lower effort may do for some, and the report sets each
+    role's cost by its model, so that runs with different choices can be compared.
+    """
+
+    driver: ModelChoice
+    implement: ModelChoice
+    refactor: ModelChoice
+
+    def for_role(self, role: AgentRole) -> ModelChoice:
+        """The model and the effort of a call of `role`."""
+        if role == "driver":
+            return self.driver
+        if role == "implement":
+            return self.implement
+        return self.refactor
 
 
 @dataclass(frozen=True)
@@ -180,6 +227,7 @@ class AgentTask:
     # The scenarios due in the verification of this call (ADR-0026), which its process gets as
     # `LICTOR_DUE` so its own run of the tests gives what Lictor's does; None: it gets none.
     due: Sequence[str] | None = None
+    effort: Effort | None = None  # the role's effort, as `--effort`; None: the backend's own
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", tuple(self.allowed_tools))
@@ -191,6 +239,10 @@ class AgentTask:
 
 # `not_started`: the backend's process couldn't be launched, so no model was ever called.
 AgentStatus = Literal["ok", "error", "auth", "max_turns", "rate_limited", "timeout", "not_started"]
+# The statuses of a call whose agent finished its turn: only then did it stop of its own accord.
+# A refactor that finished and changed nothing had nothing to improve (ADR-0010), and an attempt
+# that finished, changed nothing and declared nothing is idle (amendment of ADR-0004, 0.36.0).
+FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 # What a call means for the run, once its status and what it left in the copy are read.
 AgentSignal = Literal["ok", "spec_conflict", "rate_limited", "unavailable", "error", "rejected"]
 CostKind = Literal["notional_subscription", "estimated"]
@@ -218,6 +270,14 @@ class ConflictDeclaration:
 
 
 @dataclass(frozen=True)
+class OpenDeclaration:
+    """What an agent wrote after `LICTOR: OPEN`: the id-to-reason pairs of its JSON object;
+    `domain/declared_open.py` reads and judges it. Only a person reads the reasons."""
+
+    reasons: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class AgentResult:
     """Result returned by an agent executor."""
 
@@ -237,6 +297,7 @@ class AgentResult:
     cli_version: str = ""  # as the backend reported it when the call started
     project_skills: tuple[str, ...] = ()  # the project's skills the backend loaded; never any
     bash_commands: tuple[str, ...] = ()  # what the agent gave Bash, in order, refused or not
+    declared_open: OpenDeclaration | None = None  # the last `LICTOR: OPEN` its answer wrote
 
 
 @dataclass(frozen=True)

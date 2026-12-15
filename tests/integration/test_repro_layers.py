@@ -17,9 +17,11 @@ import pytest
 from lictor.adapters.config.loader import load_config
 from tests.integration.repro.harness import (
     LIGHT_DISABLED,
+    keeps_consolidation,
     keeps_refactor,
     light_config,
     uses_all_controls,
+    without_consolidation,
     without_refactor,
 )
 
@@ -62,12 +64,22 @@ ALL_CONTROLS = {
         "test_a_control_the_person_exempts_is_not_passed_by_the_driver_and_the_report_says_so",
     ),
     "test_phase6_robustness": ("test_e20_non_utf8_output_does_not_crash_the_run",),
-    "test_phase7_check": ("test_check_ignores_the_users_configuration",),
+    "test_phase7_check": (
+        "test_check_ignores_the_users_configuration",
+        "test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together",
+    ),
     "test_v0_4_0_coverage_reads_unit": (
         "test_unit_runs_once_and_coverage_scores_that_run",
         "test_the_projects_fail_under_doesnt_fail_unit",
         "test_without_pytest_cov_unit_runs_as_it_is_and_coverage_is_skipped",
         "test_coverage_only_in_check_measures_there_and_never_in_the_run",
+    ),
+    # `suite` is on only with the whole configuration (0.36.0).
+    "test_v0_36_0_suite": (
+        "test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new",
+        "test_a_run_tells_a_test_its_controls_named_and_never_ran",
+        "test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance",
+        "test_check_base_tells_what_it_ran_and_names_what_it_didnt",
     ),
     "test_v0_22_0_metadata": (
         "test_unit_sees_the_projects_version_and_entry_points_without_installing_it",
@@ -96,6 +108,17 @@ WITH_REFACTOR = {
     # S70 after a refactor: the code its refactor leaves releases a quarantine (0.31.0).
     "test_v0_31_0_quarantine": (
         "test_a_quarantine_a_later_refactors_code_meets_leaves_it_as_a_collateral",
+    ),
+    # The threshold as goal, the delete command and what stays open (0.36.0).
+    "test_v0_36_0_design": (
+        "test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays",
+    ),
+}
+
+# The consolidation at the end of the run (0.36.0): every other case turns it off.
+WITH_CONSOLIDATION = {
+    "test_v0_36_0_consolidation": (
+        "test_the_consolidation_closes_what_the_refactors_left_and_the_run_says_so",
     ),
 }
 
@@ -135,7 +158,7 @@ def test_what_a_mark_asks_for(marks: set[str], expected: bool) -> None:
 
 
 def test_the_light_project_drops_only_the_controls_it_names(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.4"}
+    written: dict[str, object] = {"profile": "python-uv@0.5"}
     (tmp_path / "lictor.json").write_text(json.dumps(written), encoding="utf-8")
     whole = load_config(tmp_path)
 
@@ -150,7 +173,7 @@ def test_the_light_project_drops_only_the_controls_it_names(tmp_path: Path) -> N
 def test_a_case_that_names_either_of_the_pair_keeps_both(tmp_path: Path, named: str) -> None:
     """ADR-0008: dropping unit alone leaves coverage reading nothing, and that exits 10."""
     written: dict[str, object] = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "controls": [{"id": named, "mode": "block"}],
     }
     (tmp_path / "lictor.json").write_text(json.dumps(light_config(written)), encoding="utf-8")
@@ -164,7 +187,7 @@ def test_a_case_that_names_either_of_the_pair_keeps_both(tmp_path: Path, named: 
 @pytest.mark.parametrize("dropped", ["unit", "coverage"])
 def test_a_case_that_drops_either_of_the_pair_drops_both(tmp_path: Path, dropped: str) -> None:
     written: dict[str, object] = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "controls": [{"id": dropped, "enabled": False}],
     }
     (tmp_path / "lictor.json").write_text(json.dumps(light_config(written)), encoding="utf-8")
@@ -197,8 +220,38 @@ def test_who_keeps_the_refactor(marks: set[str], expected: bool) -> None:
     assert keeps_refactor(marks) is expected
 
 
+@pytest.mark.parametrize(("module", "name"), _cases(WITH_CONSOLIDATION))
+def test_a_case_about_the_consolidation_keeps_it_and_the_refactor(module: str, name: str) -> None:
+    marks = _marks(module, name)
+    assert keeps_consolidation(marks)
+    assert keeps_refactor(marks)
+
+
+@pytest.mark.parametrize(
+    ("marks", "expected"),
+    [(set(), False), ({"smoke"}, True), ({"with_refactor"}, False), ({"with_consolidation"}, True)],
+)
+def test_who_keeps_the_consolidation(marks: set[str], expected: bool) -> None:
+    assert keeps_consolidation(marks) is expected
+
+
+def test_a_case_turns_the_consolidation_off_unless_it_decides_it(tmp_path: Path) -> None:
+    written: dict[str, object] = {"profile": "python-uv@0.5", "refactor": {"enabled": True}}
+    (tmp_path / "lictor.json").write_text(
+        json.dumps(without_consolidation(written)), encoding="utf-8"
+    )
+    loaded = load_config(tmp_path).refactor
+    assert (loaded.enabled, loaded.consolidation.attempts) == (True, 0)
+
+    decided = {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}}
+    (tmp_path / "lictor.json").write_text(
+        json.dumps(without_consolidation({**written, **decided})), encoding="utf-8"
+    )
+    assert load_config(tmp_path).refactor.consolidation.attempts == 1
+
+
 def test_a_case_turns_the_refactor_off_unless_it_decides_it(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.4"}
+    written: dict[str, object] = {"profile": "python-uv@0.5"}
     (tmp_path / "lictor.json").write_text(json.dumps(without_refactor(written)), encoding="utf-8")
     assert load_config(tmp_path).refactor.enabled is False
 
@@ -233,6 +286,8 @@ TOOLCHAIN = {
         "test_go_one_rejection_says_both_the_vacuous_test_and_the_vet_warning",
         "test_go_constants_that_dont_compile_at_all_are_told_without_blaming_each_test",
     ),
+    # lizard 1.25.0's CSV, which `generic`'s recipe reads (0.36.0).
+    "test_v0_36_0_lizard": ("test_lizard_1_25_0_writes_what_the_reader_reads",),
 }
 
 

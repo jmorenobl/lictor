@@ -15,7 +15,7 @@ Reglas:
 - Un test no fija la lista exacta de los nombres públicos de un módulo: el driver que la amplíe
   en una ejecución posterior no podría pasarlo. Si algo no debe ser público, comprueba eso.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
-- Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
+{regla_borrar}- Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
   un intérprete o un script incluidos, se deniega y te cuesta turnos.
 - Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
   permitida. Lee su salida entera, sin filtrarla.
@@ -44,3 +44,7 @@ impiden; deja vacío lo que no aplique. Si es imposible por sí mismo, basta con
 Escribe esa línea solo para declarar un conflicto; si no lo hay, no la escribas: una línea con la
 marca y algo en sus campos o en `reason` es un conflicto. Lictor verifica tu intento igualmente:
 si pasa, el escenario queda en verde.
+Si no puedes cumplir el escenario sin que una persona decida algo que la especificación no fija,
+no lo preguntes en tu respuesta: Lictor no la lee, y un intento sin cambios y sin la marca cuenta
+como fallido. Decláralo con la marca, con `scenarios`, `rules` y `driver` vacíos y en `reason` qué
+falta decidir, las opciones y la evidencia.

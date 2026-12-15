@@ -3,12 +3,14 @@
 import errno
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from lictor.adapters.runner import subprocess_runner
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import (
     HEAD_BYTES,
@@ -253,3 +255,69 @@ def test_subprocess_runner_keeps_short_output_whole(tmp_path: Path) -> None:
     out = SubprocessRunner().run([sys.executable, "-c", "print('a\\nb')"], cwd=tmp_path)
 
     assert out.stdout == "a\nb\n"
+
+
+class _Waits:
+    """Every wait of the runner: those for the process, and the fixed sleeps."""
+
+    def __init__(self) -> None:
+        self.timed: list[float] = []
+        self.sleeps: list[float] = []
+
+
+def _count_waits(monkeypatch: pytest.MonkeyPatch) -> _Waits:
+    waits = _Waits()
+    wait, sleep = subprocess.Popen.wait, time.sleep
+
+    def spy_wait(proc: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if timeout is not None:
+            waits.timed.append(timeout)
+        return wait(proc, timeout)
+
+    def spy_sleep(seconds: float) -> None:
+        waits.sleeps.append(seconds)
+        sleep(seconds)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", spy_wait)
+    monkeypatch.setattr(subprocess_runner.time, "sleep", spy_sleep)
+    return waits
+
+
+def test_subprocess_runner_returns_from_a_finished_command_without_a_poll_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits = _count_waits(monkeypatch)
+    code = "import sys; print('salida'); print('error', file=sys.stderr)"
+    out = SubprocessRunner().run([sys.executable, "-c", code], cwd=tmp_path, timeout_s=30)
+
+    assert out.stdout == "salida\n"
+    assert out.stderr == "error\n"
+    assert out.returncode == 0
+    # The kernel closes the child's pipes before the child can be reaped, so after both EOFs the
+    # runner may still find it running and wait for it: that wait polls for a millisecond or so.
+    # What must not happen is a fixed interval after the command ended.
+    assert sum(waits.sleeps) < subprocess_runner._POLL_S, "una orden acabada no espera un intervalo"
+
+
+def test_subprocess_runner_waits_for_a_command_that_closed_its_pipes_without_spinning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits = _count_waits(monkeypatch)
+    marker = tmp_path / "terminó"
+    code = (
+        "import os, sys, time\n"
+        "sys.stdout.write('antes'); sys.stdout.flush()\n"
+        "os.close(1); os.close(2)\n"
+        "time.sleep(0.3)\n"
+        f"open({str(marker)!r}, 'w')\n"
+    )
+    out = SubprocessRunner().run([sys.executable, "-c", code], cwd=tmp_path, timeout_s=30)
+
+    assert marker.exists(), "el runner debía esperar a que la orden acabase"
+    assert out.stdout == "antes"
+    assert out.returncode == 0
+    assert waits.timed, "con las tuberías cerradas, el runner espera al proceso"
+    # Each wait lasts its whole timeout unless the command ends: no more of them than fit in its
+    # duration, plus the last one.
+    most = out.duration_ms / 1000 / subprocess_runner._POLL_S + 2
+    assert len(waits.timed) <= most, "sin bucle activo"

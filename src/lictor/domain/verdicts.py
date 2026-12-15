@@ -4,7 +4,7 @@ Each verdict is a rule over facts: a reader only reads. The messages are the con
 `tests/unit/characterization_reports.jsonl`; a change to one is a change of that contract.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import assert_never
 
@@ -25,8 +25,10 @@ from lictor.domain.reports import (
     Report,
     ReportFormat,
     ReportOf,
+    StructureReport,
 )
 from lictor.domain.rules import describe_score, minimum_text, score_meets
+from lictor.domain.structure import structure_of, structure_reason
 
 _FAILED = ("failure", "error")
 NOTHING_MEASURED = "El informe de cobertura no midió nada: lo que mide no tiene código"
@@ -208,32 +210,50 @@ def mutation_verdict(report: ReportOf[MutationReport], execution: Execution) -> 
     return Passed()
 
 
+def _code_verdict[R](
+    report: ReportOf[R], execution: Execution, kind: str, reason: Callable[[R], str | None]
+) -> Verdict:
+    """A control that measures the code: its own report, then `reason` fails it naming what it
+    found, or passes it. A file that can't be parsed fails the command and leaves no report, so
+    it is never a pass."""
+    missing = f"Sin informe de {kind} (código de salida {execution.exit_code})"
+    found = _own_report(report, execution, kind, missing, f"El comando de {kind}")
+    if isinstance(found, Failed):
+        return found
+    why = reason(found)
+    return Failed(why) if why else Passed()
+
+
 def complexity_verdict(
     report: ReportOf[ComplexityReport], execution: Execution, limit: int
 ) -> Verdict:
-    """A complexity control: a report, a command that ended well, and no function above `limit`.
+    """A complexity control: no function above `limit`."""
 
-    A file that can't be parsed fails the command and leaves no report, so it is never a pass.
-    """
-    missing = f"Sin informe de complejidad (código de salida {execution.exit_code})"
-    found = _own_report(report, execution, "complejidad", missing, "El comando de complejidad")
-    if isinstance(found, Failed):
-        return found
-    over = over_limit(found, limit)
-    return Failed(over_limit_reason(over)) if over.functions else Passed()
+    def above(found: ComplexityReport) -> str | None:
+        over = over_limit(found, limit)
+        return over_limit_reason(over) if over.functions else None
+
+    return _code_verdict(report, execution, "complejidad", above)
 
 
 def duplication_verdict(report: ReportOf[DuplicationReport], execution: Execution) -> Verdict:
-    """A duplication control: a report, a command that ended well, and no clone (ADR-0014).
+    """A duplication control: no clone (ADR-0014)."""
 
-    A file that can't be parsed fails the command and leaves no report, so it is never a pass.
-    """
-    missing = f"Sin informe de duplicación (código de salida {execution.exit_code})"
-    found = _own_report(report, execution, "duplicación", missing, "El comando de duplicación")
-    if isinstance(found, Failed):
-        return found
-    duplication = duplication_of(found)
-    return Failed(clones_reason(duplication)) if duplication.clones else Passed()
+    def repeated(found: DuplicationReport) -> str | None:
+        duplication = duplication_of(found)
+        return clones_reason(duplication) if duplication.clones else None
+
+    return _code_verdict(report, execution, "duplicación", repeated)
+
+
+def structure_verdict(report: ReportOf[StructureReport], execution: Execution) -> Verdict:
+    """A structure control: no dead module (0.36.0)."""
+
+    def dead(found: StructureReport) -> str | None:
+        structure = structure_of(found)
+        return structure_reason(structure) if structure.modules else None
+
+    return _code_verdict(report, execution, "estructura", dead)
 
 
 def api_verdict(report: ReportOf[ApiReport] | ApiComparison, execution: Execution) -> Verdict:

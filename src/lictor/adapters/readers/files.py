@@ -22,8 +22,9 @@ def report_bytes(path: Path) -> bytes | MissingReport | InvalidReport:
         return InvalidReport(f"no se puede abrir: {exc.strerror or exc}")
 
 
-def json_text(raw: bytes) -> str | InvalidReport:
-    """A JSON report is UTF-8 (RFC 8259); one that isn't is corrupt or forged, not a report."""
+def utf8_text(raw: bytes) -> str | InvalidReport:
+    """A text report is UTF-8 (JSON by RFC 8259, lizard's CSV as it writes it); one that isn't is
+    corrupt or forged, not a report."""
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -35,7 +36,7 @@ def json_report[R](path: Path, parse: Callable[[object], R | InvalidReport]) -> 
     raw = report_bytes(path)
     if not isinstance(raw, bytes):
         return raw
-    text = json_text(raw)
+    text = utf8_text(raw)
     if isinstance(text, InvalidReport):
         return text
     try:

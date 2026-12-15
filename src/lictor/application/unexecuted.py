@@ -43,16 +43,20 @@ class UnexecutedSurvey:
         commits: tuple[str, str],
         evidence: Path,
         reports: ReportOf,
+        executed: Collection[str],
     ) -> UnexecutedChanges | str:
         """What changed from `commits[0]` to `commits[1]` that no control executed, or why it
         can't be told.
+
+        `executed` are the ids of the commands this verification ran: a run's `attempt` controls
+        and the acceptance, or what `check` ran. Only they vouch for a file.
 
         It only tells facts, at the end of a run whose branch already moved: a failure reading
         them, as git failing, becomes the reason, named by its kind, instead of breaking that
         end (M5 of 0.20.0).
         """
         try:
-            return self._survey(environment, commits, evidence, reports)
+            return self._survey(environment, commits, evidence, reports, executed)
         except Exception as error:  # told in the report, never swallowed silently
             return f"no se pudo leer lo que cambió ({type(error).__name__}: {error})"
 
@@ -62,6 +66,7 @@ class UnexecutedSurvey:
         commits: tuple[str, str],
         evidence: Path,
         reports: ReportOf,
+        executed: Collection[str],
     ) -> UnexecutedChanges | str:
         base, head = commits
         vcs = self.vcs
@@ -72,15 +77,19 @@ class UnexecutedSurvey:
         if isinstance(surveyed, str):
             return f"no se pudo leer lo que ve cada control en {head[:12]}: {surveyed}"
         present = frozenset(entry.path for entry in vcs.tree_entries(head))
-        test_files = [test.path for test in surveyed.tests]
-        ran: dict[str, frozenset[str] | None] = {}
-        for command in self.junit_ids:
-            path = reports(command)
-            read = self.junit.read(path) if path is not None else None
-            ran[command] = (
-                files_with_cases((case.classname for case in read.cases), test_files)
-                if isinstance(read, JUnitReport)
-                else None
-            )
+        ran = self._ran(executed, reports, [test.path for test in surveyed.tests])
         tree = FinalTree(surveyed, blind_spots(surveyed, self.rules), present)
         return unexecuted_changes(changed, tree, self.rules, ran)
+
+    def _ran(
+        self, executed: Collection[str], reports: ReportOf, test_files: list[str]
+    ) -> dict[str, frozenset[str] | None]:
+        """Each command that ran, with the test files its JUnit had cases of, or None without
+        one to read."""
+        ran: dict[str, frozenset[str] | None] = dict.fromkeys(executed)
+        for command in (c for c in self.junit_ids if c in ran):
+            path = reports(command)
+            read = self.junit.read(path) if path is not None else None
+            if isinstance(read, JUnitReport):
+                ran[command] = files_with_cases((case.classname for case in read.cases), test_files)
+        return ran

@@ -19,6 +19,7 @@ from lictor.domain.driver_repair import (
     FROM_HEAD,
     GONE,
     IDS_MAX_CHARS,
+    JUDGED,
     TAMPERED,
     UNCHANGED,
     RepairBase,
@@ -39,6 +40,7 @@ from lictor.domain.model import (
     Tokens,
     TreeChange,
 )
+from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.rules import STATE_CHANGED_OUTSIDE_COPY
 
 
@@ -109,6 +111,7 @@ def test_prepare_driver_executes_task_and_emits_event(tmp_path: Path) -> None:
         hints="Python 3.12",
         green_ids=[],
         driver_attempts=0,
+        effort="max",
     )
 
     result = use_case.execute(req)
@@ -116,6 +119,7 @@ def test_prepare_driver_executes_task_and_emits_event(tmp_path: Path) -> None:
     executor.run.assert_called_once()
     task = executor.run.call_args[0][0]
     assert task.role == "driver"
+    assert (task.model, task.effort) == ("claude-3-7-sonnet", "max")
     assert "Feature: Test" in task.prompt
     assert task.prompt_sha.startswith("sha256:")
 
@@ -344,7 +348,9 @@ def test_the_driver_stops_only_for_a_conflict_lictor_can_check(
 ) -> None:
     agent = AgentResult(status="ok", conflict=read_declaration(text))
 
-    result, _, event_log = _execute_driver(tmp_path, agent, pending_ids=["RIT-003"])
+    result, _, event_log = _execute_driver(
+        tmp_path, agent, pending=[PendingScenario("features/r.feature", "RIT-003", "")]
+    )
 
     assert result.agent_signal == signal
     assert result.conflict is not None
@@ -976,8 +982,30 @@ def test_a_copy_with_the_attempt_is_told_even_without_an_error(tmp_path: Path) -
     assert "El intento anterior falló" not in prompt
 
 
+def test_the_call_after_attempt_0_repairs_heads_driver_and_hears_its_rejection(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: attempt 0 spends no call, so the first call follows a rejection all the same; its
+    copy of HEAD is the judged driver, whose tests a person decides it doesn't change."""
+    attempt_0 = replace(_PREVIOUS, attempt=0)
+
+    _, executor, event_log, vcs = _repair(
+        tmp_path, RepairBase(reason=JUDGED), driver_attempts=0, rejections=(attempt_0,)
+    )
+
+    prompt = _prompt(executor)
+    assert "Tu copia tiene el driver del proyecto, que Lictor ya juzgó" in prompt
+    assert "El driver del proyecto falló:" in prompt
+    assert "IVA-002: su test no falla por un rojo válido." in prompt
+    assert "No cambies los tests de IVA-003: los decide una persona." in prompt
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert _started(event_log).data["attempt"] == 1
+
+
 def test_the_first_call_has_no_repair_block(tmp_path: Path) -> None:
-    _, executor, event_log, vcs = _repair(tmp_path, FROM_HEAD, driver_attempts=0)
+    _, executor, event_log, vcs = _repair(
+        tmp_path, FROM_HEAD, driver_attempts=0, rejections=(), last_error=None, failed_at=None
+    )
 
     assert "Tu copia" not in _prompt(executor)
     assert "El intento anterior" not in _prompt(executor)
@@ -1033,3 +1061,34 @@ def test_the_driver_hears_the_scoped_hints_of_the_files_it_writes_for(tmp_path: 
     )
     assert "Fase 1, integrada." not in prompt
     assert "Solo del implementador." not in prompt
+
+
+def test_the_driver_prompt_opens_with_the_pending_scenarios_before_the_features(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "features").mkdir()
+    (tmp_path / "features" / "iva.feature").write_text("Feature: IVA\n", encoding="utf-8")
+    request = replace(
+        _driver_request(tmp_path),
+        pending=[PendingScenario("features/iva.feature", "IVA-001", "Importe negativo")],
+    )
+
+    prompt = PrepareDriver.prompt(request)
+
+    listed = prompt.index("features/iva.feature\n- IVA-001: Importe negativo")
+    assert listed < prompt.index("Feature: IVA") < prompt.index("Reglas:")
+    assert "{pendientes}" not in PrepareDriver.prompt(_driver_request(tmp_path))
+
+
+def test_the_driver_never_gets_lictors_delete_command(tmp_path: Path) -> None:
+    """0.36.0: only the implementer and the refactor may delete; the driver's retry starts from
+    its attempt, so a stray file there persists (a known limit of ADR-0010's amendment)."""
+    _, executor, _ = _execute_driver(
+        tmp_path, AgentResult(status="ok"), allowed_tools=["Bash(make:*)"]
+    )
+
+    task = executor.run.call_args.args[0]
+    assert task.allowed_tools == ("Bash(make:*)",)
+    assert "lictor_remove" not in task.prompt
+    assert "Para borrar un fichero" not in task.prompt
+    assert "Bash solo admite órdenes que empiecen por: `make`." in task.prompt

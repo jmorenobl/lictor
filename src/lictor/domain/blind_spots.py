@@ -85,13 +85,24 @@ class BlindSpot:
 
 @dataclass(frozen=True)
 class CiOnly:
-    """The tests no control runs and the CI does, with its steps (S58)."""
+    """The tests a run doesn't execute and the CI does, with its steps (S58).
+
+    `checked` says that `lictor check` runs every one of them too (a `check` control that runs
+    the whole suite): then they are the CI's and `check`'s, never a run's.
+    """
 
     which: str  # their paths, grouped, how many, and the steps that run them
+    checked: bool = False
 
     @property
     def detail(self) -> str:
         """What `doctor` and a new run tell the person."""
+        if self.checked:
+            return (
+                f"Tests que solo ejecutan la CI y `lictor check`: {self.which}. Un run no los "
+                "ejecuta: un cambio del agente puede romperlos y solo lo verán la CI y "
+                "`lictor check`."
+            )
         return (
             f"Tests que solo ejecuta la CI: {self.which}. Lictor no los ejecuta: un cambio del "
             "agente puede romperlos y solo lo verá la CI."
@@ -100,6 +111,12 @@ class CiOnly:
     @property
     def rule(self) -> str:
         """The line of the implementer's and the refactor's prompts."""
+        if self.checked:
+            return (
+                "- Hay tests que solo ejecutan la CI y `lictor check`, después del run, y ni la "
+                f"verificación de tu intento ni tú podéis ejecutar: {self.which}. Si cambias algo "
+                "que usan, léelos y mantenlos en pie: un fallo ahí no lo verás en el run.\n"
+            )
         return (
             f"- Hay tests que solo ejecuta la CI, y ni Lictor ni tú podéis ejecutar: {self.which}. "
             "Si cambias algo que usan, léelos y mantenlos en pie: un fallo ahí solo lo verá la "
@@ -313,21 +330,29 @@ def ci_only_rule(spots: BlindSpots | None) -> str:
 
 
 def _ci_only(tests: Sequence[SurveyedTests], ci: Sequence[SurveyedCi]) -> CiOnly | None:
-    """The tests no control runs and the CI does, told with its steps; None without any (S58)."""
+    """The tests a run doesn't execute and the CI does, told with its steps; None without any
+    (S58). Those a `check` control runs are only the run's blind spot when `check` runs them all:
+    a group with some `check` doesn't run reads as the CI's alone, which is true of those."""
     if not tests:
         return None
     count = sum(t.tests for t in tests)
     indexes = sorted({i for t in tests for i in t.ci_run_by if i < len(ci)})
     steps = ", ".join(_step(ci[i]) for i in indexes)
-    return CiOnly(f"{_grouped([t.path for t in tests])}, {count} tests, con {steps}")
+    checked = all(t.run_by for t in tests)
+    return CiOnly(f"{_grouped([t.path for t in tests])}, {count} tests, con {steps}", checked)
+
+
+def _by_ci(test: SurveyedTests, ci: Sequence[SurveyedCi]) -> bool:
+    return any(i < len(ci) for i in test.ci_run_by)
 
 
 def _unrun_spots(
     tests: Sequence[SurveyedTests], found: _Spots, ci: Sequence[SurveyedCi] = ()
 ) -> None:
-    unrun = [t for t in tests if not t.run_by]
-    by_ci = [t for t in unrun if any(i < len(ci) for i in t.ci_run_by)]
+    # What a run doesn't execute: no control names it, or only `check` controls do.
+    by_ci = [t for t in tests if not _in_run(t.run_by, found.rules) and _by_ci(t, ci)]
     found.in_ci = _ci_only(by_ci, ci)
+    unrun = [t for t in tests if not t.run_by]
     nobody = found.keep([t.path for t in unrun if t not in by_ci])
     count = sum(t.tests for t in unrun if t.path in nobody)
     found.add(
@@ -339,8 +364,17 @@ def _unrun_spots(
     )
 
 
-def _check_only_spots(tests: Sequence[SurveyedTests], found: _Spots) -> None:
-    later = found.keep([t.path for t in tests if t.run_by and not _in_run(t.run_by, found.rules)])
+def _check_only_spots(
+    tests: Sequence[SurveyedTests], found: _Spots, ci: Sequence[SurveyedCi] = ()
+) -> None:
+    # The ones the CI runs too are told with the CI's (S58), never as a blind spot.
+    later = found.keep(
+        [
+            t.path
+            for t in tests
+            if t.run_by and not _in_run(t.run_by, found.rules) and not _by_ci(t, ci)
+        ]
+    )
     found.add(
         "solo_check",
         later,
@@ -514,7 +548,7 @@ def blind_spots(report: SurveyReport, rules: StartRules) -> BlindSpots:
     tests = [t for t in report.tests if not path_within(t.path, rules.driver)]
     if not unknown:
         _unrun_spots(tests, found, report.ci)
-        _check_only_spots(tests, found)
+        _check_only_spots(tests, found, report.ci)
     _fixed_spots(tests, found)
     _loaded_spots(report, found)
     if not unknown:

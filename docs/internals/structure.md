@@ -9,6 +9,7 @@
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
 │   │                           # driver_verdict.py: the fresh driver judged test by test
 │   │                           # driver_repair.py: what the driver's retry repairs, and its block
+│   │                           # driver_head.py: whether HEAD's driver is judged first (attempt 0)
 │   │                           # excluded.py: what a run leaves out (held, to_assert)
 │   │                           # scenario_tests.py: each asked scenario's test, by its ID
 │   │                           # assertion.py: what a person asserts, and the pause's rules
@@ -30,6 +31,7 @@
 │   │   └── config/             # Profile loader and Pydantic schemas
 │   ├── orchestration/          # LangGraph state machine & workflows
 │   ├── prompts/                # Agent system prompt templates
+│   ├── tools/                  # Lictor's own agent commands, copied per call (lictor_remove.py)
 │   ├── bootstrap.py            # Composition root / dependency injection wire-up
 │   └── cli.py                  # Typer CLI entrypoint
 └── tests/

@@ -385,6 +385,22 @@ def test_a_paused_run_exits_by_why_it_stopped_and_records_it(
     assert "src/a.py cambió" in err
 
 
+def test_a_budget_pause_before_the_driver_says_so(capsys: pytest.CaptureFixture[str]) -> None:
+    """aip §9.1 (0.36.0): no scenario was in course; the driver wasn't called."""
+    runtime = _Runtime()
+    value = {
+        "reason": "budget",
+        "detail": "esta invocación lleva 0,05 $",
+        "resume_to": "build_driver",
+    }
+    snapshot = _snapshot({}, "pause", interrupts=[SimpleNamespace(value=value)])
+
+    assert cli._paused_exit_code(runtime.as_bootstrap(), "r1", snapshot) == 60
+    [stop] = runtime.stops()
+    assert "se detuvo antes de llamar al driver y esta invocación lleva 0,05 $" in stop["reason"]
+    assert "terminó el escenario" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("reason", ["branch_blocked", "budget", "rate_limited"])
 def test_a_pause_after_a_seal_with_a_conflict_tells_it(
     reason: str, capsys: pytest.CaptureFixture[str]
@@ -443,3 +459,60 @@ def test_status_json_gives_the_reasons_of_what_is_still_in_quarantine() -> None:
     )
 
     assert cli._status_payload(view, [])["reasons"] == {"B": "intentos agotados"}
+
+
+def test_status_json_gives_each_roles_calls_turns_and_cost_by_model() -> None:
+    """aip §6.7: the journal's finished calls, by role, model and effort."""
+    progress = RunProgress()
+    for scenario, data in (
+        (None, {"role": "driver", "model": "m-d-1", "effort": "high", "turns": 5, "cost_usd": 1.0}),
+        ("A", {"role": "implement", "model": "m-i-1", "turns": 3, "cost_usd": 0.5}),
+        ("A", {"role": "refactor", "model": "m-r-1", "turns": 2, "cost_usd": 0.25}),
+    ):
+        progress.observe(
+            Event(
+                id="e",
+                type="lictor.agent.finished.v1",
+                source="lictor/test",
+                time="2026-12-15T10:00:00Z",
+                runid="r",
+                scenarioid=scenario,
+                data=data,
+            )
+        )
+    view = StatusView(
+        run_id="r",
+        next_nodes=(),
+        values={},
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+
+    assert cli._status_payload(view, [])["by_role_model"] == [
+        {
+            "role": "driver",
+            "model": "m-d-1",
+            "effort": "high",
+            "calls": 1,
+            "turns": 5,
+            "cost_usd": 1.0,
+        },
+        {
+            "role": "implement",
+            "model": "m-i-1",
+            "effort": None,
+            "calls": 1,
+            "turns": 3,
+            "cost_usd": 0.5,
+        },
+        {
+            "role": "refactor",
+            "model": "m-r-1",
+            "effort": None,
+            "calls": 1,
+            "turns": 2,
+            "cost_usd": 0.25,
+        },
+    ]

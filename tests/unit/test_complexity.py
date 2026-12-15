@@ -2,8 +2,8 @@
 
 import pytest
 
+from lictor.domain.code_measures import NAMED
 from lictor.domain.complexity import (
-    NAMED,
     OverLimit,
     describe_over,
     implementer_complexity_text,
@@ -430,7 +430,9 @@ def test_the_refactor_hears_the_functions_of_its_scenario_and_how_to_measure() -
         "Complejidad, con un límite de 10 por función, en lo que cambió este escenario, medida en "
         "la verificación del verde:",
         "- src/p/m.py:1 `f1`: 12",
-        "Baja al menos una; no hace falta arreglarlas todas ahora.",
+        "Cada una es tu objetivo: tiene que quedar en 10 o menos. Si una no puede bajar sin "
+        "cambiar el comportamiento, salir de lo que puedes tocar o empeorar otra medida, déjala y "
+        "di por qué en la línea LICTOR: OPEN (abajo).",
         "La verificación descarta el refactor si deja por encima del límite más que el verde, en "
         "total o en la peor función, en todo el proyecto, o si sube la complejidad total del "
         "proyecto (la suma de todas sus funciones, 29 en el verde) sin quitar código repetido ni "
@@ -450,7 +452,7 @@ def test_an_empty_scope_is_said_and_no_measure_says_nothing() -> None:
         assert "- Ninguna función de lo que cambió este escenario supera el límite." in (
             text.splitlines()
         )
-        assert "Baja al menos una" not in text
+        assert "es tu objetivo" not in text
         assert "Mídela" not in text
     assert refactor_complexity_text(None, [], "medir") == ""
 

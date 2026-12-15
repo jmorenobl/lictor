@@ -244,6 +244,138 @@ def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
     vcs.changed_paths.assert_called_once_with("head-tree", "driver-tree")
 
 
+def test_heads_driver_judged_with_no_agent_seals_without_a_driver_commit(tmp_path: Path) -> None:
+    """0.36.0, attempt 0: HEAD's driver as it is. Nothing is committed for it, no public name is
+    put down to HEAD (a person's commit, or a merge), and the driver files changed since the
+    newest commit of a run are told instead."""
+    use_case, req, vcs, spec_source, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.get_head_sha.return_value = "head_sha"
+    vcs.trailer_commits.return_value = [("run_sha", ["R0"]), ("older", ["R-1"])]
+
+    result = use_case.execute(req)
+
+    assert result.ok is True
+    vcs.commit_tree.assert_not_called()
+    vcs.advance_head.assert_not_called()
+    assert vcs.export_tree.call_args.args[0] == "HEAD"
+    spec_source.write_seal.assert_called_once()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["attempt"], sealed.data["commit"]) == (0, "head_sha")
+    assert (sealed.data["no_driver_commit"], sealed.data["public_names"]) == (True, None)
+    assert sealed.data["driver_changed"] == ["tests/acceptance/test_iva.py"]
+    vcs.trailer_commits.assert_called_once_with("Lictor-Run")
+    vcs.changed_paths.assert_any_call("run_sha", "HEAD")
+    assert (tmp_path / ".lictor" / "runs" / "20261030-140000-abcd" / "driver" / "000-red").is_dir()
+
+
+def test_a_driver_sealed_as_head_holds_it_with_no_run_before_says_nothing_changed(
+    tmp_path: Path,
+) -> None:
+    use_case, req, vcs, _, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.trailer_commits.return_value = []
+
+    assert use_case.execute(req).ok is True
+
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["driver_changed"] is None
+
+
+def test_a_resume_that_finds_this_runs_driver_commit_at_head_still_names_it_the_drivers(
+    tmp_path: Path,
+) -> None:
+    """A kill after the driver's commit: HEAD is this run's driver, not one sealed as HEAD
+    holds it, and what it created is measured as before (S64)."""
+    use_case, req, vcs, _, event_log = _sealing_check(tmp_path, tree="head-tree")
+    vcs.get_trailers.return_value = ["20261030-140000-abcd"]
+
+    assert use_case.execute(req).ok is True
+
+    vcs.commit_tree.assert_not_called()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert "no_driver_commit" not in sealed.data
+    assert "driver_changed" not in sealed.data
+
+
+def test_attempt_0_has_no_driver_commit_even_when_head_is_this_runs_registration(
+    tmp_path: Path,
+) -> None:
+    """Fable's review (B1): after a cut, HEAD may carry this run's `Lictor-Run` on a green's
+    registration; attempt 0 still puts no interface down to it."""
+    use_case, req, vcs, _, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.get_trailers.return_value = ["20261030-140000-abcd"]
+
+    assert use_case.execute(req).ok is True
+
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["no_driver_commit"], sealed.data["public_names"]) == (True, None)
+
+
+def test_an_attempt_that_changed_nothing_has_no_driver_commit_and_keeps_its_number(
+    tmp_path: Path,
+) -> None:
+    """Fable's review (M1): a call that left HEAD's tree is sealed as HEAD holds it, but it is
+    attempt 1, not HEAD's driver judged with no agent."""
+    use_case, req, vcs, _, event_log = _sealing_check(tmp_path, tree="head-tree")
+    vcs.get_trailers.return_value = []
+
+    assert use_case.execute(req).ok is True
+
+    vcs.commit_tree.assert_not_called()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["attempt"], sealed.data["no_driver_commit"]) == (1, True)
+
+
+def test_a_green_that_fails_on_heads_driver_stops_as_with_a_sealed_one(tmp_path: Path) -> None:
+    """Fable's review of point 3: at attempt 0 no agent touched anything, so a green that fails
+    is HEAD's; no agent is asked to rewrite a green's test."""
+    use_case, req, vcs, spec_source, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    reader = use_case.reader
+    assert isinstance(reader, MagicMock)
+    broken = TestCaseResult(name="test_iva_001", status="failure", message="assert 120 == 121")
+    pending = TestCaseResult(name="test_iva_002", status="failure", message="assert 1 == 2")
+    reader.read.return_value = JUnitReport((broken, pending))
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(req)
+
+    assert str(raised.value).startswith("Un escenario en verde no pasa en HEAD")
+    assert "test_iva_001" in str(raised.value)
+    assert _rejection(event_log).data["final"] is True
+    assert _rejection(event_log).data["attempt"] == 0
+    spec_source.write_seal.assert_not_called()
+    vcs.commit_tree.assert_not_called()
+
+
+def test_a_pending_test_heads_driver_holds_and_the_interface_proves_registers_on_head(
+    tmp_path: Path,
+) -> None:
+    """Fable's review: the code already meets a pending scenario whose test HEAD holds; the
+    interface proves it, and its registration is the only commit, on HEAD."""
+    use_case, request, event_log, _, _, vcs = _interface_check(
+        tmp_path, _proved_reports(), tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.commit_tree.side_effect = [Candidate("registro", "head-tree", "head")]
+    vcs.get_head_sha.return_value = "head"
+
+    result = use_case.execute(request)
+
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "green"}
+    [registration] = vcs.commit_tree.call_args_list
+    assert registration.kwargs["message"] == "test(IVA-002): ya se cumplía"
+    assert registration.kwargs["parent"] == "head"
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["commit"], sealed.data["no_driver_commit"]) == ("head", True)
+    assert sealed.data["already_met"] == ["IVA-002"]
+
+
 def test_a_repair_is_measured_against_the_tree_it_started_from(tmp_path: Path) -> None:
     """0.33.0, second part: what the repair changed over its base, what the attempt before
     accepted, and what it no longer accepts, for deciding the attempts against whole ones."""
@@ -1183,7 +1315,15 @@ def test_check_red_sealed_driver_registers_a_collateral_green_in_the_baseline(
     assert (call.kwargs["parent"], call.kwargs["empty"]) == ("head", True)
     vcs.advance_head.assert_called_once_with("registro", expected="head")
     [green] = _events(event_log, "lictor.scenario.green.v1")
-    assert (green.scenarioid, green.data) == ("IVA-002", {"commit": "registro", "collateral": True})
+    # The code the red check found already met it: no work of the run did (0.36.0).
+    assert (green.scenarioid, green.data) == (
+        "IVA-002",
+        {
+            "commit": "registro",
+            "collateral": True,
+            "origin": {"kind": "before_run", "commit": "head"},
+        },
+    )
     assert _events(event_log, "lictor.driver.rejected.v1") == []
 
 
@@ -1259,6 +1399,13 @@ def _case_xml(name: str, failure: str = "", step: str = "then", message: str = "
     return f'<testcase name="{name}"><properties>{body}</properties>{fails}</testcase>'
 
 
+def _target_ids(told: str | None) -> list[str] | None:
+    """The scenarios a run was told to judge alone, whatever identity each carries (0.36.0)."""
+    if not told:
+        return None
+    return [t["id"] if isinstance(t, dict) else t for t in json.loads(told)]
+
+
 class _ImpostorRunner(_SuiteRunner):
     """Reports by what the clone holds (the stub or a constant) and, when the impostor of the
     interface runs over the stubs, by its mode (`interfaz-<mode>`)."""
@@ -1269,6 +1416,7 @@ class _ImpostorRunner(_SuiteRunner):
         self.sources: list[str] = []
         self.told: list[dict[str, Any]] = []
         self.targets: list[list[str] | None] = []
+        self.raw_targets: list[str | None] = []
 
     def run(
         self,
@@ -1289,7 +1437,8 @@ class _ImpostorRunner(_SuiteRunner):
         else:
             key = next(k for k in self.reports if k in source)
         targets = (env or {}).get("LICTOR_TARGETS")
-        self.targets.append(json.loads(targets) if targets else None)
+        self.targets.append(_target_ids(targets))
+        self.raw_targets.append(targets)
         if targets and f"{key} solos" in self.reports:
             key = f"{key} solos"  # what the run with the new tests alone reports
         self.report, self.code = self.reports[key]
@@ -1392,6 +1541,7 @@ def test_the_constants_after_the_first_run_the_new_tests_alone_when_a_witness_al
     ]
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["apart"] == []
+    assert measured.data["crowded"] == []
     assert (step / "impostor-1-solos" / "acceptance.xml").is_file()
 
 
@@ -1414,6 +1564,60 @@ def test_a_new_test_that_ends_otherwise_alone_keeps_the_constants_on_the_whole_a
     assert runner.targets == [None, None, ["IVA-001", "IVA-002"], None]
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["apart"] == ["IVA-001"]
+
+
+def test_a_run_alone_selects_each_test_by_the_identity_the_red_reported(tmp_path: Path) -> None:
+    """0.36.0: not by the marks, which a project's `pytest_bdd_apply_tag` may leave out."""
+    use_case, request, _, _, runner = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    told = [json.loads(raw) for raw in runner.raw_targets if raw]
+    assert told[0] == [
+        {"id": "IVA-001", "classname": "", "name": "test_iva_001"},
+        {"id": "IVA-002", "classname": "", "name": "test_iva_002"},
+    ]
+
+
+def test_a_run_alone_that_ran_more_tests_is_measured_as_crowded(tmp_path: Path) -> None:
+    """encina, 0.36.0: every «alone» run ran the 17 tests and `apart: []` read as alone."""
+    crowded = _suite(
+        _case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002"), _case_xml("test_otro")
+    )
+    reports = {**_caught_by_a_constant_each(), "return None solos": (crowded, 1)}
+    use_case, request, event_log, _, runner = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["crowded"] == [{"run": "impostor-1-solos", "told": 2, "ran": 3}]
+    # Fable's review of #119: a witness that wasn't alone compared nothing, and the rest run
+    # whole, as with one that told nothing.
+    assert measured.data["apart"] is None
+    assert runner.targets[3] is None
+
+
+def test_a_test_reported_twice_in_a_run_alone_is_still_one_test(tmp_path: Path) -> None:
+    """Fable's review of #119: pytest writes two cases for a test that fails in its call and
+    errors in its teardown; that run was alone all the same."""
+    twice = _suite(
+        _case_xml("test_iva_001", "assertion"),
+        _case_xml("test_iva_002"),
+        _case_xml("test_iva_002", "assertion"),
+    )
+    reports = {**_caught_by_a_constant_each(), "return None solos": (twice, 1)}
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    use_case.execute(request)
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["crowded"] == []
 
 
 def test_a_first_constant_that_told_nothing_has_no_witness_and_the_rest_run_whole(
@@ -2103,7 +2307,12 @@ def test_check_red_a_new_scenario_the_code_already_met_is_a_proved_collateral(
     [green] = _events(event_log, "lictor.scenario.green.v1")
     assert (green.scenarioid, green.data) == (
         "IVA-002",
-        {"commit": "registro", "collateral": True, "proof": "interface"},
+        {
+            "commit": "registro",
+            "collateral": True,
+            "proof": "interface",
+            "origin": {"kind": "before_run", "commit": "driver"},
+        },
     )
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
     assert sealed.data["already_met"] == ["IVA-002"]
@@ -2710,7 +2919,7 @@ class _GherkinRunner(_InterfaceRunner):
         gherkin = json.loads(raw) if raw else None
         self.gherkins.append(gherkin)
         targets = (env or {}).get("LICTOR_TARGETS")
-        self.targets.append(json.loads(targets) if targets else None)
+        self.targets.append(_target_ids(targets))
         if gherkin is not None and targets:
             name = (
                 "bis"
@@ -2939,7 +3148,7 @@ class _GivenRunner(_ImpostorRunner):
         raw = (env or {}).get("LICTOR_GHERKIN")
         told = json.loads(raw) if raw else {}
         targets = (env or {}).get("LICTOR_TARGETS")
-        self.given.append({**told, "targets": json.loads(targets) if targets else None})
+        self.given.append({**told, "targets": _target_ids(targets)})
         if told.get("given"):
             target = told.get("given_target")
             key = "dado-control" if target is None else f"dado-{told['mode']}-{target}"
@@ -3521,3 +3730,23 @@ def test_check_red_a_fresh_driver_rejected_for_its_tests_pays_no_second_run(
     assert result.ok is False
     assert runner.due == [""], "the driver's controls only, no second run"
     assert _events(event_log, "lictor.driver.sealed.v1") == []
+
+
+@pytest.mark.parametrize(
+    ("sealed", "headline"),
+    [(True, "El driver sellado no es válido."), (False, "Un verde no pasa en HEAD.")],
+    ids=["sellado", "sin-sello"],
+)
+def test_a_green_broken_on_head_without_a_seal_is_told_as_such(
+    tmp_path: Path, sealed: bool, headline: str
+) -> None:
+    """Fable's review of #116: with nothing pending and no seal, no sealed driver is to blame."""
+    use_case, request, _, _, _ = _real_check(
+        tmp_path, code=1, driver_fresh=False, driver_attempts=0, **_BROKEN_GREEN
+    )
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(replace(request, sealed=sealed))
+
+    assert str(raised.value).splitlines()[0] == headline
+    assert "test_iva_002" in str(raised.value)

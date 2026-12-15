@@ -4,6 +4,7 @@
 Aceptada. La ADR-0011 cambia el punto 3 para un escenario nuevo que pasa con un driver nuevo: se prueba con un impostor de la interfaz antes de rechazar el driver, y si queda probado se registra como verde colateral después del sello. La ADR-0012 cambia `impostors`: un pendiente nuevo tiene que fallar por una aserción del driver en un Entonces con alguna constante, entre las que hay dos dobles.
 The amendment for 0.32.0 (at the end) is Accepted (2026-12-09), after Fable review.
 ADR-0025 (0.33.0) changes point 3 (see the note at the end).
+The amendment for 0.36.0 (at the end) is Accepted (2026-12-15), after Fable review and Jorge's approval.
 
 ## Contexto
 El driver sellado decide qué escenario está en verde. La auditoría de la v0.1 mostró cuatro huecos en ese ciclo:
@@ -181,3 +182,55 @@ longer rejects the driver as `sin_prueba`, and a reopened one no longer stops th
 without and asserted by a person. The last consequence of the original ADR (registering by hand)
 no longer holds: `lictor run` asks at its end, and `lictor register` judges the test first
 (ADR-0006).
+
+## Amendment for 0.36.0 (2026-12-15): an attempt that changes nothing stops its scenario with its reason
+
+**Context.** In encina's first run of phase 0, 23 of 27 failed attempts were `L0-sin-cambios`:
+the agent ended its turn without changing anything. Eight of them ended with a declaration
+(`LICTOR: SPEC_CONFLICT`) and already stopped their scenario without spending attempts (F54,
+S37). The other 15 ended with a question to a person written in prose («Dime cuál de las dos
+salidas eliges y sigo»): Lictor reads no text, so each question reached nobody, cost an attempt
+(7.00 $ in all) and was retried up to three times. Two scenarios ran out that way and were
+quarantined as `intentos agotados`, with «El intento no cambia nada» as their only reason: the
+person never saw what the agent asked. The prompt only offered the mark for a scenario that is
+impossible or contradicts another, not for one a person must decide first, and encina's `hints`
+told the agent to «stop and say what is left to decide».
+
+**Decision.**
+
+1. *An explanation is the existing declaration.* No new field of the agent's result: a stopping
+   declaration (`judge_declaration` gives anything but `empty`) already stops its scenario, and
+   its text is never read for a decision. `implement.md` adds that a decision the specification
+   doesn't fix is declared with the mark, with `scenarios`, `rules` and `driver` empty and the
+   decision, its options and its evidence in `reason`. `rules` stays for a rule that prevents
+   the scenario, and the environment is not invited: exit 11 keeps its meaning (amendment for
+   0.28.0), which now also covers «the specification has a gap a person decides»: the same
+   person and the same fix, in the specification or in `hints`.
+2. *An idle attempt.* An attempt whose call ended with the signal `ok` (the agent finished its
+   turn; `classify_agent` gives `ok` only then, and an `empty` declaration gives it too) and whose
+   verification failed at `L0-sin-cambios` is idle (`domain/idle.py`). A call that didn't finish
+   (`max_turns`, a backend at fault) is never idle.
+3. *The first idle attempt is retried once, the second in a row stops.* The retry's error block
+   (`error_for_agent`) asks to implement first, then to declare, and says Lictor doesn't read the
+   answer. The second idle attempt in a row quarantines the scenario as **`sin_cambios`**, a
+   class of its own (not the level `L0-sin-cambios`), without spending the attempts left. The
+   count is a streak (`idle_attempts` in the graph state, written by `verify` from the state it
+   read, no reducer, reset by `pick_next`): with five attempts, idle, lint, lint, idle keeps the
+   fifth. `IDLE_LIMIT` is 2, a constant of the domain, not a setting.
+4. *Precedence of the class*: a conflict that stands (`spec_conflict`, `driver_declarado`), then
+   `sin_cambios`, then `driver_sospechoso`, then `intentos agotados`.
+5. *The person reads the answer.* Every quarantine whose last attempt was idle, whatever its
+   class (with `limits.max_attempts` 1 there is no `sin_cambios`), carries in its event the end of
+   the agent's last answer (`AgentResult.text`, trimmed from the end by the domain), and the
+   report shows it as the agent's words, which Lictor doesn't read. The texts of `sin_cambios`
+   are neutral: the class also covers a scenario the person's test held at the second run
+   (ADR-0026), an agent whose writes were denied and one that thinks it is done.
+
+**Consequences.** With the agent behaving as in encina, the stop saves 4 calls (2.55 $ of 19 $);
+the rest of the 7.00 $ depends on the prompt getting the mark on the first attempt, a hypothesis
+from one run that the next real pass measures (first attempts with no change and no mark, and
+what follows each retry); the retry is removed if it brings neither declarations nor greens. No
+oracle defence changes: a stop never makes a green, every changed tree is still verified, a
+declared attempt with changes is still judged by its tree (F54), and a later green's tree still
+releases the quarantine (S70). An agent that asks in prose and leaves any change still spends its
+attempts. A new run starts every scenario with no idle attempts. No exit code is added.

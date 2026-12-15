@@ -1,6 +1,7 @@
 """Composition root for Lictor runtime and dependency injection."""
 
 import json
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +35,9 @@ from lictor.adapters.readers.complexity import ComplexityReader
 from lictor.adapters.readers.coverage import CoverageReader
 from lictor.adapters.readers.duplication import DuplicationReader
 from lictor.adapters.readers.junit import JUnitReader
+from lictor.adapters.readers.lizard import LizardReader
 from lictor.adapters.readers.mutation import MutationReader
+from lictor.adapters.readers.structure import StructureReader
 from lictor.adapters.readers.survey import SurveyReader
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.spec.gherkin_source import GherkinSource
@@ -56,7 +59,7 @@ from lictor.application.ports import (
     Vcs,
 )
 from lictor.application.run_files import CHECK_DIR, DOCTOR_DIR, aside_dir, lock_held
-from lictor.application.run_index import RunEntry
+from lictor.application.run_index import RunEntry, read_run_index
 from lictor.application.skill import (
     ProjectProfile,
     profile_part,
@@ -69,8 +72,10 @@ from lictor.application.usecases.assert_scenarios import AssertionAcceptance, As
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
 from lictor.application.usecases.check_working_tree import CheckWorkingTree
+from lictor.application.usecases.commit_consolidation import CommitConsolidation
 from lictor.application.usecases.commit_green import CommitGreen
 from lictor.application.usecases.commit_refactor import CommitRefactor
+from lictor.application.usecases.consolidate_run import ConsolidateRun
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.init_project import InitProject
 from lictor.application.usecases.preconditions import CheckPreconditions
@@ -89,7 +94,7 @@ from lictor.domain.conventions import (
     describe_recorded,
     reviewed_record,
 )
-from lictor.domain.errors import ConfigError
+from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
 from lictor.domain.hints import guidance_texts
@@ -100,7 +105,7 @@ from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.rules import NO_COMMITS, RedOracle, control_label
 from lictor.domain.run_standing import WorktreeFacts
 from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
-from lictor.domain.stages import ATTEMPT, CHECK
+from lictor.domain.stages import ATTEMPT, CHECK, ResultBranch
 from lictor.orchestration.graph import GraphContext, checkpoint_state, worst_driver_prompt
 
 
@@ -309,6 +314,12 @@ def proof_defences(defences: Defences, controls: Sequence[Control]) -> ProofDefe
     )
 
 
+def _profile_check_ids(config: LictorConfig) -> tuple[str, ...]:
+    """The controls the profile itself leaves to `lictor check`, as the whole suite."""
+    profile = load_profile(config.profile)
+    return tuple(control.id for control in profile.controls if control.stage == CHECK)
+
+
 def _added_driver_controls(config: LictorConfig, controls: Sequence[Control]) -> tuple[str, ...]:
     """The blocking controls the project added that the driver's commit passes (S39): the
     profile's own are written to tolerate its stubs; a person's may not be."""
@@ -385,6 +396,26 @@ def _assertion_acceptance(
     )
 
 
+def _result_branch(vcs: GitCli, root: Path) -> ResultBranch | None:
+    """The branch of a linked worktree, where a run leaves its result, and what its end says of it:
+    the commits its checkout's HEAD doesn't reach, and whether the checkout's index of runs holds
+    the worktree, so `lictor retire` can remove it (0.36.0). Nothing in a normal checkout."""
+    if not vcs.is_linked_worktree():
+        return None
+    branch = vcs.current_branch()
+    main = vcs.main_checkout()
+    try:
+        ahead = len(vcs.commits_since(checkout_repository(main).get_head_sha(), "HEAD"))
+    except subprocess.CalledProcessError:
+        ahead = 0
+    try:
+        runs = read_run_index(main)
+    except EnvironmentUnavailableError:
+        runs = []
+    retirable = any(run.branch == branch and Path(run.worktree).resolve() == root for run in runs)
+    return ResultBranch(branch, str(root), reached_end=False, ahead=ahead, retirable=retirable)
+
+
 def _generated(config: LictorConfig) -> Generated:
     """The paths a generator writes and the generators the agent may run (ADR-0024)."""
     return Generated(tuple(config.paths.generated), tuple(config.generators))
@@ -416,8 +447,10 @@ def bootstrap_runtime(
             coverage=CoverageReader(),
             mutation=MutationReader(),
             complexity=ComplexityReader(),
+            lizard=LizardReader(),
             duplication=DuplicationReader(),
             api=ApiReader(),
+            structure=StructureReader(),
         ),
         active_config.paths.generated,
     )
@@ -533,6 +566,7 @@ def bootstrap_runtime(
         commands=commands,
         check_stage_ids=[c.id for c in check_controls],
         check_stage_commands={c.id: c.run for c in command_controls(check_controls)},
+        profile_check_ids=_profile_check_ids(active_config),
         aside=VerificationEnvironment(
             vcs, runner, doctor_audit, resolved_root, defences.verification
         ),
@@ -555,8 +589,9 @@ def bootstrap_runtime(
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         # From the graph's own context, defined below: it measures the prompt a call would get.
         driver_prompt=lambda: worst_driver_prompt(graph_context),
+        # The driver's prompt is measured against the driver's model, the one that reads it.
         prompt_budget=PromptBudget(
-            context_tokens(active_config.backend.model), active_config.backend.model
+            context_tokens(active_config.backend.model.driver), active_config.backend.model.driver
         ),
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
         hints=active_config.hints,
@@ -584,7 +619,7 @@ def bootstrap_runtime(
         api_base_ref=active_config.api.base,
         unexecuted=unexecuted,
         budget=Budget(active_config.limits.budget.cost_usd, active_config.limits.budget.minutes),
-        model=active_config.backend.model,
+        models=active_config.backend.models(),
         allowed_tools=active_config.agent_tools,
         generated=_generated(active_config),
         max_turns=active_config.backend.max_turns.limits(),
@@ -621,7 +656,7 @@ def bootstrap_runtime(
             _assertion_acceptance(resolved_root, active_config, defences, attempt_controls),
         ),
         profile_name=active_config.profile,
-        result_branch=vcs.current_branch() if vcs.is_linked_worktree() else "",
+        result=_result_branch(vcs, resolved_root),
         build_report=report_uc,
         acceptance_failure_exit_codes=active_config.acceptance.failure_exit_codes,
         forbidden_paths=defences.forbidden_paths,
@@ -644,6 +679,18 @@ def bootstrap_runtime(
             if active_config.refactor.enabled
             else None
         ),
+        # The consolidation of the work's design at the end of the run (0.36.0), with the refactor.
+        consolidate_run=(
+            ConsolidateRun(vcs, executor, spec_source, active_event_log, active_clock)
+            if active_config.refactor.enabled
+            else None
+        ),
+        commit_consolidation=(
+            CommitConsolidation(vcs, active_event_log, active_clock)
+            if active_config.refactor.enabled
+            else None
+        ),
+        consolidation_attempts=active_config.refactor.consolidation.attempts,
         refactor_hints=defences.refactor_hints,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         agent_files=tuple(defences.verification.files),

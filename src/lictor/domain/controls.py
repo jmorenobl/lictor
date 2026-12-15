@@ -61,7 +61,7 @@ class CommandControl:
     max_skipped: int | None = None
 
     def __post_init__(self) -> None:
-        if (self.report == "complexity") != (self.limit is not None):
+        if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
             raise ConfigError(complexity_limit_message(self.id, self.report))
 
     @property
@@ -70,14 +70,20 @@ class CommandControl:
         return VerdictRule(self.report, self.timeout_s, self.empty_exit_codes, self.limit)
 
 
+# The formats of a complexity report: Lictor's JSON, and lizard's CSV (0.36.0, ADR-0010).
+COMPLEXITY_REPORTS: Final[frozenset[str]] = frozenset({"complexity", "lizard"})
+
+
 def complexity_limit_message(control_id: str, report: str) -> str:
     """What a control is told when `limit` and a complexity report don't come together."""
-    if report == "complexity":
+    if report in COMPLEXITY_REPORTS:
         return (
-            f"El control '{control_id}' con report='complexity' necesita limit: la complejidad "
+            f"El control '{control_id}' con report='{report}' necesita limit: la complejidad "
             "que ninguna función puede superar"
         )
-    return f"El control '{control_id}' declara limit, que solo vale con report='complexity'"
+    return (
+        f"El control '{control_id}' declara limit, que solo vale con report='complexity' o 'lizard'"
+    )
 
 
 @dataclass(frozen=True)
@@ -496,8 +502,17 @@ def runnable_fixes(fixes: Sequence[AgentFix], files_dir: str | None) -> list[Age
     ]
 
 
+def call_tools(
+    agent_tools: Sequence[str], files_dir: str | None, own: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """The rules of one call: the agent's tools as this call can run them, then Lictor's own
+    (`own`, its delete command, 0.36.0). The call gets them, and its prompt says what Bash admits
+    from them: composed once, so the two never disagree."""
+    return (*agent_tools_with_files(agent_tools, files_dir), *own)
+
+
 def agent_command_lines(
-    agent_tools: Sequence[str],
+    tools: Sequence[str],
     checks: Sequence[str],
     fixes: Sequence[AgentFix],
     files_dir: str | None,
@@ -505,11 +520,11 @@ def agent_command_lines(
 ) -> dict[str, str]:
     """The placeholders of a prompt on the agent's commands, as this call can run them (F83).
 
-    `extra` are the call's own commands, already runnable: those that measure. What Bash admits
-    comes from the tools, by prefix: not from the commands it checks with, which are only some of
-    what it may run.
+    `tools` are the call's rules, as `call_tools` composed them for the call itself. `extra` are
+    the call's own commands, already runnable: those that measure. What Bash admits comes from
+    the rules, by prefix: not from the commands it checks with, which are only some of what it
+    may run.
     """
-    tools = agent_tools_with_files(agent_tools, files_dir)
     runnable = [c for raw in checks if (c := runnable_command(raw, files_dir)) is not None]
     return {
         "{bash_admite}": bash_admits(tools),
@@ -968,7 +983,7 @@ def agent_tools_with_files(tools: Sequence[str], files_dir: str | None) -> tuple
 
 # The reports of a control that measures the code itself, whose findings the refactor's prompt
 # names: the functions above a limit (ADR-0013) and the clones (ADR-0014).
-CODE_REPORTS: Final[frozenset[str]] = frozenset({"complexity", "duplication"})
+CODE_REPORTS: Final[frozenset[str]] = COMPLEXITY_REPORTS | {"duplication", "structure"}
 
 
 def code_controls(controls: Sequence[Control]) -> tuple[CommandControl, ...]:

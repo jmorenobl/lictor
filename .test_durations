@@ -108,7 +108,7 @@
   "tests/integration/repro/test_phase3_verification_boundary.py::test_verification_keeps_what_the_tools_need": 10.046,
   "tests/integration/repro/test_phase3_verification_boundary.py::test_verification_runs_in_a_clean_clone_with_the_profile_environment": 9.826,
   "tests/integration/repro/test_phase3_verification_boundary.py::test_verification_venv_is_built_once_per_run": 9.715,
-  "tests/integration/repro/test_phase3_verification_boundary.py::test_verification_venv_shares_nothing_and_has_no_bytecode": 9.748,
+  "tests/integration/repro/test_phase3_verification_boundary.py::test_verification_venv_shares_nothing_and_only_prepare_compiles_bytecode": 9.748,
   "tests/integration/repro/test_phase4_anchoring.py::test_a_late_checkpoint_write_is_not_tampering": 9.628,
   "tests/integration/repro/test_phase4_anchoring.py::test_altered_evidence_shows_in_the_report": 9.618,
   "tests/integration/repro/test_phase4_anchoring.py::test_c5_commit_by_absolute_path_is_detected_and_undone": 9.621,
