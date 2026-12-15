@@ -12,6 +12,7 @@ run from the copy, measures what Lictor measured. That the prompt names the comm
 holds the files is `test_refactor_scenario.py`; the case of coverage (F71) stays end to end.
 """
 
+import json
 import shlex
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from lictor.adapters.config.loader import load_config, resolve_defences
+from lictor.adapters.config.loader import load_config, load_profile, resolve_defences
 from lictor.adapters.config.models import CommandControlConfig
 from lictor.application.run_files import agent_files_dir
 from lictor.domain.controls import with_agent_files
@@ -58,13 +59,16 @@ def _suma(datos: list[int], factor: int, limite: int) -> float:{_BODY}
 def _resta(datos: list[int], factor: int, limite: int) -> float:{_BODY}
 """
 
+# What `lictor init` writes: the profile at its current version.
+PROFILE = f"python-uv@{load_profile('python-uv').version}"
+
 
 def _project(root: Path, code: str) -> Path:
     root.mkdir()
     shutil.copy(DEMO / "pyproject.toml", root / "pyproject.toml")
     shutil.copytree(DEMO / "src", root / "src")
     (root / "src" / "iva" / "extra.py").write_text(code, encoding="utf-8")
-    (root / "lictor.json").write_text('{"profile": "python-uv@0.5"}', encoding="utf-8")
+    (root / "lictor.json").write_text(json.dumps({"profile": PROFILE}), encoding="utf-8")
     return root
 
 

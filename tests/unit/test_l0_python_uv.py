@@ -8,12 +8,13 @@ of the demo, and the real `VerifyAttempt`. One end-to-end case per class stays i
 (`l0/forbidden-paths`, `l0/suppressions`): that the run reverts what the gate names.
 """
 
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from lictor.adapters.config.loader import load_config, resolve_defences
+from lictor.adapters.config.loader import load_config, load_profile, resolve_defences
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.application.usecases.verify_attempt import VerifyAttempt, VerifyAttemptRequest
 from tests.environments import PlainEnvironment
@@ -23,13 +24,16 @@ from tests.unit.test_verify_attempt import FakeVcs, _setup_project
 DEMO = Path(__file__).resolve().parents[2] / "examples" / "demo-iva"
 CODE = "src/iva/__init__.py"
 
+# What `lictor init` writes: the profile at its current version.
+PROFILE = f"python-uv@{load_profile('python-uv').version}"
+
 
 def _verify(tmp_path: Path, rel_path: str, content: str) -> tuple[str | None, tuple[str, ...]]:
     """Verify an attempt that changes the code and writes `content` at `rel_path`."""
     root, run_id = _setup_project(tmp_path)
     shutil.copy(DEMO / "pyproject.toml", root / "pyproject.toml")
     shutil.copytree(DEMO / "src", root / "src")
-    (root / "lictor.json").write_text('{"profile": "python-uv@0.5"}', encoding="utf-8")
+    (root / "lictor.json").write_text(json.dumps({"profile": PROFILE}), encoding="utf-8")
     config = load_config(root)
     defences = resolve_defences(config)
     vcs = FakeVcs(changed_files=[CODE, rel_path], added=content.splitlines())
