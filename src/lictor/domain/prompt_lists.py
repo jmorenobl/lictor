@@ -8,7 +8,7 @@ template has the placeholder at the start of the line that follows.
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from lictor.domain.person_tests import WaitingTest
 
@@ -130,10 +130,18 @@ def driver_greens_rule(listed: Sequence[str], integrated: int) -> str:
     )
 
 
-def driver_pending_list(pending: Sequence[tuple[str, str, str]]) -> str:
+class PendingScenario(NamedTuple):
+    """A scenario not green, as the driver's prompt names it: its file, its ID and its name."""
+
+    file: str
+    id: str
+    name: str
+
+
+def driver_pending_list(pending: Sequence[PendingScenario]) -> str:
     """Every scenario the driver must cover, grouped by its feature file (aip §7.1, 0.36.0).
 
-    `pending` holds (file, ID, name) of each scenario not green, in the specification's order.
+    `pending` holds each scenario not green, in the specification's order.
     The features come whole further down, among the greens: without this list at the start the
     driver found its scenarios as it read, and a rejection named the one it missed, one a run.
     """

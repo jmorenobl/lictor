@@ -413,7 +413,7 @@
         },
         "budget": {
           "$ref": "#/$defs/BudgetConfig",
-          "description": "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
+          "description": "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el escenario en curso y se pausa con la salida 60, o se pausa antes de llamar al driver; `lictor run` reanuda con otro igual."
         }
       },
       "title": "LimitsConfig",

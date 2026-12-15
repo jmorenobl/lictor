@@ -13,7 +13,6 @@ from lictor.domain.errors import (
     AmbiguousMappingError,
     DriverError,
     ExitCode,
-    ambiguous_mapping_message,
 )
 from lictor.domain.excluded import excluded_for, to_assert_left, to_assert_outcome
 from lictor.domain.model import (
@@ -104,16 +103,20 @@ def _is_named(case: TestCaseResult, sid: str) -> bool:
 
 
 def _shared_cases(found: Mapping[str, Sequence[TestCaseResult]]) -> list[str]:
-    """The cases that are the only one of two scenarios, each told once it is taken."""
-    taken: set[int] = set()
-    problems: list[str] = []
-    for cases in found.values():
-        if len(cases) != 1:
-            continue
-        if id(cases[0]) in taken:
-            problems.append(f"El caso de test '{cases[0].name}' coincide con múltiples escenarios")
-        taken.add(id(cases[0]))
-    return problems
+    """The cases that are the only one of two scenarios or more: one line, each case once."""
+    owners: dict[int, list[str]] = {}
+    names: dict[int, str] = {}
+    for sid, cases in found.items():
+        if len(cases) == 1:
+            owners.setdefault(id(cases[0]), []).append(sid)
+            names[id(cases[0])] = cases[0].name
+    shared = [(names[key], sids) for key, sids in owners.items() if len(sids) > 1]
+    if not shared:
+        return []
+    if len(shared) == 1:
+        return [f"El caso de test '{shared[0][0]}' coincide con múltiples escenarios"]
+    each = ", ".join(f"'{name}' ({', '.join(sids)})" for name, sids in shared)
+    return [f"{len(shared)} casos de test coinciden con varios escenarios: {each}"]
 
 
 def _settled(
@@ -122,8 +125,10 @@ def _settled(
     told: Collection[str],
     missing_text: Callable[[Sequence[str]], str],
 ) -> dict[str, TestCaseResult]:
-    """Each scenario's one case, or one error naming every problem: the scenarios without a
-    case first (but those a test's own problem already names), then the rest."""
+    """Each scenario's one case, or one error naming every problem, each kind in one line: the
+    scenarios with several cases first (G1 needs them first, see `_raise_mapping_problems`),
+    then those without a case (but those a test's own problem already names), then each test's
+    own problem."""
     missing = [sid for sid, cases in found.items() if not cases and sid not in told]
     head = [missing_text(missing)] if missing else []
     ambiguous = [(sid, [c.name for c in cases]) for sid, cases in found.items() if len(cases) > 1]
@@ -132,7 +137,8 @@ def _settled(
 
 
 def _missing_by_name(missing: Sequence[tuple[str, str]]) -> str:
-    """Name every scenario no test is named after, not only the first (aip §7.1, 0.36.0)."""
+    """Name every scenario no test is named after, not only the first (aip §7.1, 0.36.0), with
+    the normalized form once, as an example."""
     if len(missing) == 1:
         sid, norm = missing[0]
         return (
@@ -140,10 +146,10 @@ def _missing_by_name(missing: Sequence[tuple[str, str]]) -> str:
             f"el nombre del test debe contener '{norm}'"
         )
     ids = ", ".join(f"'{sid}'" for sid, _ in missing)
-    norms = ", ".join(f"'{norm}'" for _, norm in missing)
+    sid, norm = missing[0]
     return (
         f"No se encontró caso de test para {len(missing)} escenarios: {ids}. El nombre de cada "
-        f"test debe contener el ID de su escenario: {norms}"
+        f"test debe contener el ID de su escenario normalizado, como '{norm}' para '{sid}'"
     )
 
 
@@ -164,14 +170,14 @@ def _raise_mapping_problems(
 ) -> None:
     """Raise one error that names every mapping problem of the report, if there is any.
 
-    A scenario with several cases keeps its type even beside other problems: with the driver
-    sealed it is what only a person can change, and an impostor's variant that reaches a subtest
-    must never pass for one that tells nothing (G1). Its message carries the rest.
+    A scenario with several cases keeps its type even beside other problems, and goes first:
+    with the driver sealed it is what only a person can change, and an impostor's variant that
+    reaches a subtest must never pass for one that tells nothing (G1). Its message carries the
+    rest.
     """
     if ambiguous:
         (sid, cases), *others = ambiguous
-        also = [*(ambiguous_mapping_message(o_sid, o_cases) for o_sid, o_cases in others)]
-        raise AmbiguousMappingError(sid, cases, (*also, *problems))
+        raise AmbiguousMappingError(sid, cases, problems, others)
     if problems:
         raise DriverError("\n".join(problems))
 
@@ -187,35 +193,84 @@ def named_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
     return found
 
 
-def _linked_id(
+LinkKind = Literal["unlinked", "several", "misnamed", "file"]
+
+
+@dataclass(frozen=True)
+class _LinkProblem:
+    """Why a test doesn't link to its scenario: its kind, the test, what a list says of it, the
+    sentence when it is alone, and the scenarios it names."""
+
+    kind: LinkKind
+    test: str
+    detail: str
+    alone: str
+    ids: tuple[str, ...]
+
+
+# What a line says of several tests with the same problem, before the list of them.
+_LINK_GROUPS: Final[Mapping[LinkKind, str]] = {
+    "unlinked": (
+        "tests llevan el ID de un escenario en el nombre, pero no ejecutan ningún escenario del "
+        "Gherkin; enlaza cada uno con su escenario"
+    ),
+    "several": "tests ejecutan varios escenarios",
+    "misnamed": "tests llevan en el nombre el ID de un escenario y ejecutan otro",
+    "file": "tests ejecutan su escenario desde otro fichero que el suyo",
+}
+
+
+def _link(
     case: TestCaseResult, scenario_ids: Sequence[str], files: Mapping[str, str]
-) -> str | None:
-    """Return the scenario a test executed, checking its name and the file it read it from."""
+) -> str | _LinkProblem | None:
+    """The scenario a test executed, checking its name and the file it read it from; why it
+    doesn't link; or None for a test of no scenario."""
     linked = [sid for sid in scenario_ids if sid in case.scenario_tags]
     named = named_ids(case, scenario_ids)
+    names = ", ".join(named)
     if not linked:
-        if named:
-            raise DriverError(
-                f"El test {case.name} lleva el ID de {named[0]} en el nombre, pero no ejecuta "
-                "ningún escenario del Gherkin: enlázalo con su escenario"
-            )
-        return None
-    if len(linked) > 1:
-        raise DriverError(f"El test {case.name} ejecuta varios escenarios: {linked}")
-    if named and named != linked:
-        raise DriverError(
-            f"El test {case.name} lleva el ID de {named[0]} en el nombre, "
-            f"pero ejecuta el escenario {linked[0]}"
+        if not named:
+            return None
+        return _LinkProblem(
+            "unlinked",
+            case.name,
+            names,
+            f"El test {case.name} lleva el ID de {names} en el nombre, pero no ejecuta ningún "
+            "escenario del Gherkin: enlázalo con su escenario",
+            tuple(named),
         )
+    if len(linked) > 1:
+        alone = f"El test {case.name} ejecuta varios escenarios: {linked}"
+        return _LinkProblem("several", case.name, ", ".join(linked), alone, tuple(linked))
+    if named and named != linked:
+        alone = (
+            f"El test {case.name} lleva el ID de {names} en el nombre, pero ejecuta el "
+            f"escenario {linked[0]}"
+        )
+        detail = f"nombre {names}, ejecuta {linked[0]}"
+        return _LinkProblem("misnamed", case.name, detail, alone, (*named, *linked))
     expected = files.get(linked[0])
     if not expected or case.feature != expected:
         # Another file may carry the same tag: the runner reads any file it's given.
-        raise DriverError(
-            f"El test {case.name} ejecuta {linked[0]} desde "
-            f"{case.feature or 'un fichero fuera del proyecto'}, no desde "
-            f"{expected or 'el fichero de su escenario'}"
-        )
+        source = case.feature or "un fichero fuera del proyecto"
+        target = expected or "el fichero de su escenario"
+        alone = f"El test {case.name} ejecuta {linked[0]} desde {source}, no desde {target}"
+        detail = f"{linked[0]} desde {source}, no desde {target}"
+        return _LinkProblem("file", case.name, detail, alone, tuple(linked))
     return linked[0]
+
+
+def _link_lines(problems: Sequence[_LinkProblem]) -> list[str]:
+    """Each kind of link problem in one line: its sentence alone, or the tests listed."""
+    lines: list[str] = []
+    for kind, group in _LINK_GROUPS.items():
+        of_kind = [p for p in problems if p.kind == kind]
+        if len(of_kind) == 1:
+            lines.append(of_kind[0].alone)
+        elif of_kind:
+            each = ", ".join(f"{p.test} ({p.detail})" for p in of_kind)
+            lines.append(f"{len(of_kind)} {group}: {each}")
+    return lines
 
 
 def _map_by_scenario(
@@ -223,24 +278,16 @@ def _map_by_scenario(
 ) -> dict[str, TestCaseResult]:
     """Map each scenario to the one test that executed it, not to a test that is named after it."""
     found: dict[str, list[TestCaseResult]] = {sid: [] for sid in scenario_ids}
-    problems: list[str] = []
-    told: set[str] = set()  # the scenarios a test's own problem already names
+    problems: list[_LinkProblem] = []
     for case in test_cases:
-        try:
-            sid = _linked_id(case, scenario_ids, files)
-        except DriverError as exc:
-            problems.append(str(exc))
-            told.update(_case_ids(case, scenario_ids))
-            continue
-        if sid is not None:
-            found[sid].append(case)
-    return _settled(found, problems, told, _missing_by_scenario)
-
-
-def _case_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
-    """The scenarios a test executes, or else those it is named after."""
-    linked = [sid for sid in scenario_ids if sid in case.scenario_tags]
-    return linked or named_ids(case, scenario_ids)
+        linked = _link(case, scenario_ids, files)
+        if isinstance(linked, _LinkProblem):
+            problems.append(linked)
+        elif linked is not None:
+            found[linked].append(case)
+    # The scenarios a test's own problem already names aren't told again as missing.
+    told = {sid for problem in problems for sid in problem.ids}
+    return _settled(found, _link_lines(problems), told, _missing_by_scenario)
 
 
 def present_scenarios(
@@ -961,23 +1008,23 @@ _REPORT_DETAIL: Final = "Detalle en .lictor/report.md"
 def nothing_pending_reason(
     classes: Mapping[str, ScenarioClass], retired: Collection[str]
 ) -> str | None:
-    """Why a run ends right after reading the specification, if it has nothing to do (aip §9.1).
+    """What a run with nothing to write says when it ends with 0 (aip §9.1, 0.36.0).
 
     With every scenario green for its current text and none retired, no agent has anything to
-    write: neither the driver, nor an implementer, nor a refactor. None while something is left.
+    write: neither the driver, nor an implementer, nor a refactor. The run still runs the
+    acceptance on HEAD, and says this only once every green passed there. None while something
+    is left.
     """
     if retired or any(cls != "green" for cls in classes.values()):
         return None
-    if not classes:
-        return "Nada pendiente: features/ no tiene escenarios. No se ha llamado a ningún agente."
     told = (
-        "su escenario está en verde"
+        "su escenario sigue en verde en HEAD"
         if len(classes) == 1
-        else f"sus {len(classes)} escenarios están en verde"
+        else f"sus {len(classes)} escenarios siguen en verde en HEAD"
     )
     return (
-        f"Nada pendiente: {told} para su texto de ahora y ninguno se ha retirado. No se ha "
-        "llamado a ningún agente."
+        f"Nada pendiente: {told}, con la aceptación pasada sobre HEAD, y ninguno se ha "
+        "retirado. No se ha llamado a ningún agente."
     )
 
 

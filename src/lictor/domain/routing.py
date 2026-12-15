@@ -35,7 +35,8 @@ def route_load_spec(state: Mapping[str, Any]) -> str:
     """Route after load_spec node."""
     if state.get("exit_code") is not None:
         return END
-    return "red_check" if state.get("seal_ok") else "build_driver"
+    # With nothing pending, HEAD's driver is only run: no driver is built (0.36.0).
+    return "red_check" if state.get("seal_ok") or state.get("idle_reason") else "build_driver"
 
 
 def route_build_driver(state: Mapping[str, Any]) -> str:

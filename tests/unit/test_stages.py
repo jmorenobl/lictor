@@ -175,3 +175,18 @@ def test_a_linked_worktree_that_stops_early_without_commits_adds_nothing() -> No
     )
 
     assert reason == "Parado"
+
+
+def test_a_run_that_wrote_nothing_says_there_is_nothing_to_integrate() -> None:
+    """0.36.0: a run with nothing pending leaves an empty branch, never one to merge."""
+    reason = final_reason(
+        "Nada pendiente.",
+        check_ids=["audit"],
+        committed=False,
+        result=ResultBranch("lictor/x", "/w", reached_end=True, empty=True),
+    )
+
+    assert reason == (
+        "Nada pendiente. La rama lictor/x, en `/w`, no tiene commits de esta ejecución: no hay "
+        "nada que integrar. `lictor retire x` retira el worktree."
+    )

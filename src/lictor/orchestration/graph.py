@@ -172,6 +172,7 @@ from lictor.domain.person_tests import (
     waits_record,
 )
 from lictor.domain.progress import api_start_record
+from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
     Added,
@@ -316,6 +317,8 @@ class GraphState(TypedDict, total=False):
     assertion_probe: dict[str, Any] | None
     assertion_decision: dict[str, Any] | None
     seal_ok: bool
+    # Why a run with nothing pending ends with 0, once HEAD passed every green (0.36.0).
+    idle_reason: str | None
     resume_to: str | None
     reopened: list[str]
     retired: list[str]  # green in git, no longer in the specification (S23)
@@ -637,7 +640,12 @@ class _GraphNodes:
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
-                ResultBranch(self.ctx.result_branch, str(self.ctx.project_root), at != "early")
+                ResultBranch(
+                    self.ctx.result_branch,
+                    str(self.ctx.project_root),
+                    at != "early",
+                    empty=bool(state.get("idle_reason")) and code == int(ExitCode.OK),
+                )
                 if self.ctx.result_branch
                 else None
             ),
@@ -782,10 +790,11 @@ class _GraphNodes:
             "seal_ok": seal_ok,
             "driver_fresh": not seal_ok,
         }
-        # Nothing for any agent to write: the run ends before the driver (aip §9.1, 0.36.0).
+        # Nothing for any agent to write (aip §9.1, 0.36.0): no driver is built, and HEAD's is
+        # only run, as a sealed one, so that no green is claimed without passing on HEAD.
         idle = nothing_pending_reason(classes, retired)
         if idle is not None:
-            return {**loaded, **self._finish(state, int(ExitCode.OK), idle)}
+            return {**loaded, "driver_fresh": False, "idle_reason": idle}
         return loaded
 
     def _scenario_event(self, state: GraphState, kind: str, sid: str, commit: str) -> None:
@@ -878,12 +887,7 @@ class _GraphNodes:
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
-            pending_ids=[
-                s["id"]
-                for s in state.get("scenarios", [])
-                if state.get("status", {}).get(s["id"]) != "green"
-            ],
-            pending_scenarios=_pending_scenarios(state),
+            pending=_pending_scenarios(state),
             retired_ids=state.get("retired", []),
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
@@ -1852,6 +1856,9 @@ class _GraphNodes:
             state.get("excluded", {}),
             state.get("same_as_red", []),
         )
+        idle = state.get("idle_reason")
+        if idle and code == int(ExitCode.OK):
+            reason = idle
         return self._finish(state, code, reason, at="end")
 
 
@@ -2030,11 +2037,11 @@ def _scenario_records(scenarios: Sequence[Scenario]) -> list[dict[str, Any]]:
     ]
 
 
-def _pending_scenarios(state: GraphState) -> list[tuple[str, str, str]]:
-    """(file, ID, name) of each scenario not green, in the specification's order (0.36.0)."""
+def _pending_scenarios(state: GraphState) -> list[PendingScenario]:
+    """Each scenario not green, in the specification's order (0.36.0)."""
     status = state.get("status", {})
     return [
-        (s["file"], s["id"], s.get("name", ""))
+        PendingScenario(s["file"], s["id"], s.get("name", ""))
         for s in state.get("scenarios", [])
         if status.get(s["id"]) != "green"
     ]

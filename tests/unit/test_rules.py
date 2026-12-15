@@ -885,12 +885,19 @@ def test_map_by_scenario_links_no_scenario_whose_file_it_does_not_know(
     cases = [_linked("test_a", "IVA-001"), _linked("test_b", "IVA-002")]
     with pytest.raises(DriverError) as raised:
         map_test_cases_to_scenarios(cases, IDS, link="scenario", files=files)
-    told = str(raised.value).splitlines()
-    assert told[0] == (
-        "El test test_a ejecuta IVA-001 desde features/iva.feature, "
-        "no desde el fichero de su escenario"
-    )
-    assert len(told) == (2 if files is None else 1)
+    told = str(raised.value)
+    if files is None:
+        # Both tests have the same problem: one line names them (Fable's review of #116).
+        assert told == (
+            "2 tests ejecutan su escenario desde otro fichero que el suyo: test_a (IVA-001 desde "
+            "features/iva.feature, no desde el fichero de su escenario), test_b (IVA-002 desde "
+            "features/iva.feature, no desde el fichero de su escenario)"
+        )
+    else:
+        assert told == (
+            "El test test_a ejecuta IVA-001 desde features/iva.feature, "
+            "no desde el fichero de su escenario"
+        )
 
 
 def test_map_by_name_ignores_the_files() -> None:
@@ -2534,7 +2541,7 @@ def test_map_by_name_names_every_scenario_without_a_test() -> None:
         map_test_cases_to_scenarios(cases, ["IVA-001", "IVA-002", "IVA-003"])
     assert str(raised.value) == (
         "No se encontró caso de test para 2 escenarios: 'IVA-001', 'IVA-003'. El nombre de cada "
-        "test debe contener el ID de su escenario: 'iva_001', 'iva_003'"
+        "test debe contener el ID de su escenario normalizado, como 'iva_001' para 'IVA-001'"
     )
 
 
@@ -2552,9 +2559,13 @@ def test_a_scenario_with_several_cases_keeps_its_type_and_carries_the_rest() -> 
         map_test_cases_to_scenarios(cases, ids, link="scenario", files=files)
     assert (raised.value.scenario, raised.value.cases) == ("IVA-002", ("a", "b"))
     lines = str(raised.value).splitlines()
-    assert lines[0].startswith("El escenario 'IVA-002' sale en 2 casos")
-    assert lines[1].startswith("El escenario 'IVA-003' sale en 2 casos")
-    assert lines[2].startswith("Ningún test ejecuta 2 escenarios: 'IVA-001', 'IVA-004'")
+    assert lines[0].startswith(
+        "2 escenarios salen en varios casos del informe: 'IVA-002' en ['a', 'b'], 'IVA-003' en "
+        "['c', 'd']. Cada escenario es un solo caso"
+    )
+    assert lines[0].count("Recorre los casos") == 1
+    assert lines[1].startswith("Ningún test ejecuta 2 escenarios: 'IVA-001', 'IVA-004'")
+    assert len(lines) == 2
     by_name = [TestCaseResult(name="test_iva_002_a"), TestCaseResult(name="test_iva_002_b")]
     with pytest.raises(AmbiguousMappingError, match=r"(?s)'IVA-002' sale en 2.*'IVA-001'"):
         map_test_cases_to_scenarios(by_name, ["IVA-001", "IVA-002"])
@@ -2572,19 +2583,42 @@ def test_map_by_name_tells_a_case_shared_by_two_scenarios_and_keeps_going() -> N
 
 
 def test_a_run_has_nothing_pending_only_with_every_scenario_green_and_none_retired() -> None:
-    """aip §9.1 (0.36.0): then no agent is called."""
+    """aip §9.1 (0.36.0): then no agent is called, and HEAD still runs every green."""
     greens: dict[str, ScenarioClass] = {"A-1": "green", "A-2": "green"}
     assert nothing_pending_reason(greens, ()) == (
-        "Nada pendiente: sus 2 escenarios están en verde para su texto de ahora y ninguno se ha "
-        "retirado. No se ha llamado a ningún agente."
+        "Nada pendiente: sus 2 escenarios siguen en verde en HEAD, con la aceptación pasada sobre "
+        "HEAD, y ninguno se ha retirado. No se ha llamado a ningún agente."
     )
     assert nothing_pending_reason({"A-1": "green"}, ()) == (
-        "Nada pendiente: su escenario está en verde para su texto de ahora y ninguno se ha "
-        "retirado. No se ha llamado a ningún agente."
-    )
-    assert nothing_pending_reason({}, ()) == (
-        "Nada pendiente: features/ no tiene escenarios. No se ha llamado a ningún agente."
+        "Nada pendiente: su escenario sigue en verde en HEAD, con la aceptación pasada sobre "
+        "HEAD, y ninguno se ha retirado. No se ha llamado a ningún agente."
     )
     assert nothing_pending_reason(greens, ["A-0"]) is None
     assert nothing_pending_reason({**greens, "A-3": "new"}, ()) is None
     assert nothing_pending_reason({**greens, "A-3": "reopened"}, ()) is None
+
+
+def test_a_case_shared_by_three_scenarios_is_told_once() -> None:
+    cases = [TestCaseResult(name="test_iva_001_iva_002_iva_003")]
+    with pytest.raises(DriverError) as raised:
+        map_test_cases_to_scenarios(cases, ["IVA-001", "IVA-002", "IVA-003"])
+    assert str(raised.value) == (
+        "El caso de test 'test_iva_001_iva_002_iva_003' coincide con múltiples escenarios"
+    )
+    two = [TestCaseResult(name="t_a_1_a_2"), TestCaseResult(name="t_b_1_b_2")]
+    with pytest.raises(DriverError) as both:
+        map_test_cases_to_scenarios(two, ["A-1", "A-2", "B-1", "B-2"])
+    assert str(both.value) == (
+        "2 casos de test coinciden con varios escenarios: 't_a_1_a_2' (A-1, A-2), "
+        "'t_b_1_b_2' (B-1, B-2)"
+    )
+
+
+def test_an_unlinked_test_names_every_scenario_it_is_named_after() -> None:
+    case = TestCaseResult(name="test_iva_001_iva_002")
+    with pytest.raises(DriverError) as raised:
+        map_test_cases_to_scenarios([case], IDS, link="scenario", files=FILES)
+    assert str(raised.value) == (
+        "El test test_iva_001_iva_002 lleva el ID de IVA-001, IVA-002 en el nombre, pero no "
+        "ejecuta ningún escenario del Gherkin: enlázalo con su escenario"
+    )

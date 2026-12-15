@@ -39,6 +39,7 @@ from lictor.domain.model import (
     Tokens,
     TreeChange,
 )
+from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.rules import STATE_CHANGED_OUTSIDE_COPY
 
 
@@ -344,7 +345,9 @@ def test_the_driver_stops_only_for_a_conflict_lictor_can_check(
 ) -> None:
     agent = AgentResult(status="ok", conflict=read_declaration(text))
 
-    result, _, event_log = _execute_driver(tmp_path, agent, pending_ids=["RIT-003"])
+    result, _, event_log = _execute_driver(
+        tmp_path, agent, pending=[PendingScenario("features/r.feature", "RIT-003", "")]
+    )
 
     assert result.agent_signal == signal
     assert result.conflict is not None
@@ -1042,7 +1045,7 @@ def test_the_driver_prompt_opens_with_the_pending_scenarios_before_the_features(
     (tmp_path / "features" / "iva.feature").write_text("Feature: IVA\n", encoding="utf-8")
     request = replace(
         _driver_request(tmp_path),
-        pending_scenarios=[("features/iva.feature", "IVA-001", "Importe negativo")],
+        pending=[PendingScenario("features/iva.feature", "IVA-001", "Importe negativo")],
     )
 
     prompt = PrepareDriver.prompt(request)

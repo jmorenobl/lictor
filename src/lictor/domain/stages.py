@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from lictor.domain.run_branches import integration_hint
+from lictor.domain.run_branches import empty_branch_hint, integration_hint
 
 Stage = Literal["attempt", "check"]
 ATTEMPT: Stage = "attempt"
@@ -92,6 +92,8 @@ class ResultBranch:
     branch: str
     worktree: str
     reached_end: bool
+    # The run wrote nothing: no agent was called and its branch has no commit of its own (0.36.0).
+    empty: bool = False
 
 
 def final_reason(
@@ -109,6 +111,8 @@ def final_reason(
     nothing is left to check.
     """
     pending = bool(check_ids) and committed
+    if result is not None and result.reached_end and result.empty:
+        return with_sentence(reason, empty_branch_hint(result.branch, result.worktree))
     if result is not None and result.reached_end:
         hint = (
             integration_with_check_stage(result.branch, result.worktree, check_ids)

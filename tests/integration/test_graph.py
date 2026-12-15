@@ -1247,10 +1247,7 @@ def test_a_budget_already_spent_pauses_before_the_driver_is_called(tmp_path: Pat
     assert executor.calls[0] == "driver"
 
 
-@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
-def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool) -> None:
-    """aip §9.1 (0.36.0): every scenario green and none retired ends before the driver, also
-    in a worktree without the seal of the run that made them green."""
+def _all_green_once(tmp_path: Path) -> tuple[GraphContext, FakeExecutor]:
     executor = FakeExecutor(
         mode="good",
         files_to_write={
@@ -1262,6 +1259,14 @@ def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool)
     context = _setup_test_environment(tmp_path, executor)
     done = create_graph(context).invoke(_fresh_state("20261030-150000-0063"))
     assert done["exit_code"] == 0, done.get("exit_reason")
+    return context, executor
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
+def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool) -> None:
+    """aip §9.1 (0.36.0): every scenario green and none retired calls no agent, also in a
+    worktree without the seal of the run that made them green; HEAD still runs the greens."""
+    context, executor = _all_green_once(tmp_path)
     calls = list(executor.calls)
     if not sealed:
         (tmp_path / ".lictor" / "seal.json").unlink()
@@ -1271,9 +1276,30 @@ def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool)
     assert executor.calls == calls
     assert again["exit_code"] == 0
     assert again["exit_reason"].startswith(
-        "Nada pendiente: sus 2 escenarios están en verde para su texto de ahora y ninguno se ha "
-        "retirado. No se ha llamado a ningún agente."
+        "Nada pendiente: sus 2 escenarios siguen en verde en HEAD, con la aceptación pasada sobre "
+        "HEAD, y ninguno se ha retirado. No se ha llamado a ningún agente."
     )
+    assert not (tmp_path / ".lictor" / "seal.json").exists() or sealed
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
+def test_a_run_with_nothing_pending_never_claims_a_green_broken_on_head(
+    tmp_path: Path, sealed: bool
+) -> None:
+    """Fable's review of #116: no green is claimed without running it on HEAD."""
+    context, executor = _all_green_once(tmp_path)
+    calls = list(executor.calls)
+    if not sealed:
+        (tmp_path / ".lictor" / "seal.json").unlink()
+    (tmp_path / "src" / "iva.py").write_text("# IVA-001: OK\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "rompe IVA-002"], cwd=tmp_path, check=True)
+
+    again = create_graph(context).invoke(_fresh_state("20261030-150000-0065"))
+
+    assert executor.calls == calls
+    assert again["exit_code"] == int(ExitCode.PRECONDITION), again.get("exit_reason")
+    assert "test_iva_002" in again["exit_reason"]
+    assert "Nada pendiente" not in again["exit_reason"]
 
 
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:

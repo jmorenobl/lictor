@@ -1098,12 +1098,14 @@ class LimitsConfig(BaseModel):
     max_driver_attempts: int = Field(default=2, gt=0)
     # Below this the reason and the first failed case no longer fit, and the agent retries blind.
     error_max_chars: int = Field(default=4000, ge=500)
-    # Checked between scenarios; outside the fingerprint, so changing it never blocks a resume.
+    # Checked between scenarios and before each driver call; outside the fingerprint, so
+    # changing it never blocks a resume.
     budget: BudgetConfig = Field(
         default_factory=BudgetConfig,
         description=(
             "Lo que puede gastar cada invocación de `lictor run`: al pasarlo, termina el "
-            "escenario en curso y se pausa con la salida 60; `lictor run` reanuda con otro igual."
+            "escenario en curso y se pausa con la salida 60, o se pausa antes de llamar al "
+            "driver; `lictor run` reanuda con otro igual."
         ),
     )
 

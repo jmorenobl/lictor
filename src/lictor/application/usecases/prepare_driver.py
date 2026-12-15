@@ -31,6 +31,7 @@ from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
+    PendingScenario,
     driver_greens_rule,
     driver_pending_list,
     driver_person_tests_rule,
@@ -73,10 +74,9 @@ class PrepareDriverRequest:
     scoped_hints: Sequence[ScopedHint] = ()
     pending_files: Sequence[str] = ()
     reopened_ids: Sequence[str] = ()
-    # The scenarios not green, new and reopened: the IDs a conflict it declares may name (N1).
-    pending_ids: Sequence[str] = ()
-    # (file, ID, name) of each of them, in the specification's order: the prompt opens with them.
-    pending_scenarios: Sequence[tuple[str, str, str]] = ()
+    # The scenarios not green, new and reopened, in the specification's order: the prompt opens
+    # with them (0.36.0), and their IDs are those a conflict it declares may name (N1).
+    pending: Sequence[PendingScenario] = ()
     # Green in git and no longer in the specification: their tests go (S23).
     retired_ids: Sequence[str] = ()
     last_error: str | None = None
@@ -116,6 +116,11 @@ class PrepareDriverRequest:
     # The class names of the person's tests that wait for the scenarios it writes (ADR-0026,
     # point 5). Bounded in the prompt; out of `prompt_budget`'s measure of its worst case.
     person_tests: Sequence[str] = ()
+
+    @property
+    def pending_ids(self) -> tuple[str, ...]:
+        """The IDs of the scenarios not green."""
+        return tuple(scenario.id for scenario in self.pending)
 
     @property
     def guidance(self) -> Guidance:
@@ -404,7 +409,7 @@ class PrepareDriver:
         replacements = {
             "{repo}": request.project_root.name,
             "{ya_cumplido}": already_met_line(request.interface_impostor),
-            "{pendientes}": driver_pending_list(request.pending_scenarios),
+            "{pendientes}": driver_pending_list(request.pending),
             "{features}": all_features,
             "{driver_paths}": ", ".join(request.paths_driver),
             "{writable}": ", ".join(request.paths_writable),

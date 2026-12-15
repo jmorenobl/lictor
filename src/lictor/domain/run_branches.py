@@ -55,6 +55,15 @@ def integration_hint(branch: str, worktree: str) -> str:
     )
 
 
+def empty_branch_hint(branch: str, worktree: str) -> str:
+    """Tell that a run which wrote nothing left nothing to integrate (0.36.0)."""
+    name = branch.removeprefix(RUN_BRANCH_PREFIX)
+    return (
+        f"La rama {branch}, en `{worktree}`, no tiene commits de esta ejecución: no hay nada que "
+        f"integrar. `lictor retire {name}` retira el worktree."
+    )
+
+
 def unseen_commits_note(count: int, source: str, name: str) -> str:
     """What a resume says of the commits its checkout's branch gained after the run started (S29).
 

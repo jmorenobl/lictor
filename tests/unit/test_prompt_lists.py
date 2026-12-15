@@ -5,6 +5,7 @@ import pytest
 from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
     PERSON_TESTS_SHOWN,
+    PendingScenario,
     Role,
     driver_greens_rule,
     driver_pending_list,
@@ -184,9 +185,9 @@ def test_the_driver_hears_the_class_names_that_wait_bounded() -> None:
 def test_the_driver_hears_every_pending_scenario_grouped_by_its_file() -> None:
     """aip §7.1 (0.36.0): the driver sees from the start every scenario it must cover."""
     pending = [
-        ("features/iva.feature", "IVA-002", "Importe negativo"),
-        ("features/nif.feature", "NIF-001", "NIF válido"),
-        ("features/iva.feature", "IVA-003", ""),
+        PendingScenario("features/iva.feature", "IVA-002", "Importe negativo"),
+        PendingScenario("features/nif.feature", "NIF-001", "NIF válido"),
+        PendingScenario("features/iva.feature", "IVA-003", ""),
     ]
     assert driver_pending_list(pending) == (
         "Escenarios pendientes, cada uno necesita su test (3 en 2 ficheros):\n"

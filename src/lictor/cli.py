@@ -830,7 +830,8 @@ def run(
             min=0.01,
             help=(
                 "Dólares que puede gastar esta invocación: al pasarlos termina el escenario en "
-                "curso y se pausa (salida 60). Manda sobre limits.budget de lictor.json"
+                "curso y se pausa (salida 60), o se pausa antes de llamar al driver. Manda sobre "
+                "limits.budget de lictor.json"
             ),
         ),
     ] = None,
