@@ -147,7 +147,7 @@ def _recipe_project(tmp_path: Path) -> Path:
     assert rule
     assert banned
     config = json.loads(example.group(1))
-    config["backend"] = {"model": "claude-opus-5-5"}
+    config["backend"] = {"model": {"driver": "claude-opus-5-5"}}
     config["controls"].append(json.loads(recipe.group(1)))
     config["agent_tools"].append(rule.group(1))
     config["banned_patterns"] += [json.loads(f'"{pattern}"') for pattern in banned.groups()]
