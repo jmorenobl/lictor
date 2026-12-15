@@ -603,6 +603,20 @@ def _measured(res: VerifyResult) -> dict[str, Any]:
     return {"measures": measures_record(oracle_measures(res.controls)), "step": res.reports}
 
 
+def _refactor_verified(res: VerifyResult, baseline: Mapping[str, Measure]) -> dict[str, Any]:
+    """What a refactor's verification, a green's or the consolidation's, leaves for its commit:
+    the verdict, the candidate, the collaterals and the public names it added (0.36.0)."""
+    return {
+        "ok": res.ok,
+        "failed_at": res.failed_at,
+        "condensed_error": res.condensed_error,
+        "candidate": asdict(res.candidate) if res.candidate else None,
+        "collateral": list(res.collateral),
+        "added": refactor_additions(baseline, oracle_measures(res.controls)).record(),
+        **_measured(res),
+    }
+
+
 def _refactor_update(res: RefactorScenarioResult, resume_to: str) -> dict[str, Any]:
     """What a refactor's call, a green's or the consolidation's, leaves in the state."""
     return {
@@ -1749,17 +1763,7 @@ class _GraphNodes:
             )
             self._refactored(state, record)
         return {
-            "last_verify": {
-                "ok": res.ok,
-                "failed_at": res.failed_at,
-                "condensed_error": res.condensed_error,
-                "candidate": asdict(res.candidate) if res.candidate else None,
-                "collateral": list(res.collateral),
-                "added": refactor_additions(
-                    _baseline(state), oracle_measures(res.controls)
-                ).record(),
-                **_measured(res),
-            },
+            "last_verify": _refactor_verified(res, _baseline(state)),
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
             **_waits_after(res),
@@ -1927,15 +1931,7 @@ class _GraphNodes:
         res = self._verify_as_refactor(state, CONSOLIDATION, attempt, target, measures)
         self._verified(state, CONSOLIDATION, "refactor", attempt, res)
         verified = {
-            "last_verify": {
-                "ok": res.ok,
-                "failed_at": res.failed_at,
-                "condensed_error": res.condensed_error,
-                "candidate": asdict(res.candidate) if res.candidate else None,
-                "collateral": list(res.collateral),
-                "added": refactor_additions(measures, oracle_measures(res.controls)).record(),
-                **_measured(res),
-            },
+            "last_verify": _refactor_verified(res, measures),
             **_verified_step(res),
             **_waits_after(res),
             "totals": _verify_totals(verification_duration(res.controls, res.acceptance)),
