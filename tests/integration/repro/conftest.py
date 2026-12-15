@@ -248,7 +248,20 @@ def finished_template(tmp_path_factory: pytest.TempPathFactory, template: Path) 
         outcome = run_from_checkout(root, Agent(), branch="iva")
         require(outcome == Outcome(0), f"el run de la plantilla debía acabar: {outcome}")
     (run,) = read_run_index(root)
-    return FinishedRun(root, Path(run.worktree), profiles)
+    worktree = Path(run.worktree)
+    # `finished_run` links each copy by writing these two files: the real run's must have the
+    # same form, or a copy would be linked as git never links one.
+    admin = Path((worktree / ".git").read_text(encoding="utf-8").removeprefix("gitdir: ").strip())
+    require(admin == root / ".git" / "worktrees" / admin.name, f"gitdir inesperado: {admin}")
+    require(
+        (worktree / ".git").read_text(encoding="utf-8") == f"gitdir: {admin}\n",
+        "el .git del worktree no tiene la forma que escribe la copia",
+    )
+    require(
+        (admin / "gitdir").read_text(encoding="utf-8") == f"{worktree / '.git'}\n",
+        "la entrada gitdir de git no tiene la forma que escribe la copia",
+    )
+    return FinishedRun(root, worktree, profiles)
 
 
 @pytest.fixture
@@ -283,16 +296,25 @@ def finished_run(
     (admin / "gitdir").write_text(f"{worktree / '.git'}\n", encoding="utf-8")
     add_to_run_index(root, replace(run, worktree=str(worktree)))
     moves = {str(source): str(worktree), str(finished_template.root): str(root)}
-    for tree in (worktree / ".lictor", root / ".lictor" / "retired"):
-        _repoint_evidence(tree, moves)
+    rewritten = [
+        path
+        for tree in (worktree / ".lictor", root / ".lictor" / "retired")
+        for path in _repoint_evidence(tree, moves)
+    ]
+    # A path the evidence spells otherwise (`/private/var` for `/var` on macOS) would leave it
+    # naming the template, silently: the journal names the worktree, so it must have moved.
+    journal = worktree / ".lictor" / "journal.jsonl"
+    require(journal in rewritten, f"el diario de la copia sigue nombrando la plantilla: {moves}")
     listed = git(root, "worktree", "list", "--porcelain")
     require(f"worktree {worktree}\n" in listed and "prunable" not in listed, listed)
     require(not git(worktree, "status", "--short"), "la copia del worktree no está limpia")
     return root, worktree
 
 
-def _repoint_evidence(tree: Path, moves: dict[str, str]) -> None:
-    """Rewrite the paths the template's evidence names, but the checkpoint's and the env's."""
+def _repoint_evidence(tree: Path, moves: dict[str, str]) -> list[Path]:
+    """Rewrite the paths the template's evidence names, but the checkpoint's and the env's, and
+    return the files rewritten."""
+    rewritten = []
     for path in tree.rglob("*"):
         if not path.is_file() or path.is_symlink() or "verify-env" in path.parts:
             continue
@@ -304,3 +326,5 @@ def _repoint_evidence(tree: Path, moves: dict[str, str]) -> None:
             changed = changed.replace(old.encode(), new.encode())
         if changed != content:
             path.write_bytes(changed)
+            rewritten.append(path)
+    return rewritten
