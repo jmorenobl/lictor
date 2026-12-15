@@ -2056,6 +2056,8 @@ def test_a_refactor_that_turns_a_pending_green_chains_a_collateral(tmp_path: Pat
 def test_a_refactor_that_passes_fewer_unit_tests_than_its_green_is_a_regression(
     tmp_path: Path,
 ) -> None:
+    """0.7.0 (ADR-0010): was `test_a_refactor_that_passes_fewer_unit_tests_is_discarded_and_the_
+    green_stays` in `test_v0_7_0_refactor.py`, a whole run to reach this gate."""
     runner = ReportingRunner()
     one_case = '<testsuite><testcase name="test_a"/></testsuite>'
     runner.set_report("unittests", CommandOutput(returncode=0, stdout="", stderr=""), one_case)
