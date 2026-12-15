@@ -871,9 +871,19 @@ def ejecutar(registradas):
     return 0
 """
 
+# A command of the project, `python -m tienda.cli`, which a test runs through `runpy` (F74).
+CLI = """
+import tienda
+
+print(tienda.clave())
+"""
+
 ASYNC_DRIVER = """
 import asyncio
+import contextlib
 import inspect
+import io
+import runpy
 
 import pytest
 import runner
@@ -974,6 +984,13 @@ def test_una_lista_cambiada_no_se_devuelve():
 
 def test_dataclass_del_proyecto():
     Nif("12345678z")
+
+
+def test_orden_por_runpy():
+    salida = io.StringIO()
+    with contextlib.redirect_stdout(salida):
+        runpy.run_module("tienda.cli", run_name="__main__")
+    assert salida.getvalue() == "pedido-7\\n"
 """
 
 ASYNC_EXPECTED = {
@@ -995,6 +1012,8 @@ ASYNC_EXPECTED = {
     "test_entregada_a_una_libreria": "no_llama",
     "test_dataclass_del_proyecto": "no_llama",
     "test_orden_por_un_runner": "a_traves",
+    # A command of the project run by `runpy`, from the standard library (F74, 0.17.0).
+    "test_orden_por_runpy": "a_traves",
 }
 
 
@@ -1005,6 +1024,7 @@ def async_runs(
     project = tmp_path_factory.mktemp("tienda")
     (project / "src" / "tienda").mkdir(parents=True)
     (project / "src" / "tienda" / "__init__.py").write_text(ASYNC_CODE, encoding="utf-8")
+    (project / "src" / "tienda" / "cli.py").write_text(CLI, encoding="utf-8")
     (project / "lib").mkdir()
     (project / "lib" / "runner.py").write_text(RUNNER, encoding="utf-8")
     (project / "tests" / "acceptance").mkdir(parents=True)
@@ -1065,6 +1085,28 @@ def test_a_library_is_named_and_what_it_calls_is_never_altered(
     # The event loop is no library the driver called into, nor a dataclass's own __init__.
     for name in ("test_tareas_del_codigo", "test_dataclass_del_proyecto", "test_corrutina"):
         assert async_runs["control"][name].interface_by_step("via") == StepCounts(), name
+
+
+def test_a_command_runpy_runs_is_named_by_its_library_and_never_altered(
+    async_runs: dict[str | None, dict[str, TestCaseResult]],
+) -> None:
+    """F74, which `test_v0_17_0_coroutines_and_libraries` proved with a whole run: the test only
+    runs a command of the project, so it is told the library it went through, not that it never
+    calls the interface."""
+    for mode in ("control", MORE, LESS):
+        case = async_runs[mode]["test_orden_por_runpy"]
+        assert case.status == "passed", mode
+        assert case.interface_by_step("via") == StepCounts(then=1)
+        assert case.interface_entries(ALTERED_STEPS) == ("runpy",)
+        assert case.interface_altered == 0
+    name = "test_orden_por_runpy"
+    proof = interface_proofs(
+        [name],
+        async_runs["control"],
+        {MORE: async_runs[MORE], LESS: async_runs[LESS]},
+        ["tests/acceptance/"],
+    )[name]
+    assert proof.libraries == ("runpy",)
 
 
 class _Socio:
