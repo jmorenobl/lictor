@@ -2,6 +2,10 @@
 
 The result is a branch the person integrates; afterwards `lictor retire` takes the worktree away,
 never a branch without asking, and never a worktree with something still to lose.
+
+A case whose run only has to have finished starts from a copy of one (`finished_run`). The two
+refusals decided before any run is read, a name the index doesn't have and a linked worktree, are
+tests of the CLI in `tests/integration/test_cli_runs.py`.
 """
 
 import json
@@ -43,15 +47,9 @@ def _lictor(*args: str) -> Result:
     return CliRunner().invoke(app, list(args))
 
 
-def _finished_run(make_project: ProjectFactory, name: str = "iva") -> tuple[Path, Path]:
-    root = make_project()
-    require(run_from_checkout(root, Agent(), branch=name) == Outcome(0), "el run debía acabar")
-    return root, run_worktree(root, f"lictor/{name}")
-
-
 @pytest.mark.mechanism("commands/retire-integrated", pr=True)
-def test_retire_removes_the_worktree_of_an_integrated_run(make_project: ProjectFactory) -> None:
-    root, worktree = _finished_run(make_project)
+def test_retire_removes_the_worktree_of_an_integrated_run(finished_run: tuple[Path, Path]) -> None:
+    root, worktree = finished_run
     git(root, "merge", "-q", "--ff-only", "lictor/iva")
 
     result = _lictor("retire", "iva", "--delete-branch", "--cwd", str(root))
@@ -66,9 +64,9 @@ def test_retire_removes_the_worktree_of_an_integrated_run(make_project: ProjectF
 
 @pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_never_deletes_the_branch_without_being_asked(
-    make_project: ProjectFactory,
+    finished_run: tuple[Path, Path],
 ) -> None:
-    root, worktree = _finished_run(make_project)
+    root, worktree = finished_run
 
     result = _lictor("retire", "iva", "--cwd", str(root))
 
@@ -80,9 +78,9 @@ def test_retire_never_deletes_the_branch_without_being_asked(
 
 @pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_keeps_a_branch_that_isnt_integrated_even_when_asked(
-    make_project: ProjectFactory,
+    finished_run: tuple[Path, Path],
 ) -> None:
-    root, worktree = _finished_run(make_project)
+    root, worktree = finished_run
 
     result = _lictor("retire", "iva", "--delete-branch", "--cwd", str(root))
 
@@ -93,8 +91,10 @@ def test_retire_keeps_a_branch_that_isnt_integrated_even_when_asked(
 
 
 @pytest.mark.mechanism("commands/retire-integrated")
-def test_retire_refuses_a_worktree_with_uncommitted_changes(make_project: ProjectFactory) -> None:
-    root, worktree = _finished_run(make_project)
+def test_retire_refuses_a_worktree_with_uncommitted_changes(
+    finished_run: tuple[Path, Path],
+) -> None:
+    root, worktree = finished_run
     write(worktree, "notas.txt", "a mano\n")
 
     result = _lictor("retire", "iva", "--delete-branch", "--cwd", str(root))
@@ -122,47 +122,24 @@ def test_retire_refuses_a_run_that_can_still_go_on(make_project: ProjectFactory)
     assert (worktree / ".lictor" / "checkpoints.sqlite").is_file()
 
 
-@pytest.mark.mechanism("commands/retire-integrated")
-def test_retire_names_the_runs_it_knows_when_the_name_is_wrong(
-    make_project: ProjectFactory,
-) -> None:
-    root, worktree = _finished_run(make_project)
-
-    result = _lictor("retire", "otra", "--cwd", str(root))
-
-    assert result.exit_code == 10, result.output
-    assert "lictor/iva" in result.output
-    assert worktree.is_dir()
-
-
-@pytest.mark.mechanism("commands/retire-integrated")
-def test_retire_is_for_the_persons_checkout(make_project: ProjectFactory) -> None:
-    _, worktree = _finished_run(make_project)
-
-    result = _lictor("retire", "iva", "--cwd", str(worktree))
-
-    assert result.exit_code == 10, result.output
-    assert worktree.is_dir()
-
-
 @pytest.mark.mechanism("commands/status")
-def test_status_and_report_take_a_run_by_its_branch(make_project: ProjectFactory) -> None:
-    root, worktree = _finished_run(make_project, "a")
+def test_status_and_report_take_a_run_by_its_branch(finished_run: tuple[Path, Path]) -> None:
+    root, worktree = finished_run
     require(run_from_checkout(root, Agent(), branch="b") == Outcome(0), "el segundo debía acabar")
 
-    status = _lictor("status", "--branch", "a", "--cwd", str(root))
-    as_json = _lictor("status", "--branch", "a", "--json", "--cwd", str(root))
-    report = _lictor("report", "--branch", "a", "--cwd", str(root))
+    status = _lictor("status", "--branch", "iva", "--cwd", str(root))
+    as_json = _lictor("status", "--branch", "iva", "--json", "--cwd", str(root))
+    report = _lictor("report", "--branch", "iva", "--cwd", str(root))
     unknown = _lictor("status", "--branch", "c", "--cwd", str(root))
 
     assert status.exit_code == 0, status.output
-    assert "Rama lictor/a" in status.output
+    assert "Rama lictor/iva" in status.output
     assert "lictor/b" not in status.output
-    assert json.loads(as_json.output)["runs"][0]["branch"] == "lictor/a"
+    assert json.loads(as_json.output)["runs"][0]["branch"] == "lictor/iva"
     assert report.exit_code == 0, report.output
     assert str(worktree / ".lictor" / "report.md") in report.output
     assert unknown.exit_code == 10
-    assert "lictor/a" in unknown.output
+    assert "lictor/iva" in unknown.output
 
 
 @pytest.mark.mechanism("register/preconditions")
