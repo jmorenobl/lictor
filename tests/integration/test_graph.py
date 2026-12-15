@@ -57,7 +57,7 @@ from lictor.domain.driver_repair import (
     HeadReason,
     RepairBase,
 )
-from lictor.domain.errors import ExitCode
+from lictor.domain.errors import CandidateError, ExitCode
 from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.hints import ScopedHint
 from lictor.domain.idle import IDLE_RETRY
@@ -2903,6 +2903,34 @@ def test_a_held_collateral_its_implementer_cant_change_is_quarantined_saying_why
     assert executor.calls.count("IVA-002") == context.max_attempts
 
 
+def test_a_held_collateral_whose_implementer_changes_nothing_stops_as_sin_cambios(
+    tmp_path: Path,
+) -> None:
+    """ADR-0026 and 0.36.0: a held scenario whose implementer answers without changing anything
+    stops at the second attempt, and its text keeps the person's notes before the idle one."""
+    context, executor, _ = _people_run(
+        tmp_path,
+        {"driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE}, "IVA-001": _BOTH},
+    )
+    executor.scenario_modes["IVA-002"] = "idle"
+
+    final = _run_to_the_end(context, _PEOPLE_RUN)
+
+    assert final["exit_code"] == ExitCode.QUARANTINED
+    assert final["reasons"]["IVA-002"] == "sin_cambios"
+    assert executor.calls.count("IVA-002") == 2
+    told = _quarantined_event(context, "IVA-002")["details"]
+    marks = [
+        "El árbol ya cumplía la aceptación de IVA-002, pero la segunda pasada",
+        "tests.people.test_iva esperaban a IVA-002",
+        "el agente terminó 2 intentos seguidos sin cambiar nada",
+        "Falló L0-sin-cambios",
+    ]
+    where = [told.find(mark) for mark in marks]
+    assert -1 not in where, told
+    assert where == sorted(where), told
+
+
 def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with(
     tmp_path: Path,
 ) -> None:
@@ -3020,6 +3048,46 @@ def test_an_idle_attempt_then_a_declaration_stops_as_a_conflict(tmp_path: Path) 
     assert "answer" not in _quarantined_event(context, "IVA-001"), "the last one declared"
 
 
+def test_a_declaration_with_no_tree_after_an_idle_attempt_carries_no_idle_count(
+    tmp_path: Path,
+) -> None:
+    """A declared conflict whose copy can't be read goes to quarantine without `verify`: it must
+    not carry the count, nor the answer, of the idle attempt before it."""
+    executor: FakeExecutor
+    real_capture = GitCli.capture
+    declared = False
+
+    def declare_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        nonlocal declared
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "conflict"
+        declared = scenario_id == "IVA-001" and calls == 2  # this call's copy can't be read
+
+    def unreadable_once(self: GitCli, *args: Any, **kwargs: Any) -> str:
+        nonlocal declared
+        if declared:
+            declared = False
+            raise CandidateError("copia ilegible")
+        return real_capture(self, *args, **kwargs)
+
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-001": "idle"},
+        files_to_write=_IDLE_FILES,
+        effect=declare_next,
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    with patch.object(GitCli, "capture", unreadable_once):
+        final = _run_to_the_end(context, "20261215-120000-0041")
+
+    assert final["reasons"]["IVA-001"] == "spec_conflict"
+    assert executor.calls.count("IVA-001") == 2
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert quarantined["reason"] == "spec_conflict"
+    assert "idle_attempts" not in quarantined
+    assert "answer" not in quarantined
+
+
 def test_an_idle_attempt_then_an_implementation_is_green(tmp_path: Path) -> None:
     executor: FakeExecutor
 
@@ -3076,6 +3144,8 @@ def test_a_sin_cambios_a_later_green_meets_leaves_it_and_the_run_exits_0(tmp_pat
 
     assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
     assert final["exit_code"] == 0
+    assert executor.calls.count("IVA-001") == 2, "it went to quarantine before IVA-002"
+    assert _quarantined_event(context, "IVA-001")["reason"] == "sin_cambios"
 
 
 def test_a_cut_after_the_first_idle_verification_resumes_with_the_same_count(

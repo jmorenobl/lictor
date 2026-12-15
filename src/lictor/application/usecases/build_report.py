@@ -1,5 +1,6 @@
 """BuildReport use case for generating .lictor/report.md from event log."""
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -407,7 +408,10 @@ def _answer_lines(answer: object) -> list[str]:
     if not isinstance(answer, str) or not answer.strip():
         return []
     body = [f"  {line}" for line in answer.splitlines()]
-    return ["  Lo que respondió el agente, sin que Lictor lo lea:", "  ```", *body, "  ```"]
+    # A fence longer than any run of backticks in the answer: its own ``` don't close the block.
+    longest = max((len(run) for run in re.findall(r"`+", answer)), default=0)
+    fence = "  " + "`" * max(4, longest + 1)
+    return ["  Lo que respondió el agente, sin que Lictor lo lea:", fence, *body, fence]
 
 
 def _red_check_lines(info: dict[str, Any]) -> list[str]:

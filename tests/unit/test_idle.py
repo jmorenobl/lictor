@@ -69,10 +69,11 @@ def test_the_quarantines_class_goes_by_precedence(
 
 
 def test_the_note_of_sin_cambios_is_neutral_and_says_what_to_do() -> None:
-    note = idle_note(2)
-    assert note.startswith("el agente terminó 2 intentos seguidos sin cambiar nada")
-    assert "lee lo que respondió; si pregunta algo" in note
-    assert "`lictor run --new`" in note
+    assert idle_note(2) == (
+        "el agente terminó 2 intentos seguidos sin cambiar nada y sin declarar un conflicto: "
+        "lee lo que respondió; si pregunta algo, respóndelo en la especificación o en `hints` "
+        "y lanza `lictor run --new`."
+    )
 
 
 def test_the_retry_after_an_idle_attempt_asks_to_implement_first_then_to_declare() -> None:
@@ -90,6 +91,10 @@ def test_the_answer_keeps_its_end_within_the_cap() -> None:
     assert kept.endswith("Dime A o B.")
     assert len(kept) <= 30
     assert "línea 1\n" not in kept
+    assert kept == "…línea 20\nDime A o B."
+    assert answer_excerpt(long, 22) == "…línea 20\nDime A o B."
+    assert answer_excerpt(long, 21) == "…Dime A o B."
+    assert answer_excerpt("x" * 20, 20) == "x" * 20
 
 
 def test_an_answer_of_one_long_line_keeps_its_end() -> None:

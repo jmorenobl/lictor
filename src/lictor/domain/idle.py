@@ -16,7 +16,7 @@ from typing import Final, Literal
 from lictor.domain.model import AgentSignal
 
 NO_CHANGES: Final[str] = "L0-sin-cambios"  # the level where an attempt that changed nothing fails
-IDLE_CLASS: Final[str] = "sin_cambios"  # the class of a quarantine after idle attempts in a row
+IDLE_CLASS: Final = "sin_cambios"  # the class of a quarantine after idle attempts in a row
 IDLE_LIMIT: Final[int] = 2  # idle attempts in a row that stop the scenario; not a setting
 # What the retry after an idle attempt hears instead of «El intento no cambia nada».
 IDLE_RETRY: Final[str] = (
@@ -54,7 +54,7 @@ def quarantine_class(*, conflict: bool, idle_attempts: int, suspicious: bool) ->
     if conflict:
         return "conflict"
     if stops_idle(idle_attempts):
-        return "sin_cambios"
+        return IDLE_CLASS
     return "driver_sospechoso" if suspicious else "intentos agotados"
 
 

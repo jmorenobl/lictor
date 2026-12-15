@@ -148,7 +148,14 @@ from lictor.domain.excluded import (
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import ScopedHint
-from lictor.domain.idle import answer_excerpt, idle_note, idle_streak, quarantine_class
+from lictor.domain.idle import (
+    IDLE_CLASS,
+    answer_excerpt,
+    idle_note,
+    idle_streak,
+    is_idle,
+    quarantine_class,
+)
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     AgentResult,
@@ -1606,8 +1613,10 @@ class _GraphNodes:
 
         same = _never_moved(state, current_id)
         conflict = conflict_stands(state)
-        idle = state.get("idle_attempts", 0)
-        reason, details = _quarantine_reason(state, current_id, conflict, self.ctx.paths_driver)
+        idle = _last_idle(state)
+        reason, details = _quarantine_reason(
+            state, current_id, conflict, idle, self.ctx.paths_driver
+        )
         details, told = _told_same_as_red(state, current_id, same, conflict, details)
         details = _told_waiting(state, current_id, details)
         broken = (state.get("last_verify") or {}).get("guarded_broken") or []
@@ -1624,7 +1633,7 @@ class _GraphNodes:
                 same_as_red=same,
                 # The last attempt was idle: the person reads what the agent answered (0.36.0).
                 idle_attempts=idle,
-                answer=_idle_answer(state, self.ctx.error_max_chars),
+                answer=_idle_answer(state, idle, self.ctx.error_max_chars),
             )
         )
         return {
@@ -1872,20 +1881,30 @@ def _green_of(
     return {"green": {**green, "asserted_by": record.asserted_by}}
 
 
+def _last_idle(state: GraphState) -> int:
+    """The idle attempts in a row the scenario ends with, only if its last call was idle.
+
+    A quarantine that doesn't go through `verify` (a declared conflict with no tree to verify)
+    would otherwise carry the count, and the answer, of the attempt before it.
+    """
+    if not is_idle(state.get("agent_signal"), state.get("last_failed_at")):
+        return 0
+    return state.get("idle_attempts", 0)
+
+
 def _quarantine_reason(
-    state: GraphState, sid: str, conflict: bool, paths_driver: Sequence[str]
+    state: GraphState, sid: str, conflict: bool, idle: int, paths_driver: Sequence[str]
 ) -> tuple[QuarantineReason, str]:
     """Why the scenario goes to quarantine, by `quarantine_class`'s precedence, and its text."""
     failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
-    idle = state.get("idle_attempts", 0)
     kind = quarantine_class(
         conflict=conflict, idle_attempts=idle, suspicious=suspicious_driver(failures, paths_driver)
     )
     details = state.get("last_error") or ""
     if kind == "conflict":
         return _conflict_quarantine(state, sid)
-    if kind == "sin_cambios":
-        return "sin_cambios", f"{idle_note(idle)}\n{details}"
+    if kind == IDLE_CLASS:
+        return IDLE_CLASS, f"{idle_note(idle)}\n{details}"
     if kind == "driver_sospechoso":
         origin = next(f[1] for f in reversed(failures) if f is not None)
         return (
@@ -1895,9 +1914,9 @@ def _quarantine_reason(
     return "intentos agotados", details
 
 
-def _idle_answer(state: GraphState, max_chars: int) -> str | None:
+def _idle_answer(state: GraphState, idle: int, max_chars: int) -> str | None:
     """The end of the agent's last answer when its last attempt was idle (0.36.0), else None."""
-    if not state.get("idle_attempts", 0):
+    if not idle:
         return None
     return answer_excerpt(state.get("agent_detail") or "", max_chars)
 
