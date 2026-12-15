@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
@@ -356,3 +357,17 @@ def test_a_file_of_head_where_a_local_files_folder_goes_wins(project: Path) -> N
     with agent_workspace(GitCli(project), project, local=local) as copy:
         assert (copy / ".claude").read_text(encoding="utf-8") == "un archivo"
         assert (copy / "CLAUDE.local.md").read_bytes() == b"m"
+
+
+def test_another_error_writing_a_local_file_isnt_hidden(project: Path) -> None:
+    """Only «the tree holds something else there» is skipped: a full disk or a permission is the
+    machine's, and the call doesn't start without the person's files."""
+    shutil.rmtree(project / ".claude")
+    local = [LocalFile("CLAUDE.local.md", b"m")]
+
+    with (
+        patch.object(Path, "write_bytes", side_effect=PermissionError(13, "denegado")),
+        pytest.raises(PermissionError),
+        agent_workspace(GitCli(project), project, local=local),
+    ):
+        pass

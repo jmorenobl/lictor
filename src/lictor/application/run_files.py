@@ -427,8 +427,9 @@ def agent_workspace(
             if not target.parent.resolve().is_relative_to(inside) or target.is_symlink():
                 continue
             # A file of `rev` where its folder goes wins, as `choose_local` decides for HEAD's
-            # (`ON_ITS_WAY`): `rev` may be the driver's attempt, which no choice has seen.
-            with contextlib.suppress(OSError):
+            # (`ON_ITS_WAY`): `rev` may be the driver's attempt, which no choice has seen. Only
+            # «the tree holds something else there» is skipped; any other error is the machine's.
+            with contextlib.suppress(FileExistsError, NotADirectoryError, IsADirectoryError):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(found.data)
         yield workspace
