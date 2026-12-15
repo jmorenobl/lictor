@@ -7,6 +7,8 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.37.0] - 2026-12-15
+
 El agente de `run` trabaja con el arnés de la persona (ADR-0028): sus skills, subagentes,
 plugins, servidores MCP, hooks, instrucciones y reglas de permisos se aplican como los tenga
 configurados, y Lictor solo deja fuera su propia skill y lo que hace de cada llamada un proceso
@@ -118,7 +120,8 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
   remedios, en este orden: que el hook respete `LICTOR_AGENT_ROLE`, o permitir la forma reescrita
   en los ajustes de usuario. Al relanzar, se reanuda. Se detecta en el flujo, nunca leyendo los
   hooks; una llamada que corta el tiempo del papel no trae su `result`, así que su reescritura no
-  se ve y ese intento se gasta.
+  se ve y ese intento se gasta. Una denegación cuyo `tool_input` no es un objeto cuenta como
+  denegada tal como se pidió, nunca como reescrita.
 - **Lo que nombra el arnés también lo cambia solo una persona.** Además de las raíces, los
   ficheros que importan las instrucciones con `@` (hasta cinco saltos, existan o no), lo que
   ejecutan hooks, `statusLine`, `apiKeyHelper` y servidores MCP (una ruta con `/` o con
@@ -139,10 +142,13 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
   nunca un enlace, uno de más de 256 KiB, uno que HEAD tenga ni uno cuya carpeta sea en HEAD un
   fichero o un enlace, y como mucho 200 ficheros o 4 MiB.
   Las dos capturas de la copia los saltan; su sha256 entra en la declaración del arnés, y lo que
-  el agente cambie de ellos se pierde con la copia y se dice en `agent.finished`.
+  el agente cambie de ellos se pierde con la copia y se dice en `agent.finished`. Si el árbol
+  de la copia tiene otra cosa donde va uno (en el reintento del driver), ese se salta; cualquier
+  otro error al escribirlo detiene la llamada.
 - **`doctor`: «Arnés del agente» y «Rutas del arnés»**, solo avisos. Las instrucciones del
   proyecto con su tamaño, los ajustes que no son JSON válido (la CLI los ignora en silencio), los
-  servidores de `.mcp.json` y las órdenes de hooks que arrancan sin pedir aprobación, las reglas
+  servidores de `.mcp.json` y las órdenes de hooks de los ajustes del proyecto, los confirmados y
+  los locales, que arrancan sin pedir aprobación, las reglas
   `allow` que un run no aplica (también en `run.started.ignored_allow`), que no ve el arnés de la
   cuenta; y las rutas del arnés, los ficheros locales que llegan y los que se quedan fuera con su
   motivo, y los ficheros del arnés ni confirmados ni ignorados. S51 se aplica a las instrucciones
@@ -2523,7 +2529,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.36.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/jmorenobl/lictor/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/jmorenobl/lictor/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jmorenobl/lictor/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jmorenobl/lictor/compare/v0.33.1...v0.34.0
