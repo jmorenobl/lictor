@@ -254,9 +254,11 @@ func TestElDominioNoImportaLosAdaptadores(t *testing.T) {
 }
 ```
 
-- En Node, el test va dentro de `describe('<ruta del fichero>')`: fuera de uno, su `classname` es
-  `test`, el implementador oye «test (1 caso)», y dos ficheros con un caso del mismo nombre son el
-  mismo caso para Lictor.
+- En Node, el test va dentro de `describe('<ruta del fichero>')`: desde Node 24.21 y 26.8, el
+  reportero JUnit da esa ruta como `classname` de su caso. Antes (Node 22, 25, 24.0–24.20 y
+  26.0–26.7), el `classname` es siempre `test`, con `describe` o sin él: el implementador oye
+  «test (1 caso)», y dos ficheros con un caso del mismo nombre son el mismo caso para Lictor, así
+  que con esos Node el nombre de cada caso es único en el proyecto.
 
 <!-- ejemplo: reglas/capas.test.mjs -->
 ```js

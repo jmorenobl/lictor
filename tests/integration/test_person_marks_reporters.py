@@ -12,14 +12,19 @@ its report.
   `message="Failed"` and the rule in the failure's text, so the rule goes in the first line of
   `t.Errorf`, which Lictor keeps from the details (P5 of 0.37.0, finding 6).
 - Without the variable, as in the project's CI, the rule runs.
-- In Node, a test inside `describe('<path>')` is named by that path: outside one its class name is
-  `test`, and two files with a case of the same name would be the same case for Lictor.
+- In Node, a test inside `describe('<path>')` is named by that path from Node 24.21 and 26.8 on
+  (nodejs/node#60220); before them, and on 25, its class name is `test` with or without one, and
+  two files with a case of the same name would be the same case for Lictor. Each case expects
+  what the `node` on the PATH gives, as the skill tells it.
 
 Without the tools, each case skips locally and fails with `LICTOR_REQUIRE_TOOLCHAINS=1`, as in the
-CI's job of the toolchains; the gates job collects it too, without `gotestsum`, and skips it.
+CI's job of the toolchains, which pins a Node of each line that names the `describe`. The gates job
+and the self-verification collect it too: without `gotestsum` the Go cases skip, and the Node ones
+run on the runner's default Node (22 on ubuntu-24.04), which gives `test`.
 """
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -100,6 +105,44 @@ def _node_project(root: Path, domain: str) -> Path:
     return root
 
 
+def _names_its_describe(version: str) -> bool:
+    """Whether `node --test`'s JUnit reporter at `version` names a case by its `describe`s.
+
+    nodejs/node#60220 came in 26.8.0 and was backported to 24.21.0; 22 and 25 never got it.
+    """
+    found = re.match(r"v?(\d+)\.(\d+)", version.strip())
+    assert found, version
+    line = (int(found[1]), int(found[2]))
+    return line >= (26, 8) or (24, 21) <= line < (25, 0)
+
+
+def _node_class_name() -> str:
+    """The class name of the rule test's case with the `node` on the PATH, as the skill says."""
+    version = subprocess.run(
+        ["node", "--version"], capture_output=True, text=True, timeout=30, check=True
+    ).stdout
+    return "reglas/capas.test.mjs" if _names_its_describe(version) else "test"
+
+
+@pytest.mark.parametrize(
+    ("version", "names"),
+    [
+        ("v20.20.2", False),
+        ("v22.24.0", False),
+        ("v24.20.0", False),
+        ("v24.21.0", True),
+        ("v24.24.0", True),
+        ("v25.9.0", False),
+        ("v26.7.0", False),
+        ("v26.8.0", True),
+        ("v26.13.1", True),
+        ("v27.0.0", True),
+    ],
+)
+def test_node_names_a_case_by_its_describe_from_24_21_and_26_8(version: str, names: bool) -> None:
+    assert _names_its_describe(version) is names
+
+
 def _node(root: Path, due: str | None) -> tuple[TestCaseResult, ...]:
     report = root / "reglas.xml"
     subprocess.run(
@@ -169,7 +212,7 @@ def test_node_a_rule_that_waits_skips_with_the_mark_and_the_name_of_its_describe
 
     assert case.status == "skipped", case
     assert read_mark(case) == Waits(SCENARIO)
-    assert case.classname == "reglas/capas.test.mjs"
+    assert case.classname == _node_class_name()
 
 
 def test_node_a_rule_that_is_due_passes_on_code_that_keeps_it(tmp_path: Path) -> None:
@@ -178,7 +221,7 @@ def test_node_a_rule_that_is_due_passes_on_code_that_keeps_it(tmp_path: Path) ->
     (case,) = _node(root, SCENARIO)
 
     assert case.status == "passed", case
-    assert case.classname == "reglas/capas.test.mjs"
+    assert case.classname == _node_class_name()
 
 
 @pytest.mark.parametrize("due", [SCENARIO, None], ids=["due", "without-the-variable"])
@@ -190,4 +233,4 @@ def test_node_a_broken_rule_fails_without_a_mark_and_its_rule_reaches_the_retry(
     (case,) = _node(root, due)
 
     _the_rule_reaches_the_retry(case)
-    assert case.classname == "reglas/capas.test.mjs"
+    assert case.classname == _node_class_name()

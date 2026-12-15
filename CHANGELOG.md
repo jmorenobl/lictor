@@ -190,9 +190,12 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
   el escenario en `LICTOR_DUE` el caso salta y se lee `espera a PED-001`; con él debido, o sin la
   variable, pasa sobre el código que cumple la regla y falla sin marca sobre el que la rompe, y
   la regla llega a lo que el reintento lee. `gotestsum` 1.13.0 pone `message="Failed"` y la regla
-  en el texto del fallo; un test de Node fuera de un `describe` se llama `test`, y dentro de
-  `describe('<ruta>')`, por su ruta. A nivel de informe, sin run de punta a punta. Sin las
-  herramientas salta, y falla con `LICTOR_REQUIRE_TOOLCHAINS=1`. ADR-0026 lo recoge en una nota
+  en el texto del fallo; un test de Node dentro de `describe('<ruta>')` se llama por su ruta
+  desde Node 24.21 y 26.8, y antes (Node 22, 25, 24.0–24.20, 26.0–26.7) se llama `test`, con
+  `describe` o sin él, así que ahí el nombre de cada caso es único en el proyecto; cada caso
+  espera lo que da el `node` del PATH. A nivel de informe, sin run de punta a punta. Sin las
+  herramientas salta, y falla con `LICTOR_REQUIRE_TOOLCHAINS=1`. El job «Cadenas: Go y Node» pide
+  Node `^24.21.0` y `^26.8.0`, no la versión de cada línea que tenga la imagen. ADR-0026 lo recoge en una nota
   fechada, sin enmienda.
 - **La skill explica el arnés al adoptar:** las reglas `allow` para el agente van en los ajustes
   de usuario, una herramienta MCP necesita una de ellas, lo que el arnés deja en la copia se
