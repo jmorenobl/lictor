@@ -78,6 +78,10 @@ MECHANISMS: dict[str, str] = {
         "Lictor, and without Lictor's own skill."
     ),
     "agent/backend-down": "A backend that answers badly pauses the run and costs no scenario.",
+    "agent/harness-blocked": (
+        "A granted command a hook of the person's harness rewrites, and the backend denies, "
+        "pauses the run without spending the attempt."
+    ),
     "agent/commands-from-controls": "The agent's commands come from the controls.",
     "agent/prompt-content": "The prompt gets the scenario whole, bounded, with what a person owns.",
     # Its PR cell proves the copy's side; that a run passes `gitignore` to its Vcs

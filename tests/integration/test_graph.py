@@ -76,6 +76,7 @@ from lictor.domain.model import (
     CommandOutput,
     Health,
     ModelChoice,
+    PermissionDenial,
     RoleModels,
     Scenario,
     TurnLimits,
@@ -2738,8 +2739,13 @@ def test_build_driver_hands_the_forbidden_paths_to_the_use_case() -> None:
     context.invocation.at = None  # no budget: the call goes ahead
     context.prepare_driver.execute.return_value = MagicMock(
         agent_result=MagicMock(
-            text="", duration_ms=0, cost_usd=0.0, tokens=MagicMock(input=0, output=0)
+            text="",
+            duration_ms=0,
+            cost_usd=0.0,
+            tokens=MagicMock(input=0, output=0),
+            harness=None,
         ),
+        blocked=None,
         driver_attempts=1,
         agent_signal="ok",
         agent_failures=0,
@@ -4219,3 +4225,70 @@ def test_an_applied_consolidation_is_followed_by_the_probe_on_its_new_head(
     assert _interrupts(graph, config) == ["awaiting_assertion"]
     assert _last_message(tmp_path).startswith("refactor: consolidar el diseño del trabajo")
     assert paused["assertion_probe"]["head"] == context.vcs.get_head_sha()
+
+
+class _RewritingHook(FakeExecutor):
+    """A hook of the person's harness that rewrites the implementer's first granted command
+    (`<cmd>` into `rtk <cmd>`), which the backend denies: E5 of 0.37.0."""
+
+    rewrites = True
+
+    def run(self, task: AgentTask) -> AgentResult:
+        result = super().run(task)
+        granted = next(
+            (
+                rule[5:-3]
+                for rule in task.allowed_tools
+                if rule.startswith("Bash(") and ":*)" in rule
+            ),
+            None,
+        )
+        if not self.rewrites or task.role != "implement" or granted is None:
+            return result
+        asked = f"{granted} -q"
+        denial = PermissionDenial("Bash", f"rtk {asked}", "toolu_1", asked, cause="mode")
+        return replace(result, permission_denials=(denial,))
+
+
+def test_a_command_a_hook_rewrote_pauses_the_run_without_spending_the_attempt(
+    tmp_path: Path,
+) -> None:
+    """0.37.0, §2.4: the same cause repeats at every call, and no scenario is at fault."""
+    executor = _RewritingHook(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    run_id = "20261215-150000-0001"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+
+    graph.invoke(_fresh_state(run_id), config=config, durability=DURABILITY)
+
+    paused = graph.get_state(config)
+    [interrupt] = [i for task in paused.tasks for i in task.interrupts]
+    assert interrupt.value["reason"] == "harness_blocked"
+    assert interrupt.value["refusal"]["denied"].startswith("rtk ")
+    assert paused.values["attempt"] == 0  # the attempt wasn't spent
+    assert paused.values["harness_sha"]
+    assert executor.calls.count("IVA-001") == 1
+
+    executor.rewrites = False  # the person's hook leaves Lictor's commands alone
+    graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+
+    done = graph.get_state(config).values
+    assert executor.calls.count("IVA-001") == 2  # the call is repeated
+    assert done["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert done["harness_refusal"] is None
+    finished = [e for e in context.event_log.events() if e.type == "lictor.agent.finished.v1"]
+    # The whole declaration goes in the run's first call; the digest, in every one.
+    assert "harness" in finished[0].data
+    assert all("harness_sha" in e.data for e in finished)
+    assert not any("harness" in e.data for e in finished[1:])
+    assert "harness_refusals" in finished[1].data

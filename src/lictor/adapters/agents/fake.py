@@ -2,7 +2,8 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,14 +17,15 @@ from lictor.domain.model import (
     ConflictDeclaration,
     HarnessDeclaration,
     Health,
+    PermissionDenial,
     Tokens,
 )
 
 FAKE_CLI_VERSION = "fake-1.0.0"
-# What the fake's harness declares at every call, unless a test gives another.
+# What the fake's harness declares at every call, unless a test gives another; with no model of
+# its own, it declares the call's, as the backend does.
 FAKE_HARNESS = HarnessDeclaration(
     cli_version=FAKE_CLI_VERSION,
-    model="fake-model",
     permission_mode="dontAsk",
     skills=("demo",),
     agents=("general-purpose",),
@@ -98,6 +100,7 @@ class FakeExecutor:
         files_to_delete: dict[str, list[str]] | None = None,
         answers: dict[str, str] | None = None,
         harness: HarnessDeclaration | None = FAKE_HARNESS,
+        denials: Mapping[str, Sequence[PermissionDenial]] | None = None,
     ) -> None:
         self.default_mode = mode
         self.scenario_modes = scenario_modes or {}
@@ -122,6 +125,9 @@ class FakeExecutor:
         self.answers = answers or {}
         self.calls: list[str] = []
         self.harness = harness
+        # What the backend refuses at a call, by its call key (`<ID>`, `driver`, `refactor:<ID>`),
+        # such as a command a hook of the harness rewrote (0.37.0).
+        self.denials = {key: tuple(found) for key, found in (denials or {}).items()}
         # The skills each call was told to keep out, in order: the fake has none to keep out.
         self.excluded_skills: list[tuple[str, ...]] = []
 
@@ -276,5 +282,16 @@ class FakeExecutor:
             cost_kind="notional_subscription",
             raw_path=task.raw_path,
             cli_version=FAKE_CLI_VERSION,
-            harness=self.harness,
+            harness=self._harness(task),
+            permission_denials=self.denials.get(_call_key(task.role, self._key_id(task)), ()),
         )
+
+    def _harness(self, task: AgentTask) -> HarnessDeclaration | None:
+        """The harness it declares; with no model of its own, the call's."""
+        if self.harness is None or self.harness.model:
+            return self.harness
+        return replace(self.harness, model=task.model)
+
+    def _key_id(self, task: AgentTask) -> str | None:
+        named = task.role in ("implement", "refactor")
+        return self._detect_scenario_id(task.prompt, task.role) if named else None

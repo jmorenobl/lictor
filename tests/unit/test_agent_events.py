@@ -8,11 +8,19 @@ from lictor.application.usecases.agent_events import (
     AgentCall,
     agent_finished_event,
     agent_started_event,
+    call_harness,
     denial_event,
     started_call,
     tamper_event,
 )
-from lictor.domain.model import AgentResult, AgentTask, PermissionDenial, Tokens
+from lictor.domain.harness import harness_digest
+from lictor.domain.model import (
+    AgentResult,
+    AgentTask,
+    HarnessDeclaration,
+    PermissionDenial,
+    Tokens,
+)
 
 
 class _Clock:
@@ -154,6 +162,7 @@ def test_a_started_call_takes_the_run_from_its_request_and_the_rest_from_its_tas
         project_root: Path = Path("/p")
         acceptance_run: str = "suite tests/acceptance -q --junitxml {out}"
         acceptance_select: str | None = "-k test_{scenario_name}"
+        last_harness: HarnessDeclaration | None = None
 
     task = AgentTask(
         role="implement",
@@ -169,5 +178,38 @@ def test_a_started_call_takes_the_run_from_its_request_and_the_rest_from_its_tas
     )
 
     call = started_call(_Request(), task, "IVA-001", 2, CALL.prompt)
+    decl = HarnessDeclaration(skills=("demo",))
+    told = started_call(_Request(last_harness=decl), task, "IVA-001", 2, CALL.prompt)
 
     assert call == replace(CALL, signal="", cli_version="")
+    assert told.last_harness == decl
+
+
+def test_a_finished_calls_harness_is_read_against_the_runs_last_one() -> None:
+    """0.37.0: the declaration at the run's first call; the commands the harness refused of
+    those the call's rules grant."""
+    decl = HarnessDeclaration(model="claude-x", skills=("demo",))
+    task = AgentTask(
+        role="implement",
+        prompt="x",
+        prompt_sha="sha256:p",
+        cwd=Path("/p"),
+        model="claude-x",
+        allowed_tools=("Bash(uv run pytest:*)",),
+        max_turns=40,
+        timeout_s=1,
+        raw_path=Path("/p/raw.json"),
+        excluded_skills=("lictor",),
+    )
+    rewritten = PermissionDenial("Bash", "rtk uv run pytest -q", "t1", "uv run pytest -q")
+    ungranted = PermissionDenial("Bash", "rtk curl x", "t2", "curl x")
+    result = replace(RESULT, harness=decl, permission_denials=(rewritten, ungranted))
+
+    first = call_harness(CALL, task, result)
+    later = call_harness(replace(CALL, last_harness=decl), task, result)
+
+    assert first.sha == harness_digest(decl)
+    assert [r.asked for r in first.refusals] == ["uv run pytest -q"]
+    assert "harness" in first.data
+    assert "harness" not in later.data
+    assert later.data["harness_sha"] == first.sha

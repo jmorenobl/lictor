@@ -16,13 +16,16 @@ from lictor.application.usecases.agent_events import (
     AgentCall,
     agent_finished_event,
     agent_started_event,
+    call_harness,
     denial_event,
     tamper_event,
 )
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.errors import CandidateError
-from lictor.domain.model import AgentSignal, AgentTask
+from lictor.domain.harness import HarnessRefusal, blocking_refusal, harness_blocks
+from lictor.domain.harness_record import HarnessCall
+from lictor.domain.model import AgentSignal, AgentTask, Event
 from lictor.domain.rules import classify_agent, count_agent_failures, keeps_attempt
 
 
@@ -35,6 +38,40 @@ class AgentTurn:
     failures: int
     keeps: bool  # the backend failed, not the work: the attempt isn't spent
     conflict: DeclaredConflict | None = None  # what the call declared, judged
+    # The command a hook of the person's harness rewrote into a denied one: the run pauses.
+    blocked: HarnessRefusal | None = None
+
+
+def call_signal(
+    outcome: AgentCopyOutcome,
+    failures: int,
+    conflict: DeclaredConflict | None,
+    harness: HarnessCall,
+) -> AgentSignal:
+    """What a call means for the run (`classify_agent`), from what it left and its harness."""
+    return classify_agent(
+        outcome.agent_result.status,
+        failures,
+        spec_conflict=conflict is not None and conflict.stops,
+        tampered=bool(outcome.tampered),
+        unreadable=outcome.unreadable is not None,
+        harness_blocked=harness_blocks(harness.refusals),
+    )
+
+
+def blocked_by(signal: AgentSignal, harness: HarnessCall) -> HarnessRefusal | None:
+    """The command a hook rewrote, when it is what made the call unavailable."""
+    return blocking_refusal(harness.refusals) if signal == "unavailable" else None
+
+
+def record_finished(event_log: EventLog, finished: Event, outcome: AgentCopyOutcome) -> None:
+    """Write a finished call's event, and what the backend refused it and what it tampered."""
+    result = outcome.agent_result
+    event_log.append(finished)
+    if result.permission_denials:
+        event_log.append(denial_event(result, finished))
+    if outcome.tampered:
+        event_log.append(tamper_event(finished, outcome.tampered))
 
 
 @dataclass(frozen=True)
@@ -71,13 +108,8 @@ class AgentTurns:
             pending={started.scenario_id} if started.scenario_id else set(),
             driver_roots=self.driver_roots,
         )
-        signal = classify_agent(
-            result.status,
-            failures,
-            spec_conflict=conflict is not None and conflict.stops,
-            tampered=bool(outcome.tampered),
-            unreadable=bool(outcome.unreadable),
-        )
+        harness = call_harness(started, task, result)
+        signal = call_signal(outcome, failures, conflict, harness)
         keeps = keeps_attempt(signal, failures)
         call = replace(
             started,
@@ -85,13 +117,11 @@ class AgentTurns:
             signal=signal,
             cli_version=result.cli_version,
         )
-        event = agent_finished_event(self.clock, call, result, extra=conflict_data(conflict))
-        self.event_log.append(event)
-        if result.permission_denials:
-            self.event_log.append(denial_event(result, event))
-        if outcome.tampered:
-            self.event_log.append(tamper_event(event, outcome.tampered))
-        return AgentTurn(outcome, signal, failures, keeps, conflict)
+        event = agent_finished_event(
+            self.clock, call, result, extra={**harness.data, **conflict_data(conflict)}
+        )
+        record_finished(self.event_log, event, outcome)
+        return AgentTurn(outcome, signal, failures, keeps, conflict, blocked_by(signal, harness))
 
     def _run_in_copy(self, task: AgentTask, project_root: Path) -> AgentCopyOutcome:
         return AgentCopy(self.vcs, self.executor).run(task, project_root)

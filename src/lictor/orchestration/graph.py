@@ -177,6 +177,12 @@ from lictor.domain.excluded import (
 )
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.harness import HarnessRefusal, harness_digest
+from lictor.domain.harness_record import (
+    declaration_from_record,
+    declaration_record,
+    refusals_record,
+)
 from lictor.domain.hints import ScopedHint
 from lictor.domain.idle import (
     IDLE_CLASS,
@@ -195,6 +201,7 @@ from lictor.domain.model import (
     AgentStatus,
     Candidate,
     Effort,
+    HarnessDeclaration,
     RoleModels,
     Scenario,
     ScenarioId,
@@ -375,6 +382,13 @@ class GraphState(TypedDict, total=False):
     last_agent_status: AgentStatus | None
     agent_detail: str
     agent_status: AgentStatus | None  # of the last agent call, whatever its role
+    # The person's harness as the run's last call declared it (0.37.0): its digest and its
+    # record, which the next call is compared with. From the checkpoint on a resume, so a harness
+    # that changed while the run was stopped shows at its first call.
+    harness_sha: str | None
+    harness: dict[str, Any] | None
+    # The command a hook of the harness rewrote into a denied one, which paused the run.
+    harness_refusal: dict[str, Any] | None
     totals: Annotated[dict[str, Any], reduce_totals]
     exit_code: int | None
     exit_reason: str
@@ -648,13 +662,19 @@ def _refactor_update(res: RefactorScenarioResult, resume_to: str) -> dict[str, A
     """What a refactor's call, a green's or the consolidation's, leaves in the state."""
     return {
         "attempt_tree": res.tree,
-        **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, resume_to),
+        **_agent_update(
+            res.agent_result, res.agent_signal, res.agent_failures, resume_to, res.blocked
+        ),
         "refactor_declared": dict(res.declared),
     }
 
 
 def _agent_update(
-    result: AgentResult, signal: AgentSignal, failures: int, resume_to: str
+    result: AgentResult,
+    signal: AgentSignal,
+    failures: int,
+    resume_to: str,
+    blocked: HarnessRefusal | None = None,
 ) -> dict[str, Any]:
     """What an agent's call leaves in the state: how it ended, what it cost, where to resume."""
     return {
@@ -664,7 +684,24 @@ def _agent_update(
         "agent_status": result.status,
         "totals": _agent_totals(result),
         "resume_to": resume_to,
+        **_harness_update(result, blocked),
     }
+
+
+def _harness_update(result: AgentResult, blocked: HarnessRefusal | None) -> dict[str, Any]:
+    """What a call leaves of the person's harness: its declaration, the run's last from then on
+    (a call that declared none keeps the one before), and the command that paused the run."""
+    [refusal] = refusals_record([blocked]) if blocked is not None else [None]
+    update: dict[str, Any] = {"harness_refusal": refusal}
+    if result.harness is not None:
+        update["harness_sha"] = harness_digest(result.harness)
+        update["harness"] = declaration_record(result.harness)
+    return update
+
+
+def _last_harness(state: GraphState) -> HarnessDeclaration | None:
+    """The run's last declaration of the harness, which the next call is compared with."""
+    return declaration_from_record(state.get("harness"))
 
 
 def _blocked(exc: CandidateError, resume_to: str) -> dict[str, Any]:
@@ -935,6 +972,8 @@ class _GraphNodes:
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
                 "person_waits": waits_record(report.person_waits),
+                # The `allow` rules of HEAD's settings a run doesn't apply, by file (D6).
+                "ignored_allow": dict(report.ignored_allow),
             },
         )
         self.ctx.event_log.append(event)
@@ -1130,6 +1169,7 @@ class _GraphNodes:
             _scenario_files(state), state.get("status", {}), state.get("reopened", [])
         )
         return PrepareDriverRequest(
+            last_harness=_last_harness(state),
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
             **self._agent_limits("driver"),
@@ -1200,7 +1240,13 @@ class _GraphNodes:
             **rejected,
             "attempt_tree": res.tree,
             "driver_attempts": res.driver_attempts,
-            **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, "build_driver"),
+            **_agent_update(
+                res.agent_result,
+                res.agent_signal,
+                res.agent_failures,
+                "build_driver",
+                res.blocked,
+            ),
             "conflict": state_record(res.conflict),
         }
 
@@ -1419,6 +1465,7 @@ class _GraphNodes:
         try:
             res = self.ctx.implement_scenario.execute(
                 ImplementScenarioRequest(
+                    last_harness=_last_harness(state),
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     scenario=scenario,
@@ -1461,6 +1508,7 @@ class _GraphNodes:
 
         return {
             **rejected,
+            **_harness_update(res.agent_result, res.blocked),
             "attempt_tree": res.tree,
             "attempt": res.attempt,
             "attempt_slot": res.attempt_slot,
@@ -1641,6 +1689,7 @@ class _GraphNodes:
         try:
             res = refactor.execute(
                 RefactorScenarioRequest(
+                    last_harness=_last_harness(state),
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     scenario=scenario,
@@ -1907,6 +1956,7 @@ class _GraphNodes:
         try:
             res = consolidate.execute(
                 ConsolidateRunRequest(
+                    last_harness=_last_harness(state),
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     attempt=number,
@@ -2211,15 +2261,24 @@ class _GraphNodes:
         }
 
     def pause(self, state: GraphState) -> dict[str, Any]:
-        reason = pause_reason(state.get("agent_signal"), state.get("agent_status"))
+        refusal = state.get("harness_refusal")
+        reason = pause_reason(
+            state.get("agent_signal"), state.get("agent_status"), harness_blocked=bool(refusal)
+        )
         answer = interrupt(
             {
                 "reason": reason,
                 "resume_to": state.get("resume_to"),
                 "detail": state.get("agent_detail", ""),
+                "refusal": refusal,
             }
         )
-        cleared = {"agent_failures": 0, "agent_signal": None, "agent_status": None}
+        cleared = {
+            "agent_failures": 0,
+            "agent_signal": None,
+            "agent_status": None,
+            "harness_refusal": None,
+        }
         if reason not in (SEALED_CONFLICT, AWAITING_ASSERTION):
             return cleared
         if reason == AWAITING_ASSERTION:

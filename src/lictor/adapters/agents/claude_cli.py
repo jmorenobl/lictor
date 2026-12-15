@@ -149,6 +149,23 @@ def _subagent_turns(events: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, int
     return tuple(sorted(_calls_by_model(events, main=False).items()))
 
 
+def _context_at_start(events: Sequence[Mapping[str, Any]]) -> int:
+    """The context the main loop's first model call read: its input, cached or not.
+
+    What the prompt, the instructions and the harness weigh together before the agent does
+    anything, which `doctor` can only estimate.
+    """
+    for event in events:
+        if event.get("type") != "assistant" or event.get("parent_tool_use_id") is not None:
+            continue
+        message = event.get("message")
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if isinstance(usage, dict):
+            keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            return sum(int(usage.get(key) or 0) for key in keys)
+    return 0
+
+
 def _assistant_items(event: Mapping[str, Any]) -> list[Any]:
     if event.get("type") != "assistant":
         return []
@@ -524,6 +541,7 @@ class ClaudeCLI:
             "model_usage": claude_harness.model_usage(stream.result, subagent_turns),
             "hooks": claude_harness.hook_runs(stream.events),
             "backgrounded": claude_harness.backgrounded(stream.events),
+            "context_at_start": _context_at_start(stream.events),
         }
         if not out.started:
             return AgentResult(

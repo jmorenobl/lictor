@@ -61,6 +61,14 @@ from lictor.domain.head_controls import (
 from lictor.domain.hints import FEATURES_ROOT, ScopedHint, hints_detail, unmatched_paths
 from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
 from lictor.domain.person_tests import WaitingTest, WaitRules, due_size_problem
+from lictor.domain.project_harness import (
+    HARNESS_CHECK,
+    ProjectHarness,
+    harness_detail,
+    harness_warnings,
+    ignored_allow_record,
+    with_instructions,
+)
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
     PromptBudget,
@@ -100,6 +108,8 @@ KEPT = (
     "un run construye el suyo)"
 )
 
+# A file of HEAD by its path, or None if HEAD doesn't hold it.
+type HeadReader = Callable[[str], str | None]
 EnvironmentCheck = Literal["run", "throwaway", "kept", "none"]
 UNCONFIGURED = "no comprobado: la configuración no carga"
 DEPENDENCIES = "Dependencias de la verificación"
@@ -191,6 +201,8 @@ class PreconditionsReport:
     # What a green of the run can be trusted for (ADR-0020), with the plugins the environment
     # loads when it was built.
     proof: ProofLevel | None = None
+    # The `allow` rules of HEAD's settings a run doesn't apply, by file (D6, 0.37.0).
+    ignored_allow: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def problems(self) -> list[PreconditionProblem]:
@@ -210,6 +222,10 @@ class PreconditionsReport:
     def prompt_warnings(self) -> tuple[str, ...]:
         """What «Prompt del driver» warned of, which a new run tells before its first call."""
         return tuple(w for c in self.checks if c.name == PROMPT_CHECK for w in c.warnings)
+
+
+def _ignored_allow(harness: ProjectHarness | None) -> dict[str, int]:
+    return ignored_allow_record(harness) if harness is not None else {}
 
 
 # What checking on the environment just built gives: its checks, the blind spots, and HEAD's API
@@ -281,15 +297,22 @@ class CheckPreconditions:
     generated: Generated = NO_GENERATED  # the paths a generator writes (ADR-0024)
     sources: SourcesFacts | None = None  # the code roots of a workspace (ADR-0027)
     turn_limits: TurnLimits = field(default_factory=TurnLimits)  # each role's, told by `doctor`
+    # What HEAD holds of the person's harness, read by the backend's adapter from a reader of
+    # HEAD's files (0.37.0). None: the backend has nothing to say of it.
+    project_harness: Callable[[HeadReader], ProjectHarness] | None = None
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
         has_commits = repository and self.vcs.has_commits()
         checks = self._project_checks(req, has_commits, repository=repository)
+        harness = self._head_harness() if has_commits else None
+        if harness is not None:
+            checks.append(self._harness(harness))
         checks.append(self._identity())
         executor, cli_version = self._executor()
         checks.append(executor)
-        if (prompt := self._driver_prompt()) is not None:
+        instructions = harness.instruction_bytes if harness is not None else 0
+        if (prompt := self._driver_prompt(instructions)) is not None:
             checks.append(prompt)
         scratch = self._scratch()
         checks.append(scratch)
@@ -298,7 +321,9 @@ class CheckPreconditions:
             checks.append(PreconditionCheck("Comandos de verificación", skipped=UNCONFIGURED))
             checks.append(PreconditionCheck("Entorno de verificación", skipped=UNCONFIGURED))
             checks.extend(self._unchecked(req, UNCONFIGURED))
-            return PreconditionsReport(tuple(checks), cli_version)
+            return PreconditionsReport(
+                tuple(checks), cli_version, ignored_allow=_ignored_allow(harness)
+            )
         checks.append(
             self._commands(req, lambda program: self._found(environment, program, has_commits))
         )
@@ -306,7 +331,32 @@ class CheckPreconditions:
             environment, req, checks, scratch_ok=not scratch.problems, has_commits=has_commits
         )
         checks.extend(built)
-        return PreconditionsReport(tuple(checks), cli_version, spots, api_start, proof)
+        return PreconditionsReport(
+            tuple(checks), cli_version, spots, api_start, proof, _ignored_allow(harness)
+        )
+
+    def _head_harness(self) -> ProjectHarness | None:
+        """What HEAD holds of the harness, read without checking anything out."""
+        if self.project_harness is None:
+            return None
+        held = {entry.path for entry in self.vcs.tree_entries("HEAD")}
+
+        def read(path: str) -> str | None:
+            return self.vcs.read_file("HEAD", path) if path in held else None
+
+        return self.project_harness(read)
+
+    def _harness(self, harness: ProjectHarness) -> PreconditionCheck:
+        """What runs with the agent, and what of it HEAD gets wrong or the run won't apply; and
+        what the project's instructions ask that `L0-supresiones` refuses (S51)."""
+        clashes = guidance_conflicts(
+            harness.instruction_texts, self.suppressions, self.banned_patterns
+        )
+        return PreconditionCheck(
+            HARNESS_CHECK,
+            warnings=(*harness_warnings(harness), *clashes),
+            detail=harness_detail(harness),
+        )
 
     def _project_checks(
         self, req: PreconditionsRequest, has_commits: bool, *, repository: bool = True
@@ -397,24 +447,28 @@ class CheckPreconditions:
             return []
         return [PreconditionCheck(GENERATED_PATHS, detail=self.generated.doctor_detail)]
 
-    def _driver_prompt(self) -> PreconditionCheck | None:
+    def _driver_prompt(self, instructions: int = 0) -> PreconditionCheck | None:
         """How big the driver's prompt gets, against the model's context: a warning, never a stop.
 
-        Scenarios that don't load are told by «Escenarios»; without them there is nothing to
-        measure.
+        It counts the project's instructions in HEAD, which the backend puts in the context too,
+        and says what it can't count (0.37.0). Scenarios that don't load are told by
+        «Escenarios»; without them there is nothing to measure.
         """
         if self.driver_prompt is None or self.prompt_budget is None:
             return None
         try:
-            size = len(self.driver_prompt().encode("utf-8"))
+            size = len(self.driver_prompt().encode("utf-8")) + instructions
         except SpecError:
             return PreconditionCheck(
                 PROMPT_CHECK, skipped="no comprobado: los escenarios no cargan"
             )
         warning = prompt_warning(size, self.prompt_budget)
         if warning is not None:
-            return PreconditionCheck(PROMPT_CHECK, warnings=(warning,))
-        return PreconditionCheck(PROMPT_CHECK, detail=prompt_detail(size, self.prompt_budget))
+            return PreconditionCheck(
+                PROMPT_CHECK, warnings=(with_instructions(warning, instructions),)
+            )
+        detail = with_instructions(prompt_detail(size, self.prompt_budget), instructions)
+        return PreconditionCheck(PROMPT_CHECK, detail=detail)
 
     def _code_left(self) -> PreconditionCheck:
         """Whether `code_exclude` leaves any code of HEAD for `L0-alcance` to guard."""

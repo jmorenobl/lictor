@@ -16,12 +16,15 @@ from lictor.application.run_files import (
 from lictor.application.usecases.agent_events import (
     agent_finished_event,
     agent_started_event,
-    denial_event,
+    call_harness,
     started_call,
-    tamper_event,
 )
 from lictor.application.usecases.agent_task import agent_task
-from lictor.application.usecases.agent_turn import AgentCopy
+from lictor.application.usecases.agent_turn import (
+    AgentCopy,
+    call_signal,
+    record_finished,
+)
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.controls import AgentFix, agent_command_lines, call_tools
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
@@ -29,8 +32,16 @@ from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
+from lictor.domain.harness import HarnessRefusal, blocking_refusal
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
-from lictor.domain.model import AgentResult, AgentSignal, AgentTask, Effort, TreeChange
+from lictor.domain.model import (
+    AgentResult,
+    AgentSignal,
+    AgentTask,
+    Effort,
+    HarnessDeclaration,
+    TreeChange,
+)
 from lictor.domain.prompt_lists import (
     PendingScenario,
     driver_greens_rule,
@@ -43,7 +54,6 @@ from lictor.domain.prompt_lists import (
 )
 from lictor.domain.rules import (
     agent_may_write,
-    classify_agent,
     count_agent_failures,
     error_for_agent,
     forbidden_paths,
@@ -117,6 +127,8 @@ class PrepareDriverRequest:
     # The class names of the person's tests that wait for the scenarios it writes (ADR-0026,
     # point 5). Bounded in the prompt; out of `prompt_budget`'s measure of its worst case.
     person_tests: Sequence[str] = ()
+    # The run's last declaration of the harness, which the call's is compared with (0.37.0).
+    last_harness: HarnessDeclaration | None = None
 
     @property
     def pending_ids(self) -> tuple[str, ...]:
@@ -143,6 +155,8 @@ class PrepareDriverResult:
     error: str | None = None
     failed_at: str | None = None
     conflict: DeclaredConflict | None = None  # what the call declared, judged
+    # The command a hook of the person's harness rewrote into a denied one: the run pauses.
+    blocked: HarnessRefusal | None = None
     # What the call started from: the tree it repaired, or HEAD and why (0.33.0).
     base: RepairBase = FROM_HEAD
 
@@ -324,13 +338,8 @@ class PrepareDriver:
             pending=set(request.pending_ids),
             driver_roots=request.paths_driver,
         )
-        agent_signal = classify_agent(
-            agent_result.status,
-            agent_failures,
-            spec_conflict=conflict is not None and conflict.stops,
-            tampered=bool(outcome.tampered),
-            unreadable=outcome.unreadable is not None,
-        )
+        harness = call_harness(started, task, agent_result)
+        agent_signal = call_signal(outcome, agent_failures, conflict, harness)
         keeps = keeps_attempt(agent_signal, agent_failures)
         new_attempts = request.driver_attempts if keeps else request.driver_attempts + 1
 
@@ -344,13 +353,9 @@ class PrepareDriver:
             self.clock,
             call,
             agent_result,
-            extra={"reverted_files": reverted, **conflict_data(conflict)},
+            extra={"reverted_files": reverted, **harness.data, **conflict_data(conflict)},
         )
-        self.event_log.append(event)
-        if agent_result.permission_denials:
-            self.event_log.append(denial_event(agent_result, event))
-        if outcome.tampered:
-            self.event_log.append(tamper_event(event, outcome.tampered))
+        record_finished(self.event_log, event, outcome)
 
         return PrepareDriverResult(
             agent_result=agent_result,
@@ -364,6 +369,7 @@ class PrepareDriver:
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
             conflict=conflict,
             base=base,
+            blocked=(blocking_refusal(harness.refusals) if agent_signal == "unavailable" else None),
         )
 
     def _start(self, wanted: RepairBase) -> tuple[RepairBase, str]:

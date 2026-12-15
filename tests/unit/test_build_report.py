@@ -21,8 +21,9 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
+from lictor.domain.harness_record import declaration_record
 from lictor.domain.line_span import LineSpan
-from lictor.domain.model import Event, JournalDamage, StepCounts, StepValue
+from lictor.domain.model import Event, HarnessDeclaration, JournalDamage, StepCounts, StepValue
 from lictor.domain.results import FIX_SCOPE_HINT
 from lictor.domain.rewritten import Rewritten
 
@@ -1539,6 +1540,7 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
             max_turns=40,
             status="ok",
             whole_acceptance_runs=2,
+            subagent_turns={"claude-haiku-5-5": 3, "claude-sonnet-5-5": 4},
         ),
     ]
 
@@ -1548,8 +1550,8 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
     # IVA-002's cut attempt passed its verification, and was committed: not lost. The driver's
     # 57 calls of 100 are far from its own limit, and the warning names only the implementer's.
     assert lines[2:4] == [
-        "| driver | 1 | 57 | 100 | 0 | 0 | — | — | 0 |",
-        "| implementación | 3 | 40 | 40 | 2 | 2 | 1 | 1,87 $ | 2 |",
+        "| driver | 1 | 57 | 100 | 0 | 0 | — | — | 0 | 0 |",
+        "| implementación | 3 | 40 | 40 | 2 | 2 | 1 | 1,87 $ | 2 | 7 |",
     ]
     assert lines[-1].startswith("- ⚠ 2 llamadas llegaron al 80 %")
     assert lines[-1].endswith("valora subir `backend.max_turns.implement`.")
@@ -2594,3 +2596,36 @@ def test_the_consolidations_verification_is_told_as_a_refactors_is(tmp_path: Pat
     turns = report.split("## Turnos del agente")[1].split("\n## ")[0]
     # The cut call's attempt passed its verification: not lost.
     assert "| refactor | 1 | 40 | 40 | 1 | 1 | 0 |" in turns
+
+
+def test_the_report_records_the_agents_harness_and_says_it_doesnt_verify_it(
+    tmp_path: Path,
+) -> None:
+    """0.37.0: the first declaration, its changes by call, and the rules a run doesn't apply."""
+    decl = HarnessDeclaration(cli_version="2.1.346", model="claude-haiku-5-5", skills=("demo",))
+    tokens = {"input": 1, "output": 1}
+    events = [
+        _event("lictor.run.started.v1", {"ignored_allow": {".claude/settings.json": 2}}),
+        _turned(
+            _call(None, 1, 0.5, tokens),
+            harness=declaration_record(decl),
+            harness_sha="a",
+            context_at_start=18_000,
+        ),
+        _turned(
+            _call("IVA-001", 1, 0.5, tokens),
+            harness_changed=[{"field": "skills", "added": ["deploy"], "removed": []}],
+            subagent_turns={"claude-sonnet-5-5": 2},
+        ),
+    ]
+
+    report = _report(tmp_path, events)
+
+    section = report.split("## Arnés del agente\n")[1].split("\n## ")[0]
+    assert section.startswith("*Lictor registra el arnés; no lo verifica.*")
+    assert "las instrucciones de usuario" in section
+    assert "`.claude/settings.json` permite 2 reglas que no se aplican en un run" in section
+    assert "- Skills: `demo`" in section
+    assert "- Contexto al empezar: 18000 tokens" in section
+    assert "- IVA-001, intento 1: skills +deploy" in section
+    assert "- implementación: turnos de subagentes: claude-sonnet-5-5 2" in section

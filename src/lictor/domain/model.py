@@ -410,6 +410,9 @@ class AgentResult:
     model_usage: tuple[ModelUsage, ...] = ()
     hooks: tuple[HookRuns, ...] = ()  # the harness's hooks that ran, by name
     backgrounded: bool = False  # a subagent ran in the background despite Lictor turning it off
+    # The context the main loop's first model call read, in tokens (input and cache): what the
+    # prompt, the instructions and the harness weigh together before any work.
+    context_at_start: int = 0
 
 
 @dataclass(frozen=True)

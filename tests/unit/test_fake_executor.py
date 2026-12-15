@@ -7,7 +7,7 @@ import pytest
 
 from lictor.adapters.agents.fake import FAKE_HARNESS, FakeExecutor, FakeMode
 from lictor.application.ports import Executor
-from lictor.domain.model import AgentTask, HarnessDeclaration
+from lictor.domain.model import AgentTask, HarnessDeclaration, PermissionDenial
 
 
 def _sample_task(
@@ -40,14 +40,21 @@ class TestFakeExecutor:
         res = fake.run(task)
 
         assert fake.excluded_skills == [("lictor",)]
-        assert res.harness == FAKE_HARNESS
+        assert res.harness == replace(FAKE_HARNESS, model="fake-model")
 
     def test_a_test_gives_its_own_harness_or_none(self, tmp_path: Path) -> None:
-        mine = HarnessDeclaration(skills=("otra",))
+        mine = HarnessDeclaration(model="otro", skills=("otra",))
         task = _sample_task(tmp_path, tmp_path / "raw.json")
 
         assert FakeExecutor(harness=mine).run(task).harness == mine
         assert FakeExecutor(harness=None).run(task).harness is None
+
+    def test_a_test_gives_what_the_backend_refuses_at_a_call(self, tmp_path: Path) -> None:
+        denial = PermissionDenial("Bash", "rtk ls", asked="ls", cause="mode")
+        task = _sample_task(tmp_path, tmp_path / "raw.json")
+
+        assert FakeExecutor(denials={"IVA-001": [denial]}).run(task).permission_denials == (denial,)
+        assert FakeExecutor(denials={"IVA-002": [denial]}).run(task).permission_denials == ()
 
     def test_health(self) -> None:
         fake = FakeExecutor()

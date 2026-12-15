@@ -125,6 +125,8 @@ from lictor.domain.errors import (
     RunInProgressError,
 )
 from lictor.domain.excluded import to_assert_left
+from lictor.domain.harness import HarnessRefusal
+from lictor.domain.harness_record import harness_blocked_reason, refusal_from_record
 from lictor.domain.model import Event
 from lictor.domain.person_tests import waiting_lines
 from lictor.domain.progress import RunProgress, StatusView, describe_status, person_tests_of
@@ -985,7 +987,8 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
         return _assertion_paused(runtime, run_id, values)
     detail = str(interrupts[0].value.get("detail", ""))
     resume_to = interrupts[0].value.get("resume_to")
-    code, reason, detail = _pause_explained(pause_reason, detail, resume_to)
+    refusal = refusal_from_record(interrupts[0].value.get("refusal"))
+    code, reason, detail = _pause_explained(pause_reason, detail, resume_to, refusal)
     # What is left to assert, never asked: the run asks at its end (M10).
     left = (
         []
@@ -1035,9 +1038,18 @@ def _conflict_pause_text(runtime: BootstrapResult, values: Any) -> str:
 
 
 def _pause_explained(
-    pause_reason: object, detail: str, resume_to: object = None
+    pause_reason: object,
+    detail: str,
+    resume_to: object = None,
+    refusal: HarnessRefusal | None = None,
 ) -> tuple[int, str, str]:
-    """The exit code of a pause, what it says, and the detail that follows it."""
+    """The exit code of a pause, what it says, and the detail that follows it.
+
+    A pause of the person's harness names the command a hook rewrote, and its remedies (0.37.0);
+    the agent's answer adds nothing to it.
+    """
+    if pause_reason == "harness_blocked":
+        return int(ExitCode.ENVIRONMENT_UNAVAILABLE), harness_blocked_reason(refusal), ""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
         reason = (

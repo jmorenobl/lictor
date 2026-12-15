@@ -37,12 +37,14 @@ from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.harness import HarnessRefusal
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
     AgentStatus,
     Effort,
+    HarnessDeclaration,
     Scenario,
 )
 from lictor.domain.person_tests import WaitingTest
@@ -116,6 +118,8 @@ class ImplementScenarioRequest:
     due: Sequence[str] | None = None
     # The person's tests that wait for its scenario: due now, they must pass (ADR-0026, point 5).
     person_tests: Sequence[WaitingTest] = ()
+    # The run's last declaration of the harness, which the call's is compared with (0.37.0).
+    last_harness: HarnessDeclaration | None = None
 
     @property
     def guidance(self) -> Guidance:
@@ -137,6 +141,8 @@ class ImplementScenarioResult:
     failed_at: str | None = None
     error: str | None = None
     conflict: DeclaredConflict | None = None  # what the call declared, judged
+    # The command a hook of the person's harness rewrote into a denied one: the run pauses.
+    blocked: HarnessRefusal | None = None
 
 
 class ImplementScenario:
@@ -225,6 +231,7 @@ class ImplementScenario:
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
             error=outcome.error if agent_signal == "rejected" else None,
             conflict=turn.conflict,
+            blocked=turn.blocked,
         )
 
     def _prompt(

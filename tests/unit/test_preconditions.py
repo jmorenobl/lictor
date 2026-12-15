@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lictor.adapters.agents.claude_project import project_harness
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.skill import install_skill_stub
@@ -37,6 +38,7 @@ from lictor.domain.model import (
     TreeEntry,
     TurnLimits,
 )
+from lictor.domain.project_harness import HARNESS_CHECK, PROMPT_UNCOUNTED
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
@@ -1358,3 +1360,108 @@ def test_doctor_tells_what_the_generated_paths_mean_for_the_controls(
     assert "exclúyelos en la configuración de esas herramientas" in generated.detail
     assert generated.warnings == ()
     assert report.problems == []
+
+
+# The person's harness in HEAD (0.37.0)
+
+_HEAD_SETTINGS = '{"permissions": {"allow": ["Bash(make:*)", "Bash(npm:*)", "Read"]}}'
+
+
+def _with_head(parts: _Parts, files: dict[str, str]) -> None:
+    """HEAD holds `files`, and the harness is read in Claude Code's own files."""
+    parts.vcs.tree_entries.return_value = [TreeEntry(path, "100644") for path in files]
+    parts.vcs.read_file.side_effect = lambda _rev, path: files[path]
+    parts.use_case.project_harness = project_harness
+
+
+def test_doctor_tells_the_harness_and_warns_of_the_allow_rules_a_run_ignores(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """D6: the CLI ignores a project's `allow` rules in the copy, which it never trusted."""
+    parts = _parts(tmp_path, bin_dir)
+    _with_head(parts, {"CLAUDE.md": "Reglas.\n", ".claude/settings.json": _HEAD_SETTINGS})
+
+    report = parts.use_case.execute(RUN)
+
+    harness = _by_name(report)[HARNESS_CHECK]
+    assert harness.detail is not None
+    assert "instrucciones del proyecto en HEAD: CLAUDE.md (8 bytes)" in harness.detail
+    assert "`doctor` no los ve" in harness.detail
+    assert harness.warnings == (
+        "`.claude/settings.json` permite 3 reglas que no se aplican en un run: la CLI ignora los "
+        "`allow` de un proyecto en una carpeta que no ha aprobado, y el agente trabaja en una "
+        "copia nueva cada vez. Las que quieras para el agente, ponlas en tus ajustes de usuario "
+        "(`~/.claude/settings.json`).",
+    )
+    assert report.ignored_allow == {".claude/settings.json": 3}
+    assert report.problems == []
+
+
+def test_settings_without_allow_rules_warn_of_nothing(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_head(parts, {".claude/settings.json": '{"permissions": {"allow": []}}'})
+
+    report = parts.use_case.execute(RUN)
+
+    assert _by_name(report)[HARNESS_CHECK].warnings == ()
+    assert report.ignored_allow == {}
+
+
+def test_settings_that_dont_parse_get_only_their_warning(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_head(parts, {".claude/settings.json": '{"permissions": {"allow": ["Read"]'})
+
+    report = parts.use_case.execute(RUN)
+
+    [warning] = _by_name(report)[HARNESS_CHECK].warnings
+    assert warning.startswith("`.claude/settings.json` no es JSON válido")
+    assert report.ignored_allow == {}
+
+
+def test_doctor_warns_of_project_instructions_that_ask_what_l0_refuses(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S51 over the project's instructions, which `conventions` used to carry."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.suppressions = ("# noqa",)
+    _with_head(parts, {"CLAUDE.md": "Silencia ruff con # noqa donde moleste.\n"})
+
+    [warning] = _by_name(parts.use_case.execute(RUN))[HARNESS_CHECK].warnings
+
+    assert warning.startswith("CLAUDE.md pide algo que el perfil prohíbe")
+    assert "`# noqa`" in warning
+
+
+def test_the_drivers_prompt_counts_the_project_instructions(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_prompt = lambda: "x" * 100
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+    _with_head(parts, {"CLAUDE.md": "y" * 50})
+
+    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
+
+    assert check.detail is not None
+    assert check.detail.startswith("en el peor caso, 150 bytes")
+    assert "con 50 bytes de instrucciones del proyecto" in check.detail
+    assert check.detail.endswith(PROMPT_UNCOUNTED)
+
+
+def test_a_big_prompt_warns_with_what_it_cant_count(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_prompt = lambda: "x" * 300_001
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
+
+    assert check.warnings[0].endswith(PROMPT_UNCOUNTED)
+
+
+def test_without_commits_nothing_of_the_harness_is_read(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.has_commits.return_value = False
+    _with_head(parts, {"CLAUDE.md": "x"})
+
+    report = parts.use_case.execute(RUN)
+
+    assert HARNESS_CHECK not in _by_name(report)
+    parts.vcs.read_file.assert_not_called()

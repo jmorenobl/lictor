@@ -46,12 +46,14 @@ from lictor.domain.declared_open import OPEN_MARK, judged_open
 from lictor.domain.duplication import Duplication, refactor_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.harness import HarnessRefusal
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
     AgentSignal,
     Effort,
+    HarnessDeclaration,
     Scenario,
 )
 from lictor.domain.open_findings import OpenFinding
@@ -136,6 +138,8 @@ class RefactorScenarioRequest:
     code_paths: CodePaths = NO_CODE
     # What its verification has due, which its process gets too: the greens (ADR-0026).
     due: Sequence[str] | None = None
+    # The run's last declaration of the harness, which the call's is compared with (0.37.0).
+    last_harness: HarnessDeclaration | None = None
 
     @property
     def area(self) -> ScratchArea:
@@ -167,6 +171,8 @@ class RefactorScenarioResult:
     error: str | None = None
     # The reasons it gave on `LICTOR: OPEN`, by the ids it was shown: the person's alone.
     declared: Mapping[str, str] = field(default_factory=dict)
+    # The command a hook of the person's harness rewrote into a denied one: the run pauses.
+    blocked: HarnessRefusal | None = None
 
 
 class RefactorCallRequest(CallRequest, Protocol):
@@ -268,6 +274,7 @@ def refactor_turn(
         failed_at=outcome.failed_at if rejected else None,
         error=outcome.error if rejected else None,
         declared=judged_open(outcome.agent_result.declared_open, call.asked),
+        blocked=turn.blocked,
     )
 
 

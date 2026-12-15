@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lictor import __version__
 from lictor.adapters.agents.claude_cli import ClaudeCLI, context_tokens
+from lictor.adapters.agents.claude_project import project_harness
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.ci.yaml_ci import YamlCiReader
 from lictor.adapters.config.loader import (
@@ -568,6 +569,8 @@ def bootstrap_runtime(
         generated=_generated(active_config),
         sources=_source_facts(active_config, resolved_root),
         turn_limits=active_config.backend.max_turns.limits(),
+        # What HEAD holds of the person's harness, in Claude Code's own files (0.37.0).
+        project_harness=(project_harness if active_config.backend.kind == "claude-cli" else None),
     )
 
     graph_context = GraphContext(

@@ -896,6 +896,11 @@ class TestTurnsFromCaptures:
 
         assert (result.model_usage, result.subagent_turns) == ((), ())
 
+    def test_the_context_at_start_is_the_main_loops_first_call_input(self, tmp_path: Path) -> None:
+        """What the prompt, the instructions and the harness weigh before any work (§2.5)."""
+        assert _from_capture(tmp_path, "subagent").context_at_start == 2 + 4083 + 13025
+        assert _run(tmp_path, "").context_at_start == 0
+
     def test_the_max_turns_capture_still_gives_its_forty(self, tmp_path: Path) -> None:
         assert _run(tmp_path, CAPTURE_MAX_TURNS.read_text(encoding="utf-8")).turns == 40
 
