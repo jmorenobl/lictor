@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.refactor_scenario import (
     RefactorScenario,
     RefactorScenarioRequest,
@@ -18,7 +19,7 @@ from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CODE_REPORTS, GREEN_COVERAGE, CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
-from lictor.domain.hints import ScopedHint
+from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
@@ -423,14 +424,17 @@ def test_without_the_profiles_files_a_measure_that_needs_them_is_not_offered(
     assert "  - coverage:" not in _task(executor).prompt
 
 
-def test_the_refactor_puts_the_projects_rules_above_the_profiles_goals(tmp_path: Path) -> None:
-    # F79, Fable #11: the profile's style yields to a convention of the project.
-    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"), conventions="Sin clases.")
+def test_the_refactor_puts_the_projects_instructions_above_the_profiles_goals(
+    tmp_path: Path,
+) -> None:
+    # F79, Fable #11, C4 of 0.37.0: the profile's style yields to the project's instructions.
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"))
 
     prompt = _task(executor).prompt
-    assert "Reglas del proyecto:\nSin clases." in prompt
-    assert "estas reglas del proyecto, después los objetivos de calidad" in prompt
-    assert prompt.index("Sin clases.") < prompt.index("Contexto del proyecto: Contexto.")
+    assert precedence_block("refactor") in prompt
+    assert "las instrucciones del proyecto, después los objetivos de calidad" in prompt
+    assert "(si falta una decisión, deja ese código como está)" in prompt
+    assert "{precedencia}" not in prompt
 
 
 def test_a_green_measured_against_its_base_tells_the_refactor_not_to_break_the_api(
@@ -563,8 +567,10 @@ def test_the_refactor_hears_how_to_leave_a_finding_open_and_to_delete(tmp_path: 
     [remove] = [t for t in task.allowed_tools if t.endswith("lictor_remove.py:*)")]
     command = remove.removeprefix("Bash(").removesuffix(":*)")
     assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
+    # 0.37.0: a green's refactor has no phase, and Lictor's skill stays out of it.
+    assert (task.phase, task.excluded_skills) == (None, LICTOR_SKILLS)
     # What Bash admits is written from the same rules the call gets (0.36.0).
-    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
+    assert f"Lictor te concede en Bash las órdenes que empiezan por: `{command}`." in task.prompt
 
 
 def test_the_reasons_it_declares_are_kept_only_for_the_ids_it_was_shown(tmp_path: Path) -> None:

@@ -33,7 +33,6 @@ from lictor.domain.conflict_pause import (
 )
 from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
 from lictor.domain.controls import ACCEPTANCE_ID
-from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
     PROBE_CROWDED,
@@ -51,6 +50,7 @@ from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.green_origin import GreenOrigin
+from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport
 from lictor.domain.model import Event, JournalDamage, role_text
 from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
 from lictor.domain.open_findings import (
@@ -856,6 +856,19 @@ def _denied_target(denial: Mapping[str, Any]) -> str:
     return f"`{first.replace('`', "'")}`" if first else ""
 
 
+def _call_where(ev: Event) -> str:
+    """Which call an event is about: its owner and attempt. The owner says the role: a
+    scenario's calls implement it, the driver's write it (F15)."""
+    owner = CONSOLIDATION_OWNER if ev.data.get("phase") == CONSOLIDATION else None
+    return f"{owner or ev.scenarioid or DRIVER_OWNER}, intento {ev.data.get('attempt', '?')}"
+
+
+def _subagent_turns(raw: object) -> int:
+    """The model calls a call's subagents made, all models together (0.37.0)."""
+    counts = raw.values() if isinstance(raw, dict) else ()
+    return sum(count for count in counts if isinstance(count, int))
+
+
 def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> TurnsCall:
     """What a finished call says of its turns, its model calls; before 0.29.0 it had no limit."""
     return TurnsCall(
@@ -865,6 +878,7 @@ def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> Tur
         cut=data.get("status") == "max_turns",
         cost_usd=float(data.get("cost_usd") or 0.0),
         whole_acceptance=int(data.get("whole_acceptance_runs") or 0),
+        subagent_turns=_subagent_turns(data.get("subagent_turns")),
         scenario=scenario,
         attempt=int(data.get("attempt") or 0),
     )
@@ -1507,7 +1521,6 @@ class BuildReport:
             "check_controls": [],
             "blind_spots": None,
             "proof": None,
-            "conventions": None,
             # What the run changed that no control executed (H2), and whether it reached the end.
             "unexecuted": None,
             "reached_finish": False,
@@ -1532,6 +1545,7 @@ class BuildReport:
             "driver_names": [],
             "durations": Durations(),
             "turns": Turns(),
+            "harness": HarnessReport(),
             # Every conflict the calls declared, and what became of each (N1).
             "conflicts": DeclaredConflicts(),
             # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
@@ -1608,8 +1622,8 @@ class BuildReport:
         ]
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
-        info["conventions"] = ev.data.get("conventions")
         info["person_tests"].started(ev.data)
+        info["harness"].run_started(ev.data)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
         scens = ev.data.get("scenarios", [])
@@ -1805,9 +1819,7 @@ class BuildReport:
         denials = ev.data.get("denials")
         if not isinstance(denials, list):
             return
-        # The owner says the role: a scenario's calls implement it, the driver's write it (F15).
-        owner = CONSOLIDATION_OWNER if ev.data.get("phase") == CONSOLIDATION else None
-        where = f"{owner or ev.scenarioid or DRIVER_OWNER}, intento {ev.data.get('attempt', '?')}"
+        where = _call_where(ev)
         for denial in denials:
             if isinstance(denial, dict):
                 tool = str(denial.get("tool", "")) or "?"
@@ -1830,6 +1842,7 @@ class BuildReport:
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
         _note_versions(info, role, ev.data)
+        info["harness"].finished(_call_where(ev), role, ev.data)
         if ev.data.get("phase") == CONSOLIDATION:
             # The consolidation's call: the refactor's role, no scenario and no driver (0.36.0).
             if ev.data.get("status") == "not_started":
@@ -1995,9 +2008,7 @@ class BuildReport:
 
         lines.extend(_attempt_sections(info))
 
-        lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
-        lines.extend(["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])])
-        lines.extend(["", "## Turnos del agente", *info["turns"].lines()])
+        lines.extend(_agent_sections(info))
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]
@@ -2008,7 +2019,6 @@ class BuildReport:
                 "",
                 "## Lo que los controles no ven",
                 *_blind_spot_section(info),
-                *conventions_report_lines(info["conventions"]),
                 *["", "## API pública", *_api_section(info["api"], info["api_cited"])],
                 *["", f"## {UNEXECUTED_TITLE}", *_unexecuted_section(info)],
             ]
@@ -2072,6 +2082,16 @@ _MODEL_SPEND_HEADER: Final = (
     "| Papel | Modelo | Esfuerzo | Llamadas | Turnos | Coste |",
     "|---|---|---|---|---|---|",
 )
+
+
+def _agent_sections(info: Mapping[str, Any]) -> list[str]:
+    """How long the controls took, and what the agent spent, its turns and its harness."""
+    return [
+        *["", "## Duración de los controles", *info["durations"].lines()],
+        *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],
+        *["", "## Turnos del agente", *info["turns"].lines()],
+        *["", f"## {HARNESS_TITLE}", *info["harness"].lines()],
+    ]
 
 
 def _model_spend_lines(by_model: SpendByModel) -> list[str]:

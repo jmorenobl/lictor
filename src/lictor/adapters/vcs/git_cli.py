@@ -10,7 +10,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from lictor.application.ports import TextSearch, Vcs, Worktrees
-from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import CandidateError, EnvironmentUnavailableError
 from lictor.domain.git_config import (
     ConfigEntries,
@@ -21,7 +20,7 @@ from lictor.domain.git_config import (
     watched,
 )
 from lictor.domain.line_span import LineSpan, hunk_span
-from lictor.domain.model import DELETED_MODE, Candidate, RepoPin, TreeChange
+from lictor.domain.model import DELETED_MODE, Candidate, RepoPin, TreeChange, TreeEntry
 from lictor.domain.rewritten import LineOrigin
 from lictor.domain.run_standing import Link
 
@@ -354,6 +353,35 @@ class GitCli(Vcs, Worktrees, TextSearch):
                 paths.append(raw_path)
         return paths
 
+    def ignored_files(self, root: Path, patterns: Sequence[str]) -> list[str]:
+        """List what git ignores and doesn't index at `root` among `patterns`, in any folder.
+
+        Every source of what is ignored counts (`--exclude-standard`: the tree's `.gitignore`,
+        `info/exclude` and the person's `core.excludesFile`), since it says what is the person's
+        own. A checkout git can't read gives nothing: there is nothing local to bring from it.
+        """
+        if not patterns:
+            return []
+        specs = [f":(glob)**/{p}**" if p.endswith("/") else f":(glob)**/{p}" for p in patterns]
+        res = self._run_git(
+            [
+                "-c",
+                "core.quotePath=false",
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+                *specs,
+            ],
+            check=False,
+            cwd=root,
+        )
+        if res.returncode != 0:
+            return []
+        return [path for path in res.stdout.split("\0") if path]
+
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
         """Read a directory into a throwaway index over HEAD, without touching anything else.
 
@@ -361,7 +389,8 @@ class GitCli(Vcs, Worktrees, TextSearch):
         patterns given as `ignored`; nothing of the repository or the user (`info/exclude`,
         `core.excludesFile`) decides it, so the result doesn't depend on the machine. So a
         `.gitignore` in `workdir` can only hide files from the result. A tracked file is always
-        compared, so it can't be hidden, and a deletion counts like any other change.
+        compared, so it can't be hidden, and a deletion counts like any other change. What `skip`
+        names, as literal paths, goes back to HEAD: a path HEAD lacks leaves the tree.
         """
         with tempfile.TemporaryDirectory(prefix="lictor-index-") as tmp:
             excludes = Path(tmp) / "exclude"
@@ -375,7 +404,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
             self._run_git(["read-tree", "HEAD"], env=env)
             self._add_to_index(workdir, env, excludes, Path(tmp) / "new")
             if skip:
-                self._run_git(["reset", "-q", "HEAD", "--", *skip], env=env, cwd=workdir)
+                self._run_git(
+                    ["--literal-pathspecs", "reset", "-q", "HEAD", "--", *skip],
+                    env=env,
+                    cwd=workdir,
+                )
             return self._run_git(["write-tree"], env=env).stdout.strip()
 
     def _add_to_index(
@@ -489,22 +522,6 @@ class GitCli(Vcs, Worktrees, TextSearch):
         ).stdout
         # Every line inside a hunk starts with its sign, and no header line with `@@ `.
         return [line for line in patch.splitlines() if line.startswith("@@ ")]
-
-    def path_history(self, path: str, limit: int) -> list[str]:
-        """The commits of HEAD that added or changed `path`, newest first, at most `limit`."""
-        out = self._run_git(
-            [
-                "log",
-                "--format=%H",
-                f"--max-count={limit}",
-                "--no-renames",
-                "--diff-filter=d",
-                "HEAD",
-                "--",
-                f":(literal){path}",
-            ]
-        ).stdout
-        return out.split()
 
     def line_origins(self, base: str, head: str) -> list[LineOrigin]:
         """Each line of `base` that `head` changes or deletes, with who last wrote it there.

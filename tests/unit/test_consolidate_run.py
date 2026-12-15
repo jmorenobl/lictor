@@ -13,6 +13,7 @@ from lictor.domain.consolidation import consolidation_scope
 from lictor.domain.controls import CommandControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
+from lictor.domain.hints import precedence_block
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import AgentResult, AgentTask, Event, OpenDeclaration, TreeChange
 from lictor.domain.refactor import Measure
@@ -98,6 +99,8 @@ def test_the_call_is_the_refactors_role_with_its_turns_and_evidence_of_its_own(
 
     task = _task(executor)
     assert task.role == "refactor"
+    # 0.37.0: the harness is told it is the consolidation, and Lictor's skill stays out.
+    assert (task.phase, task.excluded_skills) == ("consolidation", ("lictor",))
     assert task.max_turns == 7
     assert task.raw_path == tmp_path / ".lictor" / "runs" / "run" / "consolidation" / "001.json"
     assert any("lictor_remove.py" in rule for rule in task.allowed_tools)
@@ -106,6 +109,20 @@ def test_the_call_is_the_refactors_role_with_its_turns_and_evidence_of_its_own(
     assert (finished.scenarioid, finished.data["phase"]) == (None, "consolidation")
     assert finished.data["role"] == "refactor"
     assert (res.tree, res.changed, res.agent_signal) == ("arbol", True, "ok")
+
+
+def test_the_prompt_ranks_the_projects_instructions_above_the_quality_goals(
+    tmp_path: Path,
+) -> None:
+    """0.37.0, P4 and C4: the consolidation gets the refactor's variant of the precedence."""
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"))
+
+    prompt = _task(executor).prompt
+    assert precedence_block("refactor") in prompt
+    assert "las instrucciones del proyecto, después los objetivos de calidad" in prompt
+    assert "(si falta una decisión, deja ese código como está)" in prompt
+    assert "{precedencia}" not in prompt
+    assert "{conventions}" not in prompt
 
 
 def test_the_prompt_asks_for_the_works_findings_in_the_files_that_hold_them(

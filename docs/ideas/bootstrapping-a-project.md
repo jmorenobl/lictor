@@ -48,7 +48,7 @@ controls is the binary's, and the binary checks whatever the skill produced.
 | Check the versions that exist today, and read the migration notes of a recent major | skill | Live data |
 | Create the base with the ecosystem's own tools (`uv init`, `uv add`, `go mod init`, `django-admin startproject`) | skill | The tools encode current practice better than any recipe |
 | Write what no tool generates: configuration sections, base fixtures and base tests (§3) | skill, approved by the person | Judgment, small and reviewed |
-| Propose `hints`, `conventions`, `paths.protected`, `paths.generated`, `generators`, extra controls | skill | Judgment over the project |
+| Propose `hints`, the code rules of `CLAUDE.md`, `paths.protected`, `paths.generated`, `generators`, extra controls | skill | Judgment over the project |
 | With `generic`, also write the oracle's configuration: `acceptance`, `driver_hints`, `banned_patterns`, `verification.prepare` | skill, from a tested example (§4) | `lictor init` writes only four fields; the rest is defence, so it comes from something tested, never improvised |
 | Cross the scenarios with what the base already does | skill | Semantic: no binary can tell a login view from a login scenario |
 | Validate the features | binary (`lictor features`, new, §5) | Pure parse, already in `doctor` |
@@ -220,7 +220,7 @@ release interval, or the wheel grew noticeably; both are measurable.
   in the bootstrap record. The SDK of E2 is this case. The record also lists the choices, their
   alternatives and the versions the lock resolved. Should the notes outgrow what a prompt should
   carry (`doctor`'s «Prompt del driver» warns past half the context), they would earn a bounded
-  field of their own, as `conventions.text` has.
+  field of their own, as each text of `hints` has.
 - **The latest is not the newest.** A release of a few hours ago is where a compromised package
   lives. Where the manager has one, the skill uses a release-age cooldown, written in the
   manifest and never as a flag: a lock resolved with uv's `--exclude-newer` on the command line
@@ -355,8 +355,8 @@ exposing an MCP server, with sign-in through OAuth.
    wants the login view in the base, the skill says `@AUTH-001` must be asserted before the run.
 7. **Configure.** `lictor init --profile python-uv`; then, in `lictor.json`, `paths.protected`
    gains `tests/base/fixtures.py`; `paths.generated: ["src/*/migrations"]` with `generators`;
-   `hints` with the interface, the fixtures and the SDK's API note; `conventions`
-   from `AGENTS.md`'s code rules; `api.base`; and in `blind_spots.accepted` the warnings the skill
+   `hints` with the interface, the fixtures and the SDK's API note; the code rules in
+   `CLAUDE.md`, which the agent's harness loads from HEAD; `api.base`; and in `blind_spots.accepted` the warnings the skill
    announced.
 8. **The person commits**, then `lictor doctor`: dependencies, the controls on HEAD (the base tests
    run the SDK and the mocking library: E2 fails here if it is going to), what the controls don't

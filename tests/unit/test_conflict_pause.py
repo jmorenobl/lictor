@@ -307,3 +307,33 @@ def test_a_repeated_decision_replaces_the_last() -> None:
     held.decided(Decision("dismiss").record())
 
     assert held.section_lines([]) == []
+
+
+def test_each_problem_of_the_options_is_told_in_full() -> None:
+    assert options_problem(None, ["A"], new=False) == "`--hold` va con `--conflict hold`."
+    assert options_problem("hold", [], new=True) == (
+        "`--conflict` decide al reanudar una ejecución pausada por un conflicto del driver; una "
+        "ejecución nueva (`--new`) no tiene nada que decidir."
+    )
+    assert options_problem("hold", [], new=False) == (
+        "`--conflict hold` necesita los escenarios que retiene: `--hold <ID>`, repetido o con "
+        "comas."
+    )
+    assert options_problem("dismiss", ["A"], new=False) == (
+        "`--hold` va con `--conflict hold`, no con `--conflict dismiss`."
+    )
+    assert hold_problem([], {}, ["A"]) == (
+        "`--conflict hold` necesita al menos un escenario: `--hold <ID>`."
+    )
+
+
+def test_a_resume_refused_says_why_in_full() -> None:
+    nothing = (
+        "esta ejecución no está pausada por un conflicto del driver ni tiene una decisión sobre "
+        "uno. No se ha tocado nada: relanza sin `--conflict`."
+    )
+    assert problem_text("nothing_to_decide", None) == nothing
+    assert problem_text("nothing_to_decide", Decision("dismiss")) == nothing
+    assert problem_text("differs", Decision("dismiss")).startswith(
+        "la persona ya decidió sobre el conflicto del driver de esta ejecución (`"
+    )

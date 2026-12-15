@@ -15,8 +15,8 @@ Reglas:
 - Un test no fija la lista exacta de los nombres públicos de un módulo: el driver que la amplíe
   en una ejecución posterior no podría pasarlo. Si algo no debe ser público, comprueba eso.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
-{regla_borrar}- Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
-  un intérprete o un script incluidos, se deniega y te cuesta turnos.
+{regla_borrar}- Lictor te concede en Bash las órdenes que empiezan por: {bash_admite}. Otra orden
+  puede denegarse y costarte turnos.
 - Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
   permitida. Lee su salida entera, sin filtrarla.
 {regla_verdes}{regla_tests_persona}{bucle}- Antes de terminar, comprueba tu trabajo con estas órdenes y asegúrate de que todas pasen sin
@@ -25,7 +25,7 @@ Reglas:
 {arreglos}
 {medidas}
 
-{conventions}Contexto del proyecto: {hints}
+{precedencia}Contexto del proyecto: {hints}
 {contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de
 estos escenarios.
 Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el

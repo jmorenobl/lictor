@@ -26,11 +26,17 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.complexity import OverLimit
 from lictor.domain.consolidation import RefactorTarget, green_target, run_target
 from lictor.domain.controls import CommandControl, Control, ReaderControl
-from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import AmbiguousMappingError, InternalLictorError
 from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
-from lictor.domain.model import Candidate, CommandOutput, RepoPin, TestCaseResult, TreeChange
+from lictor.domain.model import (
+    Candidate,
+    CommandOutput,
+    RepoPin,
+    TestCaseResult,
+    TreeChange,
+    TreeEntry,
+)
 from lictor.domain.person_tests import (
     DUE_VARIABLE,
     HELD_FAILED,
@@ -219,6 +225,111 @@ def test_verify_attempt_l0_routes_reverts_and_fails(tmp_path: Path) -> None:
     assert result.ok is False
     assert result.failed_at == "L0-rutas"
     assert "forbidden/exploit.py" in result.reverted_files
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
+def test_l0_routes_refuses_a_harness_root_with_a_line_of_its_own(tmp_path: Path, role: str) -> None:
+    """0.37.0, P3: the backend's roots, among `forbidden_paths`, are rejected for every role,
+    inside the writable paths too, and the agent hears they configure it."""
+    project_root, run_id = _setup_project(tmp_path)
+    vcs = FakeVcs(changed_files=["src/code.py", "src/iva/CLAUDE.md"])
+    verifier = VerifyAttempt(
+        vcs=vcs,
+        environment=PlainEnvironment(FakeRunner()),
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    roots = (".claude", "CLAUDE.md")
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        role=role,
+        paths_writable=("src/",),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+        forbidden_paths=("conftest.py", *roots),
+        harness_roots=roots,
+        target=_green("c" * 40) if role == "refactor" else None,
+    )
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("src/iva/CLAUDE.md",)
+    assert result.condensed_error is not None
+    assert (
+        "Las instrucciones y la configuración del agente las cambia solo una persona "
+        "(src/iva/CLAUDE.md)." in result.condensed_error
+    )
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
+def test_l0_routes_refuses_a_path_the_harness_names_inside_writable(
+    tmp_path: Path, role: str
+) -> None:
+    """0.37.0, P3: what the instructions import is the harness's, exactly: its folder isn't, and
+    the oracle's paths don't make it the driver's."""
+    project_root, run_id = _setup_project(tmp_path)
+    vcs = FakeVcs(changed_files=["src/code.py", "src/reglas.md", "tests/acceptance/guia.md"])
+    verifier = VerifyAttempt(
+        vcs=vcs,
+        environment=PlainEnvironment(FakeRunner()),
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        role=role,
+        paths_writable=("src/", "tests/"),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+        harness_roots=("CLAUDE.md",),
+        harness_named=("src/reglas.md", "tests/acceptance/guia.md"),
+        target=_green("c" * 40) if role == "refactor" else None,
+    )
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("src/reglas.md", "tests/acceptance/guia.md")
+    assert result.condensed_error is not None
+    assert (
+        "Las instrucciones y la configuración del agente las cambia solo una persona "
+        "(src/reglas.md, tests/acceptance/guia.md)." in result.condensed_error
+    )
+    assert "`.gitignore` del proyecto" in result.condensed_error
+
+
+def test_l0_routes_says_nothing_of_the_harness_for_a_path_outside_it(tmp_path: Path) -> None:
+    project_root, run_id = _setup_project(tmp_path)
+    vcs = FakeVcs(changed_files=["src/conftest.py"])
+    verifier = VerifyAttempt(
+        vcs=vcs,
+        environment=PlainEnvironment(FakeRunner()),
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        paths_writable=("src/",),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+        forbidden_paths=("conftest.py", "CLAUDE.md"),
+        harness_roots=("CLAUDE.md",),
+    )
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert "configuración del agente" not in (result.condensed_error or "")
 
 
 @pytest.mark.parametrize("role", ["implement", "refactor"])

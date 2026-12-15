@@ -83,6 +83,14 @@ jobs:
       matrix:
         # The maintenance LTS and the active one: a recipe of the skill broke on 24 alone (0.23.0).
         node: ["24", "26"]
+        # The first of each line whose JUnit reporter names a case by its `describe`, as the skill
+        # says (nodejs/node#60220): without a floor, setup-node takes whatever 24 or 26 the image
+        # caches.
+        include:
+          - node: "24"
+            version: "^24.21.0"
+          - node: "26"
+            version: "^26.8.0"
     timeout-minutes: 20
     env:
       LICTOR_REQUIRE_TOOLCHAINS: "1"
@@ -99,7 +107,7 @@ jobs:
           cache: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ matrix.version }}
       - run: go install gotest.tools/gotestsum@v1.13.0
       # `generic`'s complexity recipe reads lizard from the PATH (0.36.0).
       - run: uv tool install lizard==1.25.0

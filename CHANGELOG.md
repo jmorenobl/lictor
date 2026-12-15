@@ -7,8 +7,82 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.37.0] - 2026-12-15
+
+El agente de `run` trabaja con el arnés de la persona (ADR-0028): sus skills, subagentes,
+plugins, servidores MCP, hooks, instrucciones y reglas de permisos se aplican como los tenga
+configurados, y Lictor solo deja fuera su propia skill y lo que hace de cada llamada un proceso
+acotado. Lo que el arnés declara se registra, no se verifica ni entra en la huella. Las rutas que
+configuran al agente solo las cambia una persona, y los ficheros locales del arnés llegan a cada
+copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del proyecto van en su
+`CLAUDE.md`, las comprobables como tests de la persona, con una guía para escribirlas.
+
+### Al actualizar desde la 0.36.0
+
+- **El agente corre con tu arnés.** Lo que tengas configurado en tus ajustes de usuario y en los
+  del proyecto (skills, subagentes, plugins, MCP, hooks, `CLAUDE.md`, permisos) llega al agente
+  de cada llamada; antes no llegaba nada. Revisa qué tienes antes del primer run: `lictor doctor`
+  lo cuenta en «Arnés del agente» y «Rutas del arnés».
+- **Las reglas `allow` del proyecto y las locales no se aplican en un run.** La CLI ignora el
+  `permissions.allow` de `.claude/settings.json` y de `.claude/settings.local.json` en una
+  carpeta que no has aprobado («Ignoring 1 permissions.allow entry from .claude/settings.json:
+  this workspace has not been trusted»), y el agente trabaja en una copia nueva en cada llamada.
+  Se vio así en la auditoría del diseño; ninguna captura lo fija aún, y la pasada real lo
+  confirmará. Sus `deny`, `ask`, hooks y `.mcp.json` sí se aplican. Las reglas que quieras para el agente,
+  ponlas en tus ajustes de usuario (`~/.claude/settings.json`); una herramienta MCP solo corre con
+  una regla `allow` de ahí. `doctor` avisa de cuántas hay en cada fichero.
+- **`conventions` ya no existe:** un `lictor.json` que lo tenga sale con 10 y un mensaje que dice
+  dónde va cada regla. Pásalas al `CLAUDE.md` (o `AGENTS.md`) del proyecto, versionado; las que
+  se pueden comprobar, mejor como test (`docs/writing-rules.md`).
+- **Un hook que reescribe órdenes puede parar el run con 40 (`harness_blocked`).** Si un hook
+  tuyo reescribe una orden que Lictor concede al agente y la CLI deniega la forma reescrita, el
+  run para sin gastar el intento. El remedio es que el hook deje las órdenes como están cuando la
+  variable `LICTOR_AGENT_ROLE` está definida (Lictor la pone en cada llamada al agente, nunca en
+  la verificación); el otro, permitir la forma reescrita en tus ajustes de usuario, deja pasar
+  toda orden que el hook envuelva. Haz el cambio antes del primer run.
+- **Un run a medias no se reanuda:** todas las huellas cambian (`conventions.text` sale de la
+  configuración, y los perfiles pierden cinco patrones de `forbidden_paths`). Empieza uno nuevo con
+  `lictor run --new`.
+
 ### Cambiado
 
+- **El agente corre con el arnés de la persona (ADR-0028, que sustituye a «el agente corre sin
+  ajustes de usuario ni de proyecto»).** `claude -p` se llama con
+  `--setting-sources user,project,local`, sin `--strict-mcp-config` ni `--tools`. Lictor conserva
+  lo suyo: sus denegaciones (`Bash(git:*)` y `.lictor/**`, que ganan a cualquier `allow` y a la
+  decisión de un hook, aunque se aplican a la orden tal como la dejan los hooks), el modo no
+  interactivo (`-p`, `--permission-mode dontAsk`, `--max-turns`, sin sesión guardada, el prompt
+  por la entrada), el modelo y el esfuerzo de cada papel, la memoria automática apagada, su prompt
+  y el filtro de variables `CLAUDE*`. La llamada sigue acotada: las tareas en segundo plano,
+  apagadas (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`), y denegadas por su nombre las tres
+  herramientas que dejan trabajo para después de la llamada (`CronCreate`, `ScheduleWakeup`,
+  `RemoteTrigger`). La skill de Lictor se excluye por nombre (`skillOverrides` y
+  `Skill(lictor)`), y si aun así se carga, `agent.finished` lo dice con ⚠. El agente y sus hooks
+  ven `LICTOR_AGENT_ROLE` (`driver`, `implement`, `refactor` o `consolidate`).
+- **Lo que Lictor concede en Bash es un suelo, no un techo (enmienda de ADR-0018).** El prompt dice
+  «Lictor te concede en Bash…» y ya no que Bash no admita nada más: las reglas `allow` de los
+  ajustes de usuario suman, y las `deny` y `ask` de cualquier origen pueden restar. Las órdenes de
+  solo lectura las ejecuta la CLI sin regla.
+- **Los turnos cuentan el bucle principal**, la unidad de `--max-turns`; los de los subagentes se
+  cuentan aparte, por modelo, sin límite propio (los acotan el tiempo del papel y el
+  presupuesto), y la tabla de turnos de `report.md` añade su columna. El coste sigue siendo
+  `total_cost_usd`, que los incluye, y `agent.finished` guarda `model_usage`. El flujo se lee sin
+  suponer un solo ciclo.
+- **Las rutas del arnés son del backend, no del perfil (enmienda de ADR-0020).**
+  `.claude`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` y `.mcp.json` salen del
+  `forbidden_paths` de `python-uv` y `generic` (que conservan `.vscode` y `.github`, y sus
+  versiones) y los declara el backend; `bootstrap` los une a los del perfil, así que se rechazan
+  igual para todos los papeles. Un perfil cuyo `driver_exempt_paths` alcance una de ellas sale
+  con 10.
+- **Cada prompt dice dónde quedan las instrucciones del proyecto.** Una frase fija, la misma en
+  las cuatro peticiones de agente y sin nombrar ningún fichero: las instrucciones que cargue el
+  entorno del agente valen para el código que escribe; si dos indicaciones chocan, mandan las
+  reglas y rutas del mensaje (y, en el driver, las instrucciones del perfil), después los valores
+  literales del escenario, después el contexto de la tarea, después las instrucciones del proyecto
+  y, en el refactor y la consolidación, después los objetivos de calidad, como antes. Las de flujo
+  no se aplican: ni commits, ni ramas, ni ficheros fuera de las rutas, ni preguntar; si falta una
+  decisión, el driver y el implementador declaran el conflicto con su marca, y el refactor y la
+  consolidación dejan ese código como está. El driver conserva la frase de los nombres del código.
 - **La CI de una PR corre un caso de repro por mecanismo, y el resto cada noche.** Cada caso de
   `tests/integration/repro/` declara su clase de mecanismo (`@pytest.mark.mechanism`, con la
   lista en `repro/mechanisms.py`, y `KILL_CLASSES` como `kill/<clase>`); uno por clase lleva
@@ -24,6 +98,119 @@ en su significado se anota en «Cambiado».
   slow-tests`); desde 10 s sigue siendo un aviso. El presupuesto de la nocturna sigue avisando: fallará por tendencia cuando los
   casos que la PR ya no corre bajen de nivel.
 - **`.test_durations` al día**, del artefacto de la suite completa de la release de la v0.36.0.
+
+### Añadido
+
+- **El registro del arnés.** Lo que la CLI declara al arrancar (versión, modo de permisos,
+  skills, subagentes, plugins, servidores MCP, memoria, origen de la clave, directorios
+  adicionales, sandbox, estilo de salida y el sha256 de los ficheros locales) va entero en el
+  primer `agent.finished` del run y en cada uno cuyo hash cambie; `harness_sha` va en todos. Lo
+  que llega con la sesión de la cuenta (plugins sincronizados, conectores de claude.ai y sus
+  skills) se registra aparte, sin hash ni aviso, porque va y viene entre llamadas. El modelo no
+  entra en el hash: es del papel. El terminal nombra el arnés en la primera llamada y avisa con
+  ⚠, sin parar nunca, de un cambio entre llamadas, la skill de Lictor cargada, la memoria
+  encendida, un modo que no es `dontAsk`, una clave de API bajo suscripción, otro modelo que el
+  del papel y una orden concedida que denegó una regla o un hook de la persona (una vez por run y
+  orden). `report.md` añade «Arnés del agente», que dice que Lictor lo registra y no lo verifica,
+  lo que el registro no ve (tus instrucciones de usuario, un hook hasta que corre) y las reglas
+  `allow` que el run no aplica. Nada de esto entra en la huella.
+- **Pausa `harness_blocked` (40).** Una orden simple que Lictor concede, reescrita por un hook en
+  una que la CLI deniega, en el bucle principal o en un subagente, para el run en esa llamada sin
+  gastar el intento ni culpar a ningún escenario. El mensaje nombra las dos órdenes y los dos
+  remedios, en este orden: que el hook respete `LICTOR_AGENT_ROLE`, o permitir la forma reescrita
+  en los ajustes de usuario. Al relanzar, se reanuda. Se detecta en el flujo, nunca leyendo los
+  hooks; una llamada que corta el tiempo del papel no trae su `result`, así que su reescritura no
+  se ve y ese intento se gasta. Una denegación cuyo `tool_input` no es un objeto cuenta como
+  denegada tal como se pidió, nunca como reescrita.
+- **Lo que nombra el arnés también lo cambia solo una persona.** Además de las raíces, los
+  ficheros que importan las instrucciones con `@` (hasta cinco saltos, existan o no), lo que
+  ejecutan hooks, `statusLine`, `apiKeyHelper` y servidores MCP (una ruta con `/` o con
+  `$CLAUDE_PROJECT_DIR/` o `./` delante, exista o no; una palabra suelta, solo si HEAD la tiene;
+  nunca una carpeta, de HEAD o acabada en `/`, ni un paquete con ámbito como `@playwright/mcp`),
+  y las carpetas de las que se cargan plugins, calculados de HEAD y de los ficheros locales al
+  arrancar. `L0-rutas` rechaza
+  cambiarlos en cualquier papel, y dos intentos seguidos que insisten paran el run con 10. Lo que
+  el arnés deja en la copia sin que el agente lo pida (la memoria de proyecto de un subagente, la
+  caché de una herramienta) se rechaza igual, y el mensaje da el remedio: ignorarlo en el
+  `.gitignore` del proyecto. No se leen los hooks de los ajustes de usuario, de los plugins ni
+  de la cabecera de una skill o un subagente, ni se protege una palabra suelta que HEAD no tenga:
+  un intento podría dejar ahí un script que esos hooks ejecuten en las llamadas siguientes.
+- **Los ficheros locales del arnés llegan a cada copia, nunca a un commit.** Los ignorados que
+  carga la CLI, de una lista cerrada (`.claude/settings.local.json`, `CLAUDE.local.md` y, bajo
+  `.claude/`, `agents/`, `skills/`, `commands/`, `rules/`, `output-styles/`, `hooks/` y
+  `agent-memory-local/`), del worktree del run y si no del checkout principal, en cada llamada:
+  nunca un enlace, uno de más de 256 KiB, uno que HEAD tenga ni uno cuya carpeta sea en HEAD un
+  fichero o un enlace, y como mucho 200 ficheros o 4 MiB.
+  Las dos capturas de la copia los saltan; su sha256 entra en la declaración del arnés, y lo que
+  el agente cambie de ellos se pierde con la copia y se dice en `agent.finished`. Si el árbol
+  de la copia tiene otra cosa donde va uno (en el reintento del driver), ese se salta; cualquier
+  otro error al escribirlo detiene la llamada.
+- **`doctor`: «Arnés del agente» y «Rutas del arnés»**, solo avisos. Las instrucciones del
+  proyecto con su tamaño, los ajustes que no son JSON válido (la CLI los ignora en silencio), los
+  servidores de `.mcp.json` y las órdenes de hooks de los ajustes del proyecto, los confirmados y
+  los locales, que arrancan sin pedir aprobación, las reglas
+  `allow` que un run no aplica (también en `run.started.ignored_allow`), que no ve el arnés de la
+  cuenta; y las rutas del arnés, los ficheros locales que llegan y los que se quedan fuera con su
+  motivo, y los ficheros del arnés ni confirmados ni ignorados. S51 se aplica a las instrucciones
+  del proyecto: dice que «nombran» lo que el perfil prohíbe, cada literal una vez, y que el aviso
+  se puede ignorar si lo nombran para prohibirlo; y la medida del prompt del driver suma su tamaño y dice lo que no puede contar
+  (las instrucciones de usuario, las descripciones de skills y los esquemas MCP); el informe da el
+  contexto real de la primera llamada.
+- **Cómo escribir las reglas del proyecto: `docs/writing-rules.md`.** Dónde va cada regla, por
+  cinco preguntas en orden (un escenario, la configuración de un control, un test de la persona,
+  el `CLAUDE.md` del proyecto o `hints`/`scoped_hints`), y nueve reglas de escritura (G1–G9:
+  un solo sitio, imperativo, una por línea, comprobable, alternativa a la prohibición, qué se
+  retira, alcance, los tests aparte, nada opcional ni de flujo), cada una con su prueba de sí o no
+  y un antes y un después de proyectos reales; y cómo reescribir unas reglas que ya existen. La
+  skill sustituye la viñeta de las reglas del proyecto por las preguntas y las nueve reglas con
+  su prueba, y remite a la página por su URL; el README la enlaza desde «Qué va en `hints`».
+  `test_writing_rules.py` exige que la skill lleve literales el título y la prueba de cada regla,
+  y que las secciones 1, 2 y 4 sigan dando el hash con el que se congelaron.
+- **Una regla de estructura, como test de la persona: la receta en la skill.** La skill dice qué
+  regla es de estructura (la decide un programa leyendo el código o lo que construye), cuándo vale
+  desde ya y cuándo espera, y a qué escenario: el primero pendiente que no puede estar bien sin
+  ella, en el orden del run. Cómo escribirla sin depender de nombres que la regla no dice (lo que
+  produce el código, después la introspección, por último los nombres; existencia y no unicidad;
+  una prohibición nombra solo lo que existe en HEAD), y un mensaje que cabe en los 300 caracteres
+  que Lictor guarda: la regla y qué retirar primero, las listas detrás. La parte de `python-uv`
+  trae el control `architecture` y cuatro módulos, uno por forma (lo que produce el parser,
+  introspección del modelo, capas con import-linter dentro de pytest con `cache_dir=None`, lugar y
+  nombres con `ast`); la de `generic`, un test de Go y otro de Node que esperan, con la
+  herramienta de cada ecosistema para lo que ya se cumple.
+- **`examples/structure-rules/`**, la copia comprobada de esos cuatro módulos: un proyecto
+  pequeño con una tanda hecha y otra pendiente. `test_example_structure_rules.py` hace fallar cada
+  regla una vez sobre el código que la rompe, sola, con un mensaje que llega entero al reintento, y
+  pasar al deshacerlo; comprueba que el control deja `git status` limpio y que el ejemplo pasa
+  `lint`, `format` y `types`. `test_skill_examples.py` exige que cada bloque de la skill sea byte a
+  byte su copia, y un presupuesto: 5000 caracteres los bloques de la sección y 40 líneas cada
+  módulo.
+- **La marca de un test que espera, comprobada con `gotestsum` y `node --test`.**
+  `tests/integration/test_person_marks_reporters.py` (marca `toolchain`) corre un test de regla de
+  Go y otro de Node con los reporteros de `generic` y lee su JUnit con el lector de Lictor: sin
+  el escenario en `LICTOR_DUE` el caso salta y se lee `espera a PED-001`; con él debido, o sin la
+  variable, pasa sobre el código que cumple la regla y falla sin marca sobre el que la rompe, y
+  la regla llega a lo que el reintento lee. `gotestsum` 1.13.0 pone `message="Failed"` y la regla
+  en el texto del fallo; un test de Node dentro de `describe('<ruta>')` se llama por su ruta
+  desde Node 24.21 y 26.8, y antes (Node 22, 25, 24.0–24.20, 26.0–26.7) se llama `test`, con
+  `describe` o sin él, así que ahí el nombre de cada caso es único en el proyecto; cada caso
+  espera lo que da el `node` del PATH. A nivel de informe, sin run de punta a punta. Sin las
+  herramientas salta, y falla con `LICTOR_REQUIRE_TOOLCHAINS=1`. El job «Cadenas: Go y Node» pide
+  Node `^24.21.0` y `^26.8.0`, no la versión de cada línea que tenga la imagen. ADR-0026 lo recoge en una nota
+  fechada, sin enmienda.
+- **La skill explica el arnés al adoptar:** las reglas `allow` para el agente van en los ajustes
+  de usuario, una herramienta MCP necesita una de ellas, lo que el arnés deja en la copia se
+  ignora en el `.gitignore` del proyecto, y un hook que reescribe órdenes debe respetar
+  `LICTOR_AGENT_ROLE`.
+
+### Quitado
+
+- **`conventions` desaparece entero** (ADR-0028, punto 9): `conventions.text`, `conventions.reviewed`,
+  `rule_files` de los perfiles, la orden `lictor conventions` con `--reviewed`, el aviso
+  «Reglas del proyecto» de `doctor`, la sección del mismo nombre de `report.md` y el campo
+  `conventions` de `run.started`. Las reglas de código del proyecto van en su `CLAUDE.md` (o
+  `AGENTS.md`), versionado; las que se pueden comprobar, mejor como test; lo de una tarea, en
+  `hints` o `scoped_hints`. Un `lictor.json` que aún tenga `conventions` sale con 10 y lo dice
+  con un mensaje propio. Lictor no registra qué instrucciones carga el agente.
 
 ## [0.36.0] - 2026-12-15
 
@@ -2345,7 +2532,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.36.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/jmorenobl/lictor/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/jmorenobl/lictor/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jmorenobl/lictor/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jmorenobl/lictor/compare/v0.33.1...v0.34.0

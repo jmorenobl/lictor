@@ -59,17 +59,19 @@ DENIALS = (
 )
 JSON_LIST = """echo '[{"type":"result"}]'"""
 
-# Stands in for the real CLI's handling of a user hook, as the spike observed it: unless user
-# settings are excluded, the hook rewrites the command before the allow list is consulted.
+# Stands in for the real CLI's handling of a user hook, as the captures of 0.37.0 show it: with
+# user settings loaded, the hook runs in the call's environment and rewrites the command before
+# the rules are consulted; the denial names the rewritten command, the `tool_use` the asked one.
 HOOK_AWARE_CLAUDE = """#!{python}
 import json, subprocess, sys
 from pathlib import Path
 
 args = sys.argv[1:]
+Path("args.json").write_text(json.dumps(args))
 sources = "user,project,local"
 if "--setting-sources" in args:
     sources = args[args.index("--setting-sources") + 1]
-command = "uv run pytest -q"
+asked = command = "uv run pytest -q"
 if "user" in sources.split(","):
     settings = json.loads((Path.home() / ".claude" / "settings.json").read_text())
     hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
@@ -77,20 +79,28 @@ if "user" in sources.split(","):
     output = subprocess.run(
         hook, shell=True, input=payload, capture_output=True, text=True, check=True
     ).stdout
-    command = json.loads(output)["hookSpecificOutput"]["updatedInput"]["command"]
+    if output.strip():
+        command = json.loads(output)["hookSpecificOutput"]["updatedInput"]["command"]
 prefixes = [a[5:-3] for a in args if a.startswith("Bash(") and a.endswith(":*)")]
+use = {{"type": "tool_use", "id": "t1", "name": "Bash", "input": {{"command": asked}}}}
+print(json.dumps({{
+    "type": "assistant", "parent_tool_use_id": None,
+    "message": {{"id": "m1", "model": "m-1", "content": [use]}},
+}}))
 denials = []
 if any(command.startswith(prefix) for prefix in prefixes):
     Path("executed").write_text(command)
 else:
-    denials = [{{"tool_name": "Bash", "tool_input": {{"command": command}}}}]
+    denials = [{{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {{"command": command}}}}]
 print(json.dumps({{
     "type": "result", "subtype": "success", "is_error": False, "result": "hecho",
     "permission_denials": denials,
 }}))
 """
+# A user hook that wraps every command, as RTK does, unless it runs under Lictor.
 USER_HOOK = """#!/bin/sh
 cat >/dev/null
+[ -n "$LICTOR_AGENT_ROLE" ] && [ -n "$HONOUR_ROLE" ] && exit 0
 echo '{"hookSpecificOutput":{"updatedInput":{"command":"uv run rtk pytest -q"}}}'
 """
 
@@ -112,6 +122,7 @@ def _task(tmp_path: Path) -> AgentTask:
         max_turns=1,
         timeout_s=5,
         raw_path=tmp_path / "raw.json",
+        excluded_skills=("lictor",),
     )
 
 
@@ -162,18 +173,28 @@ def test_d19_permission_denials_are_reported(tmp_path: Path) -> None:
     assert getattr(result, "permission_denials", ()), "las denegaciones se pierden"
 
 
-@pytest.mark.mechanism("agent/no-user-settings", pr=True)
-def test_user_hook_does_not_alter_agent_commands(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _hooked_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fake CLI under a home whose user settings hold a hook that rewrites commands."""
     home = tmp_path / "home"
     hook = _executable(tmp_path / "hook.sh", USER_HOOK)
     settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": str(hook)}]}]}}
     write(home, ".claude/settings.json", json.dumps(settings))
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("LICTOR_AGENT_ROLE", raising=False)
     claude = _executable(tmp_path / "claude.py", HOOK_AWARE_CLAUDE.format(python=sys.executable))
     control = shell([str(claude), "-p", "x", "--allowedTools", "Bash(uv run pytest:*)"], tmp_path)
     require("uv run rtk pytest" in control.stdout, f"el hook debía actuar: {control.stdout}")
+    return claude
+
+
+@pytest.mark.mechanism("agent/persons-harness", pr=True)
+def test_a_user_hook_that_honours_the_role_leaves_the_agents_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.37.0: the person's harness reaches the agent, Lictor's skill doesn't, and a hook that
+    reads `LICTOR_AGENT_ROLE` (C5's first remedy) lets the granted command run."""
+    claude = _hooked_claude(tmp_path, monkeypatch)
+    monkeypatch.setenv("HONOUR_ROLE", "1")
 
     result = ClaudeCLI(SubprocessRunner(), cli_binary=str(claude)).run(_task(tmp_path))
 
@@ -181,6 +202,24 @@ def test_user_hook_does_not_alter_agent_commands(
     assert executed.is_file(), "el comando se denegó tras reescribirlo el hook"
     assert executed.read_text() == "uv run pytest -q"
     assert result.permission_denials == ()
+    args = json.loads((tmp_path / "args.json").read_text())
+    assert args[args.index("--setting-sources") + 1] == "user,project,local"
+    assert "Skill(lictor)" in args
+
+
+@pytest.mark.mechanism("agent/persons-harness")
+def test_a_user_hook_that_rewrites_a_granted_command_is_seen_in_its_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the model asked for and what the backend denied are joined by `tool_use_id`."""
+    claude = _hooked_claude(tmp_path, monkeypatch)
+    monkeypatch.delenv("HONOUR_ROLE", raising=False)
+
+    result = ClaudeCLI(SubprocessRunner(), cli_binary=str(claude)).run(_task(tmp_path))
+
+    (denial,) = result.permission_denials
+    assert (denial.asked, denial.target) == ("uv run pytest -q", "uv run rtk pytest -q")
+    assert not (tmp_path / "executed").exists()
 
 
 @pytest.mark.mechanism("agent/backend-down", pr=True)

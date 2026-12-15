@@ -1,0 +1,9 @@
+{
+  "profile": "python-uv@0.5",
+  "hints": "Un grupo es un nodo Group del modelo, no un alias de su primer paso. La condición de un grupo y la de un check son el mismo registro inmutable (campo, operador, valor). Solo pipeline.adapters lanza procesos. Las excepciones viven en pipeline/errors.py y acaban en Error.",
+  "paths": {"protected": ["tests/architecture/"]},
+  "controls": [{"id": "architecture", "level": "L2",
+    "run": "uv run pytest tests/architecture -q --junitxml {out}",
+    "report": "junit", "mode": "block", "stage": "attempt", "empty_exit_codes": [5]}],
+  "blind_spots": {"accepted": ["tests/architecture/"]}
+}

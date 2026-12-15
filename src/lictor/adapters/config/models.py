@@ -30,10 +30,10 @@ from lictor.domain.controls import (
     complexity_limit_message,
     reader_problems,
 )
-from lictor.domain.conventions import MAX_CONVENTIONS_CHARS, PromptRole, too_long_message
 from lictor.domain.generated import generated_problem
 from lictor.domain.hints import (
     MAX_HINTS_CHARS,
+    PromptRole,
     ScopedHint,
     hints_too_long_message,
     scoped_path_problem,
@@ -312,6 +312,18 @@ def agent_commands_message() -> str:
     )
 
 
+def conventions_message() -> str:
+    """Why `lictor.json` can't have `conventions`: the project's rules are its harness's (0.37.0).
+
+    A key that no longer exists, said in its own words rather than pydantic's.
+    """
+    return (
+        "conventions ya no existe. Las reglas de código del proyecto van en su CLAUDE.md (o "
+        "AGENTS.md), versionado, que el agente lee de HEAD. Las que se pueden comprobar, mejor "
+        "como test. Lo de una tarea, en hints. Borra conventions de lictor.json."
+    )
+
+
 def stale_agent_command_message(control_id: str, field: str, inherited: str) -> str:
     """What a project is told when it changes a control's run and inherits its agent's command."""
     what = "arreglar" if field == "agent_fix" else "comprobar"
@@ -450,41 +462,6 @@ class BlindSpotsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     accepted: list[str] = Field(default_factory=list)
-
-
-_SHA256 = re.compile(r"[0-9a-f]{64}")
-
-
-class ConventionsConfig(BaseModel):
-    """The project's rules of code, which the agents get (F79), and the rule files they came from.
-
-    `reviewed` is the hash of each rule file's content as the person read it, written by
-    `lictor conventions --reviewed`: only `doctor` reads it, so it stays out of the fingerprint.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    text: str = ""
-    reviewed: dict[str, str] = Field(default_factory=dict)
-
-    @field_validator("text")
-    @classmethod
-    def _check_length(cls, text: str) -> str:
-        if len(text) > MAX_CONVENTIONS_CHARS:
-            raise ValueError(too_long_message(len(text)))
-        return text
-
-    @field_validator("reviewed")
-    @classmethod
-    def _check_digests(cls, reviewed: dict[str, str]) -> dict[str, str]:
-        for path, digest in reviewed.items():
-            if not _SHA256.fullmatch(digest):
-                msg = (
-                    f"conventions.reviewed['{path}'] no es un sha256 en hexadecimal: lo escribe "
-                    "`lictor conventions --reviewed`, no se escribe a mano"
-                )
-                raise ValueError(msg)
-        return reviewed
 
 
 class ApiConfig(BaseModel):
@@ -1310,9 +1287,6 @@ class Profile(BaseModel):
     refactor_hints: str = ""
     # Where the code is: a refactor may change only what its scenario changed there (F84).
     code_paths: list[str] = Field(default_factory=list)
-    # The files where a project of this profile keeps rules for people and agents (F79), at any
-    # depth: `doctor` tells the ones whose content the person hasn't reviewed into `conventions`.
-    rule_files: list[str] = Field(default_factory=list)
     # What `{name}` in `hints` stands for, read from the project when the hints are written.
     hint_values: dict[str, HintValue] = Field(default_factory=dict)
     gitignore: list[str] = Field(default_factory=list)
@@ -1428,7 +1402,7 @@ def refactor_hints_message() -> str:
     return profile_only_message(
         "refactor_hints",
         "son sus objetivos, que mejora en cada versión, y una copia los tapa",
-        "lo propio del proyecto va en hints o en conventions.text",
+        "lo propio del proyecto va en hints",
     )
 
 
@@ -1476,7 +1450,6 @@ class LictorConfig(ProjectDefences):
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     refactor: RefactorConfig = Field(default_factory=RefactorConfig)
     blind_spots: BlindSpotsConfig = Field(default_factory=BlindSpotsConfig)
-    conventions: ConventionsConfig = Field(default_factory=ConventionsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     paths: PathsConfig
     acceptance: AcceptanceConfig
@@ -1547,7 +1520,6 @@ class LictorFile(ProjectDefences):
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     refactor: RefactorConfig = Field(default_factory=RefactorConfig)
     blind_spots: BlindSpotsConfig = Field(default_factory=BlindSpotsConfig)
-    conventions: ConventionsConfig = Field(default_factory=ConventionsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     paths: PathsChange | None = None
     acceptance: AcceptanceConfig | None = None

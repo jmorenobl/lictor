@@ -7,6 +7,7 @@ import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.seal import hash_file
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
@@ -16,7 +17,7 @@ from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.controls import AgentFix, CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
-from lictor.domain.hints import ScopedHint
+from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.idle import IDLE_RETRY
 from lictor.domain.model import (
     AgentResult,
@@ -319,7 +320,7 @@ def test_prompt_falls_back_when_the_profile_has_no_commands(tmp_path: Path) -> N
     # Lictor's delete command is the only one, and the prompt says so where it says what Bash
     # admits: the two sentences never disagree (0.36.0).
     command = _remove_command(task)
-    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
+    assert f"Lictor te concede en Bash las órdenes que empiezan por: `{command}`." in task.prompt
     assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
 
 
@@ -479,7 +480,7 @@ def test_implement_scenario_success(tmp_path: Path) -> None:
     assert workspace == vcs.export_copy.call_args.args[1]
     assert not workspace.is_relative_to(tmp_path)
     assert workspace.name == tmp_path.name
-    vcs.capture.assert_called_once_with(workspace)
+    vcs.capture.assert_called_once_with(workspace, skip=[])
     assert result.tree == vcs.capture.return_value
     assert result.attempt == 1
     assert result.agent_signal == "ok"
@@ -787,12 +788,15 @@ def test_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> None:
 
     task = executor.run.call_args.args[0]
     prompt = task.prompt
+    assert task.excluded_skills == LICTOR_SKILLS
     # F83: what Bash admits comes from the tools, by prefix; what checks the work, one per line.
-    assert f"Bash solo admite órdenes que empiecen por: `make`, `{_remove_command(task)}`." in (
-        prompt
-    )
+    assert (
+        "Lictor te concede en Bash las órdenes que empiezan por: "
+        f"`make`, `{_remove_command(task)}`."
+    ) in prompt
     assert "no las relances sin haber cambiado nada.\n  - `make test`\n" in prompt
-    assert "un intérprete o un script" in prompt
+    # 0.37.0: what Lictor grants, not a ceiling the person's permissions may raise.
+    assert "Otra orden\n  puede denegarse y costarte turnos." in prompt
     assert "Lee con Read, Grep y Glob" in prompt
     # S31: the agent tried pipes and `;` first, and each denial cost turns.
     assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in prompt
@@ -937,7 +941,7 @@ def test_one_that_blocks_tells_the_implementer_its_limit_and_how_to_measure(
     [rule] = _profile_rules(task)
     assert "{lictor_files}" not in rule
     assert "  - `tests`\n  - `uv run python " in task.prompt
-    assert "Bash solo admite órdenes que empiecen por: `uv run python /" in task.prompt
+    assert "Lictor te concede en Bash las órdenes que empiezan por: `uv run python /" in task.prompt
 
 
 def _duplication(mode: ControlMode) -> CommandControl:
@@ -972,28 +976,19 @@ def test_the_implementer_hears_of_duplication_only_when_it_blocks(
     assert ("/repetido.py src`, que dice en su primera línea" in prompt) is told
 
 
-def test_the_projects_rules_reach_the_prompt_before_the_task_with_their_order(
-    tmp_path: Path,
-) -> None:
-    # F79: the rules of code of the project, apart from the task's hints, which win over them.
-    _, executor, _ = _execute(
-        tmp_path, AgentResult(status="ok"), hints="Tarea.", conventions="Todo en inglés."
+def test_the_prompt_ranks_the_projects_instructions_below_the_task(tmp_path: Path) -> None:
+    # 0.37.0, P4: the harness loads the project's instructions; the prompt says where they stand.
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), hints="Tarea.")
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert precedence_block("implement") in prompt
+    assert prompt.index("Las instrucciones del proyecto que cargue") < prompt.index(
+        "Contexto del proyecto: Tarea."
     )
-
-    prompt = executor.run.call_args.args[0].prompt
-    assert "Reglas del proyecto:\nTodo en inglés.\n" in prompt
-    assert prompt.index("Todo en inglés.") < prompt.index("Contexto del proyecto: Tarea.")
-    assert "los valores literales del escenario" in prompt
-    assert "contradice una regla del proyecto, sigue la indicación" in prompt
-    assert "idioma del Gherkin" not in prompt
-
-
-def test_without_rules_of_the_project_the_prompt_has_no_block(tmp_path: Path) -> None:
-    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), conventions="  ")
-
-    prompt = executor.run.call_args.args[0].prompt
-    assert "Reglas del proyecto" not in prompt
+    assert "declara el conflicto con tu marca `LICTOR: SPEC_CONFLICT`)" in prompt
+    assert "{precedencia}" not in prompt
     assert "{conventions}" not in prompt
+    assert "Reglas del proyecto" not in prompt
 
 
 _API_CONTROL = CommandControl(

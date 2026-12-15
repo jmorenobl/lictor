@@ -29,7 +29,7 @@ Older commits, ADRs and documents stay in Spanish. They aren't translated in pas
 
 ```
 feat(web): link to the changelog from the footer
-fix: `lictor conventions --reviewed` keeps the format of lictor.json
+fix: `lictor init --force` keeps the format of lictor.json
 ```
 
 The scope is optional. A commit that changes behavior updates its tests, and its mechanism's file

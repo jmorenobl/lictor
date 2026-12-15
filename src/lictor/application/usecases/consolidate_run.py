@@ -38,7 +38,7 @@ from lictor.domain.consolidation import (
 from lictor.domain.controls import AgentFix, Control, code_controls
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
-from lictor.domain.model import Effort
+from lictor.domain.model import Effort, HarnessDeclaration
 from lictor.domain.prompt_lists import filled
 from lictor.domain.refactor import Measure, discards_text, guards_tests
 from lictor.domain.refactor_scope import RefactorScope, scope_findings
@@ -81,7 +81,6 @@ class ConsolidateRunRequest:
     baseline: Mapping[str, Measure] = field(default_factory=dict)  # what HEAD measured
     agent_files: Sequence[Path] = ()
     baseline_step: Path | None = None
-    conventions: str = ""
     generated: Generated = NO_GENERATED
     ci_only: str = ""
     acceptance_run: str = ""
@@ -89,11 +88,13 @@ class ConsolidateRunRequest:
     due: Sequence[str] | None = None
     # Where the previous attempt's verification failed, and what it said (`failed_at`, `error`).
     previous_failure: Mapping[str, object] | None = None
+    # The run's last declaration of the harness, which the call's is compared with (0.37.0).
+    last_harness: HarnessDeclaration | None = None
 
     @property
     def guidance(self) -> Guidance:
-        """What the person tells the agent: the project's rules and the hints."""
-        return Guidance(self.conventions, self.hints, self.scoped_hints)
+        """What the person tells the agent through Lictor: the hints, common and scoped."""
+        return Guidance(self.hints, self.scoped_hints)
 
 
 class ConsolidateRun(RefactorCaller):

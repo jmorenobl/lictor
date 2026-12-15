@@ -10,7 +10,16 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
 from lictor.domain.controls import whole_acceptance_runs
-from lictor.domain.model import AgentResult, AgentRole, AgentTask, Effort, Event
+from lictor.domain.harness import harness_refusals
+from lictor.domain.harness_record import HarnessCall, harness_call
+from lictor.domain.model import (
+    AgentResult,
+    AgentRole,
+    AgentTask,
+    Effort,
+    Event,
+    HarnessDeclaration,
+)
 
 
 def tokens_data(result: AgentResult) -> dict[str, int]:
@@ -79,6 +88,8 @@ class AgentCall:
     acceptance_select: str | None = None  # what narrows it: a run with it isn't a whole one
     # What the call is part of when it belongs to no scenario nor the driver: `consolidation`.
     phase: str | None = None
+    # The run's last declaration of the harness, which this call's is compared with (0.37.0).
+    last_harness: HarnessDeclaration | None = None
 
     def phase_data(self) -> dict[str, str]:
         """What its events add to tell its phase: nothing for a scenario's or the driver's."""
@@ -97,6 +108,8 @@ class CallRequest(Protocol):
     def acceptance_run(self) -> str: ...
     @property
     def acceptance_select(self) -> str | None: ...
+    @property
+    def last_harness(self) -> HarnessDeclaration | None: ...
 
 
 def started_call(
@@ -123,6 +136,19 @@ def started_call(
         effort=task.effort,
         acceptance_run=request.acceptance_run,
         acceptance_select=request.acceptance_select,
+        last_harness=request.last_harness,
+    )
+
+
+def call_harness(call: AgentCall, task: AgentTask, result: AgentResult) -> HarnessCall:
+    """What a finished call says of the person's harness: against the run's last declaration,
+    with the commands it refused of those the call's rules grant (0.37.0)."""
+    return harness_call(
+        call.last_harness,
+        result,
+        model=task.model,
+        excluded=task.excluded_skills,
+        refusals=harness_refusals(result.permission_denials, task.allowed_tools),
     )
 
 
@@ -188,7 +214,6 @@ def agent_finished_event(
             "stderr": (
                 relative_to_project(stderr_path, call.project_root) if stderr_path else None
             ),
-            **({"project_skills": list(result.project_skills)} if result.project_skills else {}),
             **call.phase_data(),
             **(extra or {}),
         },

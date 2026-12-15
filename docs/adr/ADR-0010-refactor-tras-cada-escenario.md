@@ -679,3 +679,12 @@ fingerprint and the profile (CHANGELOG). Every implementer and refactor can dele
 same gates. Known limits: findings are by lines, so «touched» is not «written» (F84's limit, now
 also the run's); a declared reason follows a key, not the code; scratch names are a heuristic, left
 open with a reason when wrong; lizard's definition differs from Lictor's outside Python.
+
+## Amendment for 0.37.0 (2026-12-15): the project's instructions take `conventions`' place
+
+Made by [ADR-0028](ADR-0028-agent-works-with-persons-harness.md), point 9. It amends point 4 of
+the amendment for 0.31.0: the project's own refactor rules that reach a refactor, only next to a
+measured finding, are `hints` and the instructions the agent's harness loads from HEAD, no longer
+`conventions`, which is retired. Their order is kept: a refactor's and a consolidation's quality
+goals stay below the project's instructions, so a refactor doesn't break a project's rule to
+lower a measure.

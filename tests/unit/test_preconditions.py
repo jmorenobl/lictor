@@ -10,7 +10,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, project_harness
+from lictor.adapters.agents.fake import FakeExecutor
 from lictor.application.api_baseline import ApiBaseline
+from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.skill import install_skill_stub
 from lictor.application.start_survey import StartSurvey
@@ -25,9 +29,9 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.api import ApiBase
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
-from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
+from lictor.domain.harness_paths import HARNESS_PATHS_CHECK, in_reach_warning, uncommitted_warning
 from lictor.domain.hints import ScopedHint, guidance_texts
 from lictor.domain.model import (
     CommandOutput,
@@ -35,8 +39,10 @@ from lictor.domain.model import (
     PreconditionProblem,
     Scenario,
     ScenarioId,
+    TreeEntry,
     TurnLimits,
 )
+from lictor.domain.project_harness import HARNESS_CHECK, PROMPT_UNCOUNTED
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
@@ -240,6 +246,27 @@ def test_scenarios_that_dont_load_leave_the_prompt_unmeasured(
     [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
 
     assert check.skipped == "no comprobado: los escenarios no cargan"
+
+
+def test_without_a_commit_the_prompt_is_unmeasured_and_head_is_never_read(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """The measure reads the harness's paths from HEAD (0.37.0): a repository with no commit
+    has none, and «Repositorio con commits» already stops the run."""
+
+    def reads_head() -> str:
+        raise AssertionError("the driver's prompt was built without a HEAD")
+
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.has_commits.return_value = False
+    parts.use_case.driver_prompt = reads_head
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    report = parts.use_case.execute(RUN)
+
+    [check] = [c for c in report.checks if c.name == PROMPT_CHECK]
+    assert check.skipped == "no comprobado: el repositorio no tiene commits"
+    assert report.problems == [PreconditionProblem("repository", NO_COMMITS)]
 
 
 def test_a_temporary_directory_that_isnt_private_stops_the_build(
@@ -579,7 +606,7 @@ def test_doctor_tells_the_size_of_each_hint_and_each_scope_that_holds_no_feature
         parts.use_case,
         hints="Común.",
         scoped_hints=scoped,
-        guidance=guidance_texts("Común.", "", scoped),
+        guidance=guidance_texts("Común.", scoped),
     )
 
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
@@ -604,7 +631,7 @@ def test_doctor_tells_what_a_scoped_hint_asks_that_the_profile_refuses(
     parts.use_case = replace(
         parts.use_case,
         scoped_hints=scoped,
-        guidance=guidance_texts("", "", scoped),
+        guidance=guidance_texts("", scoped),
         banned_patterns=(r"pytest\.mark\.(skip|skipif|xfail)\b",),
     )
 
@@ -1358,3 +1385,199 @@ def test_doctor_tells_what_the_generated_paths_mean_for_the_controls(
     assert "exclúyelos en la configuración de esas herramientas" in generated.detail
     assert generated.warnings == ()
     assert report.problems == []
+
+
+# The person's harness in HEAD (0.37.0)
+
+_HEAD_SETTINGS = '{"permissions": {"allow": ["Bash(make:*)", "Bash(npm:*)", "Read"]}}'
+
+
+def _with_head(parts: _Parts, files: dict[str, str]) -> None:
+    """HEAD holds `files`, and the harness is read in Claude Code's own files."""
+    parts.vcs.tree_entries.return_value = [TreeEntry(path, "100644") for path in files]
+    parts.vcs.read_file.side_effect = lambda _rev, path: files[path]
+    parts.use_case.project_harness = project_harness
+
+
+def test_doctor_tells_the_harness_and_warns_of_the_allow_rules_a_run_ignores(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """D6: the CLI ignores a project's `allow` rules in the copy, which it never trusted."""
+    parts = _parts(tmp_path, bin_dir)
+    _with_head(parts, {"CLAUDE.md": "Reglas.\n", ".claude/settings.json": _HEAD_SETTINGS})
+
+    report = parts.use_case.execute(RUN)
+
+    harness = _by_name(report)[HARNESS_CHECK]
+    assert harness.detail is not None
+    assert "instrucciones del proyecto en HEAD: CLAUDE.md (8 bytes)" in harness.detail
+    assert "`doctor` no los ve" in harness.detail
+    assert harness.warnings == (
+        "`.claude/settings.json` permite 3 reglas que no se aplican en un run: la CLI ignora los "
+        "`allow` de un proyecto en una carpeta que no ha aprobado, y el agente trabaja en una "
+        "copia nueva cada vez. Las que quieras para el agente, ponlas en tus ajustes de usuario "
+        "(`~/.claude/settings.json`).",
+    )
+    assert report.ignored_allow == {".claude/settings.json": 3}
+    assert report.problems == []
+
+
+def test_settings_without_allow_rules_warn_of_nothing(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_head(parts, {".claude/settings.json": '{"permissions": {"allow": []}}'})
+
+    report = parts.use_case.execute(RUN)
+
+    assert _by_name(report)[HARNESS_CHECK].warnings == ()
+    assert report.ignored_allow == {}
+
+
+def test_settings_that_dont_parse_get_only_their_warning(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_head(parts, {".claude/settings.json": '{"permissions": {"allow": ["Read"]'})
+
+    report = parts.use_case.execute(RUN)
+
+    [warning] = _by_name(report)[HARNESS_CHECK].warnings
+    assert warning.startswith("`.claude/settings.json` no es JSON válido")
+    assert report.ignored_allow == {}
+
+
+def test_doctor_warns_of_project_instructions_that_ask_what_l0_refuses(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """S51 over the project's instructions, which `conventions` used to carry."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.suppressions = ("# noqa",)
+    _with_head(parts, {"CLAUDE.md": "Silencia ruff con # noqa donde moleste.\n"})
+
+    [warning] = _by_name(parts.use_case.execute(RUN))[HARNESS_CHECK].warnings
+
+    assert warning.startswith("CLAUDE.md nombra algo que el perfil prohíbe")
+    assert "`# noqa`" in warning
+    assert "Si lo nombra para prohibirlo, ignora este aviso" in warning
+
+
+def test_the_drivers_prompt_counts_the_project_instructions(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_prompt = lambda: "x" * 100
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+    _with_head(parts, {"CLAUDE.md": "y" * 50})
+
+    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
+
+    assert check.detail is not None
+    assert check.detail.startswith("en el peor caso, 150 bytes")
+    assert "con 50 bytes de instrucciones del proyecto" in check.detail
+    assert check.detail.endswith(PROMPT_UNCOUNTED)
+
+
+def test_a_big_prompt_warns_with_what_it_cant_count(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_prompt = lambda: "x" * 300_001
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
+
+    assert check.warnings[0].endswith(PROMPT_UNCOUNTED)
+
+
+def test_without_commits_nothing_of_the_harness_is_read(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.has_commits.return_value = False
+    _with_head(parts, {"CLAUDE.md": "x"})
+
+    report = parts.use_case.execute(RUN)
+
+    assert HARNESS_CHECK not in _by_name(report)
+    parts.vcs.read_file.assert_not_called()
+
+
+# The harness's paths, which only a person changes, and the local files (0.37.0, P3)
+
+
+def _with_closure(parts: _Parts, files: dict[str, str], local: dict[str, str]) -> Path:
+    """HEAD holds `files`, the checkout ignores `local`, and the closure reads both."""
+    _with_head(parts, files)
+    parts.vcs.read_bytes.side_effect = lambda _rev, path: files[path].encode("utf-8")
+    checkout = parts.use_case.project_root
+    for path, text in local.items():
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / path).write_text(text, encoding="utf-8")
+    parts.vcs.ignored_files.return_value = list(local)
+    local_harness = LocalHarness(parts.vcs, LOCAL_PATTERNS, HARNESS_ROOTS, (checkout,))
+    parts.use_case.harness_closure = HarnessClosure(parts.vcs, FakeExecutor(), local_harness)
+    return checkout
+
+
+def test_doctor_tells_the_harness_paths_and_the_local_files(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_closure(
+        parts,
+        {"CLAUDE.md": "@docs/reglas.md", "docs/reglas.md": "r"},
+        {".claude/settings.local.json": "{}"},
+    )
+
+    report = parts.use_case.execute(RUN)
+
+    check = _by_name(report)[HARNESS_PATHS_CHECK]
+    assert check.detail == (
+        "solo una persona las cambia: raíces CLAUDE.md; 1 ruta que nombran; ficheros locales que "
+        "llegan a la copia: .claude/settings.local.json"
+    )
+    assert check.warnings == check.problems == ()
+    assert report.harness_paths is not None
+    assert report.harness_paths.named == ("docs/reglas.md",)
+    assert [path for path, _ in report.harness_paths.local] == [".claude/settings.local.json"]
+    assert parts.use_case.harness_closure is not None
+    assert parts.use_case.harness_closure.named() == ("docs/reglas.md",)
+
+
+def test_doctor_warns_of_a_named_path_the_agent_writes(tmp_path: Path, bin_dir: Path) -> None:
+    """§3.3: an import of the code is protected inside what the agent writes, and said."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.paths_writable = ("src/",)
+    _with_closure(parts, {"CLAUDE.md": "@src/README.md y @docs/r.md", "src/README.md": "x"}, {})
+
+    check = _by_name(parts.use_case.execute(RUN))[HARNESS_PATHS_CHECK]
+
+    assert check.warnings == (in_reach_warning("src/README.md"),)
+    assert check.problems == ()
+
+
+def test_an_exemption_of_the_driver_over_a_named_path_stops_the_run(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_exempt_paths = ("conftest.py",)
+    _with_closure(parts, {"AGENTS.md": "@tests/conftest.py"}, {})
+
+    report = parts.use_case.execute(RUN)
+
+    [problem] = report.problems
+    assert problem.kind == "config"
+    assert problem.message.startswith("El arnés del agente nombra tests/conftest.py")
+
+
+def test_an_uncommitted_harness_file_is_warned_of(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_closure(parts, {"CLAUDE.md": "c"}, {})
+    parts.vcs.status.return_value = [".claude/skills/nueva/SKILL.md", "src/a.py"]
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", uncommitted_warns=True))
+
+    assert _by_name(report)[HARNESS_PATHS_CHECK].warnings == (
+        uncommitted_warning([".claude/skills/nueva/SKILL.md"]),
+    )
+
+
+def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: Path) -> None:
+    """D6 over the local file that reaches the copy: its `allow` rules don't apply either."""
+    parts = _parts(tmp_path, bin_dir)
+    _with_closure(parts, {"CLAUDE.md": "c"}, {".claude/settings.local.json": _HEAD_SETTINGS})
+
+    report = parts.use_case.execute(RUN)
+
+    [warning] = _by_name(report)[HARNESS_CHECK].warnings
+    assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
+    assert report.ignored_allow == {".claude/settings.local.json": 3}
