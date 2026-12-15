@@ -189,13 +189,13 @@ uv add --dev pytest pytest-bdd ruff mypy      # las herramientas que usan los co
 ### 1️⃣ Inicializa el proyecto
 
 ```bash
-# Detecta automáticamente el perfil (ej. python-uv@0.4) y crea lictor.json
+# Detecta automáticamente el perfil (ej. python-uv@0.5) y crea lictor.json
 lictor init
 ```
 
 ```text
 Configuración inicializada en 'lictor.json':
-  Perfil: python-uv@0.4
+  Perfil: python-uv@0.5
   Modelo: claude-sonnet-5-5 en cada papel (backend.model.<papel>; otro con --model)
   hints: «Python >=3.14, gestor uv, tests con pytest. El código va en src/<paquete>/.»
     Lo lee el agente en cada llamada: ajústalo a tu proyecto.
@@ -250,7 +250,7 @@ lictor doctor
 ```
 
 ```text
-✓ Configuración válida: perfil 'python-uv@0.4'
+✓ Configuración válida: perfil 'python-uv@0.5'
 ✓ Repositorio con commits
 ✓ Árbol git limpio
 ✓ Escenarios
@@ -476,7 +476,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 ```json
 {
   "version": "0.1",
-  "profile": "python-uv@0.4",
+  "profile": "python-uv@0.5",
   "backend": {
     "model": {"driver": "claude-sonnet-5-5", "implement": "claude-sonnet-5-5", "refactor": "claude-sonnet-5-5"}
   },
@@ -488,7 +488,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 
 ```json
 {
-  "profile": "python-uv@0.4",
+  "profile": "python-uv@0.5",
   "controls": [
     {"id": "unit", "timeout_s": 900},
     {"id": "types", "enabled": false},
@@ -507,7 +507,7 @@ Un `lictor.json` con todo copiado, como los que escribía la 0.2.0, ya no vale: 
 
 Un control `check` solo protege lo que integras si tu CI ejecuta `lictor check`. El run los nombra en «Controles solo en `lictor check`» de `report.md` y en el motivo final, si guardó algún verde; `lictor doctor` lo recuerda con un ⚠, o con un ✓ cuando los únicos controles `check` son los que declara el perfil. Si `lictor check` falla después de un run, los escenarios siguen en verde y el arreglo es tuyo, como el de una CI que falla después de fusionar. Los controles del perfil `python-uv` van en cada intento salvo `suite`, que ejecuta `pytest` sin ruta, todos los tests juntos, solo en `lictor check`: un test que pasa en `unit` y en la aceptación por separado pero falla al correr con los demás hace fallar `lictor check`. En el `lictor.json` de Lictor, `mutation` y `audit` van en `check`, y `suite` está desactivado.
 
-**El refactor tras cada escenario está activado por defecto** ([ADR-0010](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0010-refactor-tras-cada-escenario.md)). Después de cada verde que implementó el agente en cuyas líneas los controles de medida (complejidad, duplicación) encuentran algo, una llamada aparte, con una copia nueva de HEAD, mejora el diseño sin cambiar el comportamiento, con los objetivos del perfil (`refactor_hints`: funciones cortas, complejidad baja, sin duplicación, un módulo por responsabilidad). Puede tocar `paths.writable`, los unitarios incluidos, pero se descarta si algún control JUnit pasa menos casos, o algún control con puntuación deja más sin probar (líneas o ramas sin cubrir, mutantes sin matar), o deja más complejidad por encima del límite o más código repetido, que en la verificación del verde (`L0-regresión`, [ADR-0013](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0013-control-de-complejidad.md) y [ADR-0014](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0014-control-de-duplicacion.md)). Quitar código que ya estaba probado baja el porcentaje, pero no cuenta. Tiene un solo intento: si falla, el verde se queda y el run sigue. Si un escenario pendiente pasa tras el refactor, queda en verde colateral. Se apaga con:
+**El refactor tras cada escenario está activado por defecto** ([ADR-0010](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0010-refactor-tras-cada-escenario.md)). Después de cada verde que implementó el agente en cuyas líneas los controles de medida (complejidad, duplicación, módulos muertos) encuentran algo, o que añadió un fichero con nombre provisional (`tmp`, `probe`, `scratch`, `debug`), una llamada aparte, con una copia nueva de HEAD, mejora el diseño sin cambiar el comportamiento, con los objetivos del perfil (`refactor_hints`: funciones cortas, complejidad baja, sin duplicación, un módulo por responsabilidad). Puede tocar `paths.writable`, los unitarios incluidos, pero se descarta si algún control JUnit pasa menos casos, o algún control con puntuación deja más sin probar (líneas o ramas sin cubrir, mutantes sin matar), o deja más complejidad por encima del límite o más código repetido, que en la verificación del verde (`L0-regresión`, [ADR-0013](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0013-control-de-complejidad.md) y [ADR-0014](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0014-control-de-duplicacion.md)). Quitar código que ya estaba probado baja el porcentaje, pero no cuenta. El umbral es su objetivo: lo que no alcanza queda abierto, con el motivo que el agente dé en una línea `LICTOR: OPEN`, y la última línea del run dice lo que queda por cerrar del diseño del trabajo, sin bloquear nunca un verde (o que no se midió, o que ningún control mide el código). Puede borrar ficheros con una orden de Lictor confinada a su copia. Tiene un solo intento: si falla, el verde se queda y el run sigue. Si un escenario pendiente pasa tras el refactor, queda en verde colateral. Se apaga con:
 
 ```json
 {"refactor": {"enabled": false}}
@@ -680,7 +680,7 @@ flowchart TB
 │   │   ├── readers/            # Lectores de informes: JUnit (defusedxml), cobertura y mutación, solo hechos
 │   │   ├── spec/               # Parser oficial de Gherkin (GherkinSource)
 │   │   ├── store/              # Bitácora CloudEvents JSONL y reloj del sistema
-│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.4)
+│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.5)
 │   ├── orchestration/          # Grafo de estados LangGraph y SqliteSaver
 │   ├── prompts/                # Plantillas de prompts del sistema (driver.md, implement.md)
 │   ├── bootstrap.py            # Raíz de composición e inyección de dependencias

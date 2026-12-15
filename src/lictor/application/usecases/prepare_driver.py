@@ -22,7 +22,7 @@ from lictor.application.usecases.agent_events import (
 )
 from lictor.application.usecases.agent_turn import AgentCopy
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
-from lictor.domain.controls import AgentFix, agent_command_lines, agent_tools_with_files
+from lictor.domain.controls import AgentFix, agent_command_lines, call_tools
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
@@ -173,7 +173,8 @@ def already_met_line(interface_impostor: bool) -> str:
 
 def _command_lines(request: PrepareDriverRequest) -> dict[str, str]:
     """The driver's commands: its checks, and the fixes to run before them on a line of its own."""
-    lines = agent_command_lines(request.allowed_tools, request.check_commands, request.fixes, None)
+    tools = call_tools(request.allowed_tools, None)
+    lines = agent_command_lines(tools, request.check_commands, request.fixes, None)
     fixes = lines["{arreglos}"]
     return {**lines, "{arreglos}": f"{fixes}\n" if fixes else ""}
 
@@ -302,7 +303,7 @@ class PrepareDriver:
             model=request.model,
             effort=request.effort,
             # The driver measures nothing: a rule for the profile's files would allow nothing.
-            allowed_tools=agent_tools_with_files(request.allowed_tools, None),
+            allowed_tools=call_tools(request.allowed_tools, None),
             max_turns=request.max_turns,
             timeout_s=request.timeout_s,
             raw_path=raw_path,

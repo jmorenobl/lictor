@@ -31,6 +31,7 @@
 │   │   └── config/             # Profile loader and Pydantic schemas
 │   ├── orchestration/          # LangGraph state machine & workflows
 │   ├── prompts/                # Agent system prompt templates
+│   ├── tools/                  # Lictor's own agent commands, copied per call (lictor_remove.py)
 │   ├── bootstrap.py            # Composition root / dependency injection wire-up
 │   └── cli.py                  # Typer CLI entrypoint
 └── tests/

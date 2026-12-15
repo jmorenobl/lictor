@@ -737,6 +737,7 @@ def load(roots: Sequence[str]) -> dict[str, _Module]:
     """Every module under the roots, by its dotted name; a file that doesn't parse raises.
 
     A root that is a package itself names its modules from its parent: `src/pkg` gives `pkg`.
+    A module that a package of its name shadows (`x.py` beside `x/__init__.py`) is not reached.
     """
     modules: dict[str, _Module] = {}
     for root in roots:
@@ -748,7 +749,8 @@ def load(roots: Sequence[str]) -> dict[str, _Module]:
             start = base.parent if (base / "__init__.py").is_file() else base
         for path in files:
             name, package = _module_name(path, start)
-            if not name:
+            # The import finds a package before a module of its name beside it (0.36.0).
+            if not name or (not package and name in modules and modules[name].package):
                 continue
             tree = ast.parse(path.read_bytes(), filename=str(path))
             module = _Module(name, path.as_posix(), package)

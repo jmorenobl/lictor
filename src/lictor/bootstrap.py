@@ -37,6 +37,7 @@ from lictor.adapters.readers.duplication import DuplicationReader
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.adapters.readers.lizard import LizardReader
 from lictor.adapters.readers.mutation import MutationReader
+from lictor.adapters.readers.structure import StructureReader
 from lictor.adapters.readers.survey import SurveyReader
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.spec.gherkin_source import GherkinSource
@@ -447,6 +448,7 @@ def bootstrap_runtime(
             lizard=LizardReader(),
             duplication=DuplicationReader(),
             api=ApiReader(),
+            structure=StructureReader(),
         ),
         active_config.paths.generated,
     )

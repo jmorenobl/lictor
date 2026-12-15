@@ -45,10 +45,13 @@ Para cualquier lenguaje que deje un informe JUnit (Go, Node, Python sin `uv` o s
   en un subdirectorio (`internal/`, `pkg/`, `iva/`).
 - **Tests junto al código** (Go, Node): `code_exclude` con sus globs (`["*_test.go"]`), o el
   refactor que toque uno se descarta en `L0-alcance`.
-- **Sin controles que midan el código no hay refactor.** El perfil no declara ninguno de
-  complejidad ni de duplicación, así que tras cada verde el refactor se omite («sin medidas» en el
-  informe) salvo que el proyecto declare uno con `report: "complexity"`, `"lizard"` o
-  `"duplication"`. Para la complejidad en cualquier lenguaje, ofrece la receta de lizard (abajo).
+- **Sin controles que midan el código, el refactor solo atiende nombres provisionales.** El perfil
+  no declara ninguno de complejidad, duplicación ni estructura, así que tras cada verde el refactor
+  se omite («sin medidas» en el informe) salvo que el escenario añada un fichero con nombre
+  provisional (`tmp`, `probe`, `scratch`, `debug`) o el proyecto declare un control con
+  `report: "complexity"`, `"lizard"`, `"duplication"` o `"structure"`. La última línea del run dice
+  «Diseño: ningún control mide el código.» Para la complejidad en cualquier lenguaje, ofrece la
+  receta de lizard (abajo).
 - **Adoptar un proyecto con código:** Lictor no prueba un escenario que el código ya cumple: el
   driver se sella sin él y, al final del run, lo afirma una persona (`--assert`). Con su test ya
   en HEAD, `lictor register <ID>…` lo pide fuera de un run.

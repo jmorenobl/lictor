@@ -23,6 +23,7 @@ from lictor.domain.controls import (
     agent_measures_text,
     allowed_by,
     bash_admits,
+    call_tools,
     check_selection,
     command_controls,
     commands_list,
@@ -601,7 +602,7 @@ def test_the_fixes_are_asked_after_the_last_change_and_before_the_checks() -> No
 
 def test_the_prompt_lists_one_command_a_line_and_says_what_bash_admits() -> None:
     lines = agent_command_lines(
-        ["Bash(make:*)", "Bash(uv run python {lictor_files}/m.py:*)"],
+        call_tools(["Bash(make:*)", "Bash(uv run python {lictor_files}/m.py:*)"], "/f"),
         ["make a", "uv run python {lictor_files}/m.py x", "make b"],
         [AgentFix("format", "make fmt")],
         "/f",
@@ -618,7 +619,7 @@ def test_the_prompt_lists_one_command_a_line_and_says_what_bash_admits() -> None
     assert (
         "lictor_files"
         not in agent_command_lines(
-            ["Bash(uv run python {lictor_files}/m.py:*)"],
+            call_tools(["Bash(uv run python {lictor_files}/m.py:*)"], None),
             ["uv run python {lictor_files}/m.py"],
             [],
             None,
@@ -631,6 +632,14 @@ def test_the_prompt_lists_one_command_a_line_and_says_what_bash_admits() -> None
         "{arreglos}": "",
     }
     assert commands_list(["x"]) == "  - `x`"
+
+
+def test_a_calls_own_rules_come_after_the_agents_and_never_drop() -> None:
+    """Lictor's delete rule is in the call with or without the profile's files (0.36.0)."""
+    tools = ["Bash(make:*)", "Bash(uv run python {lictor_files}/m.py:*)"]
+
+    assert call_tools(tools, None, ("Bash(py rm.py:*)",)) == ("Bash(make:*)", "Bash(py rm.py:*)")
+    assert call_tools(tools, "/f") == ("Bash(make:*)", "Bash(uv run python /f/m.py:*)")
 
 
 def test_a_fix_naming_the_profiles_files_runs_only_with_them() -> None:
@@ -656,7 +665,8 @@ def test_without_an_acceptance_there_is_no_empty_command() -> None:
 def test_a_fix_naming_the_profiles_files_is_asked_with_them() -> None:
     fix = [AgentFix("format", "uv run python {lictor_files}/fmt.py")]
 
-    lines = agent_command_lines(["Bash(uv run python {lictor_files}/fmt.py:*)"], [], fix, "/f")
+    tools = call_tools(["Bash(uv run python {lictor_files}/fmt.py:*)"], "/f")
+    lines = agent_command_lines(tools, [], fix, "/f")
 
     assert "`uv run python /f/fmt.py`" in lines["{arreglos}"]
 

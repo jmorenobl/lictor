@@ -127,7 +127,7 @@ def _setup_demo_iva_repo(
 
     # Initialize lictor.json with fake backend
     lictor_json = {
-        "profile": "sin-entorno@0.4",
+        "profile": "sin-entorno@0.5",
         "backend": {
             "kind": "fake",
             "model": {"implement": "claude-3-5-sonnet-20241022"},
@@ -265,7 +265,7 @@ def test_status_after_a_run_reads_as_spanish_with_its_counts(tmp_path: Path) -> 
 
 def test_without_a_control_of_the_code_no_refactor_is_called(tmp_path: Path) -> None:
     """Amendment of 0.31.0 of ADR-0010: nothing measures the code, so nothing is asked."""
-    off = ("lint", "format", "types", "unit", "coverage", "complexity", "duplication")
+    off = ("lint", "format", "types", "unit", "coverage", "complexity", "duplication", "structure")
     controls = [{"id": c, "enabled": False} for c in off]
     repo = _setup_demo_iva_repo(
         tmp_path,

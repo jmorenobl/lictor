@@ -20,7 +20,15 @@ from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.hints import ScopedHint
 from lictor.domain.line_span import LineSpan
-from lictor.domain.model import AgentResult, AgentTask, Event, Scenario, ScenarioId, TreeChange
+from lictor.domain.model import (
+    AgentResult,
+    AgentTask,
+    Event,
+    OpenDeclaration,
+    Scenario,
+    ScenarioId,
+    TreeChange,
+)
 from lictor.domain.refactor import Measure, Outside
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import Clone, CloneOccurrence, FunctionComplexity
@@ -45,6 +53,7 @@ def _execute(
     )
     vcs.parent_of.return_value = "padre"
     vcs.changed_paths.return_value = ["src/iva.py", "tests/unit/test_iva.py"]
+    vcs.added_paths.return_value = overrides.pop("added", [])
     vcs.changed_lines.return_value = overrides.pop(
         "green_lines", {"src/iva.py": (LineSpan(1, 20),), "tests/unit/test_iva.py": ()}
     )
@@ -255,7 +264,7 @@ def test_the_refactor_hears_what_its_green_left_above_the_limit(tmp_path: Path) 
     )
 
     task = _task(executor)
-    assert "- src/iva.py:1 `f1`: 12" in task.prompt
+    assert "- C1 src/iva.py:1 `f1`: 12" in task.prompt
     assert "Complejidad, con un límite de 10 por función" in task.prompt
     assert "{lictor_files}" not in task.prompt
     command = next(line for line in task.prompt.splitlines() if line.startswith("Mídela tú"))
@@ -274,7 +283,7 @@ def test_without_the_profiles_files_the_rule_and_the_command_go(tmp_path: Path) 
     )
 
     task = _task(executor)
-    assert list(task.allowed_tools) == ["Bash(pruebas:*)"]
+    assert [t for t in task.allowed_tools if "lictor_remove.py" not in t] == ["Bash(pruebas:*)"]
     assert "- Ninguna función de lo que cambió este escenario supera el límite." in task.prompt
     assert "Mídela tú" not in task.prompt
 
@@ -336,7 +345,7 @@ def test_the_refactor_hears_both_measures_of_the_code_in_their_order(tmp_path: P
     assert prompt.index("Complejidad, con un límite") < prompt.index("Código repetido")
     lines = prompt.splitlines()
     first = lines.index(next(line for line in lines if line.startswith("Código repetido"))) + 1
-    assert lines[first] == "- src/iva.py:1-9 y src/b.py:1-9: 60 tokens"
+    assert lines[first] == "- D1 src/iva.py:1-9 y src/b.py:1-9: 60 tokens"
     assert "src/otro.py" not in prompt
     assert "Fuera de lo que cambió este escenario hay 1 clon: no son de este refactor." in lines
     assert "un clon de los que se nombran abajo (src/b.py)" in prompt
@@ -538,3 +547,85 @@ def test_the_refactor_hears_the_scoped_hints_of_its_scenario_for_its_role(tmp_pa
     assert "Para el implementador." not in prompt
     assert "De otro fichero." not in prompt
     assert "{contexto_con_alcance}" not in prompt
+
+
+# The threshold is the goal, and what stays open has a reason (0.36.0).
+
+
+def test_the_refactor_hears_how_to_leave_a_finding_open_and_to_delete(tmp_path: Path) -> None:
+    _, executor, _, _ = _execute(
+        tmp_path, AgentResult(status="ok"), controls=[_COMPLEXITY], baseline=_over(12, 3)
+    )
+
+    task = _task(executor)
+    assert "Cada una es tu objetivo: tiene que quedar en 10 o menos." in task.prompt
+    assert 'terminando tu respuesta con una línea `LICTOR: OPEN {"C1": "<motivo' in task.prompt
+    [remove] = [t for t in task.allowed_tools if t.endswith("lictor_remove.py:*)")]
+    command = remove.removeprefix("Bash(").removesuffix(":*)")
+    assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
+    # What Bash admits is written from the same rules the call gets (0.36.0).
+    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
+
+
+def test_the_reasons_it_declares_are_kept_only_for_the_ids_it_was_shown(tmp_path: Path) -> None:
+    answer = AgentResult(
+        status="ok",
+        declared_open=OpenDeclaration((("C1", "bajarla rompe la API"), ("Z9", "inventado"))),
+    )
+
+    res, _, _, _ = _execute(tmp_path, answer, controls=[_COMPLEXITY], baseline=_over(12, 3))
+
+    assert res.declared == {"C1": "bajarla rompe la API"}
+
+
+def test_a_file_the_green_added_with_a_scratch_name_is_asked_to_be_renamed(
+    tmp_path: Path,
+) -> None:
+    """aip §22.4: `tests/unit/test_tmp_probe.py` stayed; a test file is renamed, not deleted."""
+    _, executor, _, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        controls=[_COMPLEXITY],
+        baseline=_over(12, 3),
+        added=["tests/unit/test_tmp_probe.py"],
+    )
+
+    task = _task(executor)
+    assert "- N1 tests/unit/test_tmp_probe.py" in task.prompt
+    assert "Un fichero de tests se renombra o se integra en otro, nunca se borra" in task.prompt
+
+
+def test_two_clone_families_between_the_same_files_show_their_own_ids(tmp_path: Path) -> None:
+    """Looked up by a key of their files alone, both showed as `D2` and `D1` never appeared."""
+    first = Clone(
+        (CloneOccurrence("src/iva.py", 1, 5, 0, 60), CloneOccurrence("src/b.py", 1, 5, 0, 60))
+    )
+    second = Clone(
+        (CloneOccurrence("src/iva.py", 10, 15, 0, 60), CloneOccurrence("src/b.py", 20, 25, 0, 60))
+    )
+
+    _, executor, _, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        controls=[_DUPLICATION],
+        baseline=_repeated(first, second),
+    )
+
+    prompt = _task(executor).prompt
+    assert "- D1 src/iva.py:1-5 y src/b.py:1-5" in prompt
+    assert "- D2 src/iva.py:10-15 y src/b.py:20-25" in prompt
+
+
+def test_a_scratch_name_outside_what_the_agent_may_write_is_not_asked(tmp_path: Path) -> None:
+    """A feature, the driver's file or a document is no agent's to rename (0.36.0)."""
+    _, executor, _, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        controls=[_COMPLEXITY],
+        baseline=_over(12, 3),
+        added=["features/debug_mode.feature", "tests/acceptance/test_debug.py", "docs/probe.md"],
+    )
+
+    prompt = _task(executor).prompt
+    assert "nombre provisional" not in prompt
+    assert "debug_mode" not in prompt

@@ -8,16 +8,19 @@ import pytest
 
 from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CommandControl
-from lictor.domain.duplication import Duplication
+from lictor.domain.duplication import Duplication, clone_line
 from lictor.domain.line_span import LineSpan, hunk_span
 from lictor.domain.model import TreeChange
+from lictor.domain.open_findings import OpenFinding
 from lictor.domain.refactor import Findings, Measure, Outside
 from lictor.domain.refactor_scope import (
     NO_CODE,
     CodePaths,
     RefactorScope,
+    clone_key,
     code_paths_problem,
     excluded_everything,
+    function_key,
     out_of_scope,
     out_of_scope_reason,
     outside_counts,
@@ -25,10 +28,12 @@ from lictor.domain.refactor_scope import (
     outside_scope_text,
     refactor_need,
     refactor_scope,
+    scope_findings,
     scope_rule,
     skip_reason,
 )
-from lictor.domain.reports import Clone, CloneOccurrence, FunctionComplexity
+from lictor.domain.reports import Clone, CloneOccurrence, DeadModule, FunctionComplexity
+from lictor.domain.structure import Structure
 
 _CODE = CodePaths(("src/",))
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "refactors_pyverifactu_0_20_0.json"
@@ -462,3 +467,162 @@ def test_findings_only_outside_the_scope_are_nothing_and_are_counted() -> None:
 
     assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION)) == "nothing"
     assert outside_counts([over, duplication], scope) == Outside(2, 1)
+
+
+# Dead modules and scratch names (0.36.0).
+
+_STRUCTURE = CommandControl("structure", "L1", "medir", "structure", mode="measure")
+_SHADOWED = DeadModule("src/app/adapters.py", "shadowed", "src/app/adapters/__init__.py")
+_EMPTY = DeadModule("src/app/vacio.py", "empty")
+
+
+def test_a_module_shadowed_by_a_package_the_green_touched_may_only_be_deleted() -> None:
+    """GAT-001: the green wrote `adapters/`, and left `adapters.py` beside it (aip §6.1)."""
+    structure = Structure((_SHADOWED, _EMPTY))
+    scope = refactor_scope({"src/app/adapters/http.py": (LineSpan(1, 9),)}, _CODE, [structure])
+
+    assert scope.modules == (_SHADOWED,)
+    assert scope.deletable == frozenset({"src/app/adapters.py"})
+    deleted = TreeChange("src/app/adapters.py", "000000", "100644")
+    edited = _changed("src/app/adapters.py")
+    assert out_of_scope(scope, [deleted], _CODE) == []
+    assert out_of_scope(scope, [edited], _CODE) == ["src/app/adapters.py"]
+    assert "borrar sin editarlos: src/app/adapters.py" in out_of_scope_reason(["x"], scope)
+    assert "(src/app/adapters.py) solo puedes borrarlos, no editarlos" in scope_rule(scope)
+
+
+def test_a_dead_module_the_green_changed_is_named_and_may_be_edited() -> None:
+    scope = refactor_scope({"src/app/vacio.py": (LineSpan(1, 1),)}, _CODE, [Structure((_EMPTY,))])
+
+    assert scope.modules == (_EMPTY,)
+    assert scope.deletable == frozenset()
+    measured = {**_MEASURED, "structure": Measure(findings=Structure((_EMPTY,)))}
+    assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION, _STRUCTURE)) == "asked"
+
+
+def test_a_scratch_name_the_change_added_is_asked_even_with_no_control() -> None:
+    scope = refactor_scope(
+        {"tests/test_tmp_probe.py": (LineSpan(1, 3),)},
+        _CODE,
+        [],
+        scratch=["tests/test_tmp_probe.py"],
+    )
+
+    assert scope.scratch == ("tests/test_tmp_probe.py",)
+    assert refactor_need(scope, {}, ()) == "asked"
+
+
+def test_every_finding_gets_its_id_in_the_prompts_order() -> None:
+    over = OverLimit(10, (_f("src/app/a.py", 1, 5, "g", 14), _f("src/app/a.py", 8, 9, "g", 11)))
+    duplication = Duplication(50, 120, (_clone(("src/app/a.py", 1, 5), ("src/b.py", 1, 5)),))
+    structure = Structure((_SHADOWED,))
+    changed = {"src/app/a.py": (LineSpan(1, 9),), "src/app/adapters/x.py": (LineSpan(1, 1),)}
+    scope = refactor_scope(changed, _CODE, [over, duplication, structure], scratch=["src/tmp.py"])
+    measures = {
+        "complexity": Measure(findings=over),
+        "duplication": Measure(findings=duplication),
+        "structure": Measure(findings=structure),
+    }
+
+    found = scope_findings(scope, measures)
+
+    assert [i for i, _ in found] == ["C1", "C2", "D1", "M1", "N1"]
+    assert [f.key for _, f in found] == [
+        "src/app/a.py::g@1",
+        "src/app/a.py::g@8",
+        "clon:src/app/a.py,src/b.py",
+        "src/app/adapters.py",
+        "src/tmp.py",
+    ]
+    assert found[0][1].amount == "14 (límite 10)"
+    assert (found[3][1].path, found[3][1].kind, found[3][1].control) == (
+        "src/app/adapters.py",
+        "shadowed",
+        "structure",
+    )
+    assert found[4][1] == OpenFinding("scratch", None, "src/tmp.py", "src/tmp.py", "src/tmp.py")
+
+
+def test_a_function_key_has_its_line_only_when_its_name_repeats() -> None:
+    one, other = _f("src/a.py", 1, 5, "f"), _f("src/a.py", 8, 9, "g")
+
+    assert function_key(one, [one, other]) == "src/a.py::f"
+    clone = _clone(("src/b.py", 1, 5), ("src/a.py", 1, 5))
+    assert clone_key(clone, [clone]) == "clon:src/a.py,src/b.py"
+
+
+def test_two_clone_families_between_the_same_files_get_their_own_id_and_key() -> None:
+    """Keyed by their files alone, both showed as `D2` and `D1` never appeared."""
+    first = _clone(("src/a.py", 1, 5), ("src/b.py", 1, 5))
+    second = _clone(("src/a.py", 20, 30), ("src/b.py", 40, 50))
+    other = _clone(("src/a.py", 60, 70), ("src/c.py", 1, 9))
+    duplication = Duplication(50, 300, (first, second, other))
+    changed = {"src/a.py": (LineSpan(1, 70),)}
+    scope = refactor_scope(changed, _CODE, [duplication])
+
+    found = scope_findings(scope, {"duplication": Measure(findings=duplication)})
+
+    assert [(i, f.key) for i, f in found] == [
+        ("D1", "clon:src/a.py,src/b.py@src/a.py:1"),
+        ("D2", "clon:src/a.py,src/b.py@src/a.py:20"),
+        ("D3", "clon:src/a.py,src/c.py"),
+    ]
+    assert [(f.path, f.line, f.end_line, f.control) for _, f in found] == [
+        ("src/a.py", 1, 5, "duplication"),
+        ("src/a.py", 20, 30, "duplication"),
+        ("src/a.py", 60, 70, "duplication"),
+    ]
+    assert found[0][1].subject == clone_line(first)
+    assert found[0][1].kind == "duplication"
+
+
+def test_a_function_finding_says_where_what_and_by_how_much() -> None:
+    over = OverLimit(10, (_f("src/a.py", 3, 20, "f", 14),))
+    scope = refactor_scope({"src/a.py": (LineSpan(4, 4),)}, _CODE, [over])
+
+    [(label, found)] = scope_findings(scope, {"cx": Measure(findings=over)})
+
+    assert label == "C1"
+    assert found == OpenFinding(
+        "complexity", "cx", "src/a.py", "`f`", "src/a.py::f", 3, 20, "14 (límite 10)"
+    )
+
+
+def test_a_finding_belongs_to_the_control_whose_measure_holds_it() -> None:
+    over = OverLimit(10, (_f("src/a.py", 3, 20, "f", 14),))
+    structure = Structure((_EMPTY,))
+    changed = {"src/a.py": (LineSpan(4, 4),), "src/app/vacio.py": ()}
+    scope = refactor_scope(changed, _CODE, [over, structure])
+    measures = {
+        "lint": Measure(),
+        "estructura": Measure(findings=structure),
+        "cx": Measure(findings=over),
+    }
+
+    found = scope_findings(scope, measures)
+
+    assert [(i, f.control, f.kind, f.key) for i, f in found] == [
+        ("C1", "cx", "complexity", "src/a.py::f"),
+        ("M1", "estructura", "empty", "src/app/vacio.py"),
+    ]
+    assert found[1][1].subject == "src/app/vacio.py: no tiene código, solo su docstring"
+
+
+def test_a_module_whose_package_the_change_didnt_touch_is_neither_named_nor_deletable() -> None:
+    """The package's own prefix, not its parent's: a change elsewhere under `src/app/` doesn't
+    open a shadowed module to deletion."""
+    structure = Structure((_SHADOWED,))
+    changed = {"src/app/otro.py": (LineSpan(1, 2),), "src/app/adapters.pyx": ()}
+
+    scope = refactor_scope(changed, _CODE, [structure])
+
+    assert scope.modules == ()
+    assert scope.deletable == frozenset()
+    deleted = TreeChange("src/app/adapters.py", "000000", "100644")
+    assert out_of_scope(scope, [deleted], _CODE) == ["src/app/adapters.py"]
+
+
+def test_an_empty_module_the_change_didnt_touch_is_not_named() -> None:
+    scope = refactor_scope({"src/app/otro.py": ()}, _CODE, [Structure((_EMPTY,))])
+
+    assert scope.modules == ()

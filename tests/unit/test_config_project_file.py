@@ -32,6 +32,7 @@ PROFILE_IDS = [
     "coverage",
     "complexity",
     "duplication",
+    "structure",
     "api",
     "suite",
 ]
@@ -48,7 +49,7 @@ def _python_project(root: Path) -> Path:
 
 def _with_controls(tmp_path: Path, controls: list[dict[str, object]]) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", "controls": controls}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "controls": controls}), "utf-8")
     return path
 
 
@@ -101,7 +102,7 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
 
     data["backend"]["model"] = {"implement": data["backend"]["model"]}
     copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.4"):
+    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.5"):
         load_config(copied)
 
 
@@ -224,6 +225,7 @@ def test_enabled_false_drops_a_control_of_the_profile(tmp_path: Path) -> None:
         "coverage",
         "complexity",
         "duplication",
+        "structure",
         "api",
         "suite",
     ]
@@ -248,6 +250,7 @@ def test_an_added_control_goes_after_the_one_written_before_it(tmp_path: Path) -
         "coverage",
         "complexity",
         "duplication",
+        "structure",
         "api",
         "suite",
     ]
@@ -345,7 +348,7 @@ def test_a_limit_goes_with_a_complexity_report_and_nothing_else(
 
 def _with_api(tmp_path: Path, api: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", "api": api}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "api": api}), "utf-8")
     return path
 
 
@@ -389,7 +392,7 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     still stop a run."""
     path = tmp_path / "lictor.json"
     payload = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "api": {"base": "origin/main"},
         "controls": [{"id": "api", "enabled": False}],
     }

@@ -5,13 +5,14 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import FrameType, SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -65,6 +66,7 @@ from lictor.domain.errors import CandidateError, ExitCode
 from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.hints import ScopedHint
 from lictor.domain.idle import IDLE_RETRY
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
@@ -78,6 +80,7 @@ from lictor.domain.model import (
     TurnLimits,
 )
 from lictor.domain.progress import node_text
+from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
 from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
@@ -549,8 +552,9 @@ def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Pa
 
     assert final["exit_code"] == 0
     assert final["exit_reason"] == (
-        "Ejecución completada: 2 escenarios en verde. Quedan sin comprobar mutation y audit, "
-        "que solo corren en `lictor check`: ejecútalo antes de integrar."
+        "Ejecución completada: 2 escenarios en verde. Diseño: ningún control mide el código. "
+        "Quedan sin comprobar mutation y audit, que solo corren en `lictor check`: ejecútalo "
+        "antes de integrar."
     )
     events = context.event_log.events(run_id="20261113-100000-0001")
     started = next(e for e in events if e.type == "lictor.run.started.v1")
@@ -593,10 +597,11 @@ def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     final = _run_to_the_end(context, "20261113-100000-0002")
 
     assert final["exit_reason"] == (
-        f"Ejecución completada: 2 escenarios en verde. El resultado está en la rama lictor/iva, "
-        f"en `{tmp_path}`. Quedan sin comprobar mutation y audit, que solo corren en "
-        "`lictor check`: ejecútalo en ese worktree, o deja que lo haga la CI de la pull "
-        "request, antes de integrarlo con `git merge lictor/iva` o con una pull request."
+        "Ejecución completada: 2 escenarios en verde. Diseño: ningún control mide el código. "
+        f"El resultado está en la rama lictor/iva, en `{tmp_path}`. Quedan sin comprobar "
+        "mutation y audit, que solo corren en `lictor check`: ejecútalo en ese worktree, o deja "
+        "que lo haga la CI de la pull request, antes de integrarlo con `git merge lictor/iva` o "
+        "con una pull request."
     )
 
 
@@ -780,11 +785,293 @@ def test_a_green_lictors_fix_saved_leaves_its_reports_where_its_readers_look(
     final = _run_to_the_end(context, "20261208-100000-0071")
 
     assert final["exit_code"] == 0, final.get("exit_reason")
-    for key in ("verified_step", "refactor_baseline_step"):
-        step = tmp_path / final[key]
+    for key, value in (
+        ("verified_step", final["verified_step"]),
+        ("head_measures", final["head_measures"]["step"]),
+    ):
+        step = tmp_path / value
         assert step.name == "fixed-verify", key
         assert (step / "acceptance.xml").is_file(), key
         assert (step / "control_unit.xml").is_file(), key
+
+
+class _StructureRunner(DynamicTestRunner):
+    """`estructura {out}` reports every empty module under `src/`, as the profile's would."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if list(cmd)[:1] == ["estructura"]:
+            modules = [
+                {"file": path.relative_to(cwd).as_posix(), "kind": "empty"}
+                for path in sorted((cwd / "src").glob("*.py"))
+                if not path.read_text(encoding="utf-8").strip()
+            ]
+            Path(cmd[1]).write_text(json.dumps({"modules": modules}), encoding="utf-8")
+            return CommandOutput(returncode=0, stdout="", stderr="", duration_ms=1)
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def _with_structure(
+    tmp_path: Path, files: dict[str, dict[str, str]], executor: FakeExecutor | None = None
+) -> GraphContext:
+    context = _setup_test_environment(tmp_path, executor or FakeExecutor(files_to_write=files))
+    structure = CommandControl("structure", "L1", "estructura {out}", "structure", mode="measure")
+    context = replace(
+        context, controls=[*context.controls, structure], code_paths=CodePaths(("src/",))
+    )
+    context.verify_attempt.environment = PlainEnvironment(_StructureRunner(tmp_path))
+    return context
+
+
+def test_a_run_that_leaves_a_finding_open_exits_0_and_its_last_line_names_it(
+    tmp_path: Path,
+) -> None:
+    """0.36.0, ADR-0010 point 4: the run never blocks a green for design; it tells what stayed."""
+    files = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+    context = _with_structure(tmp_path, files)
+
+    final = _run_to_the_end(context, "20261215-100000-0001")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert (
+        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
+        in (final["exit_reason"])
+    )
+    [finished] = [
+        json.loads(line)
+        for line in (tmp_path / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if '"lictor.run.finished.v1"' in line
+    ]
+    [open_module] = finished["data"]["design_open"]
+    assert (open_module["kind"], open_module["path"]) == ("empty", "src/vacio.py")
+
+
+def test_a_run_whose_work_leaves_nothing_open_says_nothing_of_its_design(tmp_path: Path) -> None:
+    final = _run_to_the_end(_with_structure(tmp_path, GOOD_FILES), "20261215-100000-0002")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño" not in final["exit_reason"]
+
+
+def _with_refactor(context: GraphContext) -> GraphContext:
+    """The context with the refactor after each green wired, as `bootstrap` wires it."""
+    refactor = RefactorScenario(
+        context.vcs, context.executor, context.spec_source, context.event_log, context.clock
+    )
+    commit = CommitRefactor(context.vcs, context.event_log, context.clock)
+    return replace(context, refactor_scenario=refactor, commit_refactor=commit)
+
+
+def _journal(root: Path, kind: str) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)
+        for line in (root / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if f'"{kind}"' in line
+    ]
+
+
+_DEAD_AT_IVA_002 = {
+    **GOOD_FILES,
+    "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n", "src/vacio.py": ""},
+}
+
+
+def test_an_applied_refactor_leaves_heads_measures_its_own_tree_and_step(tmp_path: Path) -> None:
+    """0.36.0: `verify_refactor` leaves its measures in `last_verify`, `commit_refactor` promotes
+    them; without either, HEAD's measures would be the green's, or none."""
+    executor = FakeExecutor(
+        files_to_write=_DEAD_AT_IVA_002, files_to_delete={"refactor:IVA-002": ["src/vacio.py"]}
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+
+    final = _run_to_the_end(context, "20261215-100000-0003")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [_, refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert (refactored["scenarioid"], refactored["data"]["outcome"]) == ("IVA-002", "applied")
+    assert refactored["data"]["open"] == []
+    head = context.vcs.get_head_sha()
+    assert final["head_measures"]["tree"] == context.vcs.get_tree(head)
+    assert final["head_measures"]["step"].endswith("-refactor-verify")
+    assert final["head_measures"]["measures"]["structure"]["misses"] == {"modules": 0}
+    assert "Diseño" not in final["exit_reason"]
+
+
+def test_a_commit_by_hand_after_the_last_measure_leaves_the_design_unmeasured(
+    tmp_path: Path,
+) -> None:
+    """What was measured isn't HEAD's tree: «nothing open» would be a guess (0.36.0)."""
+    files = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+    context = _with_structure(tmp_path, files)
+    final = _run_to_the_end(context, "20261215-100000-0004")
+    assert "1 módulo muerto" in final["exit_reason"]
+    (tmp_path / "src" / "otro.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "a mano"], cwd=tmp_path, check=True, capture_output=True)
+
+    ended = _GraphNodes(context)._finish(cast(GraphState, final), 0, "Hecho.", at="end")
+
+    assert "Hecho. Diseño: sin medir en este run." in ended["exit_reason"]
+    finished = _journal(tmp_path, "lictor.run.finished.v1")[-1]
+    assert (finished["data"]["design_open"], finished["data"]["design_gap"]) == (
+        None,
+        "unmeasured",
+    )
+
+
+def test_a_run_with_no_verified_commit_says_its_design_went_unmeasured(tmp_path: Path) -> None:
+    files = {
+        "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+        "IVA-001": {"src/iva.py": "# nada\n"},
+        "IVA-002": {"src/iva.py": "# nada\n"},
+    }
+    context = _with_structure(tmp_path, files)
+
+    final = _run_to_the_end(context, "20261215-100000-0005")
+
+    assert final["status"] == {"IVA-001": "quarantined", "IVA-002": "quarantined"}
+    assert final.get("head_measures") is None
+    assert "Diseño: sin medir en este run." in final["exit_reason"]
+    finished = _journal(tmp_path, "lictor.run.finished.v1")[-1]
+    assert (finished["data"]["design_open"], finished["data"]["design_gap"]) == (
+        None,
+        "unmeasured",
+    )
+
+
+def test_a_run_with_no_control_of_the_code_says_so_not_that_nothing_is_open(
+    tmp_path: Path,
+) -> None:
+    """`generic` declares none: nothing measured the design (0.36.0, `refactor_need`'s rule)."""
+    context = _setup_test_environment(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+
+    final = _run_to_the_end(context, "20261215-100000-0006")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño: ningún control mide el código." in final["exit_reason"]
+    finished = _journal(tmp_path, "lictor.run.finished.v1")[-1]
+    assert (finished["data"]["design_open"], finished["data"]["design_gap"]) == (
+        None,
+        "no_controls",
+    )
+
+
+def _declaring_run(tmp_path: Path, answers: dict[str, str]) -> tuple[dict[str, Any], Path]:
+    """A run whose refactor of IVA-002 changes a comment and leaves its dead module open."""
+    tmp_path.mkdir()
+    executor = FakeExecutor(
+        files_to_write={
+            **_DEAD_AT_IVA_002,
+            "refactor:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n# ordenado\n"},
+        },
+        answers=answers,
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    return _run_to_the_end(context, "20261215-100000-0007"), tmp_path
+
+
+def test_a_declared_reason_changes_nothing_but_its_own_text(tmp_path: Path) -> None:
+    """Invariant (i) of `LICTOR: OPEN`: no route, outcome, gate or count reads it (0.36.0)."""
+    line = 'LICTOR: OPEN {"M1": "lo carga un plugin por su ruta"}'
+    plain, plain_root = _declaring_run(tmp_path / "sin", {})
+    declared, declared_root = _declaring_run(tmp_path / "con", {"refactor:IVA-002": line})
+
+    def projected(final: dict[str, Any], root: Path) -> dict[str, Any]:
+        refactored = _journal(root, "lictor.scenario.refactored.v1")
+        return {
+            "exit_code": final["exit_code"],
+            "exit_reason": final["exit_reason"],
+            "status": final["status"],
+            "refactor_outcome": final.get("refactor_outcome"),
+            "measures": final["head_measures"]["measures"],
+            "outcomes": [(e["scenarioid"], e["data"]["outcome"]) for e in refactored],
+            "open": [[{**f, "reason": None} for f in e["data"]["open"] or []] for e in refactored],
+            "events": [json.loads(x)["type"] for x in _lines(root)],
+            "finished": _journal(root, "lictor.run.finished.v1")[-1]["data"]["design_open"],
+        }
+
+    assert projected(plain, plain_root) == projected(declared, declared_root)
+    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in plain["exit_reason"]
+    [_, said] = _journal(declared_root, "lictor.scenario.refactored.v1")
+    assert said["data"]["outcome"] == "applied"
+    assert said["data"]["declared"] == {"M1": "lo carga un plugin por su ruta"}
+    assert [f["reason"] for f in said["data"]["open"]] == ["lo carga un plugin por su ruta"]
+    [_, silent] = _journal(plain_root, "lictor.scenario.refactored.v1")
+    assert [f["reason"] for f in silent["data"]["open"]] == [None]
+
+
+class _UnreadableOpenVcs(GitCli):
+    """Git that fails to diff only while `commit_refactor` reads what the refactor left open."""
+
+    def changed_lines(self, base: str, head: str) -> dict[str, tuple[LineSpan, ...]]:
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == "_left_open_told":
+                raise subprocess.CalledProcessError(128, ["git", "diff"])
+            frame = frame.f_back
+        return super().changed_lines(base, head)
+
+
+def test_a_refactor_whose_open_list_cant_be_read_is_still_committed_saying_why(
+    tmp_path: Path,
+) -> None:
+    """M3: what stayed open only tells; reading it never keeps a verified refactor out."""
+    executor = FakeExecutor(
+        files_to_write={
+            **_DEAD_AT_IVA_002,
+            "refactor:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n# ordenado\n"},
+        }
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    context = replace(context, vcs=_UnreadableOpenVcs(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-100000-0008")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [_, refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert refactored["data"]["outcome"] == "applied"
+    assert refactored["data"]["open"] is None
+    assert refactored["data"]["open_error"].startswith("CalledProcessError: Command")
+    assert context.vcs.get_head_sha() == refactored["data"]["commit"]
+
+
+def test_report_finishing_again_tells_the_design_and_the_check_note_once(tmp_path: Path) -> None:
+    """`report` finishes again with the reason of a node that already finished."""
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    context = replace(_setup_test_environment(tmp_path, executor), check_controls=CHECK_CONTROLS)
+    final = _run_to_the_end(context, "20261215-100000-0009")
+
+    again = _GraphNodes(context).report(cast(GraphState, final))
+
+    reason = again["exit_reason"]
+    assert reason == final["exit_reason"]
+    assert reason.count("Diseño: ningún control mide el código.") == 1
+    assert reason.count("Quedan sin comprobar mutation y audit") == 1
+
+
+def test_a_refactor_skipped_for_no_measures_keeps_null_open(tmp_path: Path) -> None:
+    """`generic` measures no code: «nothing open» would be a guess (0.36.0)."""
+    context = _with_refactor(
+        _setup_test_environment(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    )
+
+    final = _run_to_the_end(context, "20261215-100000-0010")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    refactored = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert [(e["data"]["skipped"], e["data"]["open"]) for e in refactored] == [
+        ("no_measures", None),
+        ("no_measures", None),
+    ]
+
+
+def _lines(root: Path) -> list[str]:
+    return (root / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
 
 
 def test_graph_mode_cheat(tmp_path: Path) -> None:
@@ -1402,9 +1689,9 @@ def test_a_run_with_nothing_pending_in_a_worktree_says_what_its_branch_holds(
 
     assert again["exit_code"] == 0
     assert again["exit_reason"].endswith(
-        f"No se ha llamado a ningún agente. Esta ejecución no ha añadido commits a la rama "
-        f"lictor/iva, en `{tmp_path}`. La rama tiene 3 commits que tu checkout no tiene: "
-        "intégralos con `git merge lictor/iva` o con una pull request. Después, "
+        "No se ha llamado a ningún agente. Diseño: sin medir en este run. Esta ejecución no ha "
+        f"añadido commits a la rama lictor/iva, en `{tmp_path}`. La rama tiene 3 commits que tu "
+        "checkout no tiene: intégralos con `git merge lictor/iva` o con una pull request. Después, "
         "`lictor retire iva` retira el worktree."
     )
 
@@ -1447,7 +1734,7 @@ def _commit_all(root: Path, message: str) -> None:
     subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, capture_output=True)
 
 
-def _journal(root: Path, run_id: str, kind: str) -> list[dict[str, Any]]:
+def _run_events(root: Path, run_id: str, kind: str) -> list[dict[str, Any]]:
     events = JsonlEventLog(root / ".lictor" / "journal.jsonl").events(run_id=run_id)
     return [e.data for e in events if e.type == f"lictor.{kind}.v1"]
 
@@ -1483,9 +1770,9 @@ def test_a_driver_head_already_holds_is_judged_before_any_agent_writes_one(
 
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert executor.calls[calls:] == ["IVA-003"], "no driver call"
-    [planned] = _journal(tmp_path, run_id, "driver.planned")
+    [planned] = _run_events(tmp_path, run_id, "driver.planned")
     assert planned == {"head_first": True, "pending": ["IVA-003"], "named": ["IVA-003"]}
-    [sealed] = _journal(tmp_path, run_id, "driver.sealed")
+    [sealed] = _run_events(tmp_path, run_id, "driver.sealed")
     assert (sealed["attempt"], sealed["commit"], sealed["no_driver_commit"]) == (0, head, True)
     assert sealed["public_names"] is None
     assert sealed["driver_changed"] == ["tests/acceptance/test_iva.py"]
@@ -1540,13 +1827,13 @@ def test_attempt_0_rejected_reaches_the_drivers_call_as_the_attempt_to_repair(
     final = create_graph(context).invoke(_fresh_state(run_id))
 
     assert final["exit_code"] == 0, final.get("exit_reason")
-    [rejected] = _journal(tmp_path, run_id, "driver.rejected")
+    [rejected] = _run_events(tmp_path, run_id, "driver.rejected")
     assert (rejected["attempt"], rejected["reason"]) == (0, "mapeo")
     [prompt] = prompts
     assert "Tu copia tiene el driver del proyecto, que Lictor ya juzgó" in prompt
     assert "El driver del proyecto falló:" in prompt
     assert "IVA-003" in prompt.split("El driver del proyecto falló:")[1]
-    [sealed] = _journal(tmp_path, run_id, "driver.sealed")
+    [sealed] = _run_events(tmp_path, run_id, "driver.sealed")
     assert sealed["attempt"] == 1
     assert final["driver_attempts"] == 1
 
@@ -1593,13 +1880,13 @@ def test_attempt_0_is_only_the_first_red_and_a_later_rejection_is_repaired_from_
     final = create_graph(context).invoke(_fresh_state(run_id))
 
     assert final["exit_code"] == 0, final.get("exit_reason")
-    assert [r["attempt"] for r in _journal(tmp_path, run_id, "driver.rejected")] == [0, 1]
-    started = [d for d in _journal(tmp_path, run_id, "agent.started") if d["role"] == "driver"]
+    assert [r["attempt"] for r in _run_events(tmp_path, run_id, "driver.rejected")] == [0, 1]
+    started = [d for d in _run_events(tmp_path, run_id, "agent.started") if d["role"] == "driver"]
     assert [d["attempt"] for d in started] == [1, 2]
     assert started[0]["from"] == "HEAD", "the copy of HEAD is the judged driver"
     assert started[1]["from"] not in ("HEAD", context.vcs.get_tree("HEAD"))
     assert "no pasa en HEAD" not in str(final.get("exit_reason"))
-    [sealed] = _journal(tmp_path, run_id, "driver.sealed")
+    [sealed] = _run_events(tmp_path, run_id, "driver.sealed")
     assert sealed["attempt"] == 2
 
 
@@ -1623,7 +1910,7 @@ def test_a_sealed_driver_never_judges_heads_driver_first(tmp_path: Path) -> None
     again = create_graph(context).invoke(_fresh_state(run_id))
 
     assert again["seal_ok"] is True
-    assert _journal(tmp_path, run_id, "driver.planned") == []
+    assert _run_events(tmp_path, run_id, "driver.planned") == []
     assert not again.get("head_first")
 
 
@@ -1646,7 +1933,7 @@ def test_the_hint_reads_only_regular_driver_files_and_never_a_feature(tmp_path: 
     final = create_graph(context).invoke(_fresh_state(run_id))
 
     assert final["exit_code"] == 0, final.get("exit_reason")
-    [planned] = _journal(tmp_path, run_id, "driver.planned")
+    [planned] = _run_events(tmp_path, run_id, "driver.planned")
     assert planned == {"head_first": False, "pending": ["IVA-003"], "named": []}
 
 
@@ -1672,8 +1959,8 @@ def test_a_wrong_hint_gives_the_same_judgement(
         run_id = "20261215-120000-0005"
         final = create_graph(context).invoke(_fresh_state(run_id))
         monkeypatch.undo()
-        [sealed] = _journal(root, run_id, "driver.sealed")
-        planned = [p["head_first"] for p in _journal(root, run_id, "driver.planned")]
+        [sealed] = _run_events(root, run_id, "driver.sealed")
+        planned = [p["head_first"] for p in _run_events(root, run_id, "driver.planned")]
         return (final["exit_code"], final["status"], sealed["scenarios"]), planned
 
     right, right_path = outcome(tmp_path / "pista-buena", wrong=False)

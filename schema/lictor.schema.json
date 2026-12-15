@@ -222,7 +222,8 @@
             "complexity",
             "lizard",
             "duplication",
-            "api"
+            "api",
+            "structure"
           ],
           "title": "Report",
           "type": "string"

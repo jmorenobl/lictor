@@ -28,6 +28,12 @@ from lictor.application.ports import (
     Vcs,
     VerificationCommands,
 )
+from lictor.application.refactor_scope import (
+    FindingRules,
+    declared_reasons,
+    design_open,
+    open_after,
+)
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.agent_events import tokens_data
@@ -89,6 +95,7 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
+from lictor.domain.complexity import OverLimit
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
     SEALED_CONFLICT,
@@ -102,6 +109,7 @@ from lictor.domain.controls import (
     AgentCommands,
     Control,
     agent_commands,
+    code_controls,
     granted_tools,
     scenario_check,
 )
@@ -171,6 +179,7 @@ from lictor.domain.model import (
     ScenarioId,
     TurnLimits,
 )
+from lictor.domain.open_findings import Design, design_gap, design_line, design_record
 from lictor.domain.person_tests import (
     WaitingTest,
     WaitRules,
@@ -244,7 +253,8 @@ from lictor.domain.rules import (
     with_mapping,
 )
 from lictor.domain.run_standing import Checkpoint
-from lictor.domain.stages import ResultBranch, committed_greens, final_reason
+from lictor.domain.scratch import ScratchArea
+from lictor.domain.stages import ResultBranch, committed_greens, final_reason, with_sentence
 from lictor.domain.unexecuted import UNEXECUTED, UNREAD_BY_PROFILE, unexecuted_record
 
 
@@ -365,14 +375,17 @@ class GraphState(TypedDict, total=False):
     rejected_paths: list[list[str] | None]
     # Per verification of the implementer in the whole run, never per scenario (G1 of 0.23.2).
     ambiguous_scenarios: list[str | None]
-    # The refactor after the current scenario's green (ADR-0010): the green's own commit, what its
-    # verification measured, and how the refactor ended once settled.
+    # The refactor after the current scenario's green (ADR-0010): the green's own commit, and how
+    # the refactor ended once settled.
     refactor_of: str | None
-    refactor_baseline: dict[str, dict[str, Any]]
-    # Where that verification left its evidence: the refactor compares its coverage with the
-    # green's own report there (F71).
-    refactor_baseline_step: str | None
+    # What HEAD measured (0.36.0): the tree of the last commit of the run that a verification
+    # passed, what it measured and where it left its reports. Each verification leaves its own in
+    # `last_verify`, and its commit promotes them here; the refactor compares with it, its coverage
+    # with the green's report there (F71), and the end of the run tells its design from it.
+    head_measures: dict[str, Any] | None
     refactor_outcome: str | None
+    # The reasons the refactor declared on `LICTOR: OPEN`, by id: only the person reads them.
+    refactor_declared: dict[str, str]
     # The run's base: where HEAD left `api.base`, or without it the commit the run started from.
     # The public API is compared with it (ADR-0017), and what a refactor rewrote is told apart by
     # it (S88). Only its SHA; its report is measured again from git, never read from `runs/`.
@@ -560,25 +573,47 @@ def _waits_after(res: VerifyResult) -> dict[str, Any]:
     return update
 
 
-def _baseline_of(res: VerifyResult) -> dict[str, Any]:
-    """What a green's verification leaves for its refactor: what it measured, and where (F71)."""
+def _measured(res: VerifyResult) -> dict[str, Any]:
+    """What a verification that passed measured, and where, for its commit to promote (0.36.0);
+    one that failed leaves nothing."""
     if not res.ok:
-        return {"refactor_baseline": {}, "refactor_baseline_step": None}
+        return {}
+    return {"measures": measures_record(oracle_measures(res.controls)), "step": res.reports}
+
+
+def _promoted(last_verify: Mapping[str, Any]) -> dict[str, Any]:
+    """What a commit leaves as HEAD's measures: its verification's, with the tree it measured.
+
+    In the same update as the commit, so a commit repeated after a kill writes the same.
+    """
+    candidate, measures = last_verify.get("candidate"), last_verify.get("measures")
+    if not isinstance(candidate, Mapping) or not isinstance(measures, Mapping):
+        return {"head_measures": None}
     return {
-        "refactor_baseline": measures_record(oracle_measures(res.controls)),
-        "refactor_baseline_step": res.reports,
+        "head_measures": {
+            "tree": candidate.get("tree"),
+            "measures": dict(measures),
+            "step": last_verify.get("step"),
+        }
     }
 
 
+def _limits(state: GraphState) -> list[int]:
+    """The complexity limits HEAD was measured with, for the run's last line."""
+    return [
+        m.findings.limit for m in _baseline(state).values() if isinstance(m.findings, OverLimit)
+    ]
+
+
 def _baseline_step(project_root: Path, state: GraphState) -> Path | None:
-    """The directory of the current green's verification, where its reports are."""
-    step = state.get("refactor_baseline_step")
+    """The directory of HEAD's verification, where its reports are."""
+    step = (state.get("head_measures") or {}).get("step")
     return project_root / step if step else None
 
 
 def _baseline(state: GraphState) -> dict[str, Measure]:
-    """What the current green's verification measured, for its refactor to compare with."""
-    return measures_from_record(state.get("refactor_baseline") or {})
+    """What HEAD's verification measured: the green's, for its refactor to compare with."""
+    return measures_from_record((state.get("head_measures") or {}).get("measures") or {})
 
 
 # Each step is on disk before the next one starts. With the default, a background thread writes the
@@ -666,6 +701,9 @@ class _GraphNodes:
         if at == "early" and not state.get("assertion_decision"):
             left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
             reason = f"{reason} {unasked_note(left, ending=True)}" if left else reason
+        # What stayed open of the design, before what waits and what is left to check.
+        design = self._design(state)
+        reason = self._with_design(reason, design, state, told=at != "early")
         reason = _with_waiting(reason, code, state)
         reason = final_reason(
             with_decided_conflict(
@@ -691,6 +729,10 @@ class _GraphNodes:
             data={
                 "exit_code": code,
                 "reason": reason,
+                # What stays open on what the work wrote; None: nothing measured it, and
+                # `design_gap` says why (0.36.0).
+                "design_open": design_record(design),
+                "design_gap": design_gap(design),
                 "totals": state.get("totals", {}),
                 # What still waits, and what the probe's second run held (ADR-0026).
                 "person_waits": state.get("person_waits") or {},
@@ -703,6 +745,50 @@ class _GraphNodes:
                 BuildReportRequest(project_root=self.ctx.project_root, run_id=state["run_id"])
             )
         return {"exit_code": code, "exit_reason": reason}
+
+    def _with_design(self, reason: str, design: Design, state: GraphState, *, told: bool) -> str:
+        """The reason with what stays open of the design; a run that stopped before any work,
+        and moved nothing, says nothing of what it didn't measure."""
+        line = design_line(
+            design,
+            told=told or self._moved(state),
+            limits=_limits(state),
+            ref=self.ctx.api_base_ref or "",
+        )
+        # `report` finishes again with the reason of a node that already finished: once is enough.
+        return with_sentence(reason, line) if line and line not in reason else reason
+
+    def _design(self, state: GraphState) -> Design:
+        """What stays open on what the work wrote, as HEAD measured it; `unmeasured` when what
+        was measured isn't HEAD's tree (no verified commit of the run, a commit by hand at a
+        pause)."""
+        measured = state.get("head_measures")
+        base = state.get("api_base")
+        if not measured or not base:
+            return "unmeasured"
+        head = self.ctx.vcs.get_head_sha()
+        if measured.get("tree") != self.ctx.vcs.get_tree(head):
+            return "unmeasured"
+        measures = measures_from_record(measured.get("measures") or {})
+        return design_open(self.ctx.vcs, base, measures, self._finding_rules())
+
+    def _finding_rules(self) -> FindingRules:
+        """What decides a change's findings beside the change, as every verification judges."""
+        return FindingRules(
+            self.ctx.code_paths,
+            ScratchArea(
+                tuple(self.ctx.paths_writable),
+                tuple(self.ctx.paths_protected),
+                tuple(self.ctx.generated.paths),
+                tuple(self.ctx.forbidden_paths),
+            ),
+            code_controls(self.ctx.controls),
+        )
+
+    def _moved(self, state: GraphState) -> bool:
+        """Whether the run moved its branch: then its last line tells its design."""
+        started = state.get("started_at")
+        return bool(started) and self.ctx.vcs.get_head_sha() != started
 
     def preflight(self, state: GraphState) -> dict[str, Any]:
         if state.get("exit_code") is not None:
@@ -1396,13 +1482,13 @@ class _GraphNodes:
                 "collateral": list(res.collateral),
                 "fixed": list(res.fixed.controls) if res.fixed and res.fixed.applied else None,
                 **_guarded_broken(state, res),
+                **_measured(res),
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
             "idle_attempts": idle,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
-            **_baseline_of(res),
             **_verified_step(res),
             **_waits_after(res),
             "totals": _verify_totals(verify_duration),
@@ -1444,6 +1530,8 @@ class _GraphNodes:
             "anchor": self._anchor(),
             "refactor_of": committed.scenario_commit,
             "refactor_outcome": None,
+            "refactor_declared": {},
+            **_promoted(last_verify),
         }
 
     def refactor(self, state: GraphState) -> dict[str, Any]:
@@ -1503,6 +1591,7 @@ class _GraphNodes:
             "agent_detail": res.agent_result.text,
             "agent_status": res.agent_result.status,
             "refactor_outcome": None,
+            "refactor_declared": dict(res.declared),
             "totals": _agent_totals(res.agent_result),
             "resume_to": "refactor",
         }
@@ -1521,10 +1610,59 @@ class _GraphNodes:
             self._refactored(
                 state,
                 RefactorRecord(
-                    scenario.id.value, settled, self._green_slot(state), failed_at=failed_at
+                    scenario.id.value,
+                    settled,
+                    self._green_slot(state),
+                    failed_at=failed_at,
+                    **self._left_open(state, dict(res.declared)),
                 ),
             )
         return settled
+
+    def _left_open(
+        self,
+        state: GraphState,
+        declared: Mapping[str, str],
+        result: str | None = None,
+        measures: Mapping[str, Measure] | None = None,
+    ) -> dict[str, Any]:
+        """What a refactor left open, measured on what it left, with what it declared (0.36.0).
+
+        Without `result` it left the green: what stays open is the green's own findings.
+        """
+        refactor_of = state.get("refactor_of")
+        if not refactor_of:
+            return {"open": None, "declared": dict(declared)}
+        baseline = _baseline(state)
+        rules = self._finding_rules()
+        reasons = declared_reasons(self.ctx.vcs, refactor_of, baseline, rules, declared)
+        found = open_after(
+            self.ctx.vcs,
+            (refactor_of, result or refactor_of),
+            baseline if measures is None else measures,
+            rules,
+            reasons,
+        )
+        return {"open": found, "declared": dict(declared)}
+
+    def _left_open_told(self, state: GraphState, last_verify: Mapping[str, Any]) -> dict[str, Any]:
+        """What a verified refactor left open, before its commit: it only tells, so a failure
+        reading it is told as unmeasured and never keeps the refactor from its commit (M3)."""
+        declared = state.get("refactor_declared") or {}
+        verified = last_verify.get("candidate")
+        try:
+            return self._left_open(
+                state,
+                declared,
+                verified.get("sha") if isinstance(verified, Mapping) else None,
+                measures_from_record(last_verify.get("measures") or {}),
+            )
+        except Exception as error:  # told with the refactor as unmeasured, and why (M3)
+            return {
+                "open": None,
+                "declared": dict(declared),
+                "open_error": f"{type(error).__name__}: {error}",
+            }
 
     def _skipped_refactor(
         self, state: GraphState, scenario: Scenario, skipped: RefactorSkipped
@@ -1536,6 +1674,8 @@ class _GraphNodes:
             self._green_slot(state),
             skipped=skipped.reason,
             outside=skipped.outside,
+            # Nothing measures the code: not «nothing open» (0.36.0).
+            open=None if skipped.reason == "no_measures" else (),
         )
         self._refactored(state, record)
         return {"attempt_tree": None, "agent_signal": None, "refactor_outcome": "skipped"}
@@ -1583,7 +1723,11 @@ class _GraphNodes:
         self._verified(state, "refactor", self._green_slot(state), res)
         if not res.ok:
             record = RefactorRecord(
-                current_id, "discarded", self._green_slot(state), failed_at=res.failed_at
+                current_id,
+                "discarded",
+                self._green_slot(state),
+                failed_at=res.failed_at,
+                **self._left_open(state, state.get("refactor_declared") or {}),
             )
             self._refactored(state, record)
         return {
@@ -1596,6 +1740,7 @@ class _GraphNodes:
                 "added": refactor_additions(
                     _baseline(state), oracle_measures(res.controls)
                 ).record(),
+                **_measured(res),
             },
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
@@ -1612,6 +1757,7 @@ class _GraphNodes:
         last_verify = state.get("last_verify") or {}
         verified = last_verify.get("candidate")
         collateral = list(last_verify.get("collateral") or [])
+        left = self._left_open_told(state, last_verify)
         try:
             committer.execute(
                 CommitRefactorRequest(
@@ -1627,6 +1773,9 @@ class _GraphNodes:
                     added=Added.of(last_verify.get("added")),
                     base=state.get("api_base"),
                     base_ref=self.ctx.api_base_ref,
+                    open=left["open"],
+                    declared=left["declared"],
+                    open_error=left.get("open_error"),
                 )
             )
         except CandidateError as exc:
@@ -1640,6 +1789,7 @@ class _GraphNodes:
             "agent_signal": None,
             "anchor": self._anchor(),
             "refactor_outcome": "applied",
+            **_promoted(last_verify),
         }
 
     def _verified(

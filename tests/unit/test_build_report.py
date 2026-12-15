@@ -55,7 +55,7 @@ def test_build_report_generates_markdown_with_metrics(tmp_path: Path) -> None:
             data={
                 "lictor_version": "0.1.0",
                 "cli_version": "claude-code 1.0.0",
-                "profile": "python-uv@0.4",
+                "profile": "python-uv@0.5",
                 "config_hash": "cfg123",
             },
         ),
@@ -1860,6 +1860,20 @@ def test_report_shows_how_much_code_is_repeated(tmp_path: Path) -> None:
     )
 
 
+def test_report_shows_how_many_modules_are_dead(tmp_path: Path) -> None:
+    """0.36.0: the structure measure, in one phrase beside its result, like the other two."""
+    controls: dict[str, object] = {
+        "structure": _executed(
+            mode="measure", passed=False, output="r/s.log", structure={"modules": 2}
+        ),
+    }
+
+    report = _report(tmp_path, [_verify_event(controls)])
+
+    section = report.split("## Puntuaciones")[1].split("##")[0]
+    assert "**structure** (IVA-001, intento 1): fallo, 2 módulos muertos" in section
+
+
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
@@ -2426,3 +2440,99 @@ def test_a_quarantine_whose_last_attempt_was_idle_shows_the_agents_answer(tmp_pa
     one = "- **A-002**: intentos agotados (1 intento sin cambios ni declaración al final)"
     assert one in section
     assert "  ¿A?" in section
+
+
+def _open_finding(**fields: object) -> dict[str, object]:
+    return {
+        "kind": "complexity",
+        "control": "complexity",
+        "path": "src/iva.py",
+        "line": 3,
+        "end_line": 20,
+        "subject": "`calcular`",
+        "key": "src/iva.py::calcular",
+        "amount": "12 (límite 10)",
+        "reason": None,
+        **fields,
+    }
+
+
+def test_the_design_section_names_what_stays_open_with_the_refactors_reason(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: the run's end measures afresh; the reason is the last refactor's for that key."""
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    left = [_open_finding(reason="bajarla rompe la API pública")]
+    run[-2] = replace(refactored, data={**refactored.data, "open": left})
+    finished = run[-1]
+    run[-1] = replace(finished, data={**finished.data, "design_open": [_open_finding()]})
+
+    report = _report(tmp_path, run)
+
+    refactors = report.split("## Refactors")[1].split("##")[0]
+    assert (
+        "  - Abierto: complejidad: `src/iva.py:3` `calcular`: 12 (límite 10) "
+        "(motivo: bajarla rompe la API pública)"
+    ) in refactors
+    design = report.split("## Diseño")[1].split("##")[0]
+    assert (
+        "- complejidad: `src/iva.py:3` `calcular`: 12 (límite 10) "
+        "(motivo: bajarla rompe la API pública)"
+    ) in design
+
+
+@pytest.mark.parametrize(
+    ("design_open", "gap", "line"),
+    [
+        (None, "unmeasured", "- *Sin medir en este run.*"),
+        (None, None, "- *Sin medir en este run.*"),
+        (None, "no_controls", "- *Ningún control mide el código.*"),
+        ([], None, "- *Nada abierto en lo que cambió el trabajo.*"),
+    ],
+)
+def test_the_design_section_says_when_nothing_was_measured_or_nothing_stays(
+    tmp_path: Path, design_open: list[object] | None, gap: str | None, line: str
+) -> None:
+    run = _refactor_run("applied")
+    finished = run[-1]
+    data = {**finished.data, "design_open": design_open, "design_gap": gap}
+    run[-1] = replace(finished, data=data)
+
+    design = _report(tmp_path, run).split("## Diseño")[1].split("##")[0]
+
+    assert line in design
+
+
+@pytest.mark.parametrize(
+    ("data", "line"),
+    [
+        ({"open": None}, "  - Abierto: sin medir"),
+        (
+            {"open": None, "open_error": "CalledProcessError: git"},
+            "  - Abierto: sin medir (CalledProcessError: git)",
+        ),
+    ],
+)
+def test_a_refactor_whose_open_list_nothing_measured_says_so(
+    tmp_path: Path, data: dict[str, object], line: str
+) -> None:
+    """0.36.0: «sin medir» is not «nothing open»; a skipped refactor was never asked anything."""
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    run[-2] = replace(refactored, data={**refactored.data, **data})
+
+    refactors = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert line in refactors.splitlines()
+
+
+def test_a_skipped_refactor_says_nothing_of_what_stays_open(tmp_path: Path) -> None:
+    run = _refactor_run("skipped")
+    refactored = run[-2]
+    data = {**refactored.data, "open": None, "skipped": "no_measures"}
+    run[-2] = replace(refactored, data=data)
+
+    refactors = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert "Abierto" not in refactors

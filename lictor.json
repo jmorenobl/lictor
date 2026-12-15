@@ -1,5 +1,5 @@
 {
-  "profile": "python-uv@0.4",
+  "profile": "python-uv@0.5",
   "controls": [
     {"id": "lint",            "level": "L1", "run": "uv run ruff check .",                "report": "exit-code", "mode": "block"},
     {"id": "format",          "level": "L1", "run": "uv run ruff format --check .",       "report": "exit-code", "mode": "block", "agent_fix": "uv run ruff format ."},
@@ -9,6 +9,7 @@
     {"id": "coverage",        "level": "L4", "run": "uv run pytest tests -n auto -m \"not repro and not exhaustive\" --cov=lictor --cov-branch --cov-report=term --cov-report=json:{out} -q", "report": "coverage", "mode": "block", "min_score": 90, "when_plugin": null, "agent_run": "uv run python -I -B {lictor_files}/lictor_coverage.py tests -n auto -m \"not repro and not exhaustive\" -q"},
     {"id": "complexity"},
     {"id": "duplication"},
+    {"id": "structure"},
     {"id": "api"},
     {"id": "suite", "enabled": false},
     {"id": "coverage-domain", "level": "L4", "run": "uv run coverage report --include=*/lictor/domain/* --fail-under=95", "report": "exit-code", "mode": "block", "driver": false, "agent": false},

@@ -7,13 +7,9 @@ with renaming inside a function, and removing code that isn't repeated never rai
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
 
-from lictor.domain.code_measures import ALONE, WHOLE_PROJECT, RefactorBlock
+from lictor.domain.code_measures import ALONE, WHOLE_PROJECT, RefactorBlock, named_lines
 from lictor.domain.reports import Clone, CloneOccurrence, DuplicationReport
-
-# How many clones a message names before it only counts the rest.
-NAMED: Final[int] = 20
 
 
 @dataclass(frozen=True)
@@ -49,12 +45,9 @@ def clone_line(clone: Clone) -> str:
     return f"{', '.join(before)} y {last}: {clone.tokens} tokens"
 
 
-def named_clones(clones: Sequence[Clone]) -> list[str]:
-    """The lines of the first `NAMED` clones, and how many more there are."""
-    lines = [f"- {clone_line(c)}" for c in clones[:NAMED]]
-    if len(clones) > NAMED:
-        lines.append(f"- y {len(clones) - NAMED} más")
-    return lines
+def named_clones(clones: Sequence[Clone], ids: Sequence[str] = ()) -> list[str]:
+    """The lines of the first `NAMED` clones, each with its id if given, and how many more."""
+    return named_lines(clones, clone_line, ids)
 
 
 def clones_reason(duplication: Duplication) -> str:
@@ -75,7 +68,10 @@ def _definition(min_tokens: int) -> str:
 
 
 def refactor_duplication_text(
-    duplication: Duplication | None, named: Sequence[Clone], command: str | None
+    duplication: Duplication | None,
+    named: Sequence[Clone],
+    command: str | None,
+    ids: Sequence[str] = (),
 ) -> str:
     """The lines of the refactor's prompt on duplication: what the green left, and how to measure.
 
@@ -89,10 +85,11 @@ def refactor_duplication_text(
     return RefactorBlock(
         "Código repetido en lo que cambió este escenario, medido en la verificación del verde "
         f"({_definition(duplication.min_tokens)}):",
-        named_clones(named),
-        "Quita los que sean lógica repetida. Los datos declarativos (tablas literales, cuerpos "
-        "de enumeraciones, constantes) no son un objetivo: reescribirlos para que no se parezcan "
-        "los empeora. Si ninguno es lógica repetida, déjalos.",
+        named_clones(named, ids),
+        "Cada clon de lógica repetida es tu objetivo: tiene que desaparecer. Los datos "
+        "declarativos (tablas literales, cuerpos de enumeraciones, constantes) no lo son: "
+        "reescribirlos para que no se parezcan los empeora. Un clon que dejes, déjalo con su "
+        "motivo en la línea LICTOR: OPEN (abajo).",
         "- Ningún clon en lo que cambió este escenario.",
         f"La verificación descarta el refactor si deja más tokens en clones que el verde en todo "
         f"el proyecto ({duplication.in_clones}). El formato no cuenta, ni cambiar el nombre de "

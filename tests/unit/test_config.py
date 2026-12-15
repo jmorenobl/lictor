@@ -68,6 +68,7 @@ from lictor.adapters.config.profiles.python_uv import (
     lictor_module_names,
     lictor_outcome,
     lictor_project_path,
+    lictor_structure,
     lictor_survey,
     lictor_targets,
     lictor_with_src,
@@ -94,7 +95,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_load_python_uv_profile() -> None:
     profile = load_profile("python-uv")
     assert profile.name == "python-uv"
-    assert profile.version == "0.4"
+    assert profile.version == "0.5"
     assert profile.status == "stable"
     assert profile.detect == ["pyproject.toml"]
     assert "tests/acceptance/" in profile.paths.driver
@@ -107,6 +108,7 @@ def test_load_python_uv_profile() -> None:
         "coverage",
         "complexity",
         "duplication",
+        "structure",
         "api",
         "suite",
     ]
@@ -143,9 +145,9 @@ def test_the_driver_is_told_not_to_touch_the_import_path() -> None:
 
 
 def test_load_profile_with_version_suffix() -> None:
-    profile = load_profile("python-uv@0.4")
+    profile = load_profile("python-uv@0.5")
     assert profile.name == "python-uv"
-    assert profile.version == "0.4"
+    assert profile.version == "0.5"
 
 
 def test_load_profile_unknown_or_wrong_version_raises_config_error() -> None:
@@ -183,10 +185,10 @@ def test_each_profile_adds_its_section_to_the_skill(tmp_path: Path) -> None:
     ("name", "why"),
     [
         ("cobol", r"Perfil desconocido: 'cobol'\. Los de esta versión: generic, python-uv"),
-        ("python-uv@0.1", "ya no existe: usa python-uv@0.4"),
+        ("python-uv@0.1", "ya no existe: usa python-uv@0.5"),
         (
             "python-uv@0.2",
-            "ya no existe: usa python-uv@0.4, que hace fallar en unit los tests que usan lo que "
+            "ya no existe: usa python-uv@0.5, que hace fallar en unit los tests que usan lo que "
             "quitará la próxima versión mayor de pytest",
         ),
         ("python-uv@9.9", "no coincide"),
@@ -198,7 +200,7 @@ def test_a_profile_asked_for_is_refused_as_init_would_refuse_it(name: str, why: 
 
 
 def test_a_profile_asked_for_with_its_version_gives_its_name() -> None:
-    assert PackagedProfiles().requested("python-uv@0.4") == "python-uv"
+    assert PackagedProfiles().requested("python-uv@0.5") == "python-uv"
     assert PackagedProfiles().requested("python-uv") == "python-uv"
 
 
@@ -592,17 +594,17 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     cfg = init_config_file(tmp_path)
     config_path = tmp_path / "lictor.json"
     assert config_path.is_file()
-    assert cfg.profile_name == "python-uv@0.4"
+    assert cfg.profile_name == "python-uv@0.5"
     assert cfg.to_write == ()
 
     raw_disk = json.loads(config_path.read_text(encoding="utf-8"))
     assert "detect" not in raw_disk
     assert "status" not in raw_disk
-    assert raw_disk["profile"] == "python-uv@0.4"
+    assert raw_disk["profile"] == "python-uv@0.5"
 
     loaded = load_config(tmp_path)
     assert loaded.version == "0.1"
-    assert loaded.profile == "python-uv@0.4"
+    assert loaded.profile == "python-uv@0.5"
     profile = _profile_with_src()
     assert loaded.paths == profile.paths
     assert loaded.controls == profile.controls
@@ -626,7 +628,7 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
 
 def test_load_config_from_repo_root_lictor_json() -> None:
     cfg = load_config(REPO_ROOT / "lictor.json")
-    assert cfg.profile == "python-uv@0.4"
+    assert cfg.profile == "python-uv@0.5"
     assert cfg.paths.writable == ["src/", "tests/unit/"]
     assert any(c.id == "architecture" for c in cfg.controls)
 
@@ -742,7 +744,7 @@ def test_load_config_errors_on_missing_or_invalid_json(tmp_path: Path) -> None:
         load_config(bad_json)
 
     invalid_cfg = tmp_path / "invalid.json"
-    invalid_cfg.write_text(json.dumps({"profile": "python-uv@0.4", "backend": {"model": "opus"}}))
+    invalid_cfg.write_text(json.dumps({"profile": "python-uv@0.5", "backend": {"model": "opus"}}))
     with pytest.raises(ConfigError):
         load_config(invalid_cfg)
 
@@ -771,7 +773,7 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
     config.write_text(
         json.dumps(
             {
-                "profile": "python-uv@0.4",
+                "profile": "python-uv@0.5",
                 "acceptance": {"run": "otra {out}"},
             }
         ),
@@ -787,7 +789,7 @@ def test_project_acceptance_inherits_the_failure_codes_of_its_profile(tmp_path: 
 def _project_acceptance(tmp_path: Path, acceptance: dict[str, object]) -> LictorConfig:
     config = tmp_path / "lictor.json"
     config.write_text(
-        json.dumps({"profile": "python-uv@0.4", "acceptance": acceptance}), encoding="utf-8"
+        json.dumps({"profile": "python-uv@0.5", "acceptance": acceptance}), encoding="utf-8"
     )
     return load_config(config)
 
@@ -858,6 +860,7 @@ def test_profile_reaches_the_sources_only_after_the_tool_has_started() -> None:
         "lictor_doubles.py",
         "lictor_complexity.py",
         "lictor_duplication.py",
+        "lictor_structure.py",
         "lictor_coverage.py",
         "lictor_survey.py",
         "lictor_api.py",
@@ -989,6 +992,7 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
         (lictor_doubles.__file__, {"collections", "math", "pytest", "sys"}),
         (lictor_targets.__file__, {"collections", "json", "os", "pytest", "re", "typing"}),
         (lictor_complexity.__file__, {"ast", "collections", "json", "pathlib", "sys"}),
+        (lictor_structure.__file__, {"ast", "collections", "json", "pathlib", "sys"}),
         (
             lictor_api.__file__,
             {"argparse", "ast", "collections", "dataclasses", "json", "pathlib", "sys"},
@@ -1147,7 +1151,7 @@ def test_invalid_banned_pattern_is_rejected() -> None:
 
 def _project(tmp_path: Path, **fields: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", **fields}), encoding="utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", **fields}), encoding="utf-8")
     return path
 
 
@@ -1304,6 +1308,7 @@ def test_a_new_defence_reaches_a_project_initialized_before_it(tmp_path: Path) -
         lictor_doubles.__file__,
         lictor_complexity.__file__,
         lictor_duplication.__file__,
+        lictor_structure.__file__,
         lictor_coverage.__file__,
         lictor_survey.__file__,
         lictor_api.__file__,
@@ -1911,7 +1916,7 @@ def test_hints_left_to_the_profile_also_name_the_project_s_python(tmp_path: Path
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\nrequires-python = ">=3.13"\n', encoding="utf-8"
     )
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.4"}', encoding="utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.5"}', encoding="utf-8")
 
     assert load_config(tmp_path).hints.startswith("Python >=3.13,")
 
@@ -1950,7 +1955,7 @@ def test_a_lictor_json_that_asks_for_the_retired_profile_is_told_what_changed(
 
     assert refused.value.exit_code == ExitCode.PRECONDITION
     assert str(refused.value) == (
-        "El perfil python-uv@0.1 ya no existe: usa python-uv@0.4, que mide la cobertura en la "
+        "El perfil python-uv@0.1 ya no existe: usa python-uv@0.5, que mide la cobertura en la "
         "ejecución de unit (ver el CHANGELOG)"
     )
 

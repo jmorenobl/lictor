@@ -5,7 +5,7 @@ A reader turns a file into one of these and decides nothing: the verdict is a ru
 """
 
 import csv
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Literal
@@ -14,7 +14,15 @@ from lictor.domain.model import CoverageScore, MutationScore, TestCaseResult
 from lictor.domain.rules import coverage_score, mutation_score
 
 ReportFormat = Literal[
-    "exit-code", "junit", "coverage", "mutation", "complexity", "lizard", "duplication", "api"
+    "exit-code",
+    "junit",
+    "coverage",
+    "mutation",
+    "complexity",
+    "lizard",
+    "duplication",
+    "api",
+    "structure",
 ]
 
 
@@ -104,6 +112,26 @@ class ComplexityReport:
     def total(self) -> int:
         """Every function's complexity, summed."""
         return sum(f.complexity for f in self.functions)
+
+
+ModuleKind = Literal["empty", "shadowed"]
+
+
+@dataclass(frozen=True)
+class DeadModule:
+    """A module no import reaches with code (0.36.0, ADR-0010): one with nothing but its
+    docstring, or one a package of the same name shadows (`x.py` beside `x/__init__.py`)."""
+
+    file: str  # relative to the tree that was measured
+    kind: ModuleKind
+    by: str | None = None  # the package's `__init__.py` that shadows it
+
+
+@dataclass(frozen=True)
+class StructureReport:
+    """Every module the structure command found dead: facts, no limit."""
+
+    modules: tuple[DeadModule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -271,6 +299,7 @@ type Report = (
     | MutationReport
     | ComplexityReport
     | DuplicationReport
+    | StructureReport
     | ApiReport
     | ApiComparison
     | MissingReport
@@ -414,16 +443,55 @@ def complexity_report(data: object) -> ComplexityReport | InvalidReport:
     Every function has at least one path, so a complexity below 1 is no measure; a file outside
     the measured tree names code nobody verified.
     """
-    functions = data.get("functions") if isinstance(data, dict) else None
-    if not isinstance(functions, list):
-        return InvalidReport("no tiene 'functions'")
-    found: list[FunctionComplexity] = []
-    for index, raw in enumerate(functions, start=1):
-        function = _function_complexity(index, raw)
-        if isinstance(function, InvalidReport):
-            return function
-        found.append(function)
-    return ComplexityReport(tuple(found))
+    found = _each(data, "functions", _function_complexity)
+    return found if isinstance(found, InvalidReport) else ComplexityReport(found)
+
+
+def _each[T](
+    data: object, key: str, read: Callable[[int, object], T | InvalidReport]
+) -> tuple[T, ...] | InvalidReport:
+    """Every item of the list under `key`, read by its position; the first invalid one wins."""
+    items = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return InvalidReport(f"no tiene '{key}'")
+    found: list[T] = []
+    for index, raw in enumerate(items, start=1):
+        item = read(index, raw)
+        if isinstance(item, InvalidReport):
+            return item
+        found.append(item)
+    return tuple(found)
+
+
+_MODULE_KINDS: Mapping[str, ModuleKind] = {"empty": "empty", "shadowed": "shadowed"}
+
+
+def structure_report(data: object) -> StructureReport | InvalidReport:
+    """The dead modules of a structure export, or why they can't be what a command found.
+
+    A module outside the measured tree names code nobody verified; a shadowed one names the
+    package that shadows it, beside it.
+    """
+    found = _each(data, "modules", _dead_module)
+    return found if isinstance(found, InvalidReport) else StructureReport(found)
+
+
+def _dead_module(index: int, raw: object) -> DeadModule | InvalidReport:
+    if not isinstance(raw, dict):
+        return InvalidReport(f"el módulo {index} no es un objeto")
+    file, kind = _relative(raw.get("file")), _MODULE_KINDS.get(str(raw.get("kind")))
+    if file is None or not file.endswith(".py"):
+        return InvalidReport(f"el módulo {index} está fuera del árbol medido: {raw.get('file')!r}")
+    if kind is None:
+        return InvalidReport(f"el módulo {index} no dice qué le pasa: {raw.get('kind')!r}")
+    if kind == "empty":
+        return DeadModule(file, kind)
+    by = _relative(raw.get("by"))
+    if by is None or by != f"{file[: -len('.py')]}/__init__.py":
+        return InvalidReport(
+            f"el módulo {index} no nombra el paquete que lo tapa: {raw.get('by')!r}"
+        )
+    return DeadModule(file, kind, by)
 
 
 def _relative(file: object) -> str | None:

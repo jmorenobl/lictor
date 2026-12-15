@@ -24,6 +24,7 @@ from lictor.domain.reports import (
     DuplicationReport,
     InvalidReport,
     MissingReport,
+    StructureReport,
     clone_runs,
 )
 from lictor.domain.rules import path_within
@@ -51,19 +52,25 @@ def without_generated(report: ComplexityReport, patterns: Sequence[str]) -> Comp
 @overload
 def without_generated(report: DuplicationReport, patterns: Sequence[str]) -> DuplicationReport: ...
 @overload
+def without_generated(report: StructureReport, patterns: Sequence[str]) -> StructureReport: ...
+@overload
 def without_generated[Unread: (MissingReport, InvalidReport)](
     report: Unread, patterns: Sequence[str]
 ) -> Unread: ...
 def without_generated(
-    report: ComplexityReport | DuplicationReport | MissingReport | InvalidReport,
+    report: ComplexityReport | DuplicationReport | StructureReport | MissingReport | InvalidReport,
     patterns: Sequence[str],
-) -> ComplexityReport | DuplicationReport | MissingReport | InvalidReport:
+) -> ComplexityReport | DuplicationReport | StructureReport | MissingReport | InvalidReport:
     """A measure of the code as if the generated files weren't there."""
     if not patterns or isinstance(report, MissingReport | InvalidReport):
         return report
     if isinstance(report, ComplexityReport):
         kept = tuple(f for f in report.functions if not is_generated(f.file, patterns))
         return ComplexityReport(kept)
+    if isinstance(report, StructureReport):
+        return StructureReport(
+            tuple(m for m in report.modules if not is_generated(m.file, patterns))
+        )
     return _clones_without(report, patterns)
 
 

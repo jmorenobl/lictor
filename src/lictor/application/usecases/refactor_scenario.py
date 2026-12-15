@@ -9,7 +9,7 @@ what it left.
 
 import hashlib
 import importlib.resources
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -17,8 +17,10 @@ from typing import Final
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.refactor_scope import baseline_findings, green_scope
 from lictor.application.run_files import (
+    LictorTools,
     agent_files_dir,
     attempt_prefix,
+    lictor_tools_dir,
     save_prompt,
     unused_path,
 )
@@ -33,12 +35,12 @@ from lictor.domain.controls import (
     Control,
     agent_command,
     agent_command_lines,
-    agent_tools_with_files,
     code_controls,
     refactor_measures,
     refactor_measures_text,
     runnable_command,
 )
+from lictor.domain.declared_open import OPEN_MARK, judged_open
 from lictor.domain.duplication import Duplication, refactor_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
@@ -51,6 +53,7 @@ from lictor.domain.model import (
     Effort,
     Scenario,
 )
+from lictor.domain.open_findings import OpenFinding
 from lictor.domain.prompt_lists import (
     filled,
     forbidden_rule,
@@ -73,9 +76,13 @@ from lictor.domain.refactor_scope import (
     outside_counts,
     outside_scope,
     refactor_need,
+    scope_findings,
     scope_rule,
     skip_reason,
 )
+from lictor.domain.removal import remove_text
+from lictor.domain.scratch import ScratchArea
+from lictor.domain.structure import Structure, refactor_structure_text
 
 ROLE: Final[AgentRole] = "refactor"
 
@@ -132,6 +139,16 @@ class RefactorScenarioRequest:
     due: Sequence[str] | None = None
 
     @property
+    def area(self) -> ScratchArea:
+        """Where a scratch name is the refactor's to close: what it may write, not generated."""
+        return ScratchArea(
+            tuple(self.paths_writable),
+            tuple(self.paths_protected),
+            tuple(self.generated.paths),
+            tuple(self.forbidden_paths),
+        )
+
+    @property
     def guidance(self) -> Guidance:
         """What the person tells the agent: the project's rules and the hints."""
         return Guidance(self.conventions, self.hints, self.scoped_hints)
@@ -149,6 +166,8 @@ class RefactorScenarioResult:
     changed: bool = False
     failed_at: str | None = None
     error: str | None = None
+    # The reasons it gave on `LICTOR: OPEN`, by the ids it was shown: the person's alone.
+    declared: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -186,7 +205,9 @@ class RefactorScenario:
                 "La especificación o el driver cambiaron fuera de Lictor. "
                 "Edición manual detectada; ejecución terminada."
             )
-        scope = green_scope(self.vcs, request.refactor_of, request.baseline, request.code_paths)
+        scope = green_scope(
+            self.vcs, request.refactor_of, request.baseline, request.code_paths, request.area
+        )
         code = code_controls(request.controls)
         reason = skip_reason(refactor_need(scope, request.baseline, code))
         if reason is not None:
@@ -202,9 +223,13 @@ class RefactorScenario:
             .read_text(encoding="utf-8")
         )
         prompt_sha = f"sha256:{hashlib.sha256(template.encode('utf-8')).hexdigest()}"
-        with agent_files_dir(request.project_root, request.agent_files, green) as files_dir:
+        asked = scope_findings(scope, request.baseline)
+        with (
+            agent_files_dir(request.project_root, request.agent_files, green) as files_dir,
+            lictor_tools_dir(request.project_root) as tools,
+        ):
             files = str(files_dir) if files_dir is not None else None
-            prompt = self._prompt(request, template, files, scope)
+            prompt = self._prompt(request, template, files, scope, tools)
 
             sid = request.scenario.id.value
             prefix = attempt_prefix(request.project_root, request.run_id, sid, request.attempt_slot)
@@ -217,7 +242,7 @@ class RefactorScenario:
                 cwd=request.project_root,
                 model=request.model,
                 effort=request.effort,
-                allowed_tools=agent_tools_with_files(request.allowed_tools, files),
+                allowed_tools=tools.call_rules(request.allowed_tools, files),
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
@@ -251,6 +276,7 @@ class RefactorScenario:
             changed=bool(outcome.tree and self.vcs.changes(outcome.tree)),
             failed_at=outcome.failed_at if rejected else None,
             error=outcome.error if rejected else None,
+            declared=judged_open(outcome.agent_result.declared_open, [i for i, _ in asked]),
         )
 
     def _prompt(
@@ -259,6 +285,7 @@ class RefactorScenario:
         template: str,
         files: str | None,
         scope: RefactorScope,
+        tools: LictorTools,
     ) -> str:
         measures = _runnable_measures(request, files)
         code = code_controls(request.controls)
@@ -273,6 +300,7 @@ class RefactorScenario:
             ),
             "{cambiados}": ", ".join(changed) or "nada",
             "{alcance}": scope_rule(scope),
+            "{regla_borrar}": remove_text(tools.remove),
             "{refactor_hints}": request.refactor_hints,
             "{writable}": ", ".join(request.paths_writable),
             "{protected}": ", ".join(request.paths_protected),
@@ -281,7 +309,7 @@ class RefactorScenario:
             "{regla_verdes}": greens_rule(len(request.green_ids), "refactor")
             + guarded_rule(request.guarded_ids),
             **agent_command_lines(
-                request.allowed_tools,
+                tools.call_rules(request.allowed_tools, files),
                 request.check_commands,
                 request.fixes,
                 files,
@@ -291,6 +319,7 @@ class RefactorScenario:
             "{tests_unitarios}": unit_tests_rule(guards_tests(request.baseline)),
             "{descartes}": discards_text(guards_tests(request.baseline)),
             "{medidas_del_codigo}": _code_text(request, code, files, scope),
+            "{abiertos}": open_rule(scope_findings(scope, request.baseline)),
             # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
@@ -312,12 +341,17 @@ def _code_text(
     """What the green left of each control that measures the code, and how to measure it.
 
     One block per control, in the order they were declared: the functions above a complexity
-    limit (ADR-0013) and the clones (ADR-0014) on the lines the scenario changed, and one line
-    counting the rest (F84); then the rule of the public API (ADR-0017).
+    limit (ADR-0013), the clones (ADR-0014) and the dead modules (0.36.0) on what the scenario
+    changed, each with its id; then the files it added with a scratch name, one line counting
+    the rest (F84), and the rule of the public API (ADR-0017).
     """
+    asked = scope_findings(scope, request.baseline)
     texts = [
-        text for control in controls if (text := _control_text(request, control, files, scope))
+        text
+        for control in controls
+        if (text := _control_text(request, control, files, scope, asked))
     ]
+    texts.append(scratch_text(scope.scratch, {f.path: i for i, f in asked if f.control is None}))
     texts.append(outside_scope(baseline_findings(request.baseline), scope))
     # The public API has no findings to name: only what the green already broke (ADR-0017).
     if any(m.breaks is not None for m in request.baseline.values()):
@@ -330,15 +364,79 @@ def _control_text(
     control: CommandControl,
     files: str | None,
     scope: RefactorScope,
+    asked: Sequence[tuple[str, OpenFinding]],
 ) -> str:
+    """One control's block, each finding with its id: `scope_findings` lists a control's
+    findings in the order its block names them, so the ids go by position, never by key."""
     measure = request.baseline.get(control.id)
     findings = measure.findings if measure else None
-    command = agent_command(control, files)
-    if control.report == "duplication":
-        repeated = findings if isinstance(findings, Duplication) else None
-        return refactor_duplication_text(repeated, scope.clones_of(repeated), command)
+    text = _BLOCKS.get(control.report, _complexity_block)
+    labels = [i for i, finding in asked if finding.control == control.id]
+    return text(findings, scope, agent_command(control, files), labels)
+
+
+def _complexity_block(
+    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
+) -> str:
     over = findings if isinstance(findings, OverLimit) else None
-    return refactor_complexity_text(over, scope.functions_of(over), command)
+    return refactor_complexity_text(over, scope.functions_of(over), command, labels)
+
+
+def _duplication_block(
+    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
+) -> str:
+    repeated = findings if isinstance(findings, Duplication) else None
+    return refactor_duplication_text(repeated, scope.clones_of(repeated), command, labels)
+
+
+def _structure_block(
+    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
+) -> str:
+    structure = findings if isinstance(findings, Structure) else None
+    modules = [m for m in structure.modules if m in scope.modules] if structure else []
+    return refactor_structure_text(structure, modules, command, labels)
+
+
+# The block of each kind of report that measures the code, by `report`; complexity otherwise.
+type _Block = Callable[[object, RefactorScope, str | None, Sequence[str]], str]
+_BLOCKS: Final[Mapping[str, _Block]] = {
+    "duplication": _duplication_block,
+    "structure": _structure_block,
+}
+
+
+def scratch_text(scratch: Sequence[str], ids: Mapping[str, str]) -> str:
+    """The prompt's block on the files the scenario added with a scratch name (0.36.0)."""
+    if not scratch:
+        return ""
+    lines = [f"- {ids[path]} {path}" if path in ids else f"- {path}" for path in scratch]
+    return "\n".join(
+        [
+            "Ficheros que añadió este escenario con un nombre provisional (tmp, probe, scratch, "
+            "debug):",
+            *lines,
+            "Cámbiales el nombre para que diga lo que contienen: créalos con Write en su sitio "
+            "nuevo y borra el viejo. Un fichero de tests se renombra o se integra en otro, nunca "
+            "se borra sin más: pasarían menos tests y el refactor se descarta. Si el nombre ya es "
+            "el bueno, déjalo y dilo en la línea LICTOR: OPEN.",
+        ]
+    )
+
+
+def open_rule(asked: Sequence[tuple[str, OpenFinding]]) -> str:
+    """How the refactor says why it left a finding open, when it was asked any (0.36.0).
+
+    The reasons are only told to the person: what stays open is measured, never declared.
+    """
+    if not asked:
+        return ""
+    example = asked[0][0]
+    return (
+        "Lo que se te pide arriba es tu objetivo. Lo que no cierres seguirá abierto y la persona "
+        "lo verá; si lo dejas a propósito, di por qué terminando tu respuesta con una línea "
+        f'`{OPEN_MARK} {{"{example}": "<motivo en una frase>"}}`, una entrada por id. La línea '
+        "no cambia lo que se verifica ni lo que se mide: solo explica a la persona lo que queda."
+    )
 
 
 def _green_left(baseline: Mapping[str, Measure]) -> dict[str, dict[str, int]]:

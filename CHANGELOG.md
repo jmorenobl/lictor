@@ -28,8 +28,8 @@ en su significado se anota en «Cambiado».
   `"stage": "check"` que declara un perfil (enmienda de ADR-0007): un run no lo ejecuta y el
   agente no lo recibe. Nivel L2, modo `block`; para solo verlo, `{"id": "suite", "mode":
   "measure"}`, y para quitarlo, `{"id": "suite", "enabled": false}`. Corre en el entorno vacío de
-  la verificación: si recoge tests que necesitan un servicio, acota su `run` o quítalo. El perfil
-  sigue siendo `python-uv@0.4`.
+  la verificación: si recoge tests que necesitan un servicio, acota su `run` o quítalo. Llega con
+  `python-uv@0.5`.
 - **Complejidad con lizard en `generic` (enmienda de 0.36.0 del ADR-0010).** Un control con
   `report: "lizard"` lee el CSV de `lizard --csv` como un informe de complejidad, con su `limit`:
   mide, bloquea y alimenta el refactor como el de `python-uv`, en cualquier lenguaje que lizard
@@ -37,6 +37,30 @@ en su significado se anota en «Cambiado».
   límites y dos `banned_patterns`: `# lizard forgive`, que saca una función del informe, y
   `GENERATED CODE`, que hace que lizard deje de leer el fichero). Un método conserva su clase
   (`A::m`), como lo escribe la orden del agente.
+- **El umbral es el objetivo del refactor, y el run dice lo que quedó abierto (enmienda de 0.36.0
+  del ADR-0010).** El prompt del refactor numera cada hallazgo de lo que cambió su escenario
+  (`C1` una función por encima del límite, `D1` un clon, `M1` un módulo muerto, `N1` un nombre
+  provisional) y pide cerrarlo; lo que deje a propósito lo explica en una última línea
+  `LICTOR: OPEN {"C1": "motivo"}`. Lo abierto se mide, nunca se declara: un refactor que baja una
+  función sin llegar al límite se aplica, y el motivo solo lo lee la persona. `report.md` nombra
+  lo abierto de cada refactor y añade la sección «Diseño»; la última línea del run dice
+  «Diseño del trabajo: queda por cerrar 1 función por encima de 10 (ver report.md).»; «Diseño: sin
+  medir en este run.» si nada midió HEAD, y «Diseño: ningún control mide el código.» si ningún
+  control lo mide; `run.finished` lo guarda en `design_open` y `design_gap`. El diseño nunca
+  bloquea un verde ni cambia el código de salida. `lictor check` y `report.md` dicen cuántos
+  módulos muertos mide `structure`.
+- **Control `structure` en `python-uv@0.5`**: mide los módulos muertos, los que solo tienen su
+  docstring (salvo `__init__.py` y `conftest.py`) y los que tapa un paquete con su mismo nombre
+  (`x.py` junto a `x/__init__.py`). Mide sin bloquear, y un refactor no puede dejar más que su
+  verde. Un módulo tapado por un paquete que tocó el verde, el refactor puede borrarlo aunque el
+  verde no lo cambiara, y solo borrarlo.
+- **Nombres provisionales**: un fichero que añade un escenario con `tmp`, `probe`, `scratch` o
+  `debug` como palabra de su nombre (`test_tmp_probe.py`) se pide renombrar al refactor, en
+  cualquier perfil, si está en `paths.writable`, no es generado ni prohibido. Un fichero de tests
+  se renombra, nunca se borra.
+- **El agente puede borrar ficheros.** El implementador y el refactor reciben una orden de Lictor,
+  `lictor_remove.py`, que borra solo dentro de su copia (ni directorios, ni `.git`, ni `.lictor`;
+  todo o nada), y el prompt la nombra también entre lo que Bash admite. Mover un fichero es crearlo con Write y borrar el viejo.
 
 ### Cambiado
 
@@ -100,7 +124,6 @@ en su significado se anota en «Cambiado».
   más (170 → 220 MB).
 - **Un run empezado con la 0.35.x no se reanuda con esta versión**: el `prepare` y el entorno del
   perfil cambian la huella de la configuración. Integra la rama del run y lanza `lictor run --new`.
-  El perfil sigue en `python-uv@0.4`.
 - **El rechazo del driver nombra todos los escenarios sin test, no el primero.** Con escenarios
   pendientes en varios ficheros, cada rechazo nombraba uno y el reintento arreglaba solo ese: dos
   runs seguidos acababan con 10 sin implementar nada. Ahora el mapeo junta en un solo mensaje cada
@@ -132,6 +155,10 @@ en su significado se anota en «Cambiado».
   agotado lo llaman «driver de HEAD (sin agente)». Antes, cada `run --new` llamaba al driver
   aunque HEAD ya tuviera sus tests. Los remedios que prometían que `--new` reescribe el driver
   dicen ahora que lo vuelve a juzgar.
+- **`python-uv@0.4` ya no existe: usa `python-uv@0.5`**, que añade los controles `structure` y
+  `suite` y compila el bytecode de lo que instala `prepare`.
+- **El control `api` de `python-uv` no cuenta un módulo tapado por un paquete**: el import llega
+  al paquete, así que borrar el módulo no rompe ningún nombre público.
 
 ### Corregido
 

@@ -27,7 +27,13 @@ from lictor.domain.errors import InternalLictorError
 from lictor.domain.generated import without_generated
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import PersonTests, WaitRules, judge_person_tests, with_overdue
-from lictor.domain.reports import ComplexityReport, DuplicationReport, JUnitReport, ReportOf
+from lictor.domain.reports import (
+    ComplexityReport,
+    DuplicationReport,
+    JUnitReport,
+    ReportOf,
+    StructureReport,
+)
 from lictor.domain.results import (
     CommandEntry,
     CommandOutcome,
@@ -56,6 +62,7 @@ from lictor.domain.verdicts import (
     exit_code_verdict,
     junit_verdict,
     mutation_verdict,
+    structure_verdict,
 )
 
 
@@ -84,7 +91,7 @@ def read_and_judge(
         case "mutation":
             mutation = readers.mutation.read(report_path)
             return Judged(mutation, mutation_verdict(mutation, run))
-        case "complexity" | "lizard" | "duplication" | "api":
+        case "complexity" | "lizard" | "duplication" | "structure" | "api":
             return _judge_the_code(readers, rule, report_path, run, api_base)
         case _:
             assert_never(rule.report)
@@ -101,6 +108,9 @@ def _judge_the_code(
     if rule.report == "duplication":
         duplication = readers.duplication.read(report_path)
         return Judged(duplication, duplication_verdict(duplication, run))
+    if rule.report == "structure":
+        structure = readers.structure.read(report_path)
+        return Judged(structure, structure_verdict(structure, run))
     if rule.report == "api":
         api = compare_api(readers.api.read(report_path), api_base)
         return Judged(api, api_verdict(api, run))
@@ -264,7 +274,7 @@ def lent_note(step: Step, entry: ControlEntry) -> str | None:
 
 
 @dataclass(frozen=True)
-class _WithoutGenerated[R: (ComplexityReport, DuplicationReport)]:
+class _WithoutGenerated[R: (ComplexityReport, DuplicationReport, StructureReport)]:
     """A reader of a measure of the code that leaves out the generated paths (ADR-0024)."""
 
     reader: ReportReader[R]
@@ -285,4 +295,5 @@ def measuring_without(readers: ReportReaders, generated: Sequence[str]) -> Repor
         complexity=_WithoutGenerated(readers.complexity, patterns),
         lizard=_WithoutGenerated(readers.lizard, patterns),
         duplication=_WithoutGenerated(readers.duplication, patterns),
+        structure=_WithoutGenerated(readers.structure, patterns),
     )

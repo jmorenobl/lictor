@@ -301,6 +301,9 @@ def test_changed_paths_name_what_a_commit_changes_renames_as_two(
 
     assert sorted(cli.changed_paths(base, commit.sha)) == ["LEEME.md", "README.md", "src/a.py"]
     assert cli.changed_paths(base, base) == []
+    # 0.36.0: what it added, whose name may say it was meant to go; a rename adds its new path.
+    assert sorted(cli.added_paths(base, commit.sha)) == ["LEEME.md", "src/a.py"]
+    assert cli.added_paths(base, base) == []
 
 
 def test_a_repairs_copy_starts_from_its_attempts_tree_and_is_measured_against_it(
