@@ -116,3 +116,33 @@ Reopening a sealed driver inside a run when the implementer finds it defective (
 seal mid-run; letting a fresh driver change the greens' driver, with the greens it reaches proved
 again by the interface's impostor; a warning for a Then no implementation can meet (S69); and
 whether `--conflict amend` returns.
+
+## Amendment for 0.36.0 (2026-12-15): HEAD's driver is judged before any agent writes one
+
+**Amendment for 0.36.0.** A fresh driver is one not sealed in this worktree, whoever wrote it.
+When no green is reopened, nothing is retired and HEAD's driver files name every pending
+scenario (a hint that only picks the cheaper path and decides no verdict), the first judgement
+is of HEAD's driver, with no agent call (attempt 0, outside `max_driver_attempts`). It is a
+fresh driver's judgement, whole and from scratch (point 1): the previous worktree's `unproved`
+is neither read nor needed, since git holds no green for those scenarios. A rejection leads to
+point 7's repair, whose copy is the judged driver; a green that fails on HEAD stops the run
+with 10. Attempt 0 reads no scenario for conflicts, and proves nothing more of the greens'
+tests than any fresh driver does (see «Not decided here»); the driver files changed since the
+last commit of a run are told at the seal.
+
+Point 7 changes for a base identical to HEAD: after attempt 0 there is no tree of its own, and
+the copy of HEAD *is* the attempt to repair. Its prompt says the copy holds the project's driver
+Lictor already judged, asks to repair it, and keeps the tests left to a person as they are, as for
+any copy that holds its attempt. A copy identical to HEAD after an agent's attempt still starts
+over, as before.
+
+Nothing retired is also a condition of correctness, not only of cost: a driver taken from HEAD as
+it is gets no driver commit, and only that commit says which greens were retired
+(`Lictor-Retired`). With no driver commit, the seal names HEAD's commit and puts no public name
+down to it (HEAD may be a person's commit or a merge). ADR-0004 (point 3) and ADR-0011 don't
+change: the impostors judge exactly the new pending tests, and nothing is registered on a seal
+that didn't judge it. Encina's two `--new` runs with the tests already in HEAD would have saved
+their first driver call (0,23 $ and 0,33 $, 1 min 30 s and 1 min 55 s), which changed no file;
+in both the red then rejected HEAD's driver, so the repair call stays. Most of the time went to
+the red check's runs alone, which ran the whole acceptance (the plugin of `oracle.targets`
+selected by marks a project's `pytest_bdd_apply_tag` had removed): a separate fix.

@@ -424,6 +424,7 @@ class RunProgress:
             CONFLICT_DECIDED: self._conflict_decided,
             ASSERTION_DECIDED: self._assertion_decided,
             SCENARIO_ASSERTED: self._asserted,
+            "lictor.driver.planned.v1": self._driver_planned,
         }
 
     def _owner(self, event: Event) -> Spend:
@@ -518,17 +519,35 @@ class RunProgress:
         where = f" en {failed_at}" if failed_at else ""
         return [*fixed, f"{event.scenarioid}: el intento {event.data.get('attempt')} falló{where}."]
 
+    @staticmethod
+    def _driver_planned(event: Event) -> list[str]:
+        """HEAD's driver judged first, with no agent call (attempt 0, 0.36.0); nothing else."""
+        if not event.data.get("head_first"):
+            return []
+        pending = _strings(event.data.get("pending"))
+        named = (
+            "el escenario pendiente"
+            if len(pending) == 1
+            else f"los {len(pending)} escenarios pendientes"
+        )
+        return [
+            "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran "
+            f"{named}."
+        ]
+
     def _driver_rejected(self, event: Event) -> list[str]:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")
         timing = red_timing_text(event.data)
         took = f"; {timing}" if timing else ""
-        return [f"driver: el intento {attempt} se rechazó ({reason}{took})."]
+        which = "el driver de HEAD (sin agente)" if attempt == 0 else f"el intento {attempt}"
+        return [f"driver: {which} se rechazó ({reason}{took})."]
 
     def _driver_sealed(self, event: Event) -> list[str]:
         spend = self.spend(DRIVER_OWNER)
         timing = red_timing_text(event.data)
         took = f", {timing}" if timing else ""
-        lines = [f"driver: sellado ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
+        what = "el de HEAD, sellado" if event.data.get("from_head") else "sellado"
+        lines = [f"driver: {what} ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
         self.to_assert = _strings(event.data.get("to_assert"))
         if self.to_assert:
             lines.append(f"⚠ {to_assert_line(self.to_assert)}")

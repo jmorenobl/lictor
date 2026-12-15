@@ -113,6 +113,7 @@ from lictor.domain.declared_conflict import (
     rejection_note,
     state_record,
 )
+from lictor.domain.driver_head import judges_head_first, named_in
 from lictor.domain.driver_rejections import (
     DriverRejection,
     driver_conflict_reason,
@@ -213,6 +214,7 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    ScenarioClass,
     broken_guarded,
     collateral_candidates,
     guarded_quarantine_note,
@@ -262,6 +264,11 @@ def reduce_totals(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
         b.get("verify_duration_ms", 0)
     )
     return base
+
+
+def _from_head(state: Mapping[str, Any]) -> bool:
+    """Whether the red check judges HEAD's driver with no agent call before it (attempt 0)."""
+    return bool(state.get("head_first")) and state.get("driver_attempts") == 0
 
 
 class GraphState(TypedDict, total=False):
@@ -319,6 +326,8 @@ class GraphState(TypedDict, total=False):
     seal_ok: bool
     # Why a run with nothing pending ends with 0, once HEAD passed every green (0.36.0).
     idle_reason: str | None
+    # A fresh driver judged as HEAD holds it before any agent writes one: attempt 0 (0.36.0).
+    head_first: bool
     resume_to: str | None
     reopened: list[str]
     retired: list[str]  # green in git, no longer in the specification (S23)
@@ -795,7 +804,41 @@ class _GraphNodes:
         idle = nothing_pending_reason(classes, retired)
         if idle is not None:
             return {**loaded, "driver_fresh": False, "idle_reason": idle}
-        return loaded
+        if seal_ok:
+            return loaded
+        return {**loaded, **self._head_first(state, classes, retired)}
+
+    def _head_first(
+        self, state: GraphState, classes: Mapping[str, ScenarioClass], retired: Sequence[str]
+    ) -> dict[str, Any]:
+        """Whether a fresh driver is judged as HEAD holds it before any agent writes one
+        (attempt 0, 0.36.0): what HEAD's driver files name is only a hint for that choice."""
+        pending = [sid for sid, cls in classes.items() if cls != "green"]
+        eligible = not retired and "reopened" not in classes.values()
+        named = named_in(self._driver_texts(), pending) if eligible else frozenset()
+        head_first = judges_head_first(classes, retired, named)
+        self.ctx.event_log.append(
+            new_event(
+                self.ctx.clock,
+                "lictor.driver.planned.v1",
+                state["run_id"],
+                data={
+                    "head_first": head_first,
+                    "pending": pending,
+                    "named": sorted(named) if eligible else None,
+                },
+            )
+        )
+        # The red check's node counts from 1 without it: attempt 0 is outside the limit.
+        return {"head_first": True, "driver_attempts": 0} if head_first else {}
+
+    def _driver_texts(self) -> Iterator[str]:
+        """The text of each file under the driver's paths at HEAD, but the `.feature` files."""
+        vcs = self.ctx.vcs
+        for root in self.ctx.paths_driver:
+            for path in vcs.list_files("HEAD", root):
+                if not path.endswith(".feature"):
+                    yield vcs.read_bytes("HEAD", path).decode("utf-8", errors="replace")
 
     def _scenario_event(self, state: GraphState, kind: str, sid: str, commit: str) -> None:
         self.ctx.event_log.append(
@@ -961,6 +1004,7 @@ class _GraphNodes:
                     acceptance_run=self.ctx.acceptance_run,
                     driver_fresh=state.get("driver_fresh", True),
                     driver_attempts=state.get("driver_attempts", 1),
+                    from_head=_from_head(state),
                     max_driver_attempts=self.ctx.max_driver_attempts,
                     driver_paths=self.ctx.paths_driver,
                     all_scenario_ids=all_sids,
@@ -1024,7 +1068,11 @@ class _GraphNodes:
         rejections = rejections_from_record(state.get("driver_rejections"))
         head = self.ctx.vcs.get_tree("HEAD")
         base = base_after_red(
-            res.failed_at, state.get("attempt_tree"), head, state.get("driver_discarded", [])
+            res.failed_at,
+            state.get("attempt_tree"),
+            head,
+            state.get("driver_discarded", []),
+            judged_head=_from_head(state),
         )
         return {
             "last_verify": {"ok": False},

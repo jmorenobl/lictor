@@ -44,6 +44,17 @@ _KIND_TEXT: Mapping[str, str] = {
 }
 
 
+# The attempt that judges HEAD's driver as it is, before any agent call (0.36.0).
+HEAD_ATTEMPT = 0
+
+
+def attempt_name(attempt: int) -> str:
+    """How an attempt is named in a sentence: attempt 0 is HEAD's driver, judged with no agent."""
+    if attempt == HEAD_ATTEMPT:
+        return "el driver de HEAD (sin agente)"
+    return f"el intento {attempt}"
+
+
 def _line(rejection: DriverRejection) -> str:
     if rejection.kind == "control" and rejection.controls:
         names = ", ".join(f"'{cid}'" for cid in rejection.controls)
@@ -54,7 +65,12 @@ def _line(rejection: DriverRejection) -> str:
     declared = f" ({rejection.declared})" if rejection.declared else ""
     tests = "; ".join(f"{sid}: {kind_text(kind)}" for sid, kind in rejection.tests)
     each = f"\n  {tests}." if tests else ""
-    return f"- Intento {rejection.attempt}: {cause}{declared}.{each}"
+    which = (
+        "Driver de HEAD (sin agente)"
+        if rejection.attempt == HEAD_ATTEMPT
+        else f"Intento {rejection.attempt}"
+    )
+    return f"- {which}: {cause}{declared}.{each}"
 
 
 def driver_exhausted_reason(
@@ -64,12 +80,19 @@ def driver_exhausted_reason(
     error, and the note on `"driver": false` if a control rejected any of them."""
     controls = sorted({cid for rejection in rejections for cid in rejection.controls})
     parts = [
-        "\n".join([f"Driver rechazado tras {attempts} intentos:", *map(_line, rejections)]),
+        "\n".join([_exhausted_headline(attempts, rejections), *map(_line, rejections)]),
         f"Último error:\n{last_error.strip()}",
     ]
     if controls:
         parts.append(driver_controls_note(controls))
     return "\n\n".join(parts)
+
+
+def _exhausted_headline(attempts: int, rejections: Sequence[DriverRejection]) -> str:
+    """How many attempts the agent spent, and whether HEAD's driver was judged before them."""
+    spent = "1 intento" if attempts == 1 else f"{attempts} intentos"
+    head = any(r.attempt == HEAD_ATTEMPT for r in rejections)
+    return f"Driver rechazado tras {spent}{' y el driver de HEAD' if head else ''}:"
 
 
 def driver_conflict_reason(conflict: DeclaredConflict, error: str) -> str:

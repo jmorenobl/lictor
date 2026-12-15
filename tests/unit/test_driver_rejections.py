@@ -6,6 +6,7 @@ from lictor.domain.declared_conflict import DeclaredConflict, judge_declaration
 from lictor.domain.driver_rejections import (
     DriverRejection,
     accepted_before,
+    attempt_name,
     driver_conflict_reason,
     driver_exhausted_reason,
     last_judged,
@@ -17,6 +18,21 @@ from lictor.domain.model import ConflictDeclaration
 
 _ARCH = DriverRejection(1, "control", ("arquitectura",))
 _RED = DriverRejection(2, "regla_del_rojo")
+
+
+def test_attempt_0_is_named_as_heads_driver_judged_with_no_agent() -> None:
+    """0.36.0: attempt 0 is outside `max_driver_attempts`, and the reason says so."""
+    head = DriverRejection(0, "mapeo")
+
+    reason = driver_exhausted_reason(1, (head, DriverRejection(1, "regla_del_rojo")), "x")
+
+    assert reason.splitlines()[:3] == [
+        "Driver rechazado tras 1 intento y el driver de HEAD:",
+        "- Driver de HEAD (sin agente): un test no se pudo asociar a su escenario.",
+        "- Intento 1: el rojo no es válido.",
+    ]
+    assert attempt_name(0) == "el driver de HEAD (sin agente)"
+    assert attempt_name(2) == "el intento 2"
 
 
 def test_the_exhausted_driver_names_the_cause_of_every_attempt() -> None:

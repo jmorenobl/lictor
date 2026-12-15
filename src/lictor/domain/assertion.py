@@ -205,7 +205,8 @@ def _waited_problem(found: ProbedTest, moment: Moment) -> str:
 # What a test held at the end can do (ADR-0026): nobody implements its scenario in this run.
 WAITED_REMEDY: Final = (
     "El test de la persona espera a un escenario que nadie implementará en este run: átalo a "
-    "otro, o rehaz el driver con `--new`"
+    "otro, o corrige el driver en el checkout y lanza `--new`, que juzga el driver de HEAD tal "
+    "como esté, sin reescribirlo"
 )
 
 

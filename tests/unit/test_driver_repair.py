@@ -8,6 +8,7 @@ from lictor.domain.driver_repair import (
     FROM_HEAD,
     GONE,
     IDS_MAX_CHARS,
+    JUDGED,
     TAMPERED,
     UNCHANGED,
     UNREADABLE,
@@ -41,6 +42,55 @@ def test_a_red_checks_rejection_leaves_its_tree_unless_it_tampered_or_is_heads(
     failed_at: str, tree: str | None, expected: RepairBase
 ) -> None:
     assert base_after_red(failed_at, tree, "head") == expected
+
+
+@pytest.mark.parametrize(
+    ("failed_at", "expected"),
+    [
+        ("mapeo", RepairBase(reason=JUDGED)),
+        ("escenarios", RepairBase(reason=JUDGED)),
+        ("L0-supresiones", RepairBase(reason=JUDGED)),
+        # What changed outside the copy is still not trusted, HEAD's driver or not.
+        ("L0-estado", RepairBase(reason=TAMPERED)),
+        ("L0-entorno", RepairBase(reason=ENVIRONMENT)),
+    ],
+)
+def test_attempt_0s_rejection_leaves_heads_driver_as_the_attempt_to_repair(
+    failed_at: str, expected: RepairBase
+) -> None:
+    """0.36.0: HEAD's driver judged with no agent call has no tree of its own, and its copy is
+    the attempt, not a start over."""
+    base = base_after_red(failed_at, None, "head", judged_head=True)
+
+    assert base == expected
+    assert base.holds_attempt is (expected.reason == JUDGED)
+    assert base_from_record(base.record()) == base
+
+
+def test_a_copy_holds_the_attempt_with_its_tree_or_as_heads_judged_driver() -> None:
+    assert RepairBase(tree="t1").holds_attempt
+    assert RepairBase(reason=JUDGED).holds_attempt
+    assert not RepairBase(reason=UNCHANGED).holds_attempt
+    assert not FROM_HEAD.holds_attempt
+
+
+def test_the_repair_after_attempt_0_repairs_the_judged_driver() -> None:
+    """Fable's review: not «tu copia parte del proyecto … escribe el driver», and the tests a
+    person decides are kept as they are, since the copy has them."""
+    previous = DriverRejection(0, "mapeo", tests=(("C", RESPECIFIED),), accepted=("A",))
+
+    block = repair_block(RepairBase(reason=JUDGED), [previous], "Falta el test de B")
+
+    parts = block.split("\n\n")
+    assert parts[0] == (
+        "Tu copia tiene el driver del proyecto, que Lictor ya juzgó sin llamar a ningún agente: "
+        "repáralo. Corrige lo que se dice abajo y conserva lo demás; Lictor vuelve a juzgar el "
+        "driver entero."
+    )
+    assert parts[1].startswith("En el driver de HEAD (sin agente) el rojo aceptó los tests de A.")
+    assert parts[2] == "El intento anterior falló:\nFalta el test de B"
+    assert parts[3] == "No cambies los tests de C: los decide una persona."
+    assert block.endswith("rehaz un fichero entero en vez de repararlo, sin cambiar esos tests.")
 
 
 def test_a_kept_tree_keeps_what_lictor_discarded_from_it() -> None:

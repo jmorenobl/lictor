@@ -244,6 +244,107 @@ def test_check_red_fresh_driver_success(tmp_path: Path) -> None:
     vcs.changed_paths.assert_called_once_with("head-tree", "driver-tree")
 
 
+def test_heads_driver_judged_with_no_agent_seals_without_a_driver_commit(tmp_path: Path) -> None:
+    """0.36.0, attempt 0: HEAD's driver as it is. Nothing is committed for it, no public name is
+    put down to HEAD (a person's commit, or a merge), and the driver files changed since the
+    newest commit of a run are told instead."""
+    use_case, req, vcs, spec_source, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.get_head_sha.return_value = "head_sha"
+    vcs.trailer_commits.return_value = [("run_sha", ["R0"]), ("older", ["R-1"])]
+
+    result = use_case.execute(req)
+
+    assert result.ok is True
+    vcs.commit_tree.assert_not_called()
+    vcs.advance_head.assert_not_called()
+    assert vcs.export_tree.call_args.args[0] == "HEAD"
+    spec_source.write_seal.assert_called_once()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["attempt"], sealed.data["commit"]) == (0, "head_sha")
+    assert (sealed.data["from_head"], sealed.data["public_names"]) == (True, None)
+    assert sealed.data["driver_changed"] == ["tests/acceptance/test_iva.py"]
+    vcs.trailer_commits.assert_called_once_with("Lictor-Run")
+    vcs.changed_paths.assert_any_call("run_sha", "HEAD")
+    assert (tmp_path / ".lictor" / "runs" / "20261030-140000-abcd" / "driver" / "000-red").is_dir()
+
+
+def test_a_driver_sealed_as_head_holds_it_with_no_run_before_says_nothing_changed(
+    tmp_path: Path,
+) -> None:
+    use_case, req, vcs, _, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.trailer_commits.return_value = []
+
+    assert use_case.execute(req).ok is True
+
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["driver_changed"] is None
+
+
+def test_a_resume_that_finds_this_runs_driver_commit_at_head_still_names_it_the_drivers(
+    tmp_path: Path,
+) -> None:
+    """A kill after the driver's commit: HEAD is this run's driver, not one sealed as HEAD
+    holds it, and what it created is measured as before (S64)."""
+    use_case, req, vcs, _, event_log = _sealing_check(tmp_path, tree="head-tree")
+    vcs.get_trailers.return_value = ["20261030-140000-abcd"]
+
+    assert use_case.execute(req).ok is True
+
+    vcs.commit_tree.assert_not_called()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert "from_head" not in sealed.data
+    assert "driver_changed" not in sealed.data
+
+
+def test_a_green_that_fails_on_heads_driver_stops_as_with_a_sealed_one(tmp_path: Path) -> None:
+    """Fable's review of point 3: at attempt 0 no agent touched anything, so a green that fails
+    is HEAD's; no agent is asked to rewrite a green's test."""
+    use_case, req, vcs, spec_source, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    reader = use_case.reader
+    assert isinstance(reader, MagicMock)
+    broken = TestCaseResult(name="test_iva_001", status="failure", message="assert 120 == 121")
+    pending = TestCaseResult(name="test_iva_002", status="failure", message="assert 1 == 2")
+    reader.read.return_value = JUnitReport((broken, pending))
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(req)
+
+    assert str(raised.value).startswith("Un escenario en verde no pasa en HEAD")
+    assert "test_iva_001" in str(raised.value)
+    assert _rejection(event_log).data["final"] is True
+    assert _rejection(event_log).data["attempt"] == 0
+    spec_source.write_seal.assert_not_called()
+    vcs.commit_tree.assert_not_called()
+
+
+def test_a_pending_test_heads_driver_holds_and_the_interface_proves_registers_on_head(
+    tmp_path: Path,
+) -> None:
+    """Fable's review: the code already meets a pending scenario whose test HEAD holds; the
+    interface proves it, and its registration is the only commit, on HEAD."""
+    use_case, request, event_log, _, _, vcs = _interface_check(
+        tmp_path, _proved_reports(), tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.commit_tree.side_effect = [Candidate("registro", "head-tree", "head")]
+    vcs.get_head_sha.return_value = "head"
+
+    result = use_case.execute(request)
+
+    assert result.scenario_status == {"IVA-001": "pending", "IVA-002": "green"}
+    [registration] = vcs.commit_tree.call_args_list
+    assert registration.kwargs["message"] == "test(IVA-002): ya se cumplía"
+    assert registration.kwargs["parent"] == "head"
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["commit"], sealed.data["from_head"]) == ("head", True)
+    assert sealed.data["already_met"] == ["IVA-002"]
+
+
 def test_a_repair_is_measured_against_the_tree_it_started_from(tmp_path: Path) -> None:
     """0.33.0, second part: what the repair changed over its base, what the attempt before
     accepted, and what it no longer accepts, for deciding the attempts against whole ones."""

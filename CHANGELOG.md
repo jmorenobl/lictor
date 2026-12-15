@@ -28,6 +28,18 @@ en su significado se anota en «Cambiado».
 - **El presupuesto se comprueba también antes de cada llamada del driver** (enmienda de
   ADR-0023): si la invocación ya lo gastó, el run se pausa antes del driver con salida 60, y el
   mensaje dice que se detuvo antes de llamarlo.
+- **`run --new` juzga el driver de HEAD antes de llamar a ningún agente** (enmienda de ADR-0025).
+  Si ningún verde se reabre, nada se retira y los ficheros del driver de HEAD nombran cada
+  escenario pendiente, el rojo juzga ese driver tal como está, sin llamada: el intento 0, fuera
+  de `max_driver_attempts`. Es el juicio de un driver nuevo, entero y desde cero. Si lo sella, no
+  hay commit de driver: `driver.sealed` dice `from_head: true`, no atribuye ninguna interfaz a
+  HEAD y nombra los ficheros del driver cambiados desde el último commit de un run, y el informe
+  también. Si lo rechaza, la llamada del driver lo repara con ese rechazo: su copia es el driver
+  juzgado, y no cambia los tests que decide una persona. Un verde que no pasa en el intento 0
+  acaba con 10, como con el driver sellado. El informe, la terminal y el motivo de un driver
+  agotado lo llaman «driver de HEAD (sin agente)». Antes, cada `run --new` llamaba al driver
+  aunque HEAD ya tuviera sus tests. Los remedios que prometían que `--new` reescribe el driver
+  dicen ahora que lo vuelve a juzgar.
 
 ## [0.35.0] - 2026-12-11
 

@@ -47,7 +47,8 @@ def test_the_outcome_names_what_a_person_didnt_assert_and_the_way_on() -> None:
         "Sin afirmar: A. Su test pasa, Lictor no pudo probar que compruebe el resultado y la "
         "persona no lo afirmó: queda pendiente. El run siguiente en este worktree te volverá a "
         "preguntar. Corrige el test a mano y relanza, o empieza con un driver fresco que lo "
-        "rehaga: `lictor run --new --branch <nombre> --replace` desde el checkout principal."
+        "juzgue de nuevo: `lictor run --new --branch <nombre> --replace` desde el checkout "
+        "principal, que juzga tal como esté el test que HEAD ya tenga, sin reescribirlo."
     )
     assert to_assert_outcome(["A", "B"]).startswith(
         "Sin afirmar: A, B. Sus tests pasan, Lictor no pudo probar que comprueben el resultado y "

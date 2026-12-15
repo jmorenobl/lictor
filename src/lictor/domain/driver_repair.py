@@ -16,17 +16,27 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from lictor.domain.driver_rejections import DriverRejection, last_judged
+from lictor.domain.driver_rejections import DriverRejection, attempt_name, last_judged
 from lictor.domain.driver_verdict import DriverJudgement, regressions, verdict_of
 
-HeadReason = Literal["manipulacion", "entorno", "sin_cambios", "ilegible", "ausente"]
+HeadReason = Literal["manipulacion", "entorno", "sin_cambios", "ilegible", "ausente", "juzgado"]
 
 TAMPERED: Final = "manipulacion"
 ENVIRONMENT: Final = "entorno"
 UNCHANGED: Final = "sin_cambios"
 UNREADABLE: Final = "ilegible"
 GONE: Final = "ausente"
-_REASONS: Final[tuple[HeadReason, ...]] = (TAMPERED, ENVIRONMENT, UNCHANGED, UNREADABLE, GONE)
+# HEAD's driver as it is, judged with no agent call (attempt 0, 0.36.0): the copy of HEAD is the
+# attempt it repairs, though git keeps no tree of its own for it.
+JUDGED: Final = "juzgado"
+_REASONS: Final[tuple[HeadReason, ...]] = (
+    TAMPERED,
+    ENVIRONMENT,
+    UNCHANGED,
+    UNREADABLE,
+    GONE,
+    JUDGED,
+)
 
 # The rejections whose tree is not kept, and why: the state of the run changed outside the copy,
 # or the verification environment did. `L0-entorno` can't tell an environment the tree's code
@@ -47,6 +57,11 @@ class RepairBase:
     # What Lictor took out of the attempt's tree: paths the driver may not write (N2).
     discarded: tuple[str, ...] = ()
 
+    @property
+    def holds_attempt(self) -> bool:
+        """Whether the copy holds the attempt it repairs: its tree, or HEAD's judged driver."""
+        return self.tree is not None or self.reason == JUDGED
+
     def record(self) -> dict[str, object]:
         """What the graph's state keeps of it."""
         return {
@@ -61,17 +76,25 @@ FROM_HEAD: Final = RepairBase()
 
 
 def base_after_red(
-    failed_at: str | None, tree: str | None, head_tree: str, discarded: Sequence[str] = ()
+    failed_at: str | None,
+    tree: str | None,
+    head_tree: str,
+    discarded: Sequence[str] = (),
+    *,
+    judged_head: bool = False,
 ) -> RepairBase:
     """The base a red check's rejection leaves: its tree, unless the state of the run or the
     environment changed while it was judged, or it is HEAD's. `discarded` is what Lictor took
-    out of it.
+    out of it. `judged_head` says the red check judged HEAD's driver with no agent call
+    (attempt 0): the copy of HEAD is then the attempt to repair, not a start over.
 
     Any other `L0-*` rejection keeps it: the repair fixes what L0 found over the same tree.
     """
     gate = _HEAD_GATES.get(failed_at or "")
     if gate is not None:
         return RepairBase(reason=gate)
+    if judged_head:
+        return RepairBase(reason=JUDGED)
     if tree is None or tree == head_tree:
         return RepairBase(reason=UNCHANGED)
     return RepairBase(tree=tree, discarded=tuple(discarded))
@@ -126,6 +149,12 @@ def bounded_ids(
 
 
 def _from_line(base: RepairBase) -> str:
+    if base.reason == JUDGED:
+        return (
+            "Tu copia tiene el driver del proyecto, que Lictor ya juzgó sin llamar a ningún "
+            "agente: repáralo. Corrige lo que se dice abajo y conserva lo demás; Lictor vuelve a "
+            "juzgar el driver entero."
+        )
     if base.tree is not None:
         left = (
             f", sin lo que Lictor descartó porque no puedes escribirlo "
@@ -150,7 +179,7 @@ def _accepted_line(judged: DriverRejection) -> str:
     if not judged.accepted:
         return ""
     return (
-        f"En el intento {judged.attempt} el rojo aceptó los tests de "
+        f"En {attempt_name(judged.attempt)} el rojo aceptó los tests de "
         f"{bounded_ids(judged.accepted)}. Es información, no un veredicto que se conserve: cada "
         "intento se juzga entero, y un test aceptado que deje de serlo es una regresión."
     )
@@ -168,7 +197,7 @@ def _to_assert_line(base: RepairBase, ids: Sequence[str]) -> str:
     if not ids:
         return ""
     named = bounded_ids(ids)
-    if base.tree is not None:
+    if base.holds_attempt:
         return f"No cambies los tests de {named}: los decide una persona."
     return (
         f"Lictor no pudo probar los tests de {named} y los dejaba a una persona: si tu copia no "
@@ -177,7 +206,7 @@ def _to_assert_line(base: RepairBase, ids: Sequence[str]) -> str:
 
 
 def _whole_line(base: RepairBase, last: DriverRejection, kept: bool) -> str:
-    if base.tree is None or last.kind not in WHOLE_DRIVER_KINDS:
+    if not base.holds_attempt or last.kind not in WHOLE_DRIVER_KINDS:
         return ""
     but = ", sin cambiar esos tests" if kept else ""
     return (

@@ -201,6 +201,28 @@ def test_a_rejected_driver_says_how_long_its_red_took() -> None:
     ]
 
 
+def test_heads_driver_judged_first_is_told_and_its_seal_and_rejection_say_so() -> None:
+    """0.36.0, attempt 0: the terminal says no agent was called before the red check."""
+    one = _event("driver.planned", head_first=True, pending=["IVA-003"], named=["IVA-003"])
+    two = _event("driver.planned", head_first=True, pending=["A", "B"], named=["A", "B"])
+
+    assert RunProgress().observe(one) == [
+        "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran el "
+        "escenario pendiente."
+    ]
+    assert RunProgress().observe(two) == [
+        "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran los "
+        "2 escenarios pendientes."
+    ]
+    assert RunProgress().observe(_event("driver.planned", head_first=False, pending=["A"])) == []
+    assert RunProgress().observe(_event("driver.rejected", attempt=0, reason="mapeo")) == [
+        "driver: el driver de HEAD (sin agente) se rechazó (mapeo)."
+    ]
+    assert RunProgress().observe(_event("driver.sealed", from_head=True)) == [
+        "driver: el de HEAD, sellado (0 llamadas, 0,00 $)."
+    ]
+
+
 def test_a_green_says_its_attempt_time_and_cost() -> None:
     progress = RunProgress()
 

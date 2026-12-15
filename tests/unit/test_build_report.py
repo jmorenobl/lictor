@@ -538,6 +538,53 @@ def test_report_lists_rejected_drivers(tmp_path: Path) -> None:
     assert "- Intento 1: mapeo (`r/error.txt`)" in section
 
 
+def test_the_report_names_attempt_0_as_heads_driver_and_its_seal_without_a_commit(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: HEAD's driver judged with no agent call, rejected or sealed as it is."""
+    timed = {"duration_ms": 9_000, "phases": {"red": {"runs": 1, "duration_ms": 9_000}}}
+    rejected = _event(
+        "lictor.driver.rejected.v1",
+        {"attempt": 0, "reason": "mapeo", "final": False, "error_path": "r/e.txt", **timed},
+    )
+    sealed = _event(
+        "lictor.driver.sealed.v1",
+        {
+            "attempt": 0,
+            "commit": "a" * 40,
+            "from_head": True,
+            "public_names": None,
+            "driver_changed": ["tests/acceptance/test_iva.py"],
+            **timed,
+        },
+    )
+
+    report = _report(tmp_path, [rejected, sealed])
+
+    assert "- Driver de HEAD (sin agente): mapeo (`r/e.txt`)" in report
+    checks = report.split("## Comprobaciones del rojo")[1].split("##")[0]
+    assert "- driver de HEAD (sin agente), rechazado (mapeo):" in checks
+    assert "- driver de HEAD (sin agente), sellado:" in checks
+    section = report.split("## Interfaz que creó el driver")[1].split("##")[0]
+    assert section.strip().splitlines() == [
+        f"- Driver de HEAD (`{'a' * 12}`), sellado sin llamar a ningún agente: no tiene commit "
+        "propio, y ninguna interfaz se le atribuye.",
+        "- Ficheros del driver cambiados desde el último commit de un run: "
+        "`tests/acceptance/test_iva.py`.",
+    ]
+
+
+def test_a_seal_from_head_with_no_run_before_names_no_changed_file(tmp_path: Path) -> None:
+    sealed = _event(
+        "lictor.driver.sealed.v1",
+        {"commit": "a" * 40, "from_head": True, "public_names": None, "driver_changed": None},
+    )
+
+    section = _report(tmp_path, [sealed]).split("## Interfaz que creó el driver")[1]
+
+    assert "Ficheros del driver cambiados" not in section.split("##")[0]
+
+
 def test_report_says_when_no_driver_was_rejected(tmp_path: Path) -> None:
     assert "*Ningún driver rechazado.*" in _report(tmp_path, [])
 
