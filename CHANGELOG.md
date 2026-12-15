@@ -7,6 +7,8 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.36.0] - 2026-12-15
+
 ### Añadido
 
 - **Modelo y esfuerzo por papel.** `backend.model` da el modelo de cada papel (`driver`,
@@ -2325,7 +2327,8 @@ con el CLI real de Claude Code (#8).
 - Lictor commitea en la rama actual: mientras corre, nadie más debe mover HEAD en ese checkout, y
   solo puede correr una ejecución por checkout. Cada ejecución en su clon y su rama es el ADR-0005.
 
-[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.35.0...HEAD
+[Sin publicar]: https://github.com/jmorenobl/lictor/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/jmorenobl/lictor/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jmorenobl/lictor/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jmorenobl/lictor/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/jmorenobl/lictor/compare/v0.33.0...v0.33.1
