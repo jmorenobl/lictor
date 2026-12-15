@@ -31,6 +31,7 @@ from lictor.domain.conflict_pause import (
     HeldScenarios,
     decision_clause,
 )
+from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.declared_conflict import DeclaredConflicts
@@ -60,6 +61,7 @@ from lictor.domain.open_findings import (
     with_reasons,
 )
 from lictor.domain.progress import (
+    CONSOLIDATION_OWNER,
     DRIVER_OWNER,
     REFACTOR_ROLE,
     calls_by_role,
@@ -222,6 +224,28 @@ def _seconds_between(start: str, end: str) -> int | None:
     except ValueError:
         return None
     return int(elapsed.total_seconds() * _MS_PER_SECOND)
+
+
+def _verification_of(
+    info: dict[str, Any], ev: Event, *, refactor: bool
+) -> tuple[str, str, dict[str, Any] | None]:
+    """Whose a verification is: its name in the report, the label of a refactor's attempt, and
+    the record its time adds to; the consolidation's is its own (0.36.0)."""
+    if ev.data.get("phase") == CONSOLIDATION:
+        return CONSOLIDATION_OWNER, CONSOLIDATION_OWNER, info["consolidation"]
+    sid = ev.scenarioid
+    return str(sid), "refactor", _verified_owner(info, sid, refactor=refactor)
+
+
+def _verified_outcome(data: Mapping[str, Any]) -> str:
+    """A verification's cell in the attempts table: green, or where it failed."""
+    return "verde" if data.get("ok") else str(data.get("failed_at") or "falló")
+
+
+def _error_cell(data: Mapping[str, Any]) -> str:
+    """Where a verification's full error is, or a dash."""
+    error_path = data.get("error_path")
+    return f"`{error_path}`" if error_path else "-"
 
 
 def _verified_owner(
@@ -439,7 +463,12 @@ def _total_duration(info: dict[str, Any]) -> str:
     verification environment, so the wall clock is the one that matches what the person waited.
     """
     owners = _owner_totals(
-        [*info["scenarios"].values(), info["driver"], *info["refactors"].values()]
+        [
+            *info["scenarios"].values(),
+            info["driver"],
+            *info["refactors"].values(),
+            info["consolidation"],
+        ]
     )
     split = (
         f"agente {duration_text(int(owners['agent_ms']))}, "
@@ -540,6 +569,31 @@ def _open_lines(refactor: Mapping[str, Any]) -> list[str]:
     return [f"  - Abierto: sin medir{why}"]
 
 
+def _owners(info: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Whoever spent in the run: each scenario, the driver, each refactor and the consolidation."""
+    consolidation = info["consolidation"]
+    return [
+        *info["scenarios"].values(),
+        *([info["driver"]] if info["driver_seen"] else []),
+        *info["refactors"].values(),
+        *([consolidation] if consolidation["calls"] or consolidation["verify_ms"] else []),
+    ]
+
+
+def _consolidation_section(info: Mapping[str, Any]) -> list[str]:
+    """«Consolidación»: each attempt at the end of the run and why it stopped, with its cost
+    (0.36.0); nothing when the run never consolidated."""
+    consolidation = info["consolidation"]
+    if not consolidation["lines"] and not consolidation["calls"]:
+        return []
+    spent = duration_text(consolidation["agent_ms"] + consolidation["verify_ms"])
+    cost = (
+        f"- Coste: {calls_text(consolidation['calls'])}, "
+        f"{cost_text(consolidation['cost_usd'], _COST_DECIMALS)}, {spent}"
+    )
+    return [*consolidation["lines"], cost]
+
+
 def _design_section(info: Mapping[str, Any]) -> list[str]:
     """«Diseño», once the run reached its end: before it, nothing measured what it left."""
     return ["", "## Diseño", *_design_lines(info)] if info["reached_finish"] else []
@@ -559,10 +613,13 @@ def _design_lines(info: Mapping[str, Any]) -> list[str]:
     if not found:
         return ["- *Nada abierto en lo que cambió el trabajo.*"]
     reasons = {
-        f.key: f.reason
-        for refactor in info["refactors"].values()
-        for f in refactor["open"] or ()
-        if f.reason
+        **{
+            f.key: f.reason
+            for refactor in info["refactors"].values()
+            for f in refactor["open"] or ()
+            if f.reason
+        },
+        **info["consolidation"]["reasons"],
     }
     return [f"- {with_reasons([f], reasons)[0].text()}" for f in found]
 
@@ -1327,6 +1384,9 @@ def _scenario_table(
     if refactors:
         spent = {**_new_owner(), **_owner_totals(refactors)}
         lines.append(_row("refactor", "Todos los refactors", "-", spent))
+    consolidation = info["consolidation"]
+    if consolidation["calls"] or consolidation["lines"]:
+        lines.append(_row(CONSOLIDATION_OWNER, "Consolidación del diseño", "-", consolidation))
     if not owners:
         return lines
     tokens = f"{totals['tokens_in']} / {totals['tokens_out']}"
@@ -1397,6 +1457,9 @@ class BuildReport:
                 if isinstance(evidence, dict)
                 else ev.data.get("step") or ev.data.get("raw")
             )
+            # An attempt of the consolidation and the stop after it share their number (0.36.0).
+            if ev.type == CONSOLIDATED:
+                where = ev.data.get("outcome")
             key = (ev.type, ev.runid, ev.scenarioid, ev.data.get("role"), attempt, where)
             seen[key] = ev
         return list(seen.values())
@@ -1486,6 +1549,8 @@ class BuildReport:
             "driver": {**_new_owner(), "status": "-"},
             # What each refactor ended in and cost, by scenario (ADR-0010): apart from its green.
             "refactors": {},
+            # What the consolidation at the end of the run cost, and its attempts (0.36.0).
+            "consolidation": {**_new_owner(), "lines": [], "reasons": {}},
             # What stays open on what the work wrote, from `run.finished` (0.36.0).
             "design_open": "unmeasured",
             "driver_seen": False,
@@ -1518,6 +1583,7 @@ class BuildReport:
             "lictor.scenario.reopened.v1": self._on_scenario_reopened,
             "lictor.scenario.reregistered.v1": self._on_scenario_reregistered,
             REFACTORED: self._on_scenario_refactored,
+            CONSOLIDATED: self._on_consolidated,
             UNEXECUTED: self._on_unexecuted,
             CONFLICT_DECIDED: self._on_conflict_decided,
             SCENARIO_ASSERTED: self._on_scenario_asserted,
@@ -1723,12 +1789,25 @@ class BuildReport:
             info["totals"] = totals
         info["design_open"] = design_of(ev.data.get("design_open"), ev.data.get("design_gap"))
 
+    @staticmethod
+    def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
+        """An attempt of the consolidation, or why it stopped (0.36.0)."""
+        info["consolidation"]["lines"].extend(consolidation_lines(ev.data))
+        # The reasons it declared, which «Diseño» tells after the refactors' (0.36.0).
+        for finding in findings_of(ev.data.get("open")) or ():
+            if finding.reason:
+                info["consolidation"]["reasons"][finding.key] = finding.reason
+        commit = ev.data.get("commit")
+        if isinstance(commit, str) and commit:
+            info["consolidation"]["commit"] = commit
+
     def _on_agent_denied(self, ev: Event, info: dict[str, Any]) -> None:
         denials = ev.data.get("denials")
         if not isinstance(denials, list):
             return
         # The owner says the role: a scenario's calls implement it, the driver's write it (F15).
-        where = f"{ev.scenarioid or DRIVER_OWNER}, intento {ev.data.get('attempt', '?')}"
+        owner = CONSOLIDATION_OWNER if ev.data.get("phase") == CONSOLIDATION else None
+        where = f"{owner or ev.scenarioid or DRIVER_OWNER}, intento {ev.data.get('attempt', '?')}"
         for denial in denials:
             if isinstance(denial, dict):
                 tool = str(denial.get("tool", "")) or "?"
@@ -1751,6 +1830,14 @@ class BuildReport:
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")
         _note_versions(info, role, ev.data)
+        if ev.data.get("phase") == CONSOLIDATION:
+            # The consolidation's call: the refactor's role, no scenario and no driver (0.36.0).
+            if ev.data.get("status") == "not_started":
+                info["not_started"] += 1
+                return
+            info["turns"].add(_turns_call(role, None, ev.data))
+            _add_call(info["consolidation"], ev.data, count_attempt=False)
+            return
         sid = ev.scenarioid
         if sid is None:
             info["driver_seen"] = True
@@ -1768,6 +1855,8 @@ class BuildReport:
             _add_call(scen, ev.data, count_attempt=role != REFACTOR_ROLE)
 
     def _process_verify_finished(self, ev: Event, info: dict[str, Any]) -> None:
+        """A verification of a scenario's attempt, of its refactor or of the consolidation
+        (0.36.0): one body for all, so nothing they measured drops by omission."""
         sid = ev.scenarioid
         controls = recorded_controls(ev.data.get("controls"))
         acceptance = acceptance_from_record(ev.data.get("acceptance"))
@@ -1775,8 +1864,8 @@ class BuildReport:
         attempt = ev.data.get("attempt")
         if ev.data.get("ok") and isinstance(attempt, int):
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
-        info["held"].verified(str(sid), ev.data)
-        owner = _verified_owner(info, sid, refactor=refactor)
+        name, label, owner = _verification_of(info, ev, refactor=refactor)
+        info["held"].verified(name, ev.data)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info["durations"], controls, acceptance)
@@ -1786,16 +1875,13 @@ class BuildReport:
         if not ev.data.get("ok") and not refactor and failed_at:
             info["failed_by_level"][str(failed_at)] += 1
 
-        attempt = f"{ev.data.get('attempt')} (refactor)" if refactor else ev.data.get("attempt")
-        outcome = "verde" if ev.data.get("ok") else str(ev.data.get("failed_at") or "falló")
-        outcome += _note_fix(info, str(sid), attempt, ev.data)
-        error_path = ev.data.get("error_path")
-        error_cell = f"`{error_path}`" if error_path else "-"
-        info["attempts"].append(f"| {sid} | {attempt} | {outcome} | {error_cell} |")
-        info["person_tests"].second_run(f"de {sid}, intento {attempt}", ev.data.get("waited"))
+        attempt = f"{attempt} ({label})" if refactor else attempt
+        outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
+        info["attempts"].append(f"| {name} | {attempt} | {outcome} | {_error_cell(ev.data)} |")
+        info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 
         for control_id, recorded in controls.items():
-            where = f"**{control_id}** ({sid}, intento {attempt})"
+            where = f"**{control_id}** ({name}, intento {attempt})"
             self._process_control(info, where, recorded, controls)
             _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
         if ev.data.get("ok"):
@@ -1848,16 +1934,13 @@ class BuildReport:
         waiting = _to_assert_waiting(info)
         pending = len(info["scenarios"]) - greens - quarantined - held_count
         refactors = list(info["refactors"].values())
-        owners = [
-            *info["scenarios"].values(),
-            *([info["driver"]] if info["driver_seen"] else []),
-            *refactors,
-        ]
+        consolidation = info["consolidation"]
+        owners = _owners(info)
         totals = _owner_totals(owners)
         split = calls_by_role(
             driver=info["driver"]["calls"],
             implement=_calls_of(info["scenarios"].values()),
-            refactor=_calls_of(refactors),
+            refactor=_calls_of([*refactors, consolidation]),
         )
 
         lines = [
@@ -1899,8 +1982,13 @@ class BuildReport:
                 info["green_rewrites"].section_lines(),
             )
         )
-        lines.extend(["", "## Refactors", *_refactor_lines(info)])
-        lines.extend(_design_section(info))
+        lines.extend(
+            [
+                *["", "## Refactors", *_refactor_lines(info)],
+                *_section("Consolidación", _consolidation_section(info)),
+                *_design_section(info),
+            ]
+        )
 
         lines.extend(["", "## Denegaciones"])
         lines.extend(info["denials"] or ["- *El backend no denegó nada al agente.*"])

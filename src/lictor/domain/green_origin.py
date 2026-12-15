@@ -15,9 +15,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
-OriginKind = Literal["implementation", "refactor", "before_run"]
+OriginKind = Literal["implementation", "refactor", "consolidation", "before_run"]
 SHORT_SHA: Final[int] = 7  # as `git log --oneline` names a commit
 _KINDS: Final[frozenset[str]] = frozenset(get_args(OriginKind))
+# The kinds whose commit is no scenario's own: the red check's, and the consolidation's.
+_NO_SCENARIO: Final[frozenset[str]] = frozenset({"consolidation", "before_run"})
 # The one wording of a green the code already met before the run, for one scenario or several.
 BEFORE_RUN: Final[str] = "ya se cumplía antes del run"
 BEFORE_RUN_MANY: Final[str] = "ya se cumplían antes del run"
@@ -27,8 +29,9 @@ BEFORE_RUN_MANY: Final[str] = "ya se cumplían antes del run"
 class GreenOrigin:
     """The commit whose tree turned a collateral green, and why that commit was there.
 
-    `implementation` and `refactor` name the scenario whose own commit it is; `before_run` names
-    the commit the red check found, before any implementation of the run.
+    `implementation` and `refactor` name the scenario whose own commit it is; `consolidation`
+    names the commit of the run's consolidation of its design, which is no scenario's;
+    `before_run` names the commit the red check found, before any implementation of the run.
     """
 
     kind: OriginKind
@@ -48,7 +51,7 @@ class GreenOrigin:
         kind, commit, scenario = raw.get("kind"), raw.get("commit"), raw.get("scenario", "")
         if kind not in _KINDS or not isinstance(commit, str) or not isinstance(scenario, str):
             return None
-        if (kind == "before_run") != (not scenario):
+        if (kind in _NO_SCENARIO) != (not scenario):
             return None
         return cls(kind, commit, scenario)
 
@@ -62,7 +65,10 @@ class GreenOrigin:
 
     def by(self) -> str:
         """Whose work a sibling's origin was, in the person's words: «db4787d, de RUN-018», or
-        «db4787d, del refactor de RUN-018». A `before_run` origin has no one: see `text`."""
+        «db4787d, del refactor de RUN-018», or «db4787d, de la consolidación del diseño». A
+        `before_run` origin has no one: see `text`."""
+        if self.kind == "consolidation":
+            return f"{self.short}, de la consolidación del diseño"
         whose = "del refactor de" if self.kind == "refactor" else "de"
         return f"{self.short}, {whose} {self.scenario}"
 
@@ -80,6 +86,11 @@ def implemented_by(commit: str, scenario: str) -> GreenOrigin:
 def refactored_by(commit: str, scenario: str) -> GreenOrigin:
     """A collateral of the refactor of `scenario`, whose own commit is `commit`."""
     return GreenOrigin("refactor", commit, scenario)
+
+
+def consolidated_by(commit: str) -> GreenOrigin:
+    """A collateral of the run's consolidation of its design, whose own commit is `commit`."""
+    return GreenOrigin("consolidation", commit)
 
 
 def met_before_run(commit: str) -> GreenOrigin:

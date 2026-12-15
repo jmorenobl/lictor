@@ -18,6 +18,7 @@ from lictor.domain.progress import (
     cost_text,
     describe_status,
     duration_text,
+    fix_line,
     id_ranges,
     node_text,
     person_tests_of,
@@ -601,6 +602,19 @@ def test_a_discarded_fix_says_why() -> None:
     assert RunProgress().observe(event) == [
         "A-001: intento 1: Lictor no aplicó el arreglo de format (no cambió nada).",
         "A-001: el intento 1 falló en format.",
+    ]
+
+
+def test_lictors_fix_of_the_consolidation_names_it() -> None:
+    fixed = {"controls": ["format"], "commands": ["fmt"], "files": ["src/a.py"], "discarded": None}
+    event = replace(
+        _verified("A-001", 1, ok=True),
+        scenarioid=None,
+        data={"attempt": 1, "ok": True, "fixed": fixed, "phase": "consolidation"},
+    )
+
+    assert fix_line(event) == [
+        "consolidación: intento 1: Lictor aplicó `fmt` (format, 1 fichero) y verificó de nuevo."
     ]
 
 
@@ -1668,3 +1682,59 @@ def test_an_idle_attempt_is_told_as_one_not_as_a_failure() -> None:
         "A-001: el intento 1 terminó sin cambios y sin declarar un conflicto."
     ]
     assert RunProgress().observe(event) == ["A-001: el intento 1 falló en L0-sin-cambios."]
+
+
+# The consolidation at the end of the run (0.36.0).
+
+
+def _consolidation_call(kind: str, **data: Any) -> Event:
+    return _event(kind, None, role="refactor", phase="consolidation", attempt=1, **data)
+
+
+def _finding(path: str) -> dict[str, object]:
+    return {"kind": "empty", "path": path, "subject": path, "key": path}
+
+
+def test_the_consolidations_calls_are_its_own_and_count_as_the_refactors() -> None:
+    progress = RunProgress()
+
+    started = progress.observe(_consolidation_call("agent.started"))
+    progress.observe(_consolidation_call("agent.finished", cost_usd=0.2, duration_ms=1000))
+    applied = progress.observe(
+        _event(
+            "run.consolidated",
+            attempt=1,
+            outcome="applied",
+            asked=[_finding("a.py"), _finding("b.py")],
+            open=[_finding("b.py"), _finding("c.py")],
+            rewritten=None,
+        )
+    )
+    stopped = progress.observe(
+        _event("run.consolidated", attempt=1, outcome="stopped", stopped="nothing")
+    )
+
+    assert started == ["consolidación: consolidando el diseño del trabajo, intento 1…"]
+    assert applied == [
+        "consolidación: intento 1 aplicado, cerró 1 de 2; 2 quedan abiertos; llevaba 1 s, 0,20 $."
+    ]
+    assert stopped == ["consolidación: terminada, nada del trabajo sigue abierto."]
+    assert progress.refactor_spend().calls == 1
+    assert "driver" not in progress._spend
+
+
+def test_a_discarded_attempt_says_where_it_failed() -> None:
+    lines = RunProgress().observe(
+        _event("run.consolidated", attempt=2, outcome="discarded", failed_at="L0-alcance")
+    )
+
+    assert lines == [
+        "consolidación: intento 2 descartado (falló en L0-alcance); llevaba 0 s, 0,00 $."
+    ]
+
+
+def test_status_says_the_run_is_consolidating() -> None:
+    lines = _status(["consolidate"], {"consolidation_attempt": 1})
+
+    assert "Consolidando el diseño del trabajo: 1 intento hecho." in lines
+    assert any("consolidar el diseño del trabajo" in line for line in lines)

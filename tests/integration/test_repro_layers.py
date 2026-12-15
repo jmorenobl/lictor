@@ -17,9 +17,11 @@ import pytest
 from lictor.adapters.config.loader import load_config
 from tests.integration.repro.harness import (
     LIGHT_DISABLED,
+    keeps_consolidation,
     keeps_refactor,
     light_config,
     uses_all_controls,
+    without_consolidation,
     without_refactor,
 )
 
@@ -110,6 +112,13 @@ WITH_REFACTOR = {
     # The threshold as goal, the delete command and what stays open (0.36.0).
     "test_v0_36_0_design": (
         "test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays",
+    ),
+}
+
+# The consolidation at the end of the run (0.36.0): every other case turns it off.
+WITH_CONSOLIDATION = {
+    "test_v0_36_0_consolidation": (
+        "test_the_consolidation_closes_what_the_refactors_left_and_the_run_says_so",
     ),
 }
 
@@ -209,6 +218,36 @@ def test_a_case_about_the_refactor_keeps_it(module: str, name: str) -> None:
 )
 def test_who_keeps_the_refactor(marks: set[str], expected: bool) -> None:
     assert keeps_refactor(marks) is expected
+
+
+@pytest.mark.parametrize(("module", "name"), _cases(WITH_CONSOLIDATION))
+def test_a_case_about_the_consolidation_keeps_it_and_the_refactor(module: str, name: str) -> None:
+    marks = _marks(module, name)
+    assert keeps_consolidation(marks)
+    assert keeps_refactor(marks)
+
+
+@pytest.mark.parametrize(
+    ("marks", "expected"),
+    [(set(), False), ({"smoke"}, True), ({"with_refactor"}, False), ({"with_consolidation"}, True)],
+)
+def test_who_keeps_the_consolidation(marks: set[str], expected: bool) -> None:
+    assert keeps_consolidation(marks) is expected
+
+
+def test_a_case_turns_the_consolidation_off_unless_it_decides_it(tmp_path: Path) -> None:
+    written: dict[str, object] = {"profile": "python-uv@0.5", "refactor": {"enabled": True}}
+    (tmp_path / "lictor.json").write_text(
+        json.dumps(without_consolidation(written)), encoding="utf-8"
+    )
+    loaded = load_config(tmp_path).refactor
+    assert (loaded.enabled, loaded.consolidation.attempts) == (True, 0)
+
+    decided = {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}}
+    (tmp_path / "lictor.json").write_text(
+        json.dumps(without_consolidation({**written, **decided})), encoding="utf-8"
+    )
+    assert load_config(tmp_path).refactor.consolidation.attempts == 1
 
 
 def test_a_case_turns_the_refactor_off_unless_it_decides_it(tmp_path: Path) -> None:

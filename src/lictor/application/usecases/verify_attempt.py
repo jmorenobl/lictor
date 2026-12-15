@@ -28,7 +28,7 @@ from lictor.application.integrity import (
     describe_tampering,
 )
 from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
-from lictor.application.refactor_scope import green_scope
+from lictor.application.refactor_scope import target_scope
 from lictor.application.run_files import (
     attempt_prefix,
     clone_roots,
@@ -46,6 +46,8 @@ from lictor.application.run_files import (
 from lictor.application.seal import collect_monitored_files
 from lictor.application.waited_run import WaitedRun
 from lictor.domain.api import ApiBase
+from lictor.domain.code_measures import GREEN_SUBJECT, WORK_SUBJECT
+from lictor.domain.consolidation import RefactorTarget
 from lictor.domain.controls import (
     AgentFix,
     Control,
@@ -82,7 +84,6 @@ from lictor.domain.refactor import (
     Measure,
     oracle_measures,
     refactor_regressions,
-    refactor_subject,
     regression_reason,
 )
 from lictor.domain.refactor_scope import (
@@ -177,7 +178,9 @@ class VerifyAttemptRequest:
     # The person's files among the writable paths, which no role may change (S59).
     paths_protected: Sequence[str] = ()
     paths_generated: Sequence[str] = ()  # new files only, and out of the measures (ADR-0024)
-    refactor_of: str = ""
+    # What a refactor is about (0.36.0): a green's lines or the work's, its candidate's subject
+    # and trailers, and its directory. Required with `role="refactor"`, the only role both use.
+    target: RefactorTarget | None = None
     baseline: Mapping[str, Measure] = field(default_factory=dict)
     code_paths: CodePaths = NO_CODE  # where the code is: a refactor stays in its own (F84)
     # The commit the run started from, against which the public API is compared (ADR-0017).
@@ -301,7 +304,7 @@ class VerifyAttempt:
         """Run verification steps L0 to Acceptance sequentially."""
         scenario = _scenario_str(req.scenario_id)
         prefix = attempt_prefix(self.project_root, req.run_id, scenario, req.attempt)
-        step = "refactor-verify" if req.role == "refactor" else "verify"
+        step = self._target(req).step if req.role == "refactor" else "verify"
         step_dir = new_step_dir(prefix.with_name(f"{prefix.name}-{step}"))
         req = replace(req, step_dir=step_dir)
         result = self._verify(req, scenario)
@@ -546,14 +549,11 @@ class VerifyAttempt:
         # Git tells which greens aren't literally the agent's: Lictor applied a fix (S71).
         fixed = {"Lictor-Fixed": ", ".join(req.fixed.controls)} if req.fixed else {}
         if req.role == "refactor":
+            target = self._target(req)
             return self.vcs.commit_tree(
                 self._tree(req),
-                message=refactor_subject(scenario),
-                trailers={
-                    "Lictor-Run": req.run_id,
-                    "Lictor-Refactor-Of": req.refactor_of,
-                    **fixed,
-                },
+                message=target.subject,
+                trailers={**target.trailer_map, **fixed},
             )
         return self.vcs.commit_tree(
             self._tree(req),
@@ -634,6 +634,12 @@ class VerifyAttempt:
             raise InternalLictorError("El intento llegó a verificación sin árbol")
         return req.tree
 
+    @staticmethod
+    def _target(req: VerifyAttemptRequest) -> RefactorTarget:
+        if req.target is None:
+            raise InternalLictorError("El refactor llegó a verificación sin su objetivo")
+        return req.target
+
     def _step_dir(self, req: VerifyAttemptRequest) -> Path:
         if req.step_dir is None:
             raise InternalLictorError("step_dir lo asigna execute")
@@ -669,13 +675,13 @@ class VerifyAttempt:
         return VerifyResult(ok=True)
 
     def _check_scope(self, req: VerifyAttemptRequest) -> VerifyResult:
-        """`L0-alcance`: a refactor changes only the code its scenario changed (F84)."""
-        if not req.refactor_of:
-            raise InternalLictorError("El refactor llegó a verificación sin su verde")
+        """`L0-alcance`: a refactor changes only the code its target changed (F84), and the
+        consolidation only the files holding a finding of the work (0.36.0)."""
+        target = self._target(req)
         if req.code_paths.exclude:
-            # A project that started without code is judged here, on its green's tree (0.23.1).
-            green_files = [entry.path for entry in self.vcs.tree_entries(req.refactor_of)]
-            blind = excluded_everything(green_files, req.code_paths)
+            # A project that started without code is judged here, on its target's tree (0.23.1).
+            head_files = [entry.path for entry in self.vcs.tree_entries(target.head)]
+            blind = excluded_everything(head_files, req.code_paths)
             if blind is not None:
                 return self._fail(req, _Failure(REFACTOR_SCOPE, blind))
         area = ScratchArea(
@@ -684,12 +690,14 @@ class VerifyAttempt:
             tuple(req.paths_generated),
             tuple(req.forbidden_paths),
         )
-        scope = green_scope(self.vcs, req.refactor_of, req.baseline, req.code_paths, area)
+        scope = target_scope(self.vcs, target, req.baseline, req.code_paths, area)
         outside = out_of_scope(scope, self.vcs.changes(self._tree(req)), req.code_paths)
         if outside:
             failure = _Failure(
                 REFACTOR_SCOPE,
-                out_of_scope_reason(outside, scope),
+                out_of_scope_reason(
+                    outside, scope, WORK_SUBJECT if target.whole_run else GREEN_SUBJECT
+                ),
                 reverted_files=tuple(outside),
             )
             return self._fail(req, failure)

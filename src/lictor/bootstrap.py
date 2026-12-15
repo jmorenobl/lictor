@@ -72,8 +72,10 @@ from lictor.application.usecases.assert_scenarios import AssertionAcceptance, As
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
 from lictor.application.usecases.check_working_tree import CheckWorkingTree
+from lictor.application.usecases.commit_consolidation import CommitConsolidation
 from lictor.application.usecases.commit_green import CommitGreen
 from lictor.application.usecases.commit_refactor import CommitRefactor
+from lictor.application.usecases.consolidate_run import ConsolidateRun
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.init_project import InitProject
 from lictor.application.usecases.preconditions import CheckPreconditions
@@ -677,6 +679,18 @@ def bootstrap_runtime(
             if active_config.refactor.enabled
             else None
         ),
+        # The consolidation of the work's design at the end of the run (0.36.0), with the refactor.
+        consolidate_run=(
+            ConsolidateRun(vcs, executor, spec_source, active_event_log, active_clock)
+            if active_config.refactor.enabled
+            else None
+        ),
+        commit_consolidation=(
+            CommitConsolidation(vcs, active_event_log, active_clock)
+            if active_config.refactor.enabled
+            else None
+        ),
+        consolidation_attempts=active_config.refactor.consolidation.attempts,
         refactor_hints=defences.refactor_hints,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         agent_files=tuple(defences.verification.files),

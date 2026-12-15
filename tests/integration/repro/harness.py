@@ -116,6 +116,9 @@ def known_limitation(finding: str, *, until: str = "") -> pytest.MarkDecorator:
 smoke = pytest.mark.smoke
 with_refactor = pytest.mark.with_refactor
 """The case is about the refactor (ADR-0010): it keeps it on, which a case otherwise turns off."""
+with_consolidation = pytest.mark.with_consolidation
+"""The case is about the consolidation at the end of the run (0.36.0): it keeps the refactor and
+the consolidation on; a case about the refactor alone turns the consolidation off."""
 """Part of the small group that proves, with the whole configuration, that everything fits."""
 all_controls = pytest.mark.all_controls
 """The defence is about a control the light project drops: without it the case proves nothing."""
@@ -130,12 +133,24 @@ def uses_all_controls(marks: set[str]) -> bool:
 
 def keeps_refactor(marks: set[str]) -> bool:
     """Only the smoke group and the refactor's own cases pay a refactor after every green."""
-    return bool(marks & {"smoke", "with_refactor"})
+    return bool(marks & {"smoke", "with_refactor", "with_consolidation"})
+
+
+def keeps_consolidation(marks: set[str]) -> bool:
+    """Only the smoke group and the consolidation's own cases pay a consolidation at the end."""
+    return bool(marks & {"smoke", "with_consolidation"})
 
 
 def without_refactor(written: dict[str, Any]) -> dict[str, Any]:
     """`written` with the refactor off, unless it decides the refactor itself."""
     return {"refactor": {"enabled": False}, **written}
+
+
+def without_consolidation(written: dict[str, Any]) -> dict[str, Any]:
+    """`written` with no consolidation at the end of the run, unless it decides it itself."""
+    refactor: dict[str, Any] = dict(written.get("refactor", {}))
+    refactor.setdefault("consolidation", {"attempts": 0})
+    return {**written, "refactor": refactor}
 
 
 def light_config(written: dict[str, Any]) -> dict[str, Any]:

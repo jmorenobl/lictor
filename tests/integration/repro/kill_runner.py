@@ -35,6 +35,9 @@ driver that names every pending scenario, so the red check judges it with no age
 mapping rejects it, so the driver's call repairs it. Their points: `red_check:head_durante`, a
 command of attempt 0 has run in its clean clone; `red_check:head_sellado`, attempt 0 sealed and
 not in the checkpoint; `red_check:head_rejected`, attempt 0 rejected and not in it.
+In the mode `consolidate` (0.36.0) each green plants a finding its refactor
+leaves, and the consolidation at the end of the run removes them all in one attempt: its points
+are `consolidate:*`, `verify_consolidation:*` and `commit_consolidation:*`.
 """
 
 import os
@@ -61,11 +64,14 @@ from lictor.orchestration.graph import _from_head, _GraphNodes
 from tests.integration.repro.harness import (
     DRIVER,
     DRIVER_PATH,
+    GOOD_BY_SCENARIO,
+    MODULE_PATH,
     Agent,
     good_driver,
     good_impl,
     good_refactor,
     planted_impl,
+    write,
     write_driver_over_code,
 )
 
@@ -81,6 +87,9 @@ NODES = (
     "refactor",
     "verify_refactor",
     "commit_refactor",
+    "consolidate",
+    "verify_consolidation",
+    "commit_consolidation",
     "quarantine",
     "pause",
     "report",
@@ -112,7 +121,7 @@ class _Stall:
         """The branch moved: inside the red check it registered, elsewhere it committed."""
         if self.node == "red_check":
             self.at("red_check:registro")
-        elif self.node in ("commit", "commit_refactor"):
+        elif self.node in ("commit", "commit_refactor", "commit_consolidation"):
             self.at(f"{self.node}:durante")
 
     def second_run(self, running: bool) -> None:
@@ -214,6 +223,8 @@ def _install(stall: _Stall) -> None:
     _around(GitCli, "advance_head", _nothing, stall.advanced)
     # A command of the refactor's verification ran in its clean clone, which is still there.
     _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_refactor"))
+    # A command of the consolidation's verification ran in its clean clone (0.36.0).
+    _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_consolidation"))
     # A command of the second run at the end ran in its clean clone, which is still there.
     _around(WaitedRun, "_pass", partial(stall.second_run, True), partial(stall.second_run, False))
     _around(VerificationEnvironment, "run", _nothing, stall.ran_in_second_run)
@@ -243,7 +254,7 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         if mode == "pausa" and scenario_id == "IVA-002" and not flag.exists():
             flag.touch()
             return "rate_limited"
-        if mode == "refactor":
+        if mode in ("refactor", "consolidate"):
             # A finding on each green's lines, or its refactor isn't called (0.31.0).
             planted_impl(task, scenario_id, attempt)
         elif mode != "cuarentena" or scenario_id != "IVA-003":
@@ -252,6 +263,11 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         return None
 
     def refactor(task: AgentTask, scenario_id: str, attempt: int) -> AgentStatus | None:
+        if not scenario_id:
+            # The consolidation at the end of the run: every planted finding goes (0.36.0).
+            write(task.cwd, MODULE_PATH, GOOD_BY_SCENARIO["IVA-003"])
+            stall.at("consolidate:durante")
+            return None
         if mode == "refactor":
             good_refactor(task, scenario_id, attempt)
         stall.at("refactor:durante")

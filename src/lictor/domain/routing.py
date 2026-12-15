@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from typing import Any, Final
 
+from lictor.domain.consolidation import is_stop
+from lictor.domain.excluded import to_assert_left
 from lictor.domain.idle import stops_idle
 from lictor.domain.rules import keeps_attempt
 
@@ -166,6 +168,59 @@ def route_verify_refactor(state: Mapping[str, Any]) -> str:
 def route_commit_refactor(state: Mapping[str, Any]) -> str:
     """Route after commit_refactor: a branch that can't advance waits for the user, as in commit."""
     return "pause" if state.get("agent_signal") == "blocked" else "pick_next"
+
+
+def route_after_scenarios(state: Mapping[str, Any], consolidate: bool = False) -> str:
+    """Where the run goes when nothing is left to implement (0.36.0).
+
+    With the consolidation on, it consolidates the work's design until it stops; then a person
+    asserts what passes unproved, at a pause, or the run ends.
+    """
+    if consolidate and not is_stop(state.get("consolidation_outcome")):
+        return "consolidate"
+    left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
+    return "assert_scenarios" if left and not state.get("assertion_decision") else "report"
+
+
+def route_consolidate(state: Mapping[str, Any]) -> str:
+    """Route after consolidate: its tree is verified, unless the call settled it or it stopped.
+
+    A failed call that keeps its attempt is made again; one discarded before any verification
+    starts the next attempt from HEAD; once it stops, the run goes on to its end.
+    """
+    if state.get("exit_code") is not None:
+        return END
+    signal = state.get("agent_signal")
+    if signal in ("rate_limited", "unavailable"):
+        return "pause"
+    if is_stop(state.get("consolidation_outcome")):
+        return route_after_scenarios(state)
+    # A backend that failed leaves a tree no one finished: the call is made again (0.36.0).
+    if signal == "error" and keeps_attempt(signal, state.get("agent_failures", 0)):
+        return "consolidate"
+    if state.get("attempt_tree"):
+        return "verify_consolidation"
+    return "consolidate"
+
+
+def route_verify_consolidation(state: Mapping[str, Any]) -> str:
+    """Route after verify_consolidation: one that passes is committed, one that fails is dropped
+    and the next attempt, if any, starts from HEAD."""
+    if state.get("exit_code") is not None:
+        return END
+    if is_stop(state.get("consolidation_outcome")):
+        return route_after_scenarios(state)
+    return "commit_consolidation" if _is_verify_ok(state.get("last_verify")) else "consolidate"
+
+
+def route_commit_consolidation(state: Mapping[str, Any]) -> str:
+    """Route after commit_consolidation: a branch that can't advance waits for the user; an
+    attempt that closed nothing ends the consolidation, any other tries again from the new HEAD."""
+    if state.get("agent_signal") == "blocked":
+        return "pause"
+    if is_stop(state.get("consolidation_outcome")):
+        return route_after_scenarios(state)
+    return "consolidate"
 
 
 def route_pause(state: Mapping[str, Any]) -> str:

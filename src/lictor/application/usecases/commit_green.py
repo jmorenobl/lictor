@@ -15,6 +15,7 @@ from lictor.domain.errors import CandidateError
 from lictor.domain.generated import is_generated
 from lictor.domain.green_origin import implemented_by
 from lictor.domain.model import Candidate, ScenarioId
+from lictor.domain.refactor import REFACTOR_OF_TRAILER
 from lictor.domain.rewritten import (
     DRIVER_COMMIT_MESSAGE,
     NOTHING_REWRITTEN,
@@ -26,7 +27,6 @@ from lictor.domain.rewritten import (
 )
 
 SCENARIO_TRAILER = "Scenario"
-REFACTOR_OF_TRAILER = "Lictor-Refactor-Of"
 
 
 @dataclass(frozen=True)

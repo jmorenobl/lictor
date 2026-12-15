@@ -19,6 +19,7 @@ import pytest
 
 from lictor.application.run_files import _scratch_root
 from lictor.application.run_index import read_run_index
+from lictor.domain.consolidation import CONSOLIDATION_SUBJECT
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     DRIVER,
@@ -49,14 +50,24 @@ MATRIX_ENV = "LICTOR_KILL_MATRIX"
 ALL_GREEN = ["IVA-001", "IVA-002", "IVA-003"]
 MOMENTS = ("antes", "durante", "despues")
 REFACTOR_NODES = ("refactor", "verify_refactor", "commit_refactor")
+# The consolidation at the end of the run (0.36.0).
+CONSOLIDATION_NODES = ("consolidate", "verify_consolidation", "commit_consolidation")
 MODE_BY_NODE = {
     "quarantine": "cuarentena",
     "pause": "pausa",
     **dict.fromkeys(REFACTOR_NODES, "refactor"),
+    **dict.fromkeys(CONSOLIDATION_NODES, "consolidate"),
+}
+# The configuration each mode's project changes: a case runs without the refactor (ADR-0010)
+# and without the consolidation unless its point is in one.
+CONFIG_BY_MODE: dict[str, dict[str, Any]] = {
+    "refactor": {"refactor": {"enabled": True}},
+    "consolidate": {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}},
 }
 EXPECTED = {
     "verde": (0, ALL_GREEN, []),
     "refactor": (0, ALL_GREEN, []),
+    "consolidate": (0, ALL_GREEN, []),
     "pausa": (0, ALL_GREEN, []),
     "cuarentena": (30, ALL_GREEN[:2], ["IVA-003"]),
     "conflicto": (0, ALL_GREEN, []),
@@ -121,6 +132,7 @@ NODES = (
     "verify",
     "commit",
     *REFACTOR_NODES,
+    *CONSOLIDATION_NODES,
     "quarantine",
     "pause",
     "report",
@@ -218,6 +230,20 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     # reaches the driver's one call.
     "rechazo del intento 0 sin registrar": ("red_check:head_rejected",),
     "informe": ("report:durante", "report:antes", "report:despues"),
+    # The consolidation at the end of the run (0.36.0): its call, verification and commit recover
+    # as a refactor's, but over the whole work and with no scenario; its branch moved without the
+    # checkpoint is read back from git (what it was asked and left), so that cell runs in a PR.
+    "consolidación": (
+        "commit_consolidation:durante",
+        "consolidate:antes",
+        "consolidate:durante",
+        "consolidate:despues",
+        "verify_consolidation:antes",
+        "verify_consolidation:durante",
+        "verify_consolidation:despues",
+        "commit_consolidation:antes",
+        "commit_consolidation:despues",
+    ),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
 
@@ -311,6 +337,12 @@ def _refactored(root: Path) -> list[str]:
     return [
         s.removeprefix("refactor(").split(")")[0] for s in subjects if s.startswith("refactor(")
     ]
+
+
+def _consolidations(root: Path) -> int:
+    """How many consolidation commits the branch has (0.36.0)."""
+    subjects = git(root, "log", "--format=%s").splitlines()
+    return subjects.count(CONSOLIDATION_SUBJECT)
 
 
 def _record(cell: Cell) -> None:
@@ -458,8 +490,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     extra += [PERSON_CONTROL] if mode == "afirmar" else []
     root = make_project(
         extra_controls=extra or None,
-        # A case runs without the refactor (ADR-0010) unless its point is in one.
-        config_changes={"refactor": {"enabled": True}} if mode == "refactor" else None,
+        config_changes=CONFIG_BY_MODE.get(mode),
     )
 
     if mode == "afirmar":
@@ -485,6 +516,8 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert sorted(set(quarantined(worktree))) == expected_quarantine
     expected_refactors = expected_greens if mode == "refactor" else []
     assert _refactored(worktree) == expected_refactors, "un refactor por verde, ni doble ni perdido"
+    consolidated = 1 if mode == "consolidate" else 0
+    assert _consolidations(worktree) == consolidated, "una consolidación, ni doble ni perdida"
     assert not git(worktree, "status", "--short"), "no debe quedar nada a medias en el árbol"
     assert (worktree / ".lictor" / "report.md").is_file()
     if mode == "reparar":

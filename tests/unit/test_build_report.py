@@ -2536,3 +2536,78 @@ def test_a_skipped_refactor_says_nothing_of_what_stays_open(tmp_path: Path) -> N
     refactors = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
 
     assert "Abierto" not in refactors
+
+
+def test_the_consolidation_has_its_section_and_its_reasons_reach_the_design(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: each attempt, why it stopped and its cost; its declared reasons go to «Diseño»."""
+    tokens = {"input": 1, "output": 2, "cache_read": 0, "cache_write": 0}
+    call = _call("IVA-001", 1, 0.05, tokens)
+    data = {**call.data, "role": "refactor", "phase": "consolidation", "duration_ms": 4000}
+    consolidation_call = replace(call, id="consolidation-call", scenarioid=None, data=data)
+    left = _open_finding(reason="separarla duplica el cálculo")
+    applied = _event(
+        "lictor.run.consolidated.v1",
+        {
+            "phase": "consolidation",
+            "attempt": 1,
+            "outcome": "applied",
+            "commit": "f" * 40,
+            "asked": [_open_finding(), _open_finding(key="src/iva.py::otra")],
+            "open": [left],
+        },
+    )
+    stopped = _event(
+        "lictor.run.consolidated.v1",
+        {"phase": "consolidation", "attempt": 1, "outcome": "stopped", "stopped": "spent"},
+    )
+    run = _summary_run()
+    finished = replace(run[-1], data={**run[-1].data, "design_open": [_open_finding()]})
+
+    report = _report(tmp_path, [*run[:-1], consolidation_call, applied, stopped, finished])
+
+    section = report.split("## Consolidación")[1].split("\n## ")[0]
+    assert "- Intento 1: aplicado en `ffffffffffff`; cerró 1 de 2; 1 queda abierto." in section
+    assert "- Terminada: intentos agotados." in section
+    assert "- Coste: 1 llamada" in section
+    design = report.split("## Diseño")[1].split("\n## ")[0]
+    assert "(motivo: separarla duplica el cálculo)" in design
+
+
+def test_the_consolidations_verification_is_told_as_a_refactors_is(tmp_path: Path) -> None:
+    """0.36.0: one body for every verification, so what the consolidation's measured, the fix
+    Lictor applied and a cut call it kept reach `report.md` as a scenario's would."""
+    tokens = {"input": 1, "output": 1}
+    call = _turned(
+        _call(None, 1, 0.5, tokens),
+        role="refactor",
+        phase="consolidation",
+        turns=40,
+        max_turns=40,
+        status="max_turns",
+    )
+    verified = replace(
+        _fixed_verification(1, True),
+        scenarioid=None,
+        data={
+            **_fixed_verification(1, True).data,
+            "role": "refactor",
+            "phase": "consolidation",
+            "controls": {"cov": _executed(mode="measure", output="r/cov.log")},
+        },
+    )
+
+    report = _report(tmp_path, [call, verified])
+
+    assert "| consolidación | 1 (consolidación) | verde (arreglado por Lictor; antes format) |" in (
+        report
+    )
+    measures = report.split("## Controles en medición")[1].split("##")[0]
+    assert "**cov** (consolidación, intento 1 (consolidación)): correcto" in measures
+    assert _section(report, "Arreglos de Lictor").startswith(
+        "- **consolidación**, intento 1 (consolidación): format: salvó el intento"
+    )
+    turns = report.split("## Turnos del agente")[1].split("\n## ")[0]
+    # The cut call's attempt passed its verification: not lost.
+    assert "| refactor | 1 | 40 | 40 | 1 | 1 | 0 |" in turns

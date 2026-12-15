@@ -9,7 +9,14 @@ the refactor is asked to do.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from lictor.domain.code_measures import ALONE, WHOLE_PROJECT, RefactorBlock, named_lines
+from lictor.domain.code_measures import (
+    ALONE,
+    GREEN_SUBJECT,
+    WHOLE_PROJECT,
+    RefactorBlock,
+    Subject,
+    named_lines,
+)
 from lictor.domain.reports import DeadModule, StructureReport
 
 
@@ -52,17 +59,18 @@ def refactor_structure_text(
     named: Sequence[DeadModule],
     command: str | None,
     ids: Sequence[str] = (),
+    subject: Subject = GREEN_SUBJECT,
 ) -> str:
     """The lines of the refactor's prompt on dead modules: which, what to do, and the rule."""
     if structure is None:
         return ""
     return RefactorBlock(
-        "Módulos muertos en lo que cambió este escenario, medidos en la verificación del verde "
-        "(un módulo sin más código que su docstring, o tapado por un paquete con su mismo nombre):",
+        f"Módulos muertos en {subject.changed}, medidos en {subject.measured} (un módulo sin más "
+        "código que su docstring, o tapado por un paquete con su mismo nombre):",
         named_modules(named, ids),
         "Bórralos: nada los importa. Si uno tapado tenía código que el paquete aún necesita, "
         "muévelo al paquete antes de borrarlo.",
-        "- Ningún módulo muerto en lo que cambió este escenario.",
+        f"- Ningún módulo muerto en {subject.changed}.",
         "La verificación descarta el refactor si deja más módulos muertos que el verde en todo el "
         f"proyecto ({len(structure.modules)}).",
         f"Mídelo tú con `{command}`, {ALONE} {WHOLE_PROJECT}" if command else None,

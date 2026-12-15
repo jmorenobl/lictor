@@ -22,6 +22,49 @@ WHOLE_PROJECT: Final[str] = (
 )
 
 
+@dataclass(frozen=True)
+class Subject:
+    """Whose lines a block names: a green's, for its refactor, or the work's, for the
+    consolidation at the end of the run (0.36.0)."""
+
+    changed: str  # where the findings named are
+    measured: str  # the verification that measured them
+    added: str  # who added the files with a scratch name
+    not_ours: str  # what is found outside, in a few words
+    left: str  # what `L0-alcance` says of a change that left its scope
+
+
+GREEN_SUBJECT: Final[Subject] = Subject(
+    "lo que cambió este escenario",
+    "la verificación del verde",
+    "añadió este escenario",
+    "no son de este refactor",
+    "El refactor cambia ficheros de código que este escenario no cambió",
+)
+WORK_SUBJECT: Final[Subject] = Subject(
+    "lo que escribió el trabajo",
+    "la verificación de HEAD",
+    "añadió el trabajo",
+    "no son de esta tarea",
+    "La consolidación cambia ficheros de código sin ningún hallazgo del trabajo",
+)
+
+
+def outside_text(functions: int, clones: int, subject: Subject = GREEN_SUBJECT) -> str:
+    """The line on what the measures found outside the scope: counted, never named."""
+    parts = [
+        *(
+            [f"{functions} {'función' if functions == 1 else 'funciones'} por encima del límite"]
+            if functions
+            else []
+        ),
+        *([f"{clones} {'clon' if clones == 1 else 'clones'}"] if clones else []),
+    ]
+    if not parts:
+        return ""
+    return f"Fuera de {subject.changed} hay {' y '.join(parts)}: {subject.not_ours}."
+
+
 # How many findings a message names before it only counts the rest.
 NAMED: Final[int] = 20
 

@@ -178,6 +178,10 @@ class RefactorRecord:
         }
 
 
+# The trailer of a refactor's commit that names the green it refactored (ADR-0010).
+REFACTOR_OF_TRAILER: Final[str] = "Lictor-Refactor-Of"
+
+
 def refactor_subject(scenario_id: str) -> str:
     """The subject of a refactor commit: Lictor writes it, never the agent."""
     return f"refactor({scenario_id}): mejorar el código sin cambiar el comportamiento"
@@ -246,12 +250,12 @@ def unit_tests_rule(guarded: bool) -> str:
     )
 
 
-def discards_text(guarded: bool) -> str:
-    """The end of the sentence on what discards a refactor."""
+def discards_text(guarded: bool, scope: str = "lo que cambió el escenario") -> str:
+    """The end of the sentence on what discards a refactor; `scope` names where it may work."""
     if not guarded:
-        return " o salga de lo que cambió el escenario"
+        return f" o salga de {scope}"
     return (
-        ", salga de lo que cambió el escenario o deje más sin probar que el verde; quitar código\n"
+        f", salga de {scope} o deje más sin probar que el verde; quitar código\n"
         "probado no cuenta en contra"
     )
 

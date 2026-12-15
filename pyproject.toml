@@ -116,6 +116,7 @@ markers = [
     "smoke: repro cases that prove, with the whole configuration, that everything fits",
     "all_controls: repro cases whose defence needs the controls a light project drops",
     "with_refactor: repro cases about the refactor, which keep it on (ADR-0010)",
+    "with_consolidation: repro cases about the consolidation at the end of the run, which keep it on (0.36.0)",
     "toolchain: repro cases on Go and Node with the generic profile; the CI job of their own runs them",
 ]
 filterwarnings = [
@@ -140,6 +141,7 @@ source_paths = [
     "src/lictor/application/usecases/agent_events.py",
     "src/lictor/application/usecases/commit_green.py",
     "src/lictor/application/usecases/commit_refactor.py",
+    "src/lictor/application/usecases/commit_consolidation.py",
     "src/lictor/application/usecases/quarantine.py",
 ]
 also_copy = ["src/"]
@@ -207,6 +209,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_prepare_driver.py",
     "tests/unit/test_commit_green.py",
     "tests/unit/test_commit_refactor.py",
+    "tests/unit/test_commit_consolidation.py",
     "tests/unit/test_quarantine.py",
     "tests/unit/test_reports.py",
     "tests/unit/test_verdicts.py",
@@ -218,6 +221,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_refactor_scope.py",
     "tests/unit/test_structure.py",
     "tests/unit/test_open_findings.py",
+    "tests/unit/test_consolidation.py",
     "tests/unit/test_lictor_remove.py",
     "tests/unit/test_api.py",
     "tests/unit/test_lictor_api.py",

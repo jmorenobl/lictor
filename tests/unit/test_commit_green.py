@@ -316,3 +316,19 @@ def test_a_green_whose_rewritten_code_cant_be_read_stays_green_and_says_so() -> 
     data = event_log.append.call_args[0][0].data
     assert data["rewritten"]["unread"].startswith("CalledProcessError: ")
     assert "conflict_owners" not in data
+
+
+def test_a_consolidation_commit_rewritten_is_prior_code_with_no_owner() -> None:
+    """0.36.0: a consolidation's commit has neither `Scenario:` nor `Lictor-Refactor-Of`; its
+    lines are told as code before the base, and name no scenario rather than a wrong one."""
+    use_case, vcs, event_log = _rewriting()
+    consolidated = "k" * 40
+    vcs.line_origins.return_value = [
+        LineOrigin("src/b.py", 5, consolidated, "refactor: consolidar el diseño del trabajo"),
+    ]
+
+    use_case.execute(_rewriting_request())
+
+    data = event_log.append.call_args[0][0].data
+    assert data["rewritten"]["prior"] == {"src/b.py": [[5, 5]]}
+    assert data["rewritten"].get("owners", []) == []
