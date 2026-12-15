@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -742,6 +743,101 @@ def test_the_full_suite_steals_work_and_checks_its_budget() -> None:
     assert len(runs) == 4
     assert all("-n auto --dist worksteal" in line for line in runs), runs
     assert "ci_budget.py apart-jobs" in workflow
+
+
+def _night(minutes: float, name: str = "Suite completa (macos-15, Python 3.12)") -> list[Any]:
+    """One night with one job of `minutes`, created and started at 10:00."""
+    budget = _load("ci_budget")
+    start = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+    return [budget.Job(name, start, start, start + timedelta(minutes=minutes))]
+
+
+@pytest.mark.parametrize(
+    ("nights", "fails"),
+    [
+        ([50, 70, 70, 50, 50], False),  # two slow nights: the median is 50
+        ([70, 70, 70, 50, 50], True),  # three of five over: the median is 70
+        ([70, 70, 70, 70], False),  # four nights: no trend yet
+        ([50, 50, 50, 50, 50, 90, 90, 90], False),  # only the last five count
+        ([60, 60, 60, 60, 60], False),  # at the budget is within it
+    ],
+)
+def test_the_nightly_fails_when_the_median_of_five_nights_passes_a_budget(
+    nights: list[float], fails: bool
+) -> None:
+    errors = _load("ci_budget").trend_errors([_night(minutes) for minutes in nights])
+
+    assert bool(errors) is fails
+    if fails:
+        assert errors == [
+            "Suite completa (macos-15, Python 3.12): mediana de 70.0 min en sus últimas 5 "
+            "noches (70.0, 70.0, 70.0, 50.0, 50.0), presupuesto 60 min"
+        ]
+
+
+def test_a_job_github_cancelled_is_no_night_of_it() -> None:
+    """A macOS job that found no runner ends cancelled: it waits for five nights that ran."""
+    cancelled = {
+        **_long_job("Suite completa (macos-15)", "10:05", "10:20"),
+        "conclusion": "cancelled",
+    }
+    ran = {**_long_job("Suite completa (ubuntu-24.04)", "10:01", "10:41"), "conclusion": "success"}
+
+    jobs = _load("ci_budget").ran_jobs({"jobs": [cancelled, ran]})
+
+    assert [job.name for job in jobs] == ["Suite completa (ubuntu-24.04)"]
+
+
+def test_trend_reads_this_night_and_the_scheduled_ones_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    slow = {
+        "jobs": [
+            {**_long_job("Suite completa (macos-15)", "10:00", "11:20"), "conclusion": "success"}
+        ]
+    }
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    (answers / "jobs.json").write_text(json.dumps(slow), encoding="utf-8")
+    runs = {"workflow_runs": [{"id": n} for n in (9, 8, 7, 6, 5)]}
+    (answers / "runs.json").write_text(json.dumps(runs), encoding="utf-8")
+    _fake_gh(
+        tmp_path,
+        f'case "$2" in *workflows/suite-completa.yml/runs*schedule*) cat "{answers}/runs.json";; '
+        f'*/runs/*/jobs*) echo "$2" >> "{answers}/asked"; cat "{answers}/jobs.json";; '
+        "*) exit 1;; esac",
+    )
+    budget, step_summary = _api_jobs(tmp_path, monkeypatch)
+
+    assert budget.main(["trend", "o/r", "9"]) == 1
+
+    asked = (answers / "asked").read_text(encoding="utf-8").split()
+    assert [line.split("/")[5] for line in asked] == ["9", "8", "7", "6", "5"]
+    assert "::error::Suite completa (macos-15): mediana de 80.0 min" in capsys.readouterr().out
+    assert "mediana de 80.0 min" in step_summary.read_text(encoding="utf-8")
+
+
+def test_trend_warns_and_passes_when_the_api_keeps_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_gh(tmp_path, 'echo "gh: HTTP 502: Bad Gateway" >&2; exit 1')
+    budget, _ = _api_jobs(tmp_path, monkeypatch)
+
+    assert budget.main(["trend", "o/r", "9"]) == 0
+    assert capsys.readouterr().out.startswith("::warning::Sin datos de los trabajos")
+
+
+def test_the_trend_fails_only_the_scheduled_night_never_a_release() -> None:
+    """Called by release.yml the event is the tag's push: the trend skips, the release goes on."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "suite-completa.yml").read_text(encoding="utf-8")
+    )
+    trend = workflow["jobs"]["trend"]
+
+    assert trend["if"] == "always() && github.event_name == 'schedule'"
+    assert "continue-on-error" not in trend
+    assert 'ci_budget.py trend "$REPO" "$RUN_ID"' in trend["steps"][-1]["run"]
+    assert workflow["jobs"]["budget"]["continue-on-error"] is True
 
 
 # `ci_changes.py`: a change that touches only `site/` doesn't run the Python suite.
