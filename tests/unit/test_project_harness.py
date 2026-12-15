@@ -45,8 +45,8 @@ def test_doctor_warns_of_bad_json_what_starts_unasked_and_the_allow_rules_a_run_
         "su configuración no se aplica. Corrígelo.",
         "Los servidores MCP del proyecto (`echo`, `db`) arrancan en cada llamada del agente sin "
         "pedir aprobación; sus herramientas solo corren con una regla `allow` tuya.",
-        "Los hooks de los ajustes del proyecto corren en cada llamada del agente sin pedir "
-        "aprobación: `scripts/hook.sh`, `rtk hook`.",
+        "Los hooks de los ajustes del proyecto, los confirmados y los locales, corren en cada "
+        "llamada del agente sin pedir aprobación: `scripts/hook.sh`, `rtk hook`.",
         f"{ignored_allow_text('.claude/settings.json', 4)}.",
     )
     assert harness_warnings(ProjectHarness()) == ()

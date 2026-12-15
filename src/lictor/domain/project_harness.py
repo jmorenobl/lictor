@@ -85,8 +85,8 @@ def harness_warnings(harness: ProjectHarness) -> tuple[str, ...]:
     if harness.hook_commands:
         commands = ", ".join(f"`{command}`" for command in harness.hook_commands)
         warnings.append(
-            f"Los hooks de los ajustes del proyecto corren en cada llamada del agente sin pedir "
-            f"aprobación: {commands}."
+            "Los hooks de los ajustes del proyecto, los confirmados y los locales, corren en "
+            f"cada llamada del agente sin pedir aprobación: {commands}."
         )
     warnings.extend(f"{ignored_allow_text(path, n)}." for path, n in harness.ignored_allow)
     return tuple(warnings)
