@@ -43,7 +43,14 @@ from lictor.domain.duplication import Duplication, refactor_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
-from lictor.domain.model import AgentResult, AgentRole, AgentSignal, AgentTask, Scenario
+from lictor.domain.model import (
+    AgentResult,
+    AgentRole,
+    AgentSignal,
+    AgentTask,
+    Effort,
+    Scenario,
+)
 from lictor.domain.prompt_lists import (
     filled,
     forbidden_rule,
@@ -94,6 +101,7 @@ class RefactorScenarioRequest:
     check_commands: Sequence[str]  # what checks its work, from the controls (F83)
     hints: str
     refactor_hints: str
+    effort: Effort | None = None  # the role's effort; None: the backend's own
     # What `lictor.json` scopes to some feature files: the scenario's file picks what it hears.
     scoped_hints: Sequence[ScopedHint] = ()
     fixes: Sequence[AgentFix] = ()  # what it runs after its last change, before the checks
@@ -208,6 +216,7 @@ class RefactorScenario:
                 prompt_sha=prompt_sha,
                 cwd=request.project_root,
                 model=request.model,
+                effort=request.effort,
                 allowed_tools=agent_tools_with_files(request.allowed_tools, files),
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,

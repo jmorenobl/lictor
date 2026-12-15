@@ -11,8 +11,8 @@ from pydantic import ValidationError
 
 from lictor.adapters.config.json_text import set_member
 from lictor.adapters.config.models import (
+    DEFAULT_MODEL,
     AcceptanceConfig,
-    BackendConfig,
     CommandControlConfig,
     ControlChange,
     LictorConfig,
@@ -48,6 +48,7 @@ from lictor.domain.controls import complexity_limit_message
 from lictor.domain.errors import ConfigError, InternalLictorError
 from lictor.domain.generated import generator_tools
 from lictor.domain.interface_proof import InterfaceImpostor
+from lictor.domain.model import AGENT_ROLES
 from lictor.domain.refactor_scope import code_paths_problem
 from lictor.domain.rules import Impostors, MapLink, StubConstant, path_within
 from lictor.domain.sources import (
@@ -275,11 +276,12 @@ def _shown_hints(profile: Profile, project_root: Path, hints: str) -> str:
 
 def _init_payload(profile_ref: str, model: str, hints: str) -> str:
     """What `init` writes: what the person decides. The rest comes from the profile on each load,
-    so a fix to the profile reaches the project without editing its `lictor.json`."""
+    so a fix to the profile reaches the project without editing its `lictor.json`. The model is
+    each role's, the same for all: the person changes the role it wants."""
     written = {
         "version": "0.1",
         "profile": profile_ref,
-        "backend": {"model": model},
+        "backend": {"model": dict.fromkeys(AGENT_ROLES, model)},
         "hints": hints,
     }
     return json.dumps(written, indent=2, ensure_ascii=False) + "\n"
@@ -324,7 +326,7 @@ class ProfileConfigInitializer(ConfigInitializer):
             if profile_name is not None
             else detect_profile(project_root, self.profiles_dir)
         )
-        chosen = model if model is not None else BackendConfig().model
+        chosen = model if model is not None else DEFAULT_MODEL
         hints = render_hints(profile, project_root)
         reference = f"{profile.name}@{profile.version}"
         return ProfileInitConfig(

@@ -154,6 +154,8 @@ from lictor.domain.model import (
     AgentRole,
     AgentStatus,
     Candidate,
+    Effort,
+    RoleModels,
     Scenario,
     ScenarioId,
     TurnLimits,
@@ -391,6 +393,7 @@ class _AgentLimits(TypedDict):
     """How every agent call is made: with what model and tools, and for how long."""
 
     model: str
+    effort: Effort | None
     allowed_tools: Sequence[str]
     max_turns: int
     timeout_s: int
@@ -421,7 +424,7 @@ class GraphContext:
     suppressions: Sequence[str]
     driver_hints: str
     hints: str
-    model: str
+    models: RoleModels  # each role's model and effort
     allowed_tools: Sequence[str]
     max_turns: TurnLimits
     timeout_s: int
@@ -818,8 +821,10 @@ class _GraphNodes:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
     def _agent_limits(self, role: AgentRole) -> _AgentLimits:
+        choice = self.ctx.models.for_role(role)
         return _AgentLimits(
-            model=self.ctx.model,
+            model=choice.model,
+            effort=choice.effort,
             allowed_tools=self._agent_tools(),
             max_turns=self.ctx.max_turns.for_role(role),
             timeout_s=self.ctx.timeout_s,

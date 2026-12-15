@@ -264,7 +264,7 @@ def describe_init(res: InitProjectResult) -> str:
     lines = [
         f"Configuración inicializada en '{res.config_path.name}':",
         f"  Perfil: {res.profile_name}{status}",
-        f"  Modelo: {res.model} (backend.model; otro con --model)",
+        f"  Modelo: {res.model} en cada papel (backend.model.<papel>; otro con --model)",
         f"  hints: «{res.hints}»",
         "    Lo lee el agente en cada llamada: ajústalo a tu proyecto.",
         _gitignore_line(res),
@@ -316,7 +316,7 @@ def init(
         typer.Option(
             "--model",
             "-m",
-            help="Identificador del modelo a utilizar",
+            help="Identificador del modelo de cada papel (driver, implement, refactor)",
         ),
     ] = None,
     force: Annotated[
@@ -2436,6 +2436,8 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
             "cost_usd": round(refactor.cost_usd, 6),
             "outcomes": dict(progress.refactors),
         },
+        # Calls, turns and cost by role, model and effort (aip §6.7).
+        "by_role_model": progress.by_model.record(),
         "greens": {
             "implemented": progress.implemented,
             "collateral": progress.collateral,

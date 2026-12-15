@@ -443,3 +443,60 @@ def test_status_json_gives_the_reasons_of_what_is_still_in_quarantine() -> None:
     )
 
     assert cli._status_payload(view, [])["reasons"] == {"B": "intentos agotados"}
+
+
+def test_status_json_gives_each_roles_calls_turns_and_cost_by_model() -> None:
+    """aip §6.7: the journal's finished calls, by role, model and effort."""
+    progress = RunProgress()
+    for scenario, data in (
+        (None, {"role": "driver", "model": "m-d-1", "effort": "high", "turns": 5, "cost_usd": 1.0}),
+        ("A", {"role": "implement", "model": "m-i-1", "turns": 3, "cost_usd": 0.5}),
+        ("A", {"role": "refactor", "model": "m-r-1", "turns": 2, "cost_usd": 0.25}),
+    ):
+        progress.observe(
+            Event(
+                id="e",
+                type="lictor.agent.finished.v1",
+                source="lictor/test",
+                time="2026-12-15T10:00:00Z",
+                runid="r",
+                scenarioid=scenario,
+                data=data,
+            )
+        )
+    view = StatusView(
+        run_id="r",
+        next_nodes=(),
+        values={},
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+
+    assert cli._status_payload(view, [])["by_role_model"] == [
+        {
+            "role": "driver",
+            "model": "m-d-1",
+            "effort": "high",
+            "calls": 1,
+            "turns": 5,
+            "cost_usd": 1.0,
+        },
+        {
+            "role": "implement",
+            "model": "m-i-1",
+            "effort": None,
+            "calls": 1,
+            "turns": 3,
+            "cost_usd": 0.5,
+        },
+        {
+            "role": "refactor",
+            "model": "m-r-1",
+            "effort": None,
+            "calls": 1,
+            "turns": 2,
+            "cost_usd": 0.25,
+        },
+    ]

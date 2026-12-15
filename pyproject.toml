@@ -162,6 +162,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_rewritten.py",
     "tests/unit/test_durations.py",
     "tests/unit/test_turns.py",
+    "tests/unit/test_model_spend.py",
     "tests/unit/test_driver_measures.py",
     "tests/unit/test_declared_conflict.py",
     "tests/unit/test_conflict_pause.py",

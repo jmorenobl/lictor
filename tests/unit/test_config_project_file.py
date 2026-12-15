@@ -58,7 +58,9 @@ def test_init_writes_only_what_the_person_decides(tmp_path: Path) -> None:
 
     written = json.loads((root / "lictor.json").read_text(encoding="utf-8"))
     assert set(written) == {"version", "profile", "backend", "hints"}
-    assert written["backend"] == {"model": DEFAULT_MODEL}
+    assert written["backend"] == {
+        "model": {"driver": DEFAULT_MODEL, "implement": DEFAULT_MODEL, "refactor": DEFAULT_MODEL}
+    }
     assert "3.12" in written["hints"]
 
 
@@ -82,6 +84,12 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
         load_config(copied)
 
     data["backend"]["max_turns"] = {"implement": 40}
+    copied.write_text(json.dumps(data), encoding="utf-8")
+    # 0.36.0 gives each role its own model: one for all is refused with the shape.
+    with pytest.raises(ConfigError, match=r"backend\.model ya no es un valor para todos"):
+        load_config(copied)
+
+    data["backend"]["model"] = {"implement": data["backend"]["model"]}
     copied.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.4"):
         load_config(copied)

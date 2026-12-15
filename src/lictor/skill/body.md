@@ -183,7 +183,10 @@ ejecutar, y el run lo salta.
 1. `lictor init`, si no está hecho: escribe `lictor.json`, añade `.lictor/` al `.gitignore` e
    instala el esbozo de esta skill en `.claude/skills/lictor/`. Imprime lo que decidió: el perfil,
    el modelo, el `hints` que escribió y lo que añadió al `.gitignore`. Revisa con la persona:
-   - `backend.model`: el modelo que usará el agente.
+   - `backend.model`: el modelo de cada papel (`driver`, `implement`, `refactor`), el mismo
+     para los tres al iniciar; basta con escribir los papeles que cambian. `backend.effort`, si
+     la persona lo quiere, el esfuerzo de cada papel (`low`, `medium`, `high`, `xhigh` o `max`).
+     «Por papel y modelo» de `report.md` da el coste de cada uno, para comparar ejecuciones.
    - `hints`: ajústalo al proyecto. Dónde vive el código, la interfaz y cómo se prueba. Lo que la
      persona quiera decirle al agente para esta tarea va aquí; caduca con la tarea.
    - `hints` llega entero a cada prompt y tiene un máximo de 10 000 caracteres. Lo que vale solo

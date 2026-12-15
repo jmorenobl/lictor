@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal, get_args
 
 from lictor.domain.errors import SpecError
 
@@ -141,6 +141,42 @@ class Totals:
 
 
 AgentRole = Literal["driver", "implement", "refactor"]
+# The one list of the roles: each per-role type has a field of each, in this order (a test holds
+# it), so a new role is a new entry here and a field in each.
+AGENT_ROLES: Final[tuple[AgentRole, ...]] = get_args(AgentRole)
+# The effort a role's call asks of the model, the values the backend's `--effort` takes.
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+EFFORTS: Final[tuple[Effort, ...]] = get_args(Effort)
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """The model a role's calls use, and the effort they ask of it."""
+
+    model: str
+    effort: Effort | None = None  # None: the backend's own effort, nothing asked
+
+
+@dataclass(frozen=True)
+class RoleModels:
+    """The model and the effort of each role's calls: every role may have its own.
+
+    The driver writes the tests of a whole phase, the implementer one scenario and the refactor
+    tidies a green: a cheaper model or a lower effort may do for some, and the report sets each
+    role's cost by its model, so that runs with different choices can be compared.
+    """
+
+    driver: ModelChoice
+    implement: ModelChoice
+    refactor: ModelChoice
+
+    def for_role(self, role: AgentRole) -> ModelChoice:
+        """The model and the effort of a call of `role`."""
+        if role == "driver":
+            return self.driver
+        if role == "implement":
+            return self.implement
+        return self.refactor
 
 
 @dataclass(frozen=True)
@@ -180,6 +216,7 @@ class AgentTask:
     # The scenarios due in the verification of this call (ADR-0026), which its process gets as
     # `LICTOR_DUE` so its own run of the tests gives what Lictor's does; None: it gets none.
     due: Sequence[str] | None = None
+    effort: Effort | None = None  # the role's effort, as `--effort`; None: the backend's own
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", tuple(self.allowed_tools))

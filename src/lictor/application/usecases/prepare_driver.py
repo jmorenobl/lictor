@@ -29,7 +29,7 @@ from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
-from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
+from lictor.domain.model import AgentResult, AgentSignal, AgentTask, Effort, TreeChange
 from lictor.domain.prompt_lists import (
     driver_greens_rule,
     driver_person_tests_rule,
@@ -67,6 +67,7 @@ class PrepareDriverRequest:
     hints: str
     green_ids: Sequence[str]
     driver_attempts: int
+    effort: Effort | None = None  # the role's effort; None: the backend's own
     # What `lictor.json` scopes to some feature files, and the files the driver writes for: those
     # with a scenario new or reopened. An integrated file picks nothing.
     scoped_hints: Sequence[ScopedHint] = ()
@@ -291,6 +292,7 @@ class PrepareDriver:
             prompt_sha=prompt_sha,
             cwd=request.project_root,
             model=request.model,
+            effort=request.effort,
             # The driver measures nothing: a rule for the profile's files would allow nothing.
             allowed_tools=agent_tools_with_files(request.allowed_tools, None),
             max_turns=request.max_turns,

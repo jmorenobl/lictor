@@ -7,6 +7,27 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Modelo y esfuerzo por papel.** `backend.model` da el modelo de cada papel (`driver`,
+  `implement`, `refactor`), como ya hacía `backend.max_turns` con los turnos, y el nuevo
+  `backend.effort` el esfuerzo de cada uno (`low`, `medium`, `high`, `xhigh` o `max`), que llega
+  al agente como `--effort`; sin darlo, el del backend, y el que traiga la sesión desde la que se
+  lanza Lictor nunca llega. El modelo por defecto sigue siendo `claude-sonnet-5-5` para todos, y
+  cada papel conserva las comprobaciones del ID (completo, con versión, sin alias). Basta con
+  escribir los papeles que cambian. El modelo y el esfuerzo de cada papel entran en la huella de
+  la configuración; `doctor` mide el prompt del driver contra el contexto del modelo del driver.
+- **«Por papel y modelo» en `report.md` y `by_role_model` en `status --json`**: llamadas, turnos
+  y coste de cada papel por modelo y esfuerzo, para comparar ejecuciones con modelos distintos.
+  «Versiones» da los modelos que usó la ejecución, y `agent.finished` guarda el esfuerzo de cada
+  llamada.
+
+### Cambiado
+
+- **`backend.model` ya no es un texto para todos los papeles**: un `lictor.json` que lo escribe
+  así no carga, y el mensaje da la forma por papel. `lictor init` escribe el modelo elegido en
+  cada papel, y `--model` lo da para los tres.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

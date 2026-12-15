@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -46,8 +46,11 @@ from lictor.adapters.config.models import (
     ProjectVerification,
     ReaderControlConfig,
     RetentionConfig,
+    RoleEffortsConfig,
+    RoleModelsConfig,
     SurveyAdvice,
     SurveyConfig,
+    TurnLimitsConfig,
     agent_run_problems,
     domain_control,
     domain_controls,
@@ -75,7 +78,7 @@ from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
 from lictor.domain.controls import AgentCommands, AgentFix, agent_commands
 from lictor.domain.errors import ConfigError, ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
-from lictor.domain.model import TurnLimits
+from lictor.domain.model import AGENT_ROLES, EFFORTS, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.rules import StubConstant, banned_matches
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -418,9 +421,10 @@ def test_paths_rejects_overlap_between_writable_and_protected_or_driver(
         "   ",
     ],
 )
-def test_backend_model_rejects_short_aliases(short_alias: str) -> None:
-    with pytest.raises(ValidationError):
-        BackendConfig(model=short_alias)
+@pytest.mark.parametrize("role", AGENT_ROLES)
+def test_backend_model_rejects_short_aliases(short_alias: str, role: str) -> None:
+    with pytest.raises(ValidationError, match=f"backend.model.{role}"):
+        BackendConfig.model_validate({"model": {role: short_alias}})
 
 
 @pytest.mark.parametrize(
@@ -433,8 +437,75 @@ def test_backend_model_rejects_short_aliases(short_alias: str) -> None:
     ],
 )
 def test_backend_model_accepts_full_ids(full_model_id: str) -> None:
-    backend = BackendConfig(model=full_model_id)
-    assert backend.model == full_model_id
+    backend = BackendConfig.model_validate({"model": {"implement": f" {full_model_id} "}})
+    assert backend.model.implement == full_model_id
+
+
+def test_every_role_takes_the_default_model_and_no_effort() -> None:
+    choice = ModelChoice(DEFAULT_MODEL, None)
+
+    assert BackendConfig().models() == RoleModels(choice, choice, choice)
+
+
+def test_a_model_and_an_effort_may_be_given_for_some_roles_only() -> None:
+    backend = BackendConfig.model_validate(
+        {"model": {"refactor": "claude-haiku-4-5-20251001"}, "effort": {"driver": "xhigh"}}
+    )
+
+    assert backend.models() == RoleModels(
+        driver=ModelChoice(DEFAULT_MODEL, "xhigh"),
+        implement=ModelChoice(DEFAULT_MODEL, None),
+        refactor=ModelChoice("claude-haiku-4-5-20251001", None),
+    )
+
+
+@pytest.mark.parametrize("effort", EFFORTS)
+def test_every_effort_the_backend_takes_is_accepted(effort: str) -> None:
+    backend = BackendConfig.model_validate({"effort": {"implement": effort}})
+    assert backend.models().implement.effort == effort
+
+
+@pytest.mark.parametrize(
+    "effort", [{"driver": "huge"}, {"implementer": "low"}, {"refactor": ""}, {"driver": 3}]
+)
+def test_an_effort_out_of_shape_is_refused(effort: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        BackendConfig.model_validate({"effort": effort})
+
+
+def test_a_model_for_an_unknown_role_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        BackendConfig.model_validate({"model": {"implementer": DEFAULT_MODEL}})
+
+
+def test_one_model_for_every_role_is_refused_with_the_new_shape() -> None:
+    with pytest.raises(ValidationError) as raised:
+        BackendConfig.model_validate({"model": "claude-sonnet-5-5"})
+
+    message = str(raised.value)
+    assert "backend.model ya no es un valor para todos ('claude-sonnet-5-5')" in message
+    assert '"driver": "claude-sonnet-5-5"' in message
+
+
+def test_one_effort_for_every_role_is_refused_with_the_new_shape() -> None:
+    with pytest.raises(ValidationError) as raised:
+        BackendConfig.model_validate({"effort": "high"})
+
+    assert "backend.effort ya no es un valor para todos ('high')" in str(raised.value)
+
+
+def test_role_types_list_every_role() -> None:
+    """`AGENT_ROLES` is the one list: a new role is an entry there and a field in each type."""
+    domain = [tuple(f.name for f in fields(kind)) for kind in (TurnLimits, RoleModels)]
+    config = [
+        tuple(kind.model_fields) for kind in (TurnLimitsConfig, RoleModelsConfig, RoleEffortsConfig)
+    ]
+
+    assert all(names == AGENT_ROLES for names in (*domain, *config))
+    assert all(
+        RoleModels(*(ModelChoice(r) for r in AGENT_ROLES)).for_role(r).model == r
+        for r in AGENT_ROLES
+    )
 
 
 def test_each_role_has_its_own_turn_limit_by_default() -> None:
@@ -467,7 +538,8 @@ def test_one_turn_limit_for_every_role_is_refused_with_the_new_shape() -> None:
 
 def test_the_default_model_is_a_full_id_the_validator_accepts() -> None:
     # Pydantic doesn't validate defaults: this is what checks the one `lictor init` writes.
-    assert BackendConfig(model=DEFAULT_MODEL).model == DEFAULT_MODEL
+    model = {role: DEFAULT_MODEL for role in AGENT_ROLES}
+    assert BackendConfig.model_validate({"model": model}).models().driver.model == DEFAULT_MODEL
 
 
 def test_detect_profile_by_pyproject_toml(tmp_path: Path) -> None:
@@ -517,12 +589,15 @@ def test_init_config_file_generates_and_does_not_overwrite_unless_forced(
     with pytest.raises(ConfigError) as exc_info:
         init_config_file(tmp_path, model="claude-opus-4-6", force=False)
     assert exc_info.value.exit_code == ExitCode.PRECONDITION
-    assert load_config(tmp_path).backend.model == cfg.model
+    assert load_config(tmp_path).backend.model.driver == cfg.model
 
     # Con force=True sí sobrescribe
     updated = init_config_file(tmp_path, model="claude-opus-4-6", force=True)
     assert updated.model == "claude-opus-4-6"
-    assert load_config(tmp_path).backend.model == "claude-opus-4-6"
+    # The chosen model goes to every role.
+    assert load_config(tmp_path).backend.models() == RoleModels(
+        *(ModelChoice("claude-opus-4-6") for _ in AGENT_ROLES)
+    )
 
 
 def test_load_config_from_repo_root_lictor_json() -> None:
@@ -1331,6 +1406,19 @@ def test_fingerprint_ignores_the_turn_limits(tmp_path: Path) -> None:
     raised = {"max_turns": {"driver": 150, "implement": 120}}
     assert _fingerprint(_project(tmp_path, backend=raised)) == before
     assert _fingerprint(_project(tmp_path, backend={"timeout_s": 900})) != before
+
+
+def test_fingerprint_changes_with_one_roles_model_or_effort(tmp_path: Path) -> None:
+    """They change what the agent does: a resume with another is refused."""
+    before = _fingerprint(_project(tmp_path))
+    model = {"model": {"refactor": "claude-haiku-4-5-20251001"}}
+    effort = {"effort": {"driver": "high"}}
+
+    assert _fingerprint(_project(tmp_path, backend=model)) != before
+    assert _fingerprint(_project(tmp_path, backend=effort)) != before
+    assert _fingerprint(_project(tmp_path, backend=model)) != _fingerprint(
+        _project(tmp_path, backend={"model": {"implement": "claude-haiku-4-5-20251001"}})
+    )
 
 
 def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> None:

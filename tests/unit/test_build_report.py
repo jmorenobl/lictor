@@ -1406,6 +1406,38 @@ def test_the_report_sets_each_roles_turns_against_their_limit(tmp_path: Path) ->
     assert lines[-1].endswith("valora subir `backend.max_turns.implement`.")
 
 
+def test_the_report_gives_each_roles_calls_turns_and_cost_by_model(tmp_path: Path) -> None:
+    """aip §6.7: runs with different models compare only by role and model."""
+    tokens = {"input": 1, "output": 1}
+    events = [
+        _turned(_call(None, 1, 2.5, tokens), turns=57, model="claude-opus-5-5", effort="high"),
+        _turned(_call("IVA-001", 1, 0.5, tokens), turns=10, model="claude-sonnet-5-5"),
+        _turned(_call("IVA-002", 1, 0.25, tokens), turns=6, model="claude-sonnet-5-5"),
+        _turned(_call("IVA-002", 2, 0.0, tokens), model="claude-sonnet-5-5", status="not_started"),
+        _turned(_call("IVA-003", 1, 0.125, tokens), turns=4, model="claude-haiku-4-5-20251001"),
+    ]
+
+    report = _report(tmp_path, events)
+    section = report.split("## Por papel y modelo")[1].split("\n## ")[0]
+
+    # The call that never started reached no model: it counts nowhere.
+    assert section.strip().splitlines() == [
+        "| Papel | Modelo | Esfuerzo | Llamadas | Turnos | Coste |",
+        "|---|---|---|---|---|---|",
+        "| driver | claude-opus-5-5 | high | 1 | 57 | 2,5000 $ |",
+        "| implementación | claude-haiku-4-5-20251001 | — | 1 | 4 | 0,1250 $ |",
+        "| implementación | claude-sonnet-5-5 | — | 2 | 16 | 0,7500 $ |",
+    ]
+    assert "- **Modelos**: claude-opus-5-5, claude-haiku-4-5-20251001, claude-sonnet-5-5" in report
+
+
+def test_a_run_without_calls_says_so_by_role_and_model(tmp_path: Path) -> None:
+    report = _report(tmp_path, [])
+
+    assert "- *Ninguna llamada al agente.*" in report.split("## Por papel y modelo")[1]
+    assert "- **Modelos**: desconocido" in report
+
+
 def test_a_run_without_refactors_says_so(tmp_path: Path) -> None:
     report = _report(tmp_path, _summary_run())
 

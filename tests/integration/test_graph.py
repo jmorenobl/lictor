@@ -66,6 +66,8 @@ from lictor.domain.model import (
     AgentTask,
     CommandOutput,
     Health,
+    ModelChoice,
+    RoleModels,
     Scenario,
     TurnLimits,
 )
@@ -308,7 +310,7 @@ Característica: IVA de facturas
         suppressions=["# noqa", "# type: ignore"],
         driver_hints="Escribe tests en tests/acceptance/",
         hints="Python 3.12",
-        model="fake-agent",
+        models=RoleModels(*(ModelChoice("fake-agent") for _ in range(3))),
         allowed_tools=["Bash(*)"],
         max_turns=TurnLimits(),
         timeout_s=600,
@@ -473,6 +475,30 @@ def test_each_call_takes_its_roles_turn_limit_and_the_refactors_request_too(
     # This context wires no refactor: its request is built the same way.
     refactor_call = _GraphNodes(context)._agent_call(cast(GraphState, {"run_id": "R"}), "refactor")
     assert refactor_call["max_turns"] == 9
+
+
+def test_each_call_takes_its_roles_model_and_effort_and_the_refactors_request_too(
+    tmp_path: Path,
+) -> None:
+    calls: set[tuple[str, str, str | None]] = set()
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        calls.add((task.role, task.model, task.effort))
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = replace(
+        _setup_test_environment(tmp_path, executor),
+        models=RoleModels(
+            driver=ModelChoice("model-d-1", "max"),
+            implement=ModelChoice("model-i-1"),
+            refactor=ModelChoice("model-r-1", "low"),
+        ),
+    )
+
+    assert _run_to_the_end(context, "run-models").get("exit_code") == 0
+    assert calls == {("driver", "model-d-1", "max"), ("implement", "model-i-1", None)}
+    refactor_call = _GraphNodes(context)._agent_call(cast(GraphState, {"run_id": "R"}), "refactor")
+    assert (refactor_call["model"], refactor_call["effort"]) == ("model-r-1", "low")
 
 
 def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Path) -> None:
