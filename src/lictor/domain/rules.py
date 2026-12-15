@@ -1243,24 +1243,61 @@ def banned_matches(lines: Sequence[str], patterns: Sequence[str]) -> list[str]:
 
 
 def guidance_conflicts(
-    texts: Mapping[str, str], suppressions: Sequence[str], patterns: Sequence[str]
+    texts: Mapping[str, str],
+    suppressions: Sequence[str],
+    patterns: Sequence[str],
+    *,
+    instructions: bool = False,
 ) -> list[str]:
-    """What the guidance the agent reads asks for that `L0-supresiones` refuses (S51).
+    """What the guidance the agent reads names that `L0-supresiones` refuses (S51).
 
-    `texts` maps each field (`hints`, `scoped_hints[i]`) to its text. An attempt that follows it
-    is rejected, so the clash costs attempts; it is told before any is spent.
+    `texts` maps each field (`hints`, `scoped_hints[i]`) or each instruction file to its text. An
+    attempt that follows it is rejected, so the clash costs attempts; it is told before any is
+    spent. A hint asks for it; an instruction file (`instructions`) may only name it to forbid
+    it, as Lictor's own `AGENTS.md` does, so the warning says it may be ignored then.
     """
     found = [
-        (name, suppression_matches(text.splitlines(), suppressions, patterns))
+        (name, _guidance_named(text.splitlines(), suppressions, patterns))
         for name, text in texts.items()
     ]
+    verb = "nombra" if instructions else "pide"
+    remedy = (
+        "Si lo nombra para prohibirlo, ignora este aviso; si lo pide, cambia la instrucción, o "
+        "deja ese código a una persona."
+        if instructions
+        else "Cambia la indicación, o deja ese código a una persona."
+    )
     return [
-        f"{name} pide algo que el perfil prohíbe en lo que escribe el agente "
+        f"{name} {verb} algo que el perfil prohíbe en lo que escribe el agente "
         f"({', '.join(f'`{match}`' for match in matches)}): el intento que lo escriba se rechaza "
-        "en L0-supresiones. Cambia la indicación, o deja ese código a una persona."
+        f"en L0-supresiones. {remedy}"
         for name, matches in found
         if matches
     ]
+
+
+def _guidance_named(
+    lines: Sequence[str], suppressions: Sequence[str], patterns: Sequence[str]
+) -> list[str]:
+    """What `suppression_matches` finds, each once: a pattern only where no literal it found
+    already covers its match, so `# noqa` isn't told again as `#\\s*noqa`."""
+    literal = sorted({s for s in suppressions if any(s in line for line in lines)})
+    return [*literal, *sorted(p for p in set(patterns) if _uncovered(p, lines, suppressions))]
+
+
+def _uncovered(pattern: str, lines: Sequence[str], suppressions: Sequence[str]) -> bool:
+    """Whether `pattern` matches some line where no literal suppression overlaps its match."""
+    for line in lines:
+        spans = [
+            (start.start(), start.start() + len(literal))
+            for literal in suppressions
+            if literal
+            for start in re.finditer(re.escape(literal), line)
+        ]
+        for match in re.finditer(pattern, line, re.IGNORECASE):
+            if not any(a < match.end() and match.start() < b for a, b in spans):
+                return True
+    return False
 
 
 def suppression_matches(

@@ -418,7 +418,10 @@ class CheckPreconditions:
         """What runs with the agent, and what of it HEAD gets wrong or the run won't apply; and
         what the project's instructions ask that `L0-supresiones` refuses (S51)."""
         clashes = guidance_conflicts(
-            harness.instruction_texts, self.suppressions, self.banned_patterns
+            harness.instruction_texts,
+            self.suppressions,
+            self.banned_patterns,
+            instructions=True,
         )
         return PreconditionCheck(
             HARNESS_CHECK,

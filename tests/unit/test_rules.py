@@ -2588,6 +2588,31 @@ def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
     assert guidance_conflicts({"hints": "nada"}, ["# noqa"], []) == []
 
 
+_PYTHON_SUPPRESSIONS = ["# noqa", "# type: ignore", "# pragma: no cover"]
+_PYTHON_PATTERNS = [r"#\s*noqa", r"#\s*type:\s*ignore", r"#\s*pragma:\s*no\s*cover"]
+
+
+def test_an_instruction_file_that_forbids_a_suppression_names_it_once_and_may_be_ignored() -> None:
+    """Lictor's own `AGENTS.md` forbids them: the warning says it names them, each once."""
+    texts = {"AGENTS.md": "- **Suppressions:** Avoid `# noqa`, `# type: ignore`."}
+
+    assert guidance_conflicts(texts, _PYTHON_SUPPRESSIONS, _PYTHON_PATTERNS, instructions=True) == [
+        "AGENTS.md nombra algo que el perfil prohíbe en lo que escribe el agente "
+        "(`# noqa`, `# type: ignore`): el intento que lo escriba se rechaza en L0-supresiones. "
+        "Si lo nombra para prohibirlo, ignora este aviso; si lo pide, cambia la instrucción, o "
+        "deja ese código a una persona."
+    ]
+
+
+def test_a_pattern_is_named_where_no_literal_covers_its_match() -> None:
+    """`#noqa` is no literal of the profile's: only its pattern says it."""
+    texts = {"CLAUDE.md": "Usa # noqa en la cabecera.\nY #noqa: E501 en las líneas largas."}
+
+    [warning] = guidance_conflicts(texts, _PYTHON_SUPPRESSIONS, _PYTHON_PATTERNS, instructions=True)
+
+    assert "(`# noqa`, `#\\s*noqa`)" in warning
+
+
 def test_a_feature_file_is_integrated_when_every_scenario_in_it_is_green() -> None:
     """S65: the driver gets those as one line each, not whole: their drivers are sealed."""
     files = {

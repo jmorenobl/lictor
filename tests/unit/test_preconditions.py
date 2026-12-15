@@ -1453,8 +1453,9 @@ def test_doctor_warns_of_project_instructions_that_ask_what_l0_refuses(
 
     [warning] = _by_name(parts.use_case.execute(RUN))[HARNESS_CHECK].warnings
 
-    assert warning.startswith("CLAUDE.md pide algo que el perfil prohíbe")
+    assert warning.startswith("CLAUDE.md nombra algo que el perfil prohíbe")
     assert "`# noqa`" in warning
+    assert "Si lo nombra para prohibirlo, ignora este aviso" in warning
 
 
 def test_the_drivers_prompt_counts_the_project_instructions(tmp_path: Path, bin_dir: Path) -> None:
