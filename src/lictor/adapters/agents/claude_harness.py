@@ -200,11 +200,12 @@ def denials(
             if not isinstance(denial, dict):
                 found.append(PermissionDenial(tool="", target=str(denial)))
                 continue
+            # An input that isn't an object says nothing of what ran: the target is what was asked.
             tool_input = denial.get("tool_input")
             add(
                 str(denial.get("tool_name", "")),
                 str(denial.get("tool_use_id", "")),
-                tool_input if isinstance(tool_input, dict) else {},
+                tool_input if isinstance(tool_input, dict) else None,
             )
     for event in _events_of(events, "system", "permission_denied"):
         add(str(event.get("tool_name", "")), str(event.get("tool_use_id", "")), None)

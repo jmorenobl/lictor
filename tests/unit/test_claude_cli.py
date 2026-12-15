@@ -26,7 +26,12 @@ from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
 from lictor.application.skill import LICTOR_SKILLS
-from lictor.domain.harness import excluded_loaded, harness_digest
+from lictor.domain.harness import (
+    excluded_loaded,
+    harness_blocks,
+    harness_digest,
+    harness_refusals,
+)
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
@@ -1117,3 +1122,119 @@ class TestClaudeCLITurns:
         res = _run(tmp_path, _stream(_assistant("msg_1"), _assistant("msg_2")), returncode=1)
 
         assert (res.status, res.turns) == ("error", 2)
+
+
+def _bash_use(tool_use_id: str, command: Any, parent: str | None = None) -> dict[str, Any]:
+    """An `assistant` event asking Bash for `command`; a subagent's when `parent` is given."""
+    use = {"type": "tool_use", "id": tool_use_id, "name": "Bash", "input": {"command": command}}
+    return {
+        "type": "assistant",
+        "parent_tool_use_id": parent,
+        "message": {"id": f"msg_{tool_use_id}", "model": "m", "content": [use]},
+    }
+
+
+def _bash_denial(tool_use_id: str, tool_input: Any) -> dict[str, Any]:
+    return {"tool_name": "Bash", "tool_use_id": tool_use_id, "tool_input": tool_input}
+
+
+def _denied_event(tool_use_id: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": tool_use_id,
+        **fields,
+    }
+
+
+class TestStreamOfSeveralCycles:
+    """E6: a call whose stream holds more than one `result`, and what each part of it says."""
+
+    def test_a_denial_only_the_first_cycles_result_holds_is_kept(self, tmp_path: Path) -> None:
+        """No `permission_denied` tells it (a hook rewrote the target): only the first result."""
+        events = [
+            _bash_use("t1", "uv run pytest -q"),
+            _result(permission_denials=[_bash_denial("t1", {"command": "rtk uv run pytest -q"})]),
+            {"type": "system", "subtype": "init"},
+            _result(),
+        ]
+
+        (denial,) = _run(tmp_path, _stream(*events)).permission_denials
+
+        assert (denial.asked, denial.target, denial.tool_use_id) == (
+            "uv run pytest -q",
+            "rtk uv run pytest -q",
+            "t1",
+        )
+
+    @pytest.mark.parametrize(
+        ("first", "last", "status"),
+        [
+            (_result(subtype="error_during_execution", is_error=True), _result(), "ok"),
+            (_result(), _result(subtype="error_during_execution", is_error=True), "error"),
+        ],
+    )
+    def test_the_status_is_the_last_results(
+        self, tmp_path: Path, first: dict[str, Any], last: dict[str, Any], status: str
+    ) -> None:
+        stdout = _stream(first, {"type": "system", "subtype": "init"}, last)
+
+        assert _run(tmp_path, stdout).status == status
+
+    def test_a_hooks_deny_decision_alone_makes_the_denial_the_hooks(self, tmp_path: Path) -> None:
+        """A `PreToolUse` hook that answers `deny` with exit 0: no exit 2 anywhere in the call."""
+        decision = {"hookSpecificOutput": {"permissionDecision": "deny"}}
+        hook = {
+            "type": "system",
+            "subtype": "hook_response",
+            "hook_name": "PreToolUse:Bash",
+            "hook_event": "PreToolUse",
+            "exit_code": 0,
+            "stdout": json.dumps(decision),
+        }
+        events = [
+            _bash_use("t1", "wc -l notes.txt"),
+            hook,
+            _result(permission_denials=[_bash_denial("t1", {"command": "wc -l notes.txt"})]),
+        ]
+
+        (denial,) = _run(tmp_path, _stream(*events)).permission_denials
+
+        assert denial.cause == "hook"
+
+    def test_a_subagent_is_told_by_its_tool_use_or_by_its_event(self, tmp_path: Path) -> None:
+        """Either fact alone says it: the event's `agent_id`, or the `tool_use`'s parent."""
+        events = [
+            _bash_use("by_event", "ls"),  # the main loop's, as far as its `tool_use` says
+            _denied_event("by_event", agent_id="a1", decision_reason_type="mode"),
+            _bash_use("by_use", "pwd", parent="toolu_agent"),
+            _denied_event("by_use", decision_reason_type="mode"),
+            _bash_use("main", "date"),
+            _denied_event("main", decision_reason_type="mode"),
+            _result(),
+        ]
+
+        denials = _run(tmp_path, _stream(*events)).permission_denials
+
+        assert {d.tool_use_id: d.by_subagent for d in denials} == {
+            "by_event": True,
+            "by_use": True,
+            "main": False,
+        }
+
+    @pytest.mark.parametrize("tool_input", ["uv run pytest -q", None, ["uv"]])
+    def test_a_denial_whose_input_isnt_an_object_is_denied_as_asked(
+        self, tmp_path: Path, tool_input: Any
+    ) -> None:
+        """Nothing says what it ran: its target is what was asked, never an empty rewrite."""
+        events = [
+            _bash_use("t1", "uv run pytest -q"),
+            _result(permission_denials=[_bash_denial("t1", tool_input)]),
+        ]
+
+        (denial,) = _run(tmp_path, _stream(*events)).permission_denials
+
+        assert denial.target == denial.asked == "uv run pytest -q"
+        refusals = harness_refusals([denial], ["Bash(uv run pytest:*)"])
+        assert not harness_blocks(refusals)
