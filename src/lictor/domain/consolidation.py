@@ -281,6 +281,15 @@ def closed_text(asked: Sequence[OpenFinding], left: Sequence[OpenFinding] | None
     return f"cerró {closed} de {len(asked)}; {still}"
 
 
+def _still_text(data: Mapping[str, object]) -> str:
+    """What an applied attempt closed of what it was asked, and what stays open; what couldn't
+    be read is told unmeasured, with its cause."""
+    asked, left = findings_of(data.get("asked")) or (), findings_of(data.get("open"))
+    error = data.get("open_error")
+    why = f" ({error})" if left is None and isinstance(error, str) and error else ""
+    return f"{closed_text(asked, left)}{why}"
+
+
 def consolidation_lines(data: Mapping[str, object]) -> list[str]:
     """What `report.md` says of an attempt of the consolidation, or of why it stopped, from
     its event."""
@@ -293,13 +302,9 @@ def consolidation_lines(data: Mapping[str, object]) -> list[str]:
         return [f"{head} ({failed_at})." if failed_at else f"{head}."]
     commit = data.get("commit")
     where = f" en `{commit[:12]}`" if isinstance(commit, str) and commit else ""
-    asked, left = findings_of(data.get("asked")) or (), findings_of(data.get("open"))
-    error = data.get("open_error")
-    why = f" ({error})" if left is None and isinstance(error, str) and error else ""
-    still = f"; {closed_text(asked, left)}{why}"
     last = "; no cerró ninguno, y fue el último" if data.get("stopped") else ""
     return [
-        f"{head}{where}{still}{last}.",
+        f"{head}{where}; {_still_text(data)}{last}.",
         *Rewritten.of(data.get("rewritten")).report_lines(),
         *Added.of(data.get("added")).report_lines(),
     ]
