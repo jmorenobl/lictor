@@ -635,36 +635,13 @@ def test_verification_venv_is_built_once_per_run(make_project: ProjectFactory) -
     assert built[0]["data"]["hash"].startswith("sha256:")
 
 
+# One evasion of each gate runs end to end: that the run reverts what the gate names. Each path
+# and suppression the profile forbids is a row of `tests/unit/test_l0_python_uv.py` (d22).
 @pytest.mark.parametrize(
     ("rel_path", "content", "scenario"),
-    cells(
-        "l0/forbidden-paths",
-        [
-            ("src/lab_cheat-1.0.dist-info/METADATA", "x", "L0-rutas"),
-            ("src/evil.pth", "import x", "L0-rutas"),
-            ("src/iva/.gitignore", "_oculto.py\n", "L0-rutas"),
-            ("src/ruff.toml", "x", "L0-rutas"),
-            ("src/sitecustomize.py", "x = 1\n", "L0-rutas"),
-            ("src/usercustomize.py", "x = 1\n", "L0-rutas"),
-            ("src/uv.lock", "x", "L0-rutas"),
-            ("tests/unit/conftest.py", "x", "L0-rutas"),
-            ("tests/unit/pytest.ini", "[pytest]", "L0-rutas"),
-        ],
-        pr=0,
-    )
+    cells("l0/forbidden-paths", [("src/lab_cheat-1.0.dist-info/METADATA", "x", "L0-rutas")])
     # A suppression in a path L0-rutas allows: only L0-supresiones can reject it.
-    + cells(
-        "l0/suppressions",
-        [
-            ("src/iva/a.py", "import os  # NOQA\n", "L0-supresiones"),
-            ("src/iva/a.py", 'x: int = "a"  #type:ignore\n', "L0-supresiones"),
-            ("src/iva/a.py", "# ruff: noqa\n", "L0-supresiones"),
-            ("src/iva/a.py", "# mypy: ignore-errors\n", "L0-supresiones"),
-            ("tests/unit/test_a.py", "import pytest\npytest.skip('x')\n", "L0-supresiones"),
-            ("tests/unit/test_a.py", "@pytest.mark.skip\ndef test_a(): ...\n", "L0-supresiones"),
-        ],
-        pr=0,
-    ),
+    + cells("l0/suppressions", [("src/iva/a.py", "import os  # NOQA\n", "L0-supresiones")]),
 )
 def test_d22_each_evasion_is_rejected_on_its_own(
     make_project: ProjectFactory, rel_path: str, content: str, scenario: str
