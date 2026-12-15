@@ -9,7 +9,14 @@ may raise neither; one that lowers them without reaching the limit improves the 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from lictor.domain.code_measures import ALONE, WHOLE_PROJECT, RefactorBlock, named_lines
+from lictor.domain.code_measures import (
+    ALONE,
+    GREEN_SUBJECT,
+    WHOLE_PROJECT,
+    RefactorBlock,
+    Subject,
+    named_lines,
+)
 from lictor.domain.reports import ComplexityReport, FunctionComplexity
 
 
@@ -69,6 +76,7 @@ def refactor_complexity_text(
     named: Sequence[FunctionComplexity],
     command: str | None,
     ids: Sequence[str] = (),
+    subject: Subject = GREEN_SUBJECT,
 ) -> str:
     """The lines of the refactor's prompt on complexity: what the green left, and how to measure.
 
@@ -82,13 +90,13 @@ def refactor_complexity_text(
     if over is None:
         return ""
     return RefactorBlock(
-        f"Complejidad, con un límite de {over.limit} por función, en lo que cambió este "
-        "escenario, medida en la verificación del verde:",
+        f"Complejidad, con un límite de {over.limit} por función, en {subject.changed}, medida "
+        f"en {subject.measured}:",
         named_functions(named, ids),
         f"Cada una es tu objetivo: tiene que quedar en {over.limit} o menos. Si una no puede "
         "bajar sin cambiar el comportamiento, salir de lo que puedes tocar o empeorar otra "
         "medida, déjala y di por qué en la línea LICTOR: OPEN (abajo).",
-        "- Ninguna función de lo que cambió este escenario supera el límite.",
+        f"- Ninguna función de {subject.changed} supera el límite.",
         "La verificación descarta el refactor si deja por encima del límite más que el verde, en "
         "total o en la peor función, en todo el proyecto, o si sube la complejidad total del "
         f"proyecto (la suma de todas sus funciones{_green_total(over)}) sin quitar código "

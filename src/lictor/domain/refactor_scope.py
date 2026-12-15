@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Literal
 
+from lictor.domain.code_measures import GREEN_SUBJECT, outside_text
 from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CommandControl
 from lictor.domain.duplication import Duplication, clone_line
@@ -292,20 +293,8 @@ def scope_rule(scope: RefactorScope) -> str:
 
 
 def outside_scope_text(functions: int, clones: int) -> str:
-    """The line on what the measures found outside the scope: counted, never named."""
-    parts = [
-        *(
-            [f"{functions} {'función' if functions == 1 else 'funciones'} por encima del límite"]
-            if functions
-            else []
-        ),
-        *([f"{clones} {'clon' if clones == 1 else 'clones'}"] if clones else []),
-    ]
-    if not parts:
-        return ""
-    return (
-        f"Fuera de lo que cambió este escenario hay {' y '.join(parts)}: no son de este refactor."
-    )
+    """The line on what the measures found outside a green's scope: counted, never named."""
+    return outside_text(functions, clones, GREEN_SUBJECT)
 
 
 def code_paths_problem(code: Sequence[str], writable: Sequence[str]) -> str | None:

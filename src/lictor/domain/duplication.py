@@ -8,7 +8,14 @@ with renaming inside a function, and removing code that isn't repeated never rai
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from lictor.domain.code_measures import ALONE, WHOLE_PROJECT, RefactorBlock, named_lines
+from lictor.domain.code_measures import (
+    ALONE,
+    GREEN_SUBJECT,
+    WHOLE_PROJECT,
+    RefactorBlock,
+    Subject,
+    named_lines,
+)
 from lictor.domain.reports import Clone, CloneOccurrence, DuplicationReport
 
 
@@ -72,6 +79,7 @@ def refactor_duplication_text(
     named: Sequence[Clone],
     command: str | None,
     ids: Sequence[str] = (),
+    subject: Subject = GREEN_SUBJECT,
 ) -> str:
     """The lines of the refactor's prompt on duplication: what the green left, and how to measure.
 
@@ -83,14 +91,14 @@ def refactor_duplication_text(
     if duplication is None:
         return ""
     return RefactorBlock(
-        "Código repetido en lo que cambió este escenario, medido en la verificación del verde "
+        f"Código repetido en {subject.changed}, medido en {subject.measured} "
         f"({_definition(duplication.min_tokens)}):",
         named_clones(named, ids),
         "Cada clon de lógica repetida es tu objetivo: tiene que desaparecer. Los datos "
         "declarativos (tablas literales, cuerpos de enumeraciones, constantes) no lo son: "
         "reescribirlos para que no se parezcan los empeora. Un clon que dejes, déjalo con su "
         "motivo en la línea LICTOR: OPEN (abajo).",
-        "- Ningún clon en lo que cambió este escenario.",
+        f"- Ningún clon en {subject.changed}.",
         f"La verificación descarta el refactor si deja más tokens en clones que el verde en todo "
         f"el proyecto ({duplication.in_clones}). El formato no cuenta, ni cambiar el nombre de "
         "una variable dentro de una función.",
