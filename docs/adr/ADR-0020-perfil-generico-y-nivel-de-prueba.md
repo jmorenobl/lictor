@@ -111,3 +111,16 @@ que no consta que llegue a un stub se acepta sin comprobar, y se dice». «Resul
 exigiendo la regla C. `generic@0.2` declara el impostor, así que su nivel es «resultado leído»;
 `generic@0.1` queda retirado. El falso verde declarado de D11 se cierra para los tests que llegan
 a un stub.
+
+## Amendment for 0.37.0 (2026-12-15): the agent's harness paths and `rule_files` leave the profiles
+
+Made by [ADR-0028](ADR-0028-agent-works-with-persons-harness.md), points 7 and 9:
+
+- **Point 6.** The paths of agents' tools leave the profiles' `forbidden_paths`. Where Lictor's
+  own agent loads its harness from (`.claude`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+  `.mcp.json`) is its backend's, declared by `Executor.harness_roots()` and joined to the resolved
+  `forbidden_paths` by `bootstrap`. `generic` keeps the editors' and pipelines' (`.vscode`,
+  `.github`). The profiles keep their versions: what a project's verification forbids is the same
+  set, by the same rule.
+- **Point 4, the table's «only the profile's» row.** `rule_files` leaves it, with all of
+  `conventions`: the project's instructions are loaded by the agent's harness from HEAD.

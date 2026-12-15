@@ -314,6 +314,21 @@ ejecutar, y el run lo salta.
      Una regla de preguntas (G9), como «para y di qué falta decidir», el agente la cumple
      preguntando en su respuesta, que Lictor no lee, y cada pregunta gasta un intento: Lictor ya le
      dice cómo parar, declarando el conflicto con su marca y lo que falta decidir en `reason`.
+   - **El arnés del agente.** El agente de `run` trabaja con las skills, subagentes, plugins,
+     MCP, hooks e instrucciones de la persona, como los tenga; Lictor solo deja fuera su propia
+     skill. Dile que las reglas `allow` que quiera para el agente van en sus ajustes de usuario
+     (`~/.claude/settings.json`): las de `.claude/settings.json` del proyecto y las de
+     `.claude/settings.local.json` no se aplican en un run, porque la CLI las ignora en una
+     carpeta que la persona no ha aprobado y el agente trabaja en una copia nueva cada vez; sus
+     `deny`, `ask` y hooks sí se aplican. Una herramienta de un servidor MCP solo corre si una
+     regla `allow` de sus ajustes de usuario la nombra. `lictor doctor` dice en «Arnés del
+     agente» y «Rutas del arnés» lo que llega y avisa de las reglas `allow` que no se aplicarán.
+     Lo que el arnés deja en la copia sin que el agente lo pida (la memoria de un subagente con
+     `memory: project` en `.claude/agent-memory/`, la caché de una herramienta) entra en el
+     intento, y `L0-rutas` lo rechaza; si se repite, el run para con 10: que la persona lo ignore
+     en el `.gitignore` del proyecto. Si un hook suyo reescribe órdenes, que las deje como están
+     cuando la variable `LICTOR_AGENT_ROLE` está definida: si reescribe una orden que Lictor
+     concede y la CLI la deniega, el run para con 40 sin gastar el intento.
    - **La rama a la que se integra** (`api.base`). Pregunta adónde va el trabajo (`origin/main`, de
      ordinario) y escríbelo: `"api": {"base": "origin/main"}`. Cada run compara la API pública con
      el punto en que el trabajo salió de esa rama, no con su propio arranque, así que la segunda

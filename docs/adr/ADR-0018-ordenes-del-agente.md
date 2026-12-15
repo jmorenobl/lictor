@@ -133,3 +133,19 @@ admite» lists them with the other prefixes.
 
 **Consequences.** The grant is the person's decision, as `agent_tools` is: what the generator
 writes outside `paths.generated` is judged by `L0-rutas` as anything the agent writes.
+
+## Amendment for 0.37.0 (2026-12-15): Lictor's grants are a floor, not a ceiling
+
+Made by [ADR-0028](ADR-0028-agent-works-with-persons-harness.md), point 5, which holds the
+decision and its reasons. In short:
+
+- The commands this ADR derives from the controls, and the prefixes of `agent_tools`, are still
+  what Lictor grants. The agent now runs with the person's harness: the allow rules of their user
+  settings add to Lictor's grants, and the deny and ask rules of every source, the project's
+  included, may take from them. The allow rules of the project's settings and of the local ones
+  don't apply: the CLI ignores them in a folder the person hasn't trusted, and the copy is a new
+  one at each call.
+- The prompt says what Lictor grants («Lictor te concede en Bash…»), no longer that Bash admits
+  nothing else.
+- A granted simple command that a hook of the person's rewrites, and the CLI then denies, pauses
+  the run with exit 40 (`harness_blocked`) without spending the attempt.

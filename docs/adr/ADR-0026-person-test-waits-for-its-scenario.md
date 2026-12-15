@@ -130,3 +130,14 @@ both ways.
 A mark that waits for more than one scenario; a person's test that waits for the end of the run;
 proving the pattern with the reporters of `generic` (a repro case with `gotestsum` first); and
 telling `doctor` which controls carry marks, which it can't know without running them.
+
+## Note (2026-12-15, 0.37.0): the mark kept by `generic`'s reporters
+
+Not an amendment: the decision doesn't change. Of what «Not decided here» left open, the mark is
+now proven with the reporters of `generic`, at the level of the report rather than by a repro
+case of a whole run. `tests/integration/test_person_marks_reporters.py` (marked `toolchain`)
+runs a rule's test in Go under `gotestsum` (1.13.0) and in Node under `node --test`, and reads
+their JUnit with Lictor's reader: with its scenario not in `LICTOR_DUE` the case is skipped and
+reads `Waits(<ID>)`; with it due, or without the variable, it passes on code that meets the rule
+and fails without a mark on code that breaks it, and the rule reaches what the retry reads. The
+`generic` skill now offers the pattern with that check. The rest of «Not decided here» stays open.
