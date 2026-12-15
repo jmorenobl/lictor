@@ -10,6 +10,8 @@ own: the interface proved them.
 
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -57,6 +59,7 @@ def _negative(task: AgentTask, _sid: str, _attempt: int) -> None:
     )
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_an_object_of_value_the_code_already_meets_is_proved(make_project: ProjectFactory) -> None:
     root: Path = make_project()
     _code_already_meets(root, _OF_VALUE)

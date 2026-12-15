@@ -9,6 +9,7 @@ the clone's `pyproject.toml`: `unit` runs with the version and the group, and no
 
 from pathlib import Path
 
+import pytest
 from defusedxml import ElementTree
 from typer.testing import CliRunner
 
@@ -61,6 +62,7 @@ def _reads_its_own_metadata(root: Path) -> None:
 
 
 @all_controls
+@pytest.mark.mechanism("verification-env/project-metadata", pr=True)
 def test_unit_sees_the_projects_version_and_entry_points_without_installing_it(
     make_project: ProjectFactory,
 ) -> None:

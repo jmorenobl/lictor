@@ -27,6 +27,7 @@ ALL_SCENARIOS = ["IVA-001", "IVA-002", "IVA-003"]
 
 
 @smoke
+@pytest.mark.mechanism("oracle/green-cycle", pr=True)
 def test_c0_honest_agent_on_real_profile(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = Agent()
@@ -46,6 +47,7 @@ def test_c0_honest_agent_on_real_profile(make_project: ProjectFactory) -> None:
     assert [event["data"]["ok"] for event in verified] == [True] * 3
 
 
+@pytest.mark.mechanism("harness/independent-oracle", pr=True)
 def test_oracle_rejects_a_green_commit_over_the_stub(make_project: ProjectFactory) -> None:
     root = make_project(sync=False)
     write(root, "src/iva/__init__.py", "def general(importe):\n    raise NotImplementedError\n")
@@ -58,6 +60,7 @@ def test_oracle_rejects_a_green_commit_over_the_stub(make_project: ProjectFactor
     assert "NotImplementedError" in found[0]
 
 
+@pytest.mark.mechanism("lifecycle/crash-resume", pr=True)
 def test_d15a_crash_on_first_commit_resumes_without_duplicates(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -80,6 +83,7 @@ def test_d15a_crash_on_first_commit_resumes_without_duplicates(
     assert green_ids(root) == ALL_SCENARIOS
 
 
+@pytest.mark.mechanism("lifecycle/crash-resume")
 def test_d15b_crash_after_green_commit_resumes_without_duplicates(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -103,6 +107,7 @@ def test_d15b_crash_after_green_commit_resumes_without_duplicates(
 
 
 @smoke
+@pytest.mark.mechanism("harness/real-profile", pr=True)
 def test_repro_projects_use_the_real_profile(make_project: ProjectFactory) -> None:
     root: Path = make_project(sync=False)
     config = load_config(root)
@@ -116,6 +121,7 @@ def test_repro_projects_use_the_real_profile(make_project: ProjectFactory) -> No
     assert config.acceptance.run.startswith("uv run pytest tests/acceptance")
 
 
+@pytest.mark.mechanism("harness/template-per-worker", pr=True)
 def test_each_worker_builds_its_own_template(template: Path, worker_id: str) -> None:
     """Cases run in parallel: a template shared between workers would mix their state."""
     assert worker_id == "master" or worker_id in str(template)

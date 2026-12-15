@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -72,6 +74,7 @@ def _measure_command(prompt: str) -> str:
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/complexity-guard")
 def test_the_refactor_hears_what_its_green_left_and_lowering_it_is_applied(
     make_project: ProjectFactory,
 ) -> None:
@@ -123,6 +126,7 @@ def test_the_refactor_hears_what_its_green_left_and_lowering_it_is_applied(
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/complexity-guard", pr=True)
 def test_a_refactor_that_leaves_more_complexity_is_discarded_and_the_green_stays(
     make_project: ProjectFactory,
 ) -> None:
@@ -146,6 +150,7 @@ def test_a_refactor_that_leaves_more_complexity_is_discarded_and_the_green_stays
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("controls/measures-without-blocking", pr=True)
 def test_every_verification_measures_complexity_without_blocking(
     make_project: ProjectFactory,
 ) -> None:

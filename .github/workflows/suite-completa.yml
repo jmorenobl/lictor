@@ -151,6 +151,9 @@ jobs:
         with:
           version: "0.12.18"
       # Each job against its budget, without the critical path of a pull request: these run apart.
+      # It only warns. Failing when the median of the last five nights passes a budget turns on
+      # with step 3 of the CI's plan, once the repro cases a PR leaves out come down a level:
+      # macOS takes 75-80 min against 60 today (docs/internals/testing.md).
       - env:
           GH_TOKEN: ${{ github.token }}
           JOBS_ENDPOINT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100

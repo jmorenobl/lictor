@@ -7,6 +7,24 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **La CI de una PR corre un caso de repro por mecanismo, y el resto cada noche.** Cada caso de
+  `tests/integration/repro/` declara su clase de mecanismo (`@pytest.mark.mechanism`, con la
+  lista en `repro/mechanisms.py`, y `KILL_CLASSES` como `kill/<clase>`); uno por clase lleva
+  `pr=True` y corre en la PR, y los demás quedan `exhaustive`: los corre la suite completa, cada
+  noche y antes de cada release. La PR pasa de 403 casos y 91 min en serie en el runner, en cuatro
+  partes, a 145 casos y 35 min, en dos partes de unos 4,4 min de tests cada una.
+  `test_repro_layers.py`, en todas las puertas, falla por conteo, nunca por reloj: un caso sin
+  clase o con dos, una clase sin su línea o sin casos, una clase sin exactamente una celda en la
+  PR, o un `.test_durations` al que le falte más de un caso de cada diez.
+- **El test de un hallazgo va al nivel más bajo que lo prueba**; de punta a punta, solo un
+  mecanismo nuevo, con su clase (`docs/internals/repro.md`, `CONTRIBUTING.md`).
+- **Un test fuera de `repro` falla desde 30 s en Linux y 60 s en macOS** (`ci_budget.py
+  slow-tests`); desde 10 s sigue siendo un aviso. El presupuesto de la nocturna sigue avisando: fallará por tendencia cuando los
+  casos que la PR ya no corre bajen de nivel.
+- **`.test_durations` al día**, del artefacto de la suite completa de la release de la v0.36.0.
+
 ## [0.36.0] - 2026-12-15
 
 ### Añadido

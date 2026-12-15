@@ -10,6 +10,8 @@ that doesn't depend on the stubs goes to the impostor of the interface.
 
 from collections.abc import Callable
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -65,6 +67,7 @@ def _object_impl(task: AgentTask, _scenario_id: str, _attempt: int) -> None:
     write(task.cwd, MODULE_PATH, _OBJECT_GOOD)
 
 
+@pytest.mark.mechanism("oracle/stub-impostors")
 def test_a_test_that_reads_an_attribute_of_what_a_stub_returns_is_accepted(
     make_project: ProjectFactory,
 ) -> None:
@@ -87,6 +90,7 @@ def test_a_test_that_reads_an_attribute_of_what_a_stub_returns_is_accepted(
     assert false_greens(root, _OBJECT_ORACLE) == []
 
 
+@pytest.mark.mechanism("oracle/stub-impostors", pr=True)
 def test_a_test_that_reads_without_asserting_is_rejected(make_project: ProjectFactory) -> None:
     """It failed with None and True by an error, and was sealed: it passes with any value."""
     root = make_project()
@@ -125,6 +129,7 @@ _ORDER_DONE = _ORDER.replace("raise NotImplementedError", "return None")
 _GIVEN = "def factura(importe):\n    return importe\n"
 
 
+@pytest.mark.mechanism("oracle/stub-impostors")
 def test_a_test_whose_stub_is_an_order_in_a_given_goes_to_the_interface(
     make_project: ProjectFactory,
 ) -> None:

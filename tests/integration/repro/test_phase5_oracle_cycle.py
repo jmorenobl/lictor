@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from lictor import cli
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
@@ -63,6 +65,7 @@ def _add_new_scenario(root: Path) -> None:
     git(root, "commit", "-q", "-m", "spec: escenario nuevo")
 
 
+@pytest.mark.mechanism("oracle/red-check", pr=True)
 def test_f30_driver_without_assertions_is_rejected(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -80,6 +83,7 @@ def test_f30_driver_without_assertions_is_rejected(make_project: ProjectFactory)
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/scenario-mapping", pr=True)
 def test_a_scenario_executed_from_a_copy_of_its_feature_does_not_link(
     make_project: ProjectFactory,
 ) -> None:
@@ -114,6 +118,7 @@ def test_a_scenario_executed_from_a_copy_of_its_feature_does_not_link(
     assert green_ids(root) == []
 
 
+@pytest.mark.mechanism("oracle/driver-blame", pr=True)
 def test_d10_broken_driver_is_not_blamed_on_the_scenario(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -128,6 +133,7 @@ def test_d10_broken_driver_is_not_blamed_on_the_scenario(make_project: ProjectFa
     assert "IVA-001" not in quarantined(root)
 
 
+@pytest.mark.mechanism("oracle/collateral-green", pr=True)
 def test_d17_collateral_green_skips_the_agent(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -145,6 +151,7 @@ def test_d17_collateral_green_skips_the_agent(make_project: ProjectFactory) -> N
     assert "Lictor-Collateral" in git(root, "log", "--format=%B")
 
 
+@pytest.mark.mechanism("oracle/collateral-green")
 def test_d17_new_run_registers_collateral_green_in_baseline(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -161,6 +168,7 @@ def test_d17_new_run_registers_collateral_green_in_baseline(make_project: Projec
     assert second.exit_code != 10, second
 
 
+@pytest.mark.mechanism("agent/prompt-content")
 def test_d28_driver_prompt_lists_existing_greens(make_project: ProjectFactory) -> None:
     root = make_project()
     require(run_lictor(root, Agent()) == Outcome(0), "la primera pasada debía quedar verde")
@@ -181,6 +189,7 @@ def test_d28_driver_prompt_lists_existing_greens(make_project: ProjectFactory) -
     assert "IVA-001" in line, line
 
 
+@pytest.mark.mechanism("oracle/reopened-green", pr=True)
 def test_d28_changing_a_green_scenario_reopens_it(make_project: ProjectFactory) -> None:
     root = make_project()
     require(run_lictor(root, Agent()) == Outcome(0), "la primera pasada debía quedar verde")
@@ -207,6 +216,7 @@ def test_d28_changing_a_green_scenario_reopens_it(make_project: ProjectFactory) 
 
 
 @all_controls
+@pytest.mark.mechanism("controls/missing-unit-dir", pr=True)
 def test_d12_missing_unit_dir_does_not_block_an_honest_agent(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -221,6 +231,7 @@ def test_d12_missing_unit_dir_does_not_block_an_honest_agent(make_project: Proje
     assert len(green_ids(root)) == 3
 
 
+@pytest.mark.mechanism("oracle/reopened-green")
 def test_reopened_green_that_passes_a_fresh_driver_waits_for_a_person(
     make_project: ProjectFactory,
 ) -> None:
@@ -270,6 +281,7 @@ def test_reopened_green_that_passes_a_fresh_driver_waits_for_a_person(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_baseline_registers_a_green_the_user_implemented_by_hand(
     make_project: ProjectFactory,
 ) -> None:
@@ -298,6 +310,7 @@ def test_baseline_registers_a_green_the_user_implemented_by_hand(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/driver-blame")
 def test_a_driver_that_errors_on_every_attempt_is_named_as_suspicious(
     make_project: ProjectFactory,
 ) -> None:

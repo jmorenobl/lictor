@@ -9,6 +9,7 @@ report lists it; from then on it is no longer pending.
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -47,6 +48,7 @@ def _doctor(root: Path) -> str:
     return CliRunner().invoke(app, ["doctor", "--cwd", str(root)]).output
 
 
+@pytest.mark.mechanism("oracle/retired-scenarios", pr=True)
 def test_a_green_scenario_taken_out_is_retired_by_the_next_run(
     make_project: ProjectFactory,
 ) -> None:
@@ -75,6 +77,7 @@ def test_a_green_scenario_taken_out_is_retired_by_the_next_run(
     assert "se retiraron" not in _doctor(root)
 
 
+@pytest.mark.mechanism("oracle/retired-scenarios")
 def test_a_retired_scenario_that_comes_back_is_new_and_goes_green_again(
     make_project: ProjectFactory,
 ) -> None:
@@ -100,6 +103,7 @@ def test_a_retired_scenario_that_comes_back_is_new_and_goes_green_again(
     assert green_ids(root).count("IVA-003") == 2
 
 
+@pytest.mark.mechanism("oracle/retired-scenarios")
 def test_a_scenario_retired_with_its_test_by_hand_is_recorded_by_the_next_run(
     make_project: ProjectFactory,
 ) -> None:

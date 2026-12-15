@@ -52,6 +52,7 @@ def _killing_first_calls(count: int) -> Agent:
 
 
 @smoke
+@pytest.mark.mechanism("worktree/own-worktree", pr=True)
 def test_a_run_from_the_checkout_works_in_its_own_worktree_and_branch(
     make_project: ProjectFactory, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -84,6 +85,7 @@ def test_a_run_from_the_checkout_works_in_its_own_worktree_and_branch(
     assert green_ids(root) == ALL_GREEN
 
 
+@pytest.mark.mechanism("worktree/branch-names", pr=True)
 def test_without_a_name_the_branch_is_named_after_the_run(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -94,6 +96,7 @@ def test_without_a_name_the_branch_is_named_after_the_run(make_project: ProjectF
     assert events_of(Path(run.worktree), "run.started")[0]["runid"] == run.run_id
 
 
+@pytest.mark.mechanism("worktree/uncommitted-stays-out", pr=True)
 def test_what_isnt_committed_stays_out_and_the_person_is_told(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -114,6 +117,7 @@ def test_what_isnt_committed_stays_out_and_the_person_is_told(
     assert (root / "notas.txt").is_file()
 
 
+@pytest.mark.mechanism("worktree/branch-names")
 def test_an_existing_branch_is_refused_without_touching_anything(
     make_project: ProjectFactory,
 ) -> None:
@@ -127,6 +131,7 @@ def test_an_existing_branch_is_refused_without_touching_anything(
     assert read_run_index(root) == []
 
 
+@pytest.mark.mechanism("worktree/branch-names")
 def test_a_name_that_cant_be_a_branch_is_refused(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -135,6 +140,7 @@ def test_a_name_that_cant_be_a_branch_is_refused(make_project: ProjectFactory) -
     assert read_run_index(root) == []
 
 
+@pytest.mark.mechanism("worktree/resume-from-checkout", pr=True)
 def test_a_killed_run_is_resumed_from_the_checkout(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = _killing_first_calls(1)
@@ -148,6 +154,7 @@ def test_a_killed_run_is_resumed_from_the_checkout(make_project: ProjectFactory)
     assert events_of(worktree, "run.resumed")
 
 
+@pytest.mark.mechanism("worktree/branch-names")
 def test_with_several_runs_to_resume_the_branch_has_to_be_named(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -170,6 +177,7 @@ def test_with_several_runs_to_resume_the_branch_has_to_be_named(
     assert green_ids(run_worktree(root, "lictor/b")) == ALL_GREEN
 
 
+@pytest.mark.mechanism("worktree/branch-names")
 def test_new_starts_another_run_beside_the_one_that_can_be_resumed(
     make_project: ProjectFactory,
 ) -> None:
@@ -185,6 +193,7 @@ def test_new_starts_another_run_beside_the_one_that_can_be_resumed(
     assert green_ids(run_worktree(root, branches[1])) == ALL_GREEN
 
 
+@pytest.mark.mechanism("commands/status")
 def test_status_from_the_checkout_tells_each_run_by_its_branch(
     make_project: ProjectFactory,
 ) -> None:
@@ -200,6 +209,7 @@ def test_status_from_the_checkout_tells_each_run_by_its_branch(
     assert f"Rama lictor/a · {run_worktree(root, 'lictor/a')}" in result.output
 
 
+@pytest.mark.mechanism("worktree/branch-names")
 def test_inside_a_linked_worktree_a_branch_name_is_refused(make_project: ProjectFactory) -> None:
     root = make_project()
     worktree = root.with_name(f"{root.name}-enlazado")
@@ -211,6 +221,7 @@ def test_inside_a_linked_worktree_a_branch_name_is_refused(make_project: Project
     assert read_run_index(worktree) == []
 
 
+@pytest.mark.mechanism("worktree/parallel-runs", pr=True)
 def test_two_runs_in_parallel_and_a_commit_by_hand_dont_step_on_each_other(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:

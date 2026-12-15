@@ -9,6 +9,8 @@ exempts it, and the report says so.
 
 from pathlib import Path
 
+import pytest
+
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     DRIVER,
@@ -40,6 +42,7 @@ def _driver(*stubs: str) -> object:
 
 
 @all_controls
+@pytest.mark.mechanism("oracle/driver-passes-controls", pr=True)
 def test_a_driver_whose_commit_doesnt_pass_the_lint_is_rejected_and_its_retry_sealed(
     make_project: ProjectFactory,
 ) -> None:
@@ -59,6 +62,7 @@ def test_a_driver_whose_commit_doesnt_pass_the_lint_is_rejected_and_its_retry_se
 
 
 @all_controls
+@pytest.mark.mechanism("oracle/driver-passes-controls")
 def test_a_control_the_person_exempts_is_not_passed_by_the_driver_and_the_report_says_so(
     make_project: ProjectFactory,
 ) -> None:

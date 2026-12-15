@@ -10,6 +10,7 @@ as before and says why.
 import shutil
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner, Result
 
 from lictor.cli import app
@@ -22,6 +23,7 @@ def _check(root: Path, *chosen: str) -> Result:
     return CliRunner().invoke(app, ["check", *chosen, "--cwd", str(root)])
 
 
+@pytest.mark.mechanism("check/acceptance-without-driver", pr=True)
 def test_check_before_the_first_run_says_the_acceptance_has_no_driver_yet(
     make_project: ProjectFactory,
 ) -> None:
@@ -34,6 +36,7 @@ def test_check_before_the_first_run_says_the_acceptance_has_no_driver_yet(
     assert "✗ acceptance" not in result.output
 
 
+@pytest.mark.mechanism("check/acceptance-without-driver")
 def test_a_conftest_beside_where_the_driver_goes_is_no_driver(
     make_project: ProjectFactory,
 ) -> None:
@@ -48,6 +51,7 @@ def test_a_conftest_beside_where_the_driver_goes_is_no_driver(
     assert "- acceptance: sin driver todavía" in result.output, result.output
 
 
+@pytest.mark.mechanism("check/acceptance-without-driver")
 def test_a_check_that_doesn_t_choose_the_acceptance_says_nothing_of_it(
     make_project: ProjectFactory,
 ) -> None:
@@ -59,6 +63,7 @@ def test_a_check_that_doesn_t_choose_the_acceptance_says_nothing_of_it(
     assert "acceptance" not in result.output
 
 
+@pytest.mark.mechanism("check/acceptance-without-driver")
 def test_without_scenarios_the_acceptance_is_the_project_s_own_and_runs(
     make_project: ProjectFactory,
 ) -> None:
@@ -74,6 +79,7 @@ def test_without_scenarios_the_acceptance_is_the_project_s_own_and_runs(
     assert "✗ acceptance" in result.output, result.output
 
 
+@pytest.mark.mechanism("check/acceptance-without-driver")
 def test_once_a_scenario_was_green_a_driver_removed_fails_the_check(
     make_project: ProjectFactory,
 ) -> None:
@@ -89,6 +95,7 @@ def test_once_a_scenario_was_green_a_driver_removed_fails_the_check(
     assert "✗ acceptance" in result.output
 
 
+@pytest.mark.mechanism("check/acceptance-without-driver")
 def test_a_shallow_clone_runs_it_and_says_why(make_project: ProjectFactory, tmp_path: Path) -> None:
     root = make_project()
     git(root, "commit", "-q", "--allow-empty", "-m", "chore: otro")

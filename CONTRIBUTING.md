@@ -35,6 +35,11 @@ fix: `lictor conventions --reviewed` keeps the format of lictor.json
 The scope is optional. A commit that changes behavior updates its tests, and its mechanism's file
 in `docs/internals/` when it changes how a mechanism works.
 
+A finding's test goes to the lowest level that proves it: a row of a domain table, a use case or
+the graph with fakes, a plugin's table, an adapter's contract. End to end, a case of
+`tests/integration/repro/`, is only for a mechanism that didn't exist, and comes with its class
+(see [docs/internals/repro.md](docs/internals/repro.md)): a pull request runs one case per class.
+
 ## Before opening a pull request
 
 Run what fails fast, once (see «What to run and when» in [AGENTS.md](AGENTS.md)):

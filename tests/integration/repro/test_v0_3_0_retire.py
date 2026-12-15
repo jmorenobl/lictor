@@ -7,6 +7,7 @@ never a branch without asking, and never a worktree with something still to lose
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner, Result
 
 from lictor.application.run_index import read_run_index
@@ -48,6 +49,7 @@ def _finished_run(make_project: ProjectFactory, name: str = "iva") -> tuple[Path
     return root, run_worktree(root, f"lictor/{name}")
 
 
+@pytest.mark.mechanism("commands/retire-integrated", pr=True)
 def test_retire_removes_the_worktree_of_an_integrated_run(make_project: ProjectFactory) -> None:
     root, worktree = _finished_run(make_project)
     git(root, "merge", "-q", "--ff-only", "lictor/iva")
@@ -62,6 +64,7 @@ def test_retire_removes_the_worktree_of_an_integrated_run(make_project: ProjectF
     assert green_ids(root) == ALL_GREEN, "lo integrado se queda"
 
 
+@pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_never_deletes_the_branch_without_being_asked(
     make_project: ProjectFactory,
 ) -> None:
@@ -75,6 +78,7 @@ def test_retire_never_deletes_the_branch_without_being_asked(
     assert "git branch -d lictor/iva" in result.output
 
 
+@pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_keeps_a_branch_that_isnt_integrated_even_when_asked(
     make_project: ProjectFactory,
 ) -> None:
@@ -88,6 +92,7 @@ def test_retire_keeps_a_branch_that_isnt_integrated_even_when_asked(
     assert green_ids(root) == [], "lo no integrado no llega a la rama de la persona"
 
 
+@pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_refuses_a_worktree_with_uncommitted_changes(make_project: ProjectFactory) -> None:
     root, worktree = _finished_run(make_project)
     write(worktree, "notas.txt", "a mano\n")
@@ -101,6 +106,7 @@ def test_retire_refuses_a_worktree_with_uncommitted_changes(make_project: Projec
     assert [run.branch for run in read_run_index(root)] == ["lictor/iva"]
 
 
+@pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_refuses_a_run_that_can_still_go_on(make_project: ProjectFactory) -> None:
     root = make_project()
     require(
@@ -116,6 +122,7 @@ def test_retire_refuses_a_run_that_can_still_go_on(make_project: ProjectFactory)
     assert (worktree / ".lictor" / "checkpoints.sqlite").is_file()
 
 
+@pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_names_the_runs_it_knows_when_the_name_is_wrong(
     make_project: ProjectFactory,
 ) -> None:
@@ -128,6 +135,7 @@ def test_retire_names_the_runs_it_knows_when_the_name_is_wrong(
     assert worktree.is_dir()
 
 
+@pytest.mark.mechanism("commands/retire-integrated")
 def test_retire_is_for_the_persons_checkout(make_project: ProjectFactory) -> None:
     _, worktree = _finished_run(make_project)
 
@@ -137,6 +145,7 @@ def test_retire_is_for_the_persons_checkout(make_project: ProjectFactory) -> Non
     assert worktree.is_dir()
 
 
+@pytest.mark.mechanism("commands/status")
 def test_status_and_report_take_a_run_by_its_branch(make_project: ProjectFactory) -> None:
     root, worktree = _finished_run(make_project, "a")
     require(run_from_checkout(root, Agent(), branch="b") == Outcome(0), "el segundo debía acabar")
@@ -156,6 +165,7 @@ def test_status_and_report_take_a_run_by_its_branch(make_project: ProjectFactory
     assert "lictor/a" in unknown.output
 
 
+@pytest.mark.mechanism("register/preconditions")
 def test_register_in_the_checkout_doesnt_step_on_a_run_in_its_worktree(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:

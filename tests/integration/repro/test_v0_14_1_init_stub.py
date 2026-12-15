@@ -7,6 +7,8 @@ the agent gave up classes for functions over `object`. Now every constant is Non
 and the methods, stubs too, return it.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -74,6 +76,7 @@ def _impl(task: AgentTask, _scenario_id: str, _attempt: int) -> None:
     write(task.cwd, MODULE_PATH, _GOOD)
 
 
+@pytest.mark.mechanism("oracle/stub-impostors")
 def test_a_driver_whose_constructor_is_a_stub_is_sealed_at_the_first_attempt(
     make_project: ProjectFactory,
 ) -> None:

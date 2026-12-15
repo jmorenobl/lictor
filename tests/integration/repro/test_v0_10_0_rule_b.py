@@ -6,6 +6,8 @@ error from the When on, proves the test. What can't be altered from the When on 
 a person at once, telling the agent nothing of the impostor; a check in a When is another try.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -63,6 +65,7 @@ def _implement_keeping_the_object(task: AgentTask, _sid: str, _attempt: int) -> 
     )
 
 
+@pytest.mark.mechanism("oracle/rule-b", pr=True)
 def test_what_can_t_be_altered_from_the_when_on_is_sealed_without_for_a_person(
     make_project: ProjectFactory,
 ) -> None:
@@ -102,6 +105,7 @@ def test_what_can_t_be_altered_from_the_when_on_is_sealed_without_for_a_person(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/rule-b")
 def test_a_check_in_a_when_is_another_try_that_says_where_the_check_goes(
     make_project: ProjectFactory,
 ) -> None:

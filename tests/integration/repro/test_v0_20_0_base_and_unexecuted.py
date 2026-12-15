@@ -6,6 +6,8 @@ is told once, at the start. H2: once a run moves its branch, `report.md` lists w
 that no control executed, by the start contract's rule over the final tree.
 """
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -26,6 +28,7 @@ EXTRA = 'def tasa(importe: float, pais: str = "ES") -> float:\n    return import
 BROKEN = "def tasa(importe: float) -> float:\n    return importe\n"
 
 
+@pytest.mark.mechanism("controls/api")
 def test_a_second_run_of_a_work_is_compared_where_the_work_left_its_branch(
     make_project: ProjectFactory,
 ) -> None:
@@ -54,6 +57,7 @@ def test_a_second_run_of_a_work_is_compared_where_the_work_left_its_branch(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("controls/unexecuted", pr=True)
 def test_the_report_lists_what_the_run_changed_that_no_control_executed(
     make_project: ProjectFactory,
 ) -> None:

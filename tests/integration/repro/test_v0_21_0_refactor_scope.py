@@ -8,6 +8,8 @@ stays; one that changes only the green's files, or takes code out to a new one, 
 
 from pathlib import Path
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -47,6 +49,7 @@ def _outcomes(root: Path) -> dict[str, tuple[str, str | None]]:
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/scope", pr=True)
 def test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_green_stays(
     make_project: ProjectFactory,
 ) -> None:
@@ -76,6 +79,7 @@ def test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_gr
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/scope")
 def test_a_refactor_of_its_scenarios_file_and_a_new_one_is_applied(
     make_project: ProjectFactory,
 ) -> None:

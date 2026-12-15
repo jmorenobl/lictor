@@ -26,6 +26,7 @@ def _check(root: Path, *args: str) -> tuple[int, str]:
     return result.exit_code, result.output
 
 
+@pytest.mark.mechanism("check/committed-tree", pr=True)
 def test_check_doesnt_pass_on_what_only_the_working_tree_has(
     make_project: ProjectFactory,
 ) -> None:
@@ -40,6 +41,7 @@ def test_check_doesnt_pass_on_what_only_the_working_tree_has(
 
 
 @all_controls
+@pytest.mark.mechanism("verification-env/user-configuration", pr=True)
 def test_check_ignores_the_users_configuration(
     make_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -56,6 +58,7 @@ def test_check_ignores_the_users_configuration(
 
 
 @smoke
+@pytest.mark.mechanism("check/levels-and-ids", pr=True)
 def test_check_passes_and_filters_by_level_and_id(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -70,6 +73,7 @@ def test_check_passes_and_filters_by_level_and_id(make_project: ProjectFactory) 
     assert "lint" not in by_id[1]
 
 
+@pytest.mark.mechanism("check/keep-going", pr=True)
 def test_check_keeps_going_and_shows_where_each_failure_left_its_output(
     make_project: ProjectFactory,
 ) -> None:
@@ -87,6 +91,7 @@ def test_check_keeps_going_and_shows_where_each_failure_left_its_output(
     assert "salida: .lictor/check/medida.log" in output
 
 
+@pytest.mark.mechanism("check/keep-going")
 def test_check_prints_the_mutation_score(make_project: ProjectFactory, tmp_path: Path) -> None:
     script = tmp_path / "puntua.py"
     stats = {"killed": 9, "survived": 1, "total": 10}
@@ -110,6 +115,7 @@ def test_check_prints_the_mutation_score(make_project: ProjectFactory, tmp_path:
     assert ": 90,0 % (9 de 10 muertos; 1 vivos, 0 por tiempo)" in output
 
 
+@pytest.mark.mechanism("check/committed-tree")
 def test_check_waits_for_no_run(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -127,6 +133,7 @@ _VICTIM = "import iva\n\n\ndef test_finds_no_mark() -> None:\n    assert not has
 
 
 @all_controls
+@pytest.mark.mechanism("check/suite")
 def test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together(
     make_project: ProjectFactory,
 ) -> None:

@@ -12,6 +12,8 @@ module `iva.extra` committed before the run. What the run itself creates (`iva.g
 
 from pathlib import Path
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -66,6 +68,7 @@ def _broken(record: dict[str, object], key: str = "broken") -> set[tuple[str, st
     return {(b["name"], b["change"]) for b in api[key]}
 
 
+@pytest.mark.mechanism("controls/api")
 def test_a_green_that_breaks_the_api_passes_in_measure_and_the_report_names_it(
     make_project: ProjectFactory,
 ) -> None:
@@ -97,6 +100,7 @@ def test_a_green_that_breaks_the_api_passes_in_measure_and_the_report_names_it(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("controls/api", pr=True)
 def test_a_blocking_api_control_fails_the_attempt_and_the_retry_hears_what_broke(
     make_project: ProjectFactory,
 ) -> None:
@@ -122,6 +126,7 @@ def test_a_blocking_api_control_fails_the_attempt_and_the_retry_hears_what_broke
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("controls/api")
 def test_what_the_person_accepts_to_break_doesnt_block(make_project: ProjectFactory) -> None:
     root = _project(
         make_project,
@@ -142,6 +147,7 @@ def test_what_the_person_accepts_to_break_doesnt_block(make_project: ProjectFact
 
 
 @with_refactor
+@pytest.mark.mechanism("controls/api")
 def test_a_refactor_that_breaks_what_its_green_didnt_is_discarded(
     make_project: ProjectFactory,
 ) -> None:

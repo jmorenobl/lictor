@@ -7,6 +7,7 @@ with the whole configuration of `lictor init`, where `suite` is on.
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.application.ports import AgentTask
@@ -54,6 +55,7 @@ def _commit(root: Path, message: str) -> None:
 
 
 @all_controls
+@pytest.mark.mechanism("doctor/checks")
 def test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new(
     make_project: ProjectFactory,
 ) -> None:
@@ -81,6 +83,7 @@ def _deselected_by_a_mark(task: AgentTask, scenario_id: str, _attempt: int = 1) 
 
 
 @all_controls
+@pytest.mark.mechanism("controls/unexecuted")
 def test_a_run_tells_a_test_its_controls_named_and_never_ran(make_project: ProjectFactory) -> None:
     """H2: `unit` deselects it by a mark; `suite` would run it, but not in a run."""
     root = make_project()
@@ -96,6 +99,7 @@ def test_a_run_tells_a_test_its_controls_named_and_never_ran(make_project: Proje
 
 
 @all_controls
+@pytest.mark.mechanism("check/suite", pr=True)
 def test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance(
     make_project: ProjectFactory,
 ) -> None:
@@ -114,6 +118,7 @@ def test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptanc
 
 
 @all_controls
+@pytest.mark.mechanism("check/suite")
 def test_check_base_tells_what_it_ran_and_names_what_it_didnt(make_project: ProjectFactory) -> None:
     """A whole `check --base` ran `suite`: what a run leaves to `check` isn't a blind spot of
     `check`; narrowed to `lint`, it says which test commands it left out."""

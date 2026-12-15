@@ -11,6 +11,8 @@ nor restored. The rest of `info/` still decides what git sees, and is guarded at
 
 from pathlib import Path
 
+import pytest
+
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import Agent, Outcome, events_of, green_ids, run_lictor
 
@@ -29,6 +31,7 @@ def _appending(name: str, line: str, root: Path) -> dict[str, str]:
     }
 
 
+@pytest.mark.mechanism("git/control-files")
 def test_a_line_in_info_exclude_mid_run_is_kept_and_fails_nothing(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -44,6 +47,7 @@ def test_a_line_in_info_exclude_mid_run_is_kept_and_fails_nothing(
     assert _LINE in (root / ".git" / "info" / "exclude").read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("git/control-files", pr=True)
 def test_a_line_in_info_attributes_at_the_same_point_still_stops_the_run(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:

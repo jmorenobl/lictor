@@ -8,6 +8,8 @@ names it. The other two scenarios pass the importe to the code, and nothing is s
 driver is sealed either way: what the code reads from elsewhere would look the same.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -35,6 +37,7 @@ def _driver(task: AgentTask, _attempt: int) -> None:
     write(task.cwd, "tests/unit/test_smoke.py", UNIT_TEST)
 
 
+@pytest.mark.mechanism("oracle/given-effect", pr=True)
 def test_a_given_value_no_code_receives_is_named_in_the_report(
     make_project: ProjectFactory,
 ) -> None:

@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -74,6 +76,7 @@ def _measure_command(prompt: str) -> str:
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/duplication-guard")
 def test_the_refactor_hears_the_clones_its_green_left_and_removing_one_is_applied(
     make_project: ProjectFactory,
 ) -> None:
@@ -121,6 +124,7 @@ def test_the_refactor_hears_the_clones_its_green_left_and_removing_one_is_applie
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/duplication-guard", pr=True)
 def test_a_refactor_that_leaves_more_repeated_code_is_discarded_and_the_green_stays(
     make_project: ProjectFactory,
 ) -> None:
@@ -144,6 +148,7 @@ def test_a_refactor_that_leaves_more_repeated_code_is_discarded_and_the_green_st
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("controls/measures-without-blocking")
 def test_every_verification_measures_duplication_without_blocking(
     make_project: ProjectFactory,
 ) -> None:

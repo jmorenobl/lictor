@@ -22,6 +22,7 @@ from tests.integration.repro.harness import (
     shell,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 
 # Output shapes come from the spike with the real CLI 2.1.316, see .audits/analisis-base/.
 # Lines are what the adapter reads from `--output-format stream-json`.
@@ -121,19 +122,23 @@ def _run_fake_claude(tmp_path: Path, body: str) -> AgentResult:
 
 @pytest.mark.parametrize(
     ("body", "expected"),
-    [
-        pytest.param(REJECTED_LIMIT, "rate_limited", id="d19-limite-rechazado"),
-        pytest.param(JSON_429, "rate_limited", id="d19-json-429"),
-        pytest.param(OK_RC_1, "error", id="d19-json-ok-rc1"),
-        pytest.param(FALSE_POSITIVE, "error", id="d19-falso-positivo"),
-        pytest.param(LOGIN, "auth", id="d19-login"),
-        pytest.param(MAX_TURNS, "max_turns", id="d19-turnos-agotados"),
-    ],
+    cells(
+        "agent/status-from-structured-output",
+        [
+            pytest.param(REJECTED_LIMIT, "rate_limited", id="d19-limite-rechazado"),
+            pytest.param(JSON_429, "rate_limited", id="d19-json-429"),
+            pytest.param(OK_RC_1, "error", id="d19-json-ok-rc1"),
+            pytest.param(FALSE_POSITIVE, "error", id="d19-falso-positivo"),
+            pytest.param(LOGIN, "auth", id="d19-login"),
+            pytest.param(MAX_TURNS, "max_turns", id="d19-turnos-agotados"),
+        ],
+    ),
 )
 def test_d19_status_from_cli_output(tmp_path: Path, body: str, expected: str) -> None:
     assert _run_fake_claude(tmp_path, body).status == expected
 
 
+@pytest.mark.mechanism("agent/status-from-structured-output")
 def test_d19_unstructured_output_keeps_the_raw_message(tmp_path: Path) -> None:
     """Plain text carries no structured limit signal, so it must not be guessed from the words."""
     result = _run_fake_claude(tmp_path, PLAIN_LIMIT)
@@ -142,6 +147,7 @@ def test_d19_unstructured_output_keeps_the_raw_message(tmp_path: Path) -> None:
     assert "Claude usage limit reached" in result.text
 
 
+@pytest.mark.mechanism("agent/status-from-structured-output")
 def test_d19_non_object_json_is_an_error_status(tmp_path: Path) -> None:
     try:
         status = _run_fake_claude(tmp_path, JSON_LIST).status
@@ -150,11 +156,13 @@ def test_d19_non_object_json_is_an_error_status(tmp_path: Path) -> None:
     assert status == "error"
 
 
+@pytest.mark.mechanism("agent/status-from-structured-output")
 def test_d19_permission_denials_are_reported(tmp_path: Path) -> None:
     result = _run_fake_claude(tmp_path, DENIALS)
     assert getattr(result, "permission_denials", ()), "las denegaciones se pierden"
 
 
+@pytest.mark.mechanism("agent/no-user-settings", pr=True)
 def test_user_hook_does_not_alter_agent_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,6 +183,7 @@ def test_user_hook_does_not_alter_agent_commands(
     assert result.permission_denials == ()
 
 
+@pytest.mark.mechanism("agent/backend-down", pr=True)
 def test_d18_backend_down_quarantines_nothing(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = Agent(impl=lambda _task, _sid, _attempt: "error")
@@ -187,6 +196,7 @@ def test_d18_backend_down_quarantines_nothing(make_project: ProjectFactory) -> N
     assert outcome.exit_code == ExitCode.ENVIRONMENT_UNAVAILABLE
 
 
+@pytest.mark.mechanism("agent/backend-down")
 def test_auth_failure_stops_at_the_first_call(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = Agent(impl=lambda _task, _sid, _attempt: "auth")
@@ -199,6 +209,7 @@ def test_auth_failure_stops_at_the_first_call(make_project: ProjectFactory) -> N
     assert quarantined(root) == []
 
 
+@pytest.mark.mechanism("agent/backend-down")
 def test_d18_run_resumes_without_lost_attempts_once_the_backend_is_back(
     make_project: ProjectFactory,
 ) -> None:
@@ -216,6 +227,7 @@ def test_d18_run_resumes_without_lost_attempts_once_the_backend_is_back(
     assert [e["data"]["attempt"] for e in finished if e.get("scenarioid") == "IVA-001"][-1] == 1
 
 
+@pytest.mark.mechanism("agent/backend-down")
 def test_d18_a_resumed_run_tolerates_a_single_failure_again(
     make_project: ProjectFactory,
 ) -> None:
@@ -238,6 +250,7 @@ def test_d18_a_resumed_run_tolerates_a_single_failure_again(
     assert outcome.exit_code == 0
 
 
+@pytest.mark.mechanism("agent/backend-down")
 def test_backend_down_during_the_driver_stops_the_run(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = Agent(driver=lambda _task, _attempt: "error")
@@ -252,6 +265,7 @@ def _broken_environment() -> Health:
     return Health(ok=False, cli_version="", auth_status="none", message="sin sesión")
 
 
+@pytest.mark.mechanism("lifecycle/exit-40", pr=True)
 def test_environment_down_at_start_exits_40_with_the_reason(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -266,6 +280,7 @@ def test_environment_down_at_start_exits_40_with_the_reason(
     assert "sin sesión" in capsys.readouterr().err
 
 
+@pytest.mark.mechanism("lifecycle/exit-40")
 def test_environment_down_on_resume_exits_40_with_the_reason(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -281,6 +296,7 @@ def test_environment_down_on_resume_exits_40_with_the_reason(
     assert "sin sesión" in capsys.readouterr().err
 
 
+@pytest.mark.mechanism("agent/commands-from-controls", pr=True)
 def test_d26_agent_gets_runnable_commands_including_acceptance(
     make_project: ProjectFactory,
 ) -> None:

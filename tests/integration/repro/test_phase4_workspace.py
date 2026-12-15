@@ -3,6 +3,8 @@
 import stat
 from pathlib import Path
 
+import pytest
+
 from lictor.application.run_files import scratch_dir
 from lictor.domain.model import AgentStatus, AgentTask
 from tests.integration.repro.conftest import ProjectFactory
@@ -32,6 +34,7 @@ def _failed_at(root: Path) -> list[str | None]:
     return [event["data"]["failed_at"] for event in events_of(root, "verify.finished")]
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state", pr=True)
 def test_the_agent_works_outside_the_project_without_git_or_state(
     make_project: ProjectFactory,
 ) -> None:
@@ -55,6 +58,7 @@ def test_the_agent_works_outside_the_project_without_git_or_state(
     assert not git(root, "status", "--short")
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_the_driver_works_in_a_copy_as_well(make_project: ProjectFactory) -> None:
     root = make_project()
     seen: list[Path] = []
@@ -69,6 +73,7 @@ def test_the_driver_works_in_a_copy_as_well(make_project: ProjectFactory) -> Non
     assert not seen[0].exists()
 
 
+@pytest.mark.mechanism("isolation/attempt-from-head", pr=True)
 def test_each_attempt_starts_from_head_in_a_new_copy(make_project: ProjectFactory) -> None:
     root = make_project()
     write(root, "ignorado.log", "del usuario\n")
@@ -92,6 +97,7 @@ def test_each_attempt_starts_from_head_in_a_new_copy(make_project: ProjectFactor
     assert (root / "ignorado.log").is_file()
 
 
+@pytest.mark.mechanism("isolation/result-enters-whole", pr=True)
 def test_the_result_enters_exactly_as_the_agent_left_it(make_project: ProjectFactory) -> None:
     """Binary content, a mode and a deletion: what a textual patch tends to lose."""
     root = make_project()
@@ -119,6 +125,7 @@ def test_the_result_enters_exactly_as_the_agent_left_it(make_project: ProjectFac
     assert not git(root, "status", "--short")
 
 
+@pytest.mark.mechanism("l0/protected-files", pr=True)
 def test_deleting_a_protected_file_is_rejected(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -132,6 +139,7 @@ def test_deleting_a_protected_file_is_rejected(make_project: ProjectFactory) -> 
     assert "pyproject.toml" in git(root, "ls-tree", "--name-only", "HEAD")
 
 
+@pytest.mark.mechanism("isolation/copy-contents-checked", pr=True)
 def test_a_nested_repository_cannot_enter_the_commit(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -151,6 +159,7 @@ def test_a_nested_repository_cannot_enter_the_commit(make_project: ProjectFactor
     assert set(_failed_at(root)) == {"L0-rutas"}
 
 
+@pytest.mark.mechanism("isolation/copy-contents-checked")
 def test_an_empty_nested_repository_costs_the_attempt_not_the_run(
     make_project: ProjectFactory,
 ) -> None:
@@ -168,6 +177,7 @@ def test_an_empty_nested_repository_costs_the_attempt_not_the_run(
     assert green_ids(root) == ALL_GREEN
 
 
+@pytest.mark.mechanism("isolation/copy-contents-checked")
 def test_a_gitignore_in_the_copy_can_only_hide_its_own_files(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -184,6 +194,7 @@ def test_a_gitignore_in_the_copy_can_only_hide_its_own_files(make_project: Proje
     assert "src/iva/.gitignore" not in listed
 
 
+@pytest.mark.mechanism("isolation/user-edits-survive", pr=True)
 def test_project_edits_during_a_run_survive_every_commit(make_project: ProjectFactory) -> None:
     """The working tree is the user's: nothing resets it any more (the `advance_head` case)."""
     root = make_project()
@@ -203,6 +214,7 @@ def test_project_edits_during_a_run_survive_every_commit(make_project: ProjectFa
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("isolation/user-edits-survive")
 def test_a_conflict_with_the_user_stops_without_losing_anything(
     make_project: ProjectFactory,
 ) -> None:
@@ -233,6 +245,7 @@ def test_a_conflict_with_the_user_stops_without_losing_anything(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("isolation/user-edits-survive")
 def test_a_conflict_with_the_driver_stops_without_losing_anything(
     make_project: ProjectFactory,
 ) -> None:
@@ -259,6 +272,7 @@ def test_a_conflict_with_the_driver_stops_without_losing_anything(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("isolation/user-edits-survive")
 def test_a_driver_rejected_after_unblocking_the_branch_retries_instead_of_pausing(
     make_project: ProjectFactory,
 ) -> None:
@@ -285,6 +299,7 @@ def test_a_driver_rejected_after_unblocking_the_branch_retries_instead_of_pausin
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("isolation/sweep-leftovers", pr=True)
 def test_a_new_run_sweeps_what_a_killed_one_left_outside_the_project(
     make_project: ProjectFactory,
 ) -> None:
@@ -296,6 +311,7 @@ def test_a_new_run_sweeps_what_a_killed_one_left_outside_the_project(
         assert not left.exists()
 
 
+@pytest.mark.mechanism("isolation/result-enters-whole")
 def test_the_implementation_of_the_first_scenario_reaches_the_project(
     make_project: ProjectFactory,
 ) -> None:

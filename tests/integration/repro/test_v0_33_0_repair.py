@@ -8,6 +8,8 @@ cost (`agent.finished`): what deciding `max_driver_attempts` against whole attem
 
 from typing import Any
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -51,6 +53,7 @@ def _by_attempt(root: Any, kind: str) -> dict[int, dict[str, Any]]:
     return {int(data["attempt"]): data for data in found}
 
 
+@pytest.mark.mechanism("oracle/driver-retry-repairs", pr=True)
 def test_each_retry_repairs_its_attempt_and_the_journal_measures_it(
     make_project: ProjectFactory,
 ) -> None:

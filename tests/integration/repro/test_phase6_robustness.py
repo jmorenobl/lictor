@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.domain.model import AgentTask, Scenario, ScenarioId
@@ -41,6 +43,7 @@ Característica: X
 
 
 @all_controls
+@pytest.mark.mechanism("controls/non-utf8-output", pr=True)
 def test_e20_non_utf8_output_does_not_crash_the_run(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -51,6 +54,7 @@ def test_e20_non_utf8_output_does_not_crash_the_run(make_project: ProjectFactory
     assert run_lictor(root, Agent(impl=impl)) == Outcome(0)
 
 
+@pytest.mark.mechanism("lifecycle/bounded-waits", pr=True)
 def test_d21_timeout_is_bounded_with_an_orphan_holding_stdout(
     tmp_path: Path, detached: Detached
 ) -> None:
@@ -67,6 +71,7 @@ def test_d21_timeout_is_bounded_with_an_orphan_holding_stdout(
     assert detached.alive("huérfano"), "esperó al huérfano que sujetaba stdout"
 
 
+@pytest.mark.mechanism("agent/prompt-content")
 def test_d27_gherkin_docstring_does_not_truncate_the_scenario(tmp_path: Path) -> None:
     (tmp_path / "a.feature").write_text(DOCSTRING_FEATURE, encoding="utf-8")
     scenario = Scenario(ScenarioId("IVA-1"), "uno", "a.feature", 5)

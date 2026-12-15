@@ -37,6 +37,7 @@ from tests.integration.repro.harness import (
     run_worktree,
     write,
 )
+from tests.integration.repro.mechanisms import KILL_PREFIX
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RUNNER = Path(__file__).with_name("kill_runner.py")
@@ -469,8 +470,22 @@ def _reopened_by_hand(root: Path) -> None:
 
 
 def _matrix() -> list[Any]:
+    """Each point as a cell of its class (`kill/<class>`), whose first point runs in a PR.
+
+    A point no class names gets none, and `test_repro_layers.py` fails on it.
+    """
+    class_of = {point: name for name, points in KILL_CLASSES.items() for point in points}
     return [
-        pytest.param(point, marks=() if point in REPRESENTATIVES else pytest.mark.exhaustive)
+        pytest.param(
+            point,
+            marks=[
+                pytest.mark.mechanism(
+                    f"{KILL_PREFIX}{class_of[point]}", pr=point in REPRESENTATIVES
+                )
+            ]
+            if point in class_of
+            else [],
+        )
         for point in POINTS
     ]
 
@@ -629,6 +644,7 @@ def _launch(root: Path, tmp_path: Path, decision: str = "") -> subprocess.Comple
     )
 
 
+@pytest.mark.mechanism("kill/pausa sin interrupción")
 def test_kill_9_short_of_the_conflicts_interrupt_then_no_decision_pauses_as_the_first_launch(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -660,6 +676,7 @@ def test_kill_9_short_of_the_conflicts_interrupt_then_no_decision_pauses_as_the_
     assert false_greens(worktree) == []
 
 
+@pytest.mark.mechanism("kill/decisión sin registrar")
 def test_kill_9_before_the_decisions_checkpoint_keeps_the_decision_the_journal_has(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -683,6 +700,7 @@ def test_kill_9_before_the_decisions_checkpoint_keeps_the_decision_the_journal_h
     assert false_greens(worktree) == []
 
 
+@pytest.mark.mechanism("kill/rama movida sin registrar")
 def test_kill_9_while_the_baseline_registers_a_collateral_green(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -713,6 +731,7 @@ def test_kill_9_while_the_baseline_registers_a_collateral_green(
     _record(Cell(point, "linea-base", relaunches, exit_code, green_ids(root), []))
 
 
+@pytest.mark.mechanism("kill/intento 0 a medias")
 def test_kill_9_in_the_red_check_of_a_run_with_nothing_pending_calls_no_agent(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -737,6 +756,7 @@ def test_kill_9_in_the_red_check_of_a_run_with_nothing_pending_calls_no_agent(
     _record(Cell(point, "nada-pendiente", relaunches, exit_code, green_ids(root), []))
 
 
+@pytest.mark.mechanism("lifecycle/git-lock-left", pr=True)
 def test_a_lock_left_by_a_killed_git_stops_and_explains(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -763,6 +783,7 @@ def test_a_lock_left_by_a_killed_git_stops_and_explains(
     assert green_ids(root) == ALL_GREEN
 
 
+@pytest.mark.mechanism("isolation/one-run-per-worktree", pr=True)
 def test_a_second_run_is_refused_without_touching_the_first(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -798,18 +819,3 @@ def test_a_second_run_is_refused_without_touching_the_first(
     assert green_ids(worktree) == ALL_GREEN
     assert false_greens(worktree) == []
     assert not events_of(worktree, "state.tampered")
-
-
-def test_every_point_has_a_class_and_every_class_a_cell_in_the_pr() -> None:
-    """The PR runs one cell per recovery mechanism; a class with no cell there tests nothing."""
-    classified = [point for points in KILL_CLASSES.values() for point in points]
-
-    assert sorted(classified) == sorted(POINTS), "cada punto en una sola clase"
-    for name, points in KILL_CLASSES.items():
-        assert points, f"la clase {name} no tiene celda"
-        assert points[0] in REPRESENTATIVES
-    assert len(REPRESENTATIVES) == len(KILL_CLASSES)
-    marks = {param.values[0]: [mark.name for mark in param.marks] for param in _matrix()}
-    assert [p for p, names in marks.items() if "exhaustive" not in names] == [
-        p for p in POINTS if p in REPRESENTATIVES
-    ]

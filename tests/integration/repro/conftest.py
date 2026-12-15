@@ -1,6 +1,7 @@
 """Fixtures for the audit reproduction cases."""
 
 import json
+import os
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -27,17 +28,44 @@ from tests.integration.repro.harness import (
     without_refactor,
 )
 
-DEMO_IVA_DIR = Path(__file__).resolve().parents[3] / "examples" / "demo-iva"
+HERE = Path(__file__).parent
+DEMO_IVA_DIR = HERE.resolve().parents[2] / "examples" / "demo-iva"
 DEMO_IVA_FILES = (".python-version", "README.md", "pyproject.toml", "uv.lock")
 
 ProjectFactory = Callable[..., Path]
 
+# The file where `pytest_collection_finish` writes each case's classes (test_repro_layers.py).
+CLASSES_REPORT = "LICTOR_REPRO_CLASSES"
+
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    here = Path(__file__).parent
+    """Every case here is `repro`; every one that isn't its class's PR cell is `exhaustive`."""
     for item in items:
-        if item.path.is_relative_to(here):
+        if item.path.is_relative_to(HERE):
             item.add_marker(pytest.mark.repro)
+            mechanism = item.get_closest_marker("mechanism")
+            if mechanism is not None and not mechanism.kwargs.get("pr", False):
+                item.add_marker(pytest.mark.exhaustive)
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """With `CLASSES_REPORT` set, write each case's classes and marks there, for the gate."""
+    report = os.environ.get(CLASSES_REPORT)
+    if not report:
+        return
+    cases = [
+        {
+            "id": item.nodeid,
+            "mechanisms": [
+                [mark.args[0] if mark.args else None, bool(mark.kwargs.get("pr", False))]
+                for mark in item.iter_markers("mechanism")
+            ],
+            "marks": sorted({mark.name for mark in item.iter_markers()}),
+        }
+        for item in session.items
+        if item.path.is_relative_to(HERE)
+    ]
+    Path(report).write_text(json.dumps(cases), encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)

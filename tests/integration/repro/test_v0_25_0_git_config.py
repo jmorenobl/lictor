@@ -10,6 +10,8 @@ key git reads (`core.hooksPath`) is still a tampering, named by its key.
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -43,6 +45,7 @@ def _branch(root: Path) -> str:
     return git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
 
 
+@pytest.mark.mechanism("git/control-files")
 def test_an_editor_s_key_under_the_run_s_branch_fails_no_attempt(
     make_project: ProjectFactory,
 ) -> None:
@@ -57,6 +60,7 @@ def test_an_editor_s_key_under_the_run_s_branch_fails_no_attempt(
     assert git(root, "config", f"branch.{branch}.vscode-merge-base").strip() == "origin/main"
 
 
+@pytest.mark.mechanism("git/control-files")
 def test_a_key_git_reads_is_still_a_tampering_named_by_its_key(
     make_project: ProjectFactory,
 ) -> None:

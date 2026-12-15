@@ -6,6 +6,7 @@ run was to call the Gherkin parser by hand. A problem was found in `load_spec`, 
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -68,6 +69,7 @@ def _break_the_features(root: Path) -> None:
     git(root, "commit", "-qm", "test: features rotos")
 
 
+@pytest.mark.mechanism("start/features-checked")
 def test_f07_doctor_lists_every_problem_of_the_features(make_project: ProjectFactory) -> None:
     root = make_project()
     _break_the_features(root)
@@ -80,6 +82,7 @@ def test_f07_doctor_lists_every_problem_of_the_features(make_project: ProjectFac
     assert result.output.count("✗ Escenarios:") == len(EXPECTED)
 
 
+@pytest.mark.mechanism("start/features-checked")
 def test_f07_doctor_passes_valid_features(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -88,6 +91,7 @@ def test_f07_doctor_passes_valid_features(make_project: ProjectFactory) -> None:
     assert "✓ Escenarios" in result.output
 
 
+@pytest.mark.mechanism("start/features-checked", pr=True)
 def test_f07_run_refuses_the_same_problems_before_any_agent_call(
     make_project: ProjectFactory,
 ) -> None:
@@ -104,6 +108,7 @@ def test_f07_run_refuses_the_same_problems_before_any_agent_call(
     assert "vacio.feature" not in reason
 
 
+@pytest.mark.mechanism("start/features-checked")
 def test_f07_an_empty_feature_is_a_warning_and_the_run_goes_on(
     make_project: ProjectFactory,
 ) -> None:
@@ -128,6 +133,7 @@ def test_f07_an_empty_feature_is_a_warning_and_the_run_goes_on(
     assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
 
 
+@pytest.mark.mechanism("start/features-checked")
 def test_f07_only_empty_features_stop_the_run(make_project: ProjectFactory) -> None:
     root = make_project()
     git(root, "rm", "-q", "features/iva.feature")

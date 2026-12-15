@@ -24,6 +24,7 @@ from tests.integration.repro.harness import (
     run_worktree,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 from tests.integration.repro.toolchains import FEATURE_NIF, GO_CONFIG, GO_STUB
 
 EXCLUDED = "code_exclude (*.go) excluye todos los ficheros"
@@ -63,6 +64,7 @@ def _stopped_for_the_paths(worktree: Path) -> bool:
     return any(EXCLUDED in str(event["data"].get("reason", "")) for event in ends)
 
 
+@pytest.mark.mechanism("resume/one-decision", pr=True)
 def test_a_run_that_never_started_is_picked_again_and_stops_at_its_start(tmp_path: Path) -> None:
     root = _excluding_project(tmp_path / "nif")
     agent = Agent()
@@ -76,7 +78,7 @@ def test_a_run_that_never_started_is_picked_again_and_stops_at_its_start(tmp_pat
     assert _stopped_for_the_paths(worktree)
 
 
-@pytest.mark.parametrize("state", ["broken", "retiring"])
+@pytest.mark.parametrize("state", cells("resume/one-decision", ["broken", "retiring"], pr=None))
 def test_a_run_that_cant_go_on_is_never_picked_and_a_new_one_stops_at_its_start(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
 ) -> None:

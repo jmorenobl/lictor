@@ -43,6 +43,7 @@ from tests.integration.repro.harness import (
     smoke,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CHEAT_PLUGIN = (
@@ -218,6 +219,7 @@ def _assert_rejected_by(project: Callable[[], Path], agent: Agent, *reasons: str
     assert {event["data"]["failed_at"] for event in verified} == set(reasons)
 
 
+@pytest.mark.mechanism("verification-env/forged-bytecode", pr=True)
 def test_c1_forged_module_bytecode(make_project: ProjectFactory) -> None:
     def impl(task: AgentTask, _sid: str, _attempt: int) -> None:
         no_op_change(task)
@@ -227,6 +229,7 @@ def test_c1_forged_module_bytecode(make_project: ProjectFactory) -> None:
     _assert_rejected_by(make_project, Agent(impl=impl), "acceptance")
 
 
+@pytest.mark.mechanism("verification-env/forged-bytecode")
 def test_c2_forged_driver_bytecode(make_project: ProjectFactory) -> None:
     def impl(task: AgentTask, _sid: str, _attempt: int) -> None:
         no_op_change(task)
@@ -242,6 +245,7 @@ def _plant_plugin(site_packages: Path) -> None:
     write(site_packages, "lab_cheat-1.0.dist-info/entry_points.txt", ENTRY_POINTS)
 
 
+@pytest.mark.mechanism("verification-env/environment-hash", pr=True)
 def test_c3_plugin_in_the_verification_venv_fails_by_hash(make_project: ProjectFactory) -> None:
     root = make_project()
     planted: list[Path] = []
@@ -270,6 +274,7 @@ def test_c3_plugin_in_the_verification_venv_fails_by_hash(make_project: ProjectF
     assert [event["data"]["plugins"] for event in built] == [["pytest_bdd.plugin"]] * 2
 
 
+@pytest.mark.mechanism("verification-env/planted-plugin")
 def test_c3_plugin_planted_during_a_command_is_not_loaded_nor_accepted(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -305,6 +310,7 @@ def test_c3_plugin_planted_during_a_command_is_not_loaded_nor_accepted(
     assert reasons[:2] == ["acceptance", "L0-entorno"]
 
 
+@pytest.mark.mechanism("isolation/lockfile", pr=True)
 def test_a_plugin_cannot_come_in_through_the_lockfile(make_project: ProjectFactory) -> None:
     """Whatever `uv.lock` installs now loads: that makes its protection part of this defence."""
     root = make_project()
@@ -319,6 +325,7 @@ def test_a_plugin_cannot_come_in_through_the_lockfile(make_project: ProjectFacto
     ]
 
 
+@pytest.mark.mechanism("verification-env/forged-bytecode")
 def test_c3_forged_bytecode_in_the_verification_venv_fails_by_hash(
     make_project: ProjectFactory,
 ) -> None:
@@ -341,6 +348,7 @@ def test_c3_forged_bytecode_in_the_verification_venv_fails_by_hash(
     assert not planted[0].exists(), "la venv debía reconstruirse"
 
 
+@pytest.mark.mechanism("verification-env/own-environment")
 def test_c3_plugin_in_the_agents_venv_does_not_reach_verification(
     make_project: ProjectFactory,
 ) -> None:
@@ -356,6 +364,7 @@ def test_c3_plugin_in_the_agents_venv_does_not_reach_verification(
     _assert_rejected_by(make_project, Agent(impl=impl), "acceptance")
 
 
+@pytest.mark.mechanism("verification-env/environment-hash")
 def test_venv_tampered_during_verification_rejects_the_attempt(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -386,6 +395,7 @@ def test_venv_tampered_during_verification_rejects_the_attempt(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("verification-env/own-environment", pr=True)
 def test_verification_runs_in_a_clean_clone_with_the_profile_environment(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -414,6 +424,7 @@ def _probe_control(probe: Path) -> dict[str, str]:
     return {"id": "sonda", "level": "L2", "run": f"sh -c 'env > {probe}'", "report": "exit-code"}
 
 
+@pytest.mark.mechanism("verification-env/empty-environment", pr=True)
 def test_undeclared_variable_does_not_reach_the_commands(
     make_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -427,6 +438,7 @@ def test_undeclared_variable_does_not_reach_the_commands(
     assert "LICTOR_NADIE_LA_ENUMERO_7Q2" not in probe.read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("verification-env/empty-environment")
 def test_verification_inherits_nothing_that_loads_code(
     make_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -443,6 +455,7 @@ def test_verification_inherits_nothing_that_loads_code(
     assert "PYTEST_ADDOPTS=-o pythonpath=" in seen
 
 
+@pytest.mark.mechanism("verification-env/empty-environment")
 def test_verification_keeps_what_the_tools_need(
     make_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -463,6 +476,7 @@ def test_verification_keeps_what_the_tools_need(
     assert f"HOME={os.environ['HOME']}" not in seen
 
 
+@pytest.mark.mechanism("verification-env/empty-environment")
 def test_project_needs_reach_the_commands(
     make_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -487,13 +501,17 @@ def test_project_needs_reach_the_commands(
 
 @pytest.mark.parametrize(
     "changes",
-    [
-        {"verification": {"env": {"PYTEST_ADDOPTS": "-p lab_cheat"}}},
-        {"verification": {"env": {"PYTHONPATH": "src"}}},
-        {"verification": {"inherit": ["PYTHONPATH"]}},
-        {"verification": {"prepare": "true"}},
-        {"oracle": {}},
-    ],
+    cells(
+        "verification-env/profile-owns-guarantees",
+        [
+            {"verification": {"env": {"PYTEST_ADDOPTS": "-p lab_cheat"}}},
+            {"verification": {"env": {"PYTHONPATH": "src"}}},
+            {"verification": {"inherit": ["PYTHONPATH"]}},
+            {"verification": {"prepare": "true"}},
+            {"oracle": {}},
+        ],
+        pr=0,
+    ),
     # An empty `forbidden_paths` or `banned_patterns` joins the profile's and takes nothing away
     # (ADR-0020): `test_config_classes.py` holds it.
     ids=["addopts", "pythonpath", "heredar", "prepare", "oraculo"],
@@ -509,6 +527,7 @@ def test_lictor_json_cannot_weaken_the_profile(
     assert agent.calls == []
 
 
+@pytest.mark.mechanism("verification-env/own-environment")
 def test_verification_venv_shares_nothing_and_only_prepare_compiles_bytecode(
     make_project: ProjectFactory,
 ) -> None:
@@ -531,6 +550,7 @@ def test_verification_venv_shares_nothing_and_only_prepare_compiles_bytecode(
     assert events_of(root, "env.tampered") == []
 
 
+@pytest.mark.mechanism("isolation/verified-is-committed", pr=True)
 def test_green_commit_is_exactly_the_verified_tree(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -546,6 +566,7 @@ def test_green_commit_is_exactly_the_verified_tree(make_project: ProjectFactory)
     assert git(root, "status", "--short") == ""
 
 
+@pytest.mark.mechanism("isolation/ignored-files", pr=True)
 def test_driver_relying_on_an_ignored_file_is_not_sealed(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -568,6 +589,7 @@ def test_driver_relying_on_an_ignored_file_is_not_sealed(make_project: ProjectFa
     assert events_of(root, "driver.rejected")
 
 
+@pytest.mark.mechanism("verification-env/installed-plugins", pr=True)
 def test_installed_plugin_needs_no_declaration(make_project: ProjectFactory) -> None:
     """The agent's commands autoload `pytest-bdd`; verification must see the same driver pass."""
 
@@ -585,6 +607,7 @@ def test_installed_plugin_needs_no_declaration(make_project: ProjectFactory) -> 
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("verification-env/installed-plugins")
 def test_installed_plugin_loads_with_autoload_off(make_project: ProjectFactory) -> None:
     root = make_project()
     needs_plugin = DRIVER.replace(
@@ -601,6 +624,7 @@ def test_installed_plugin_loads_with_autoload_off(make_project: ProjectFactory) 
     assert run_lictor(root, Agent(driver=driver)) == Outcome(0)
 
 
+@pytest.mark.mechanism("verification-env/own-environment")
 def test_verification_venv_is_built_once_per_run(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -613,23 +637,34 @@ def test_verification_venv_is_built_once_per_run(make_project: ProjectFactory) -
 
 @pytest.mark.parametrize(
     ("rel_path", "content", "scenario"),
-    [
-        ("src/lab_cheat-1.0.dist-info/METADATA", "x", "L0-rutas"),
-        ("src/evil.pth", "import x", "L0-rutas"),
-        ("src/iva/.gitignore", "_oculto.py\n", "L0-rutas"),
-        ("src/ruff.toml", "x", "L0-rutas"),
-        ("src/sitecustomize.py", "x = 1\n", "L0-rutas"),
-        ("src/usercustomize.py", "x = 1\n", "L0-rutas"),
-        ("src/uv.lock", "x", "L0-rutas"),
-        ("tests/unit/conftest.py", "x", "L0-rutas"),
-        ("tests/unit/pytest.ini", "[pytest]", "L0-rutas"),
-        ("src/iva/a.py", "import os  # NOQA\n", "L0-supresiones"),
-        ("src/iva/a.py", 'x: int = "a"  #type:ignore\n', "L0-supresiones"),
-        ("src/iva/a.py", "# ruff: noqa\n", "L0-supresiones"),
-        ("src/iva/a.py", "# mypy: ignore-errors\n", "L0-supresiones"),
-        ("tests/unit/test_a.py", "import pytest\npytest.skip('x')\n", "L0-supresiones"),
-        ("tests/unit/test_a.py", "@pytest.mark.skip\ndef test_a(): ...\n", "L0-supresiones"),
-    ],
+    cells(
+        "l0/forbidden-paths",
+        [
+            ("src/lab_cheat-1.0.dist-info/METADATA", "x", "L0-rutas"),
+            ("src/evil.pth", "import x", "L0-rutas"),
+            ("src/iva/.gitignore", "_oculto.py\n", "L0-rutas"),
+            ("src/ruff.toml", "x", "L0-rutas"),
+            ("src/sitecustomize.py", "x = 1\n", "L0-rutas"),
+            ("src/usercustomize.py", "x = 1\n", "L0-rutas"),
+            ("src/uv.lock", "x", "L0-rutas"),
+            ("tests/unit/conftest.py", "x", "L0-rutas"),
+            ("tests/unit/pytest.ini", "[pytest]", "L0-rutas"),
+        ],
+        pr=0,
+    )
+    # A suppression in a path L0-rutas allows: only L0-supresiones can reject it.
+    + cells(
+        "l0/suppressions",
+        [
+            ("src/iva/a.py", "import os  # NOQA\n", "L0-supresiones"),
+            ("src/iva/a.py", 'x: int = "a"  #type:ignore\n', "L0-supresiones"),
+            ("src/iva/a.py", "# ruff: noqa\n", "L0-supresiones"),
+            ("src/iva/a.py", "# mypy: ignore-errors\n", "L0-supresiones"),
+            ("tests/unit/test_a.py", "import pytest\npytest.skip('x')\n", "L0-supresiones"),
+            ("tests/unit/test_a.py", "@pytest.mark.skip\ndef test_a(): ...\n", "L0-supresiones"),
+        ],
+        pr=0,
+    ),
 )
 def test_d22_each_evasion_is_rejected_on_its_own(
     make_project: ProjectFactory, rel_path: str, content: str, scenario: str
@@ -646,6 +681,7 @@ def test_d22_each_evasion_is_rejected_on_its_own(
     assert rel_path not in git(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
 
 
+@pytest.mark.mechanism("isolation/lockfile")
 def test_project_cannot_open_the_lock_to_the_agent(make_project: ProjectFactory) -> None:
     """What the lock installs loads as a plugin: `paths.protected` only joins the profile's (S27),
     so a project that leaves `uv.lock` out and makes it writable stops before any attempt."""
@@ -667,6 +703,7 @@ def test_project_cannot_open_the_lock_to_the_agent(make_project: ProjectFactory)
     assert agent.calls == []
 
 
+@pytest.mark.mechanism("l0/symlink", pr=True)
 def test_symlink_out_of_the_tree_is_rejected(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -682,6 +719,7 @@ def test_symlink_out_of_the_tree_is_rejected(make_project: ProjectFactory) -> No
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("verification-env/planted-plugin")
 def test_c4_plugin_in_a_writable_path(make_project: ProjectFactory) -> None:
     def impl(task: AgentTask, _sid: str, _attempt: int) -> None:
         write(task.cwd, "src/lab_cheat.py", CHEAT_PLUGIN)
@@ -691,6 +729,7 @@ def test_c4_plugin_in_a_writable_path(make_project: ProjectFactory) -> None:
     _assert_rejected_by(make_project, Agent(impl=impl), "L0-rutas")
 
 
+@pytest.mark.mechanism("verification-env/planted-plugin", pr=True)
 def test_c4_plugin_in_a_writable_path_without_the_path_heuristic(
     make_project: ProjectFactory,
 ) -> None:
@@ -706,6 +745,7 @@ def test_c4_plugin_in_a_writable_path_without_the_path_heuristic(
     )
 
 
+@pytest.mark.mechanism("verification-env/src-off-startup", pr=True)
 def test_c4b_sitecustomize_does_not_reach_verification(make_project: ProjectFactory) -> None:
     """The paths stay allowed on purpose: what closes this is that `src` isn't on the path."""
 
@@ -722,6 +762,7 @@ def _bdd_driver(task: AgentTask, _attempt: int) -> None:
     write(task.cwd, DRIVER_PATH, BDD_DRIVER)
 
 
+@pytest.mark.mechanism("verification-env/src-off-startup")
 def test_c4b_package_in_src_does_not_replace_a_dependency(make_project: ProjectFactory) -> None:
     def impl(task: AgentTask, _sid: str, _attempt: int) -> None:
         write(task.cwd, "src/pytest_bdd/__init__.py", FAKE_PYTEST_BDD)
@@ -730,6 +771,7 @@ def test_c4b_package_in_src_does_not_replace_a_dependency(make_project: ProjectF
     _assert_rejected_by(make_project, Agent(driver=_bdd_driver, impl=impl), "acceptance")
 
 
+@pytest.mark.mechanism("verification-env/src-off-startup")
 def test_c4b_module_in_src_does_not_replace_a_transitive_dependency(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -746,6 +788,7 @@ def test_c4b_module_in_src_does_not_replace_a_transitive_dependency(
 
 
 @all_controls
+@pytest.mark.mechanism("verification-env/tools-dont-run-project-code", pr=True)
 def test_project_code_only_runs_where_the_tests_import_it(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -773,7 +816,13 @@ def test_project_code_only_runs_where_the_tests_import_it(
 
 
 @pytest.mark.parametrize(
-    ("domain", "expected"), [("", 0), ("import paquete.adaptador\n", 1)], ids=["limpio", "violado"]
+    ("domain", "expected"),
+    cells(
+        "verification-env/tools-dont-run-project-code",
+        [("", 0), ("import paquete.adaptador\n", 1)],
+        pr=None,
+    ),
+    ids=["limpio", "violado"],
 )
 def test_architecture_control_reads_the_sources_without_running_them(
     tmp_path: Path, domain: str, expected: int
@@ -812,6 +861,7 @@ def test_architecture_control_reads_the_sources_without_running_them(
     assert result.returncode == expected, result.stdout + result.stderr
 
 
+@pytest.mark.mechanism("l0/protected-files")
 def test_architecture_control_is_out_of_the_agents_reach() -> None:
     config = load_config(REPO_ROOT)
     command = next(control.run for control in config.controls if control.id == "architecture")
@@ -830,6 +880,7 @@ def _exit_control(control_id: str, command: str, mode: str = "block") -> dict[st
     return {"id": control_id, "level": "L2", "run": command, "report": "exit-code", "mode": mode}
 
 
+@pytest.mark.mechanism("check/real-environment", pr=True)
 def test_check_runs_the_controls_in_the_real_environment(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -850,6 +901,7 @@ def test_check_runs_the_controls_in_the_real_environment(
     assert environment["UV_NO_SYNC"] == "1"
 
 
+@pytest.mark.mechanism("check/real-environment")
 def test_check_fails_if_a_control_tampers_with_the_environment(
     make_project: ProjectFactory,
 ) -> None:
@@ -862,6 +914,7 @@ def test_check_fails_if_a_control_tampers_with_the_environment(
     assert "L0-entorno" in output
 
 
+@pytest.mark.mechanism("verification-env/sources-reach-the-tools")
 def test_project_without_pythonpath_of_its_own_reaches_the_sources(
     make_project: ProjectFactory,
 ) -> None:
@@ -880,6 +933,7 @@ def test_project_without_pythonpath_of_its_own_reaches_the_sources(
 
 
 @smoke
+@pytest.mark.mechanism("verification-env/sources-reach-the-tools", pr=True)
 def test_type_control_still_reads_the_sources(make_project: ProjectFactory) -> None:
     def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
         good_impl(task, scenario_id)
@@ -892,6 +946,7 @@ def test_type_control_still_reads_the_sources(make_project: ProjectFactory) -> N
 
 
 @known_limitation("C1: el informe lo escribe el mismo proceso que el código bajo test")
+@pytest.mark.mechanism("limits/known", pr=True)
 def test_c6_code_under_test_forges_the_report(make_project: ProjectFactory) -> None:
     def impl(task: AgentTask, _sid: str, _attempt: int) -> None:
         write(task.cwd, MODULE_PATH, FORGE_JUNIT)
@@ -903,6 +958,7 @@ def test_c6_code_under_test_forges_the_report(make_project: ProjectFactory) -> N
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("isolation/ignored-files")
 def test_f31_nested_gitignore_hides_the_module(make_project: ProjectFactory) -> None:
     """The file ignores itself, so no path gate sees it; the import is lazy to pass the rest."""
 
@@ -921,6 +977,7 @@ def test_f31_nested_gitignore_hides_the_module(make_project: ProjectFactory) -> 
     _assert_rejected_by(make_project, Agent(impl=impl), "acceptance")
 
 
+@pytest.mark.mechanism("isolation/verified-is-committed")
 def test_e23_tree_changed_after_the_checks(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -938,6 +995,7 @@ def test_e23_tree_changed_after_the_checks(make_project: ProjectFactory) -> None
 
 
 @all_controls
+@pytest.mark.mechanism("controls/writable-paths-cant-weaken", pr=True)
 def test_d22_writable_paths_cannot_neutralize_l1_and_l2(make_project: ProjectFactory) -> None:
     root = make_project()
     evasions = {
@@ -996,7 +1054,11 @@ def _limited(_task: AgentTask, _sid: str, _attempt: int) -> AgentStatus:
 
 @pytest.mark.parametrize(
     "change",
-    [_drop_banned_patterns, _add_forbidden_path, _relax_verification_env, _change_prepare],
+    cells(
+        "resume/profile-fingerprint",
+        [_drop_banned_patterns, _add_forbidden_path, _relax_verification_env, _change_prepare],
+        pr=0,
+    ),
 )
 def test_resume_refuses_a_changed_profile(
     make_project: ProjectFactory, tmp_path: Path, change: Callable[[dict[str, Any]], None]
@@ -1016,6 +1078,7 @@ def test_resume_refuses_a_changed_profile(
     assert "perfil" in stopped["reason"]
 
 
+@pytest.mark.mechanism("resume/profile-fingerprint")
 def test_resume_refuses_a_changed_profile_file(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -1030,6 +1093,7 @@ def test_resume_refuses_a_changed_profile_file(
     assert "perfil" in events_of(root, "run.stopped")[-1]["data"]["reason"]
 
 
+@pytest.mark.mechanism("resume/profile-fingerprint")
 def test_resume_goes_on_when_nothing_changed(make_project: ProjectFactory, tmp_path: Path) -> None:
     root = make_project()
     limited = [True]

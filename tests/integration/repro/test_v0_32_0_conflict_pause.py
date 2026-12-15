@@ -10,6 +10,8 @@ decision a person may take.
 
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.conflict_pause import Decision
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
@@ -48,6 +50,7 @@ def _paused(root: Path, agent: Agent) -> Path:
     return run_worktree(root, "lictor/conflicto")
 
 
+@pytest.mark.mechanism("lifecycle/conflict-pause", pr=True)
 def test_a_sealed_conflict_pauses_before_implementing_and_dismiss_goes_on(
     make_project: ProjectFactory,
 ) -> None:
@@ -81,6 +84,7 @@ def test_a_sealed_conflict_pauses_before_implementing_and_dismiss_goes_on(
     assert "la persona decidió seguir" in finished["data"]["reason"]
 
 
+@pytest.mark.mechanism("lifecycle/conflict-pause")
 def test_hold_keeps_the_scenarios_out_of_the_run_and_ends_with_11(
     make_project: ProjectFactory,
 ) -> None:
@@ -102,6 +106,7 @@ def test_hold_keeps_the_scenarios_out_of_the_run_and_ends_with_11(
     assert "Destino: sellado; la persona retuvo IVA-001, IVA-003." in report
 
 
+@pytest.mark.mechanism("lifecycle/conflict-pause")
 def test_holding_a_scenario_that_isnt_pending_is_10_and_the_pause_stays(
     make_project: ProjectFactory,
 ) -> None:
@@ -129,6 +134,7 @@ def _refactor_meeting_iva_003(task: AgentTask, scenario_id: str, _attempt: int) 
 
 
 @with_refactor
+@pytest.mark.mechanism("lifecycle/conflict-pause")
 def test_a_held_scenario_never_turns_green_as_a_refactors_collateral(
     make_project: ProjectFactory,
 ) -> None:
