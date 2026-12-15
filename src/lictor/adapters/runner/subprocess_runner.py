@@ -71,6 +71,32 @@ def _kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
+def _kill_if_expired(proc: subprocess.Popen[bytes], deadline: float | None, now: float) -> bool:
+    """Kill the group of a command whose time is up, and say whether that happened."""
+    if deadline is None or now < deadline or proc.poll() is not None:
+        return False
+    _kill_group(proc.pid)
+    proc.wait()
+    return True
+
+
+def _ended_at(proc: subprocess.Popen[bytes], now: float) -> float | None:
+    """Say when the command ended, killing what is left of its group."""
+    if proc.poll() is None:
+        return None
+    _kill_group(proc.pid)
+    return now
+
+
+def _read_ready(selector: selectors.BaseSelector, captures: dict[int, _Capture]) -> None:
+    for key, _ in selector.select(_POLL_S):
+        data = os.read(key.fd, _CHUNK)
+        if data:
+            captures[key.fd].add(data)
+        else:
+            selector.unregister(key.fd)
+
+
 class SubprocessRunner(InputCommandRunner):
     """Synchronous command runner executing processes directly without shell.
 
@@ -166,30 +192,19 @@ class SubprocessRunner(InputCommandRunner):
             # The command may close both pipes and go on running: the loop waits for both.
             while selector.get_map() or ended_at is None:
                 now = time.monotonic()
-                expired = deadline is not None and now >= deadline
-                if ended_at is None and expired and proc.poll() is None:
-                    timed_out = True
-                    _kill_group(proc.pid)
-                    proc.wait()
-                if ended_at is None and proc.poll() is not None:
-                    _kill_group(proc.pid)
-                    ended_at = now
+                if ended_at is None:
+                    timed_out = _kill_if_expired(proc, deadline, now)
+                    ended_at = _ended_at(proc, now)
                 if ended_at is not None and now - ended_at >= DRAIN_GRACE_S:
                     break
-                if not selector.get_map():
-                    if ended_at is not None:
-                        break
-                    # Both pipes are closed and the command still runs: wait for it, not for a
-                    # fixed interval, so that the loop goes on the moment it ends.
+                if selector.get_map():
+                    _read_ready(selector, captures)
+                else:
+                    # Both pipes are closed: wait for the command, not for a fixed interval. The
+                    # wait returns at once if the command was reaped, and otherwise polls with a
+                    # delay that grows from 0.5 ms, so it ends a millisecond or so after it.
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         proc.wait(timeout=_POLL_S)
-                    continue
-                for key, _ in selector.select(_POLL_S):
-                    data = os.read(key.fd, _CHUNK)
-                    if data:
-                        captures[key.fd].add(data)
-                    else:
-                        selector.unregister(key.fd)
             left_open = bool(selector.get_map())
         out.close()
         err.close()
