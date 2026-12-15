@@ -775,22 +775,23 @@ def test_the_nightly_fails_when_the_median_of_five_nights_passes_a_budget(
         ]
 
 
-def test_a_job_github_cancelled_is_no_night_of_it() -> None:
-    """A macOS job that found no runner ends cancelled: it waits for five nights that ran."""
-    cancelled = {
-        **_long_job("Suite completa (macos-15)", "10:05", "10:20"),
-        "conclusion": "cancelled",
-    }
+@pytest.mark.parametrize("conclusion", ["cancelled", "failure"])
+def test_only_a_job_that_succeeded_is_a_night_of_it(conclusion: str) -> None:
+    """A macOS job that found no runner ends cancelled; a failed one may have stopped early or hung
+    to its cut: the trend waits for five nights that ran."""
+    other = {**_long_job("Suite completa (macos-15)", "10:05", "10:20"), "conclusion": conclusion}
     ran = {**_long_job("Suite completa (ubuntu-24.04)", "10:01", "10:41"), "conclusion": "success"}
 
-    jobs = _load("ci_budget").ran_jobs({"jobs": [cancelled, ran]})
+    jobs = _load("ci_budget").ran_jobs({"jobs": [other, ran]})
 
     assert [job.name for job in jobs] == ["Suite completa (ubuntu-24.04)"]
 
 
+@pytest.mark.parametrize("fails", [False, True])
 def test_trend_reads_this_night_and_the_scheduled_ones_before_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fails: bool
 ) -> None:
+    """It warns until `TREND_FAILS` turns on, after tranche 2 of step 3; then it fails the night."""
     slow = {
         "jobs": [
             {**_long_job("Suite completa (macos-15)", "10:00", "11:20"), "conclusion": "success"}
@@ -808,12 +809,15 @@ def test_trend_reads_this_night_and_the_scheduled_ones_before_it(
         "*) exit 1;; esac",
     )
     budget, step_summary = _api_jobs(tmp_path, monkeypatch)
+    monkeypatch.setattr(budget, "TREND_FAILS", fails)
 
-    assert budget.main(["trend", "o/r", "9"]) == 1
+    assert budget.main(["trend", "o/r", "9"]) == int(fails)
 
     asked = (answers / "asked").read_text(encoding="utf-8").split()
     assert [line.split("/")[5] for line in asked] == ["9", "8", "7", "6", "5"]
-    assert "::error::Suite completa (macos-15): mediana de 80.0 min" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    annotation = "error" if fails else "warning"
+    assert f"::{annotation}::Suite completa (macos-15): mediana de 80.0 min" in out
     assert "mediana de 80.0 min" in step_summary.read_text(encoding="utf-8")
 
 
@@ -827,8 +831,10 @@ def test_trend_warns_and_passes_when_the_api_keeps_failing(
     assert capsys.readouterr().out.startswith("::warning::Sin datos de los trabajos")
 
 
-def test_the_trend_fails_only_the_scheduled_night_never_a_release() -> None:
-    """Called by release.yml the event is the tag's push: the trend skips, the release goes on."""
+def test_the_trend_runs_only_the_scheduled_night_never_a_release() -> None:
+    """Called by release.yml the event is the tag's push: the trend skips, the release goes on.
+    It warns for now (`TREND_FAILS` off), without `continue-on-error`, so turning it on is one line.
+    """
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "suite-completa.yml").read_text(encoding="utf-8")
     )
@@ -838,6 +844,7 @@ def test_the_trend_fails_only_the_scheduled_night_never_a_release() -> None:
     assert "continue-on-error" not in trend
     assert 'ci_budget.py trend "$REPO" "$RUN_ID"' in trend["steps"][-1]["run"]
     assert workflow["jobs"]["budget"]["continue-on-error"] is True
+    assert _load("ci_budget").TREND_FAILS is False
 
 
 # `ci_changes.py`: a change that touches only `site/` doesn't run the Python suite.

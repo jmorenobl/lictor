@@ -7,8 +7,8 @@ Its uses:
     ci_budget.py jobs <jobs.json>              each job, and the critical path, against its budget
     ci_budget.py api-jobs <endpoint>           the same, asking GitHub's API for the jobs
     ci_budget.py apart-jobs <endpoint>         each job that runs apart, with no critical path
-    ci_budget.py trend <repo> <run_id>         the nightly: fails when the median of a job's
-                                               last five nights passes its budget
+    ci_budget.py trend <repo> <run_id>         the nightly: the median of a job's last five
+                                               nights against its budget (warns, `TREND_FAILS`)
 
 `jobs.json` is what `gh api repos/<repo>/actions/runs/<id>/attempts/<n>/jobs` returns, and
 `api-jobs` and `apart-jobs` take that endpoint. The critical path is a pull request's: the full
@@ -26,11 +26,13 @@ without its mark, or a test at the wrong level, and `slow-tests` fails (exit 1) 
 `::error::`. What a pull request's repro
 runs is held by count instead, in test_repro_layers.py (one cell per mechanism class).
 
-The nightly fails by trend (`trend`, its job «Tendencia del presupuesto», only on the scheduled
-run): when the median of a job's last five nights passes its budget. One slow night breaks nothing;
-a week over it leaves the nightly red until it is fixed. A job GitHub cancelled, as a macOS job that
-found no runner, isn't a night of that job: it waits for five that ran. The current night counts,
-with the four scheduled runs before it.
+The nightly reads its trend (`trend`, its job «Tendencia del presupuesto», only on the scheduled
+run): the median of a job's last five nights against its budget. One slow night means nothing; a
+week over it is the alarm. Only a job that succeeded is a night of that job: one GitHub cancelled,
+as a macOS job that found no runner, or one that failed, isn't, and the trend waits for five that
+ran. The current night counts, with the four scheduled runs before it. For now the trend warns
+(`TREND_FAILS`): it starts failing, through a one-line `chore(ci)`, on the first scheduled night
+when every job reads «Tendencia: dentro» after tranche 2 of step 3 of the CI's plan.
 
 The API fails now and then (a 502 once failed the job): the commands that ask it ask again after a
 short wait, and if it never answers they say so with a warning and check nothing. A failure of the
@@ -80,6 +82,10 @@ API_RETRY_WAITS_S = (5.0, 15.0)
 API_TIMEOUT_S = 60.0
 # The nights whose median the nightly's trend reads, and the workflow they are of.
 TREND_NIGHTS = 5
+# Whether a trend over its budget fails the night or only warns. It warns until every job of a
+# scheduled night reads «Tendencia: dentro» after tranche 2 of step 3; then a one-line
+# `chore(ci)` sets it to True. The budget itself (60 min) doesn't move.
+TREND_FAILS = False
 NIGHTLY_WORKFLOW = "suite-completa.yml"
 USAGE = (
     "Uso: ci_budget.py slow-tests <junit.xml> | ci_budget.py jobs <jobs.json> "
@@ -171,18 +177,18 @@ def finished_jobs(payload: dict[str, object]) -> list[Job]:
 
 
 def ran_jobs(payload: dict[str, object]) -> list[Job]:
-    """The jobs that ran to the end and weren't cancelled: a night of each, for the trend.
+    """The jobs that succeeded: a night of each, for the trend.
 
-    A macOS job that never found a runner ends `cancelled`, as one cut by a cancelled run: neither
-    is a night of that job.
+    A macOS job that never found a runner ends `cancelled`, as one cut by a cancelled run, and one
+    that failed may have stopped early or hung to its cut: none is a night of that job.
     """
     raw = payload.get("jobs")
-    cancelled = {
+    succeeded = {
         str(item.get("name", ""))
         for item in (raw if isinstance(raw, list) else [])
-        if isinstance(item, dict) and item.get("conclusion") == "cancelled"
+        if isinstance(item, dict) and item.get("conclusion") == "success"
     }
-    return [job for job in finished_jobs(payload) if job.name not in cancelled]
+    return [job for job in finished_jobs(payload) if job.name in succeeded]
 
 
 def _median(values: Sequence[float]) -> float:
@@ -332,9 +338,9 @@ def _trend(repo: str, run_id: str) -> tuple[list[str], list[str]]:
         if isinstance(fetched, ApiFailure):
             return [fetched.warning], []
         nights.append(ran_jobs(fetched))
-    errors = trend_errors(nights)
-    _append_summary("".join(f"- {error}\n" for error in errors) or "Tendencia: dentro.\n")
-    return [], errors
+    over = trend_errors(nights)
+    _append_summary("".join(f"- {line}\n" for line in over) or "Tendencia: dentro.\n")
+    return ([], over) if TREND_FAILS else (over, [])
 
 
 def summary(jobs: Sequence[Job], critical_path_min: float | None = CRITICAL_PATH_MIN) -> str:
