@@ -4,6 +4,7 @@ import pytest
 
 from lictor.domain.run_branches import (
     branch_name_problem,
+    empty_branch_hint,
     integration_hint,
     resume_choice,
     run_branch,
@@ -88,3 +89,32 @@ def test_a_resume_says_what_the_branch_it_started_from_gained_since() -> None:
         "`lictor run --new --branch iva`, que la reemplaza y guarda su evidencia."
     )
     assert "tiene 1 commit que" in unseen_commits_note(1, "main", "iva")
+
+
+@pytest.mark.parametrize(
+    ("ahead", "retirable", "rest"),
+    [
+        (0, False, ""),
+        (0, True, " `lictor retire iva` retira el worktree."),
+        (
+            1,
+            False,
+            " La rama tiene 1 commit que tu checkout no tiene: intégralo con "
+            "`git merge lictor/iva` o con una pull request.",
+        ),
+        (
+            2,
+            True,
+            " La rama tiene 2 commits que tu checkout no tiene: intégralos con "
+            "`git merge lictor/iva` o con una pull request. Después, `lictor retire iva` retira "
+            "el worktree.",
+        ),
+    ],
+)
+def test_an_empty_branch_is_told_as_a_fact_and_what_it_holds(
+    ahead: int, retirable: bool, rest: str
+) -> None:
+    """Fable's review of #116: no claim on what the branch holds beyond the run's own commits."""
+    said = empty_branch_hint("lictor/iva", "/w", ahead=ahead, retirable=retirable)
+
+    assert said == f"Esta ejecución no ha añadido commits a la rama lictor/iva, en `/w`.{rest}"

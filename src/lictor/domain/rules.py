@@ -1444,6 +1444,15 @@ def ambiguous_with_sealed_driver(scenario: str, cases: Sequence[str]) -> str:
     )
 
 
+def also_ambiguous(others: Sequence[tuple[str, Sequence[str]]]) -> list[str]:
+    """The other scenarios of the same report that map to several cases, one line each (0.36.0):
+    `ambiguous_with_sealed_driver` tells the first and what to do."""
+    return [
+        f"El escenario '{sid}' también sale en {len(cases)} casos: {list(cases)}."
+        for sid, cases in others
+    ]
+
+
 def sealed_driver_cases(ambiguous: Sequence[str | None]) -> str | None:
     """The scenario the last verifications of the run mapped to several cases, if they agree.
 

@@ -230,6 +230,9 @@ class CheckRedRequest:
     # The person's tests that wait, as the controls on HEAD found them before the run (ADR-0026):
     # what registers without an agent and one of them waits for runs them again first.
     person_waits: Sequence[WaitingTest] = ()
+    # A driver run as sealed has its seal; with nothing pending it is HEAD's, maybe with none
+    # (0.36.0), and its stop says so.
+    sealed: bool = True
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -270,9 +273,15 @@ class _Rejection:
     second_run: bool = False
 
 
-def _sealed_headline(rejection: _Rejection) -> str:
+def _sealed_headline(rejection: _Rejection, *, sealed: bool = True) -> str:
     """What stops a sealed driver's red check: the driver, or a person's test run again with
-    the candidates due, which changed what no command may (M6 of the review of 0.34.0 B)."""
+    the candidates due, which changed what no command may (M6 of the review of 0.34.0 B). With
+    nothing pending and no seal, HEAD's driver: a green that fails there, or the driver itself."""
+    if not rejection.second_run and not sealed:
+        # Nothing pending, so no new test: what breaks the red's rule is a green.
+        if rejection.kind in ("regla_del_rojo", "escenarios"):
+            return "Un verde no pasa en HEAD."
+        return "El driver de HEAD no es válido."
     if not rejection.second_run:
         return "El driver sellado no es válido."
     return (
@@ -1528,7 +1537,8 @@ class CheckRed:
         final = not request.driver_fresh or exhausted
         result = self._reject(request, step_dir, rejection, final=final, judgement=judgement)
         if not request.driver_fresh:
-            raise DriverError(f"{_sealed_headline(rejection)}\n{result.last_error}")
+            headline = _sealed_headline(rejection, sealed=request.sealed)
+            raise DriverError(f"{headline}\n{result.last_error}")
         if exhausted and result.rejection is not None:
             raise DriverExhaustedError(
                 driver_exhausted_reason(

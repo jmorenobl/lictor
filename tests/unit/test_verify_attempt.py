@@ -2519,3 +2519,29 @@ def test_a_sealed_drivers_ambiguity_tells_the_implementer_the_other_problems_too
         "La aceptación se cortó antes de ejecutar 1 test: su informe no tiene caso de IVA-002"
         in (told)
     )
+
+
+def test_a_sealed_drivers_ambiguity_names_every_scenario_with_several_cases() -> None:
+    """Fable's review of #116: a second ambiguous scenario is named too, not only counted."""
+    ids = ("IVA-001", "IVA-002")
+    names = ("test_iva_001_a", "test_iva_001_b", "test_iva_002_a", "test_iva_002_b")
+    cases = [TestCaseResult(name=name) for name in names]
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id="r",
+        all_scenario_ids=ids,
+        paths_writable=("src/",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+    )
+    with pytest.raises(AmbiguousMappingError) as raised:
+        map_test_cases_to_scenarios(cases, ids)
+
+    told, found = _unmapped_reason(req, raised.value, cases, "")
+
+    assert raised.value.others == (("IVA-002", ("test_iva_002_a", "test_iva_002_b")),)
+    assert found == ("IVA-001", ("test_iva_001_a", "test_iva_001_b"))
+    assert told.splitlines()[1] == (
+        "El escenario 'IVA-002' también sale en 2 casos: ['test_iva_002_a', 'test_iva_002_b']."
+    )

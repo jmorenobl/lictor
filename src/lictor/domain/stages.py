@@ -92,8 +92,12 @@ class ResultBranch:
     branch: str
     worktree: str
     reached_end: bool
-    # The run wrote nothing: no agent was called and its branch has no commit of its own (0.36.0).
+    # The run wrote nothing: no agent was called and it added no commit to its branch (0.36.0).
     empty: bool = False
+    # The commits of the branch its checkout's HEAD doesn't reach, and whether the worktree is in
+    # the checkout's index of runs, so `lictor retire` can remove it (0.36.0).
+    ahead: int = 0
+    retirable: bool = False
 
 
 def final_reason(
@@ -112,7 +116,12 @@ def final_reason(
     """
     pending = bool(check_ids) and committed
     if result is not None and result.reached_end and result.empty:
-        return with_sentence(reason, empty_branch_hint(result.branch, result.worktree))
+        return with_sentence(
+            reason,
+            empty_branch_hint(
+                result.branch, result.worktree, ahead=result.ahead, retirable=result.retirable
+            ),
+        )
     if result is not None and result.reached_end:
         hint = (
             integration_with_check_stage(result.branch, result.worktree, check_ids)

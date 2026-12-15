@@ -616,6 +616,30 @@ def test_kill_9_while_the_baseline_registers_a_collateral_green(
     _record(Cell(point, "linea-base", relaunches, exit_code, green_ids(root), []))
 
 
+def test_kill_9_in_the_red_check_of_a_run_with_nothing_pending_calls_no_agent(
+    make_project: ProjectFactory, tmp_path: Path
+) -> None:
+    """Fable's review of #116: a run with nothing pending, killed while HEAD's driver runs, is
+    relaunched to 0 running the greens on HEAD again, and no agent is called on either launch."""
+    root = make_project()
+    require(_relaunch(root, tmp_path, "verde", in_place=True)[0] == 0, "todo debía quedar verde")
+    calls = len(events_of(root, "agent.started"))
+    head = git(root, "rev-parse", "HEAD")
+    point = "red_check:durante"
+
+    _kill_at(root, "verde", point, tmp_path / "alcanzado", in_place=True)
+    exit_code, relaunches = _relaunch(root, tmp_path, "verde", in_place=True)
+
+    assert exit_code == 0
+    assert len(events_of(root, "agent.started")) == calls, "ningún agente en ningún lanzamiento"
+    assert events_of(root, "run.finished")[-1]["data"]["reason"].startswith("Nada pendiente")
+    assert git(root, "rev-parse", "HEAD") == head, "nada que escribir"
+    assert green_ids(root) == ALL_GREEN
+    assert false_greens(root) == []
+    assert not git(root, "status", "--short")
+    _record(Cell(point, "nada-pendiente", relaunches, exit_code, green_ids(root), []))
+
+
 def test_a_lock_left_by_a_killed_git_stops_and_explains(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:

@@ -79,7 +79,8 @@ class AmbiguousMappingError(DriverError):
         self.scenario = scenario
         self.cases = tuple(cases)
         self.also = tuple(also)
-        message = ambiguous_mapping_message([(scenario, self.cases), *others])
+        self.others = tuple((sid, tuple(found)) for sid, found in others)
+        message = ambiguous_mapping_message([(scenario, self.cases), *self.others])
         super().__init__("\n".join((message, *self.also)))
 
 

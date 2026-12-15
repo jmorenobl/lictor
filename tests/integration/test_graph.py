@@ -71,6 +71,7 @@ from lictor.domain.model import (
 )
 from lictor.domain.progress import node_text
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
+from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
     GraphContext,
@@ -523,7 +524,7 @@ def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     context = dataclasses.replace(
         _setup_test_environment(tmp_path, executor),
         check_controls=CHECK_CONTROLS,
-        result_branch="lictor/iva",
+        result=ResultBranch("lictor/iva", str(tmp_path), reached_end=False),
     )
 
     final = _run_to_the_end(context, "20261113-100000-0002")
@@ -1280,6 +1281,28 @@ def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool)
         "HEAD, y ninguno se ha retirado. No se ha llamado a ningún agente."
     )
     assert not (tmp_path / ".lictor" / "seal.json").exists() or sealed
+    assert again["seal_ok"] is sealed, "never a seal the run didn't write"
+
+
+def test_a_run_with_nothing_pending_in_a_worktree_says_what_its_branch_holds(
+    tmp_path: Path,
+) -> None:
+    """Fable's review of #116: only the fact that the run added no commit, the commits the branch
+    holds that the checkout lacks, and `lictor retire` for a worktree of the index."""
+    context, _ = _all_green_once(tmp_path)
+    branch = ResultBranch("lictor/iva", str(tmp_path), reached_end=False, ahead=3, retirable=True)
+
+    again = create_graph(dataclasses.replace(context, result=branch)).invoke(
+        _fresh_state("20261030-150000-0066")
+    )
+
+    assert again["exit_code"] == 0
+    assert again["exit_reason"].endswith(
+        f"No se ha llamado a ningún agente. Esta ejecución no ha añadido commits a la rama "
+        f"lictor/iva, en `{tmp_path}`. La rama tiene 3 commits que tu checkout no tiene: "
+        "intégralos con `git merge lictor/iva` o con una pull request. Después, "
+        "`lictor retire iva` retira el worktree."
+    )
 
 
 @pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
@@ -1300,6 +1323,8 @@ def test_a_run_with_nothing_pending_never_claims_a_green_broken_on_head(
     assert again["exit_code"] == int(ExitCode.PRECONDITION), again.get("exit_reason")
     assert "test_iva_002" in again["exit_reason"]
     assert "Nada pendiente" not in again["exit_reason"]
+    headline = "El driver sellado no es válido." if sealed else "Un verde no pasa en HEAD."
+    assert headline in again["exit_reason"]
 
 
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:

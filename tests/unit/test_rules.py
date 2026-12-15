@@ -29,6 +29,7 @@ from lictor.domain.rules import (
     acceptance_failure,
     acceptance_pending,
     agent_may_write,
+    also_ambiguous,
     ambiguous_with_sealed_driver,
     anchor_from_older_version,
     anchor_problems,
@@ -163,6 +164,22 @@ def test_map_test_cases_duplicate_for_scenario_raises_driver_error() -> None:
     assert raised.value.scenario == "IVA-001"
     assert raised.value.cases == ("test_iva_001_first", "test_iva_001_second")
     assert "un subtest o un test parametrizado sale como otro caso" in str(raised.value)
+
+
+def test_every_scenario_with_several_cases_is_kept_and_the_others_named() -> None:
+    """Fable's review of #116: the other ambiguous scenarios are kept, and told one per line."""
+    names = ["test_iva_001_a", "test_iva_001_b", "test_iva_002_a", "test_iva_002_b", "test_x_3"]
+    cases = [TestCaseResult(name=name, status="passed") for name in names]
+
+    with pytest.raises(AmbiguousMappingError) as raised:
+        map_test_cases_to_scenarios(cases, ["IVA-001", "IVA-002"])
+
+    assert raised.value.others == (("IVA-002", ("test_iva_002_a", "test_iva_002_b")),)
+    assert also_ambiguous([("A-1", ["x", "w", "v"]), ("B-2", ("y", "z"))]) == [
+        "El escenario 'A-1' también sale en 3 casos: ['x', 'w', 'v'].",
+        "El escenario 'B-2' también sale en 2 casos: ['y', 'z'].",
+    ]
+    assert also_ambiguous([]) == []
 
 
 def test_a_go_subtest_is_another_case_of_the_same_scenario_and_the_message_says_so() -> None:

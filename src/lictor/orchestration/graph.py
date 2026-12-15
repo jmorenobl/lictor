@@ -4,7 +4,7 @@ import hashlib
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, TypedDict
@@ -454,8 +454,9 @@ class GraphContext:
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
-    # The branch of a linked worktree, which the person integrates; "" in a normal checkout.
-    result_branch: str = ""
+    # The branch of a linked worktree, which the person integrates, as the run starts (its end
+    # fills `reached_end` and `empty`); None in a normal checkout.
+    result: ResultBranch | None = None
     build_report: BuildReport | None = None
     acceptance_failure_exit_codes: Sequence[int] = (1,)
     forbidden_paths: Sequence[str] = ()
@@ -640,13 +641,12 @@ class _GraphNodes:
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
-                ResultBranch(
-                    self.ctx.result_branch,
-                    str(self.ctx.project_root),
-                    at != "early",
+                replace(
+                    self.ctx.result,
+                    reached_end=at != "early",
                     empty=bool(state.get("idle_reason")) and code == int(ExitCode.OK),
                 )
-                if self.ctx.result_branch
+                if self.ctx.result
                 else None
             ),
         )
@@ -987,6 +987,7 @@ class _GraphNodes:
                     repair_from=state.get("driver_from"),
                     waits=_waits(state),
                     person_waits=_person_waits(state),
+                    sealed=bool(state.get("seal_ok")),
                 )
             )
         except DriverError as exc:
@@ -1008,7 +1009,8 @@ class _GraphNodes:
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
                 **FROM_HEAD.record(),
-                "seal_ok": True,
+                # With nothing pending HEAD's driver ran as sealed, but no seal was written.
+                "seal_ok": bool(state.get("seal_ok")) or not state.get("idle_reason"),
                 "agent_signal": None,
                 "anchor": self._anchor(),
                 **self._conflict_pause(state, sealed, res.scenario_status),
