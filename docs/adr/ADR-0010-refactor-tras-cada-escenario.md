@@ -413,3 +413,232 @@ implemented green, against the same base and without the generated files, and na
 each prior line by its `Scenario:` trailer. The refactor's record and its warning don't change; see
 «An implementation says what it rewrote that was there before the run» in
 `docs/internals/controls.md`.
+
+## Amendment for 0.36.0 (2026-12-15): the threshold is the goal, the run consolidates its design, and says what stayed open
+
+**Status.** Proposed (2026-12-15), for Fable review and Jorge's approval.
+
+**Context.** Track B of `.audits/qa/uso-real/propuesta-refactor-y-orden.md`, layer 1 (no model).
+A refactor works when it is given a measured finding (Sponsio 0.30: ~16 of ~18 with one applied, 6
+of 54 without), but nothing makes the finding its goal. In aip-runner (0.35, 84 greens, 24 refactors
+applied) the run ended green and `lictor check` refused it twice: `_Reader.feed` at 11 after a
+refactor applied to LOO-001 (§12.1), and three functions at 11 and a clone of 63 tokens after
+FOR-001, whose refactor was applied and lowered neither (§17.1, `ac3d6c7` + `49b89de`, fixed by
+hand in `59a79d5`). `refactor_regressions` only discards what rises, ADR-0013 point 7 asks to
+«lower at least one», `measure` never changes an exit code, and the run's last line says nothing.
+Two defects no control saw: GAT-001 left `src/aipr/adapters.py` holding only «Superseded by the
+aipr.adapters package (this file is shadowed by it and can be deleted)» beside the new package
+(§6.1, `e6759f0`, removed by hand in `85a9304`), and NSR-008 left `tests/unit/test_tmp_probe.py`
+(§22.4, `5ea1a3b`, renamed by hand in `17b95cf`).
+
+**Why the shadowed file stayed.** `git show e6759f0` creates `adapters.py` in the green itself, so
+nothing in the gate stood in the way: the file is in `src/` (`paths.writable`), no
+`forbidden_paths` names it, it is a green's file (in `RefactorScope.allowed`, so `L0-alcance`
+allows changing or deleting it, `TreeChange.is_deleted`), and `is_new` doesn't matter. The agent
+had no way to delete: `ClaudeCLI` gives Read, Edit, Write, Glob and Grep, Bash only for the
+`agent_tools` prefixes (`uv run pytest|ruff|mypy` and the three measure modules) and disallows
+`Bash(git:*)`. Edit and Write can't delete, so **no agent of any role in any profile can delete or
+rename a file** today; the implementer wrote the note instead. The probe of §22.4 needed a rename,
+which is the same thing.
+
+**Decision.**
+
+1. **The threshold is the goal; what the refactor doesn't reach is an open finding, not a
+   discard.**
+   - *Findings of a change.* One function, `change_findings` (new domain module
+     `design_findings.py`, generalising `refactor_scope`), gives what the measures found on the
+     lines a change wrote (`Vcs.changed_lines(a, b)`, numbering of `b`): functions above a limit
+     and clone families with a place there (as F84), module findings of point 2 in its files,
+     and scratch names among the files it added. The refactor's prompt, its open list (below), the
+     consolidation (point 3) and the run's last line all call it, with different `a..b`.
+   - *Goal.* The prompt lists each finding with a short id (`C1`, `D1`, `M1`, `N1`) and replaces
+     ADR-0013 point 7's «baja al menos una … no hace falta arreglarlas todas» with: every finding
+     listed is the goal, a function ends at or below the limit and a clone disappears; one that
+     can't be closed without changing behaviour, leaving the scope or raising a guard is left, and
+     said on a line `LICTOR: OPEN {"C1": "<motivo>", …}`. The line is read by its shape, as
+     `LICTOR: SPEC_CONFLICT` (`declared_open.py`: a JSON object of listed ids to non-empty
+     strings; anything else is `unformed`, told and ignored). With F84 the list holds only the
+     green's own findings, so asking for all of them no longer forces touching adopted code,
+     which was the reason for «at least one».
+   - *Open finding* (`OpenFinding`): `kind` (`complexity`, `duplication`, `shadowed`, `empty`,
+     `scratch`), `control` (or `null` for scratch), `path`, `line`, `end_line`, `subject`
+     (function name; the places of a clone; the module), `amount` (value and limit; tokens) and
+     `reason` (the refactor's declaration, or `null`). After the refactor, the open list is
+     `change_findings` over `parent(green)..result` with the result's measures: the candidate
+     and its verification when applied, the green and `refactor_baseline` otherwise. Measuring
+     the result, not matching asked findings by identity, means a function moved or renamed
+     still counts. A declared reason attaches to the open finding of the same key (path and
+     function name; the sorted files of a clone's places; the path); a key that moved loses it,
+     which only affects what is told.
+   - *Where it is recorded.* `scenario.refactored` gains `open` (a list; `null` when
+     `unmeasured`) and `declared`; not the state, since nothing decides on it and consolidation
+     measures afresh. `report.md` names them under each refactor, with the reason.
+   - *Guards.* `refactor_regressions` is unchanged: a refactor that lowers without reaching is
+     kept, one that raises `excess`, `peak`, `duplicated` or the total is discarded. It adds the
+     two counts of point 2, which may not rise either.
+   - *`refactor_need`.* `asked` when the scope names any finding of the four kinds; `nothing`
+     needs every code control (now with `structure`) to have left its findings; scratch names
+     come from git and are always measured, so `no_controls` is «no code control and no scratch
+     name».
+   - Alternatives: discard a refactor that doesn't reach the limit (an improvement from 14 to 12
+     would be lost, ADR-0013's table); keep «at least one» (§17.1 shows the refactor applying and
+     lowering nothing); match asked to remaining findings by name (a move hides it).
+   - Tests: `change_findings` table (moved, renamed, nested, out of spans); `declared_open` shapes;
+     key matching; `RefactorScenario`/node records `open` and `reason`; the prompt's text;
+     ADR-0013's table still holds in `refactor_regressions`.
+
+2. **Two new signals, and a way to delete.**
+   - *(a) Modules with no code, or shadowed* (`python-uv`). A profile module,
+     `python_uv/lictor_structure.py` (stdlib `ast`, Python 3.9, in `verification.files`, imports
+     and runs nothing of the project, reads no configuration), as control `structure` (L1,
+     `measure`, `report: "structure"`, over `{source}`, `agent_run` with `{lictor_files}` and its
+     `agent_tools` rule). It reports `empty`: a `.py` other than `__init__.py` whose body, after
+     its docstring, has nothing but `pass` or `...`; and `shadowed`: `x.py` beside `x/__init__.py`
+     (the package wins the import; a namespace directory without `__init__.py` loses to the
+     module and is not reported). `StructureReport`, `StructureReader`, `structure_verdict`
+     (fails naming them), `CODE_REPORTS` gains it, `Measure.findings` gains `Structure`, `MissKind`
+     gains `modules` (their count). In scope when the module is a file of the change, or a file
+     of its shadowing package is; then its path joins `allowed` as `clone_files` do, so a
+     refactor may delete a module the green made dead without having touched it.
+   - *(b) Scratch names*, every profile. Domain `scratch_paths`: a path added by the change
+     (`Vcs.changes`, `is_new`) anywhere in `paths.writable` (the probe was in `tests/unit/`)
+     whose stem, split at `_`, `-`, `.` and camel-case boundaries, has a token `tmp`, `probe`,
+     `scratch` or `debug` (`test_tmp_probe.py` yes, `tmpfile.py` no). No module: newness is a
+     git fact and `generic` gets it too. A legitimate `debug.py` is declared open with its reason;
+     nothing discards it. `L0-regresión` refuses a refactor that adds one.
+   - *(c) Deleting.* Lictor gives the implementer and the refactor (consolidation included) a
+     command of its own, not the profile's: `lictor_remove.py` (package data of Lictor, Python
+     3.12), copied by `agent_files_dir` to every such call and run by Lictor's interpreter,
+     `Bash(<sys.executable> -I -B <files>/lictor_remove.py:*)`, quoted as `with_agent_files`
+     does. It deletes only regular files or links inside its working directory (the copy), after
+     resolving parents: no `..`, nothing absolute outside, no directory, nothing under `.git` or
+     `.lictor`; all or nothing; it prints what it removed. A move is Write plus remove. The prompts
+     say «borra con `<orden> <ruta>`» next to Edit and Write. **The gate doesn't change:** a
+     deletion is a `TreeChange` like any other, judged by `L0-rutas` (outside `writable`),
+     `L0-sello` (driver, `features/`), `L0-alcance` (an existing code file outside the scope),
+     `forbidden_paths` and `refactor_regressions` (deleting a unit test passes fewer cases).
+     Lictor's interpreter with `-I` reads nothing of the copy at startup.
+   - Alternatives: `Bash(rm:*)` (a prefix can't bound the path: an absolute one reaches the
+     user's home); a `LICTOR: REMOVE` line applied after the call (any backend, but the agent's
+     checks run on a tree that isn't the one verified; kept as fallback if the real CLI refuses
+     the rule under `dontAsk`, which is tested with the real CLI as ADR-0013 did); `uv run python`
+     from the profile (`python-uv` only); a lone `structure` module with names in it (`generic`
+     would lack names, and newness isn't in a tree).
+   - Tests: `test_lictor_structure.py` (table, Python 3.9 grammar and import), reader and verdict;
+     `scratch_paths` table; `lictor_remove.py` (inside, `..`, absolute, link to outside,
+     directory, `.git`, all-or-nothing); `ClaudeCLI` command holds the rule; `FakeExecutor`
+     deletes; `L0-alcance` lets a refactor delete a shadowed module its green didn't touch and
+     still refuses an unrelated old one.
+
+3. **Consolidation at the end of the run, bounded.**
+   - *Place.* When `pick_next` has nothing left: `consolidate → verify_consolidation →
+     commit_consolidation → consolidate …`, then the existing choice of `assert_scenarios` or
+     `report`. Before the person's assertion, so the person asserts on the final code and the
+     pause stays the run's last stop. It runs only with `refactor.enabled`,
+     `refactor.consolidation.attempts > 0` and code files in `changed_lines(api_base, HEAD)`.
+   - *Baseline, without another verification.* `commit`, `commit_refactor` and
+     `commit_consolidation` write `head_measures` (`{tree, measures, step}`) from the verification
+     of what they committed. `consolidate` uses it when its tree is HEAD's (the empty commits of
+     collaterals and registrations keep it); otherwise it ends `skipped: unmeasured`.
+   - *Scope and `rewritten`.* `consolidation_scope` is F84's with `a..b = api_base..HEAD`:
+     findings of the run as point 1, `allowed` = the run's code files still there, plus clone
+     and module files; new files allowed. `L0-alcance` uses it for this role. `rewritten` runs
+     with no `own` commit: lines of commits since the base are `work`, the rest `prior` or
+     `prior_driver`, which warn as in a refactor.
+   - *Goal, exactly.* No function above a limit with a line in the run's spans; no **clone of the
+     run**, defined as a family of HEAD's duplication report with at least one place on a span of
+     `changed_lines(api_base, HEAD)`: it includes a copy the run made of earlier code (one place
+     old, one new) and an earlier clone whose lines the run edited, and excludes untouched clones
+     of the base. Not by diffing the base's report: families have no identity across trees, and
+     an adopted project (Lictor's own `src` has 13) would never converge. No module finding in the
+     run's files; no file added since the base with a scratch name. What is found outside is
+     counted in one line, never asked.
+   - *Attempts.* `refactor.consolidation.attempts`, default 2 (0 turns it off). An attempt is one
+     agent call that ends verified or settled (`settled_without_verifying`); a backend error that
+     `keeps_attempt` repeats the call without counting, a rate limit pauses with `resume_to:
+     consolidate`. Applied: committed, the findings drawn again from the new `head_measures`;
+     stop when none is left or attempts are spent. Discarded: the next attempt starts from HEAD
+     and its prompt says the previous `failed_at` and reason, bounded as an implementer retry.
+     Unchanged: stop; the declared reasons go with what stays open.
+   - *What stays.* One commit per applied attempt, `refactor: consolidar el diseño del run`, with
+     `Lictor-Run` and `Lictor-Consolidation: <n>`, no `Scenario:` and no `Lictor-Refactor-Of`
+     (`CommitRefactor` with a kind). Verified as `verify_refactor`: `VerifyAttempt` with
+     `role="consolidation"`, every L0 gate, every `attempt` control, every green accepted,
+     `refactor_regressions` against `head_measures`; a scenario it turns green is a collateral,
+     marked `after_consolidation`.
+   - *Role, model, turns.* The agent role stays `refactor` (its model, effort and
+     `backend.max_turns.refactor`, so per-role configuration covers it with no new key); events
+     carry `phase: "consolidation"`, evidence goes to `runs/<run>/consolidation/NNN-consolidation*`.
+   - *Cost.* `budget_exceeded` is checked before each attempt; past it consolidation stops
+     (`stopped: budget`) and the run goes on: the budget bounds an invocation, and this step
+     proves nothing a green needs, so it shouldn't hold the run at a pause.
+   - *Told.* `lictor.run.consolidated.v1` per attempt (attempt, outcome, `failed_at`, commit,
+     asked, open, declared, rewritten, collaterals). `run.finished` gains `design_open`: the
+     run's findings on HEAD at the end (from `head_measures`), computed whether consolidation ran,
+     was off, skipped or stopped, so §12.1 is always told. The last line adds «Diseño: 1 función
+     por encima de 10 y 1 clon del run siguen abiertos (ver report.md)»; `report.md` gains
+     «Consolidación» (attempts, cost, open with reasons); `status` says «consolidando».
+   - *Graph, state, resume.* Three nodes, the first two `untrusted`; routing in
+     `domain/routing.py`: `route_after_scenarios` (replaces the closure's choice in
+     `route_pick_next_edge`), `route_consolidate`, `route_verify_consolidation`,
+     `route_commit_consolidation`; `route_pause` gains `consolidate` and `commit_consolidation`.
+     State adds `head_measures`, `consolidation_attempt`, `consolidation_outcome`,
+     `consolidation_failure`, and reuses `attempt_tree` and `last_verify`. Kill points mirror the
+     refactor's rows in the same classes. `refactor.consolidation` is in `config_fingerprint`,
+     as `refactor.enabled`.
+   - Alternatives: after `commit_assertions` (the person would assert on code about to change);
+     a full verification of HEAD as baseline (a whole run of the controls for a fact the last
+     commit already measured); until convergence (unbounded cost); a single squashed commit
+     (one discard would lose every earlier improvement).
+   - Tests: routing functions; `consolidation_scope` and the clone-of-the-run table; attempts
+     (applied then none left, discarded then applied, unchanged, budget, backend error);
+     `design_open` on `run.finished` with consolidation off; kill matrix rows; report.
+
+4. **The run never blocks a green for design.** Open findings change no exit code, quarantine
+   nothing and pause nothing; a green is the oracle's, as before. Blocking is the person's: a
+   design control in `mode: block` already refuses a green that leaves a function above the
+   limit, so consolidation finds none of that kind on the run's lines. The run says what stayed
+   open (point 3). Test: a run that ends with open findings exits 0 and its last line names them.
+
+5. **`generic` with signal, as a recipe.** lizard 1.25.0 matches Lictor's definition on everything
+   measured in Python; for other languages its definition is lizard's own. It must be on the
+   verification environment's `PATH` (installed by the project or the machine: the empty home
+   rules out `uvx` caching), and `generic` declares no `code_paths`, so the control has to name the
+   project's code anyway: it goes as a recipe in `generic.skill.md`, not in the profile. Lictor
+   adds a reader of lizard's CSV (`report: "lizard"`, `adapters/readers/`, giving a
+   `ComplexityReport` with `end_line`), so the recipe is `{"id": "complexity", "level": "L1",
+   "run": "lizard --csv -o {out} <código>", "report": "lizard", "mode": "measure", "limit": 10,
+   "agent_run": "lizard <código>"}` with `Bash(lizard:*)`, and a `banned_patterns` entry for
+   `#lizard forgive` (lizard honours it; Lictor's own module doesn't). Alternative: Lictor
+   depends on lizard and runs it with its own interpreter through a new placeholder (no install,
+   version pinned by Lictor), rejected for now: a new runtime dependency and a placeholder that
+   puts Lictor's interpreter in verification, for a control the project writes anyway.
+
+**`docs/internals/refactor.md`.** «A refactor follows each implemented green…» (`refactor_need`
+with the new kinds; `open`, `declared`); «The refactor sees complexity…» (the goal replaces
+«at least one»); «The refactor stays in what its scenario changed» (`change_findings`, module
+files in `allowed`, deleting with `lictor_remove.py`); a new point «The run consolidates what it
+changed, and says what stayed open» and one «The refactor sees dead modules and scratch names».
+`agent-and-lifecycle.md` (the agent's tools), `controls.md` (`structure`), the `generic` skill
+and `AGENTS.md`'s index line.
+
+**Files, by layer.** Domain: `design_findings.py`, `declared_open.py`, `scratch_paths`,
+`refactor.py` (`MissKind`, guards), `refactor_scope.py`, `routing.py`, a `structure` report and
+verdict (to `[tool.mutmut]`). Application: `refactor_scope.py` (`consolidation_scope`),
+`refactor_scenario.py` (open, ids, consolidation prompt), `verify_attempt.py` (role
+`consolidation`), `commit_refactor.py` (kind), `build_report.py`, `run_files.py`
+(`lictor_remove.py` copy). Adapters: `python_uv/lictor_structure.py` and the profile's control,
+`readers` (`structure`, `lizard`), `claude_cli.py` (rule), `config/models.py`
+(`refactor.consolidation`, schema). Orchestration: three nodes and the pick-next edge in
+`graph.py`. Prompts: `refactor.md`, `implement.md`, a `consolidate.md`. Unit tests for each; one
+repro case in the light project: a planted green leaves a function above the limit and a
+`tmp_probe` file, its refactor declares the function open, the consolidation closes it and deletes
+the file, and `run.finished.design_open` is empty.
+
+**Consequences.** A run with findings on its lines costs up to two more calls and
+verifications at the end, bounded by the budget. `refactor.consolidation` and the `structure`
+control change the fingerprint and the profile (CHANGELOG). Every implementer and refactor can
+delete files, always under the same gates. Known limits: findings are by lines, so «touched» is
+not «written» (F84's limit, now also the run's); a declared reason follows a key, not the code;
+scratch names are a heuristic, declined with a reason when wrong; lizard's definition differs from
+Lictor's outside Python.
