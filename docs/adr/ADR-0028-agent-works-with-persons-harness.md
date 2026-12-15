@@ -13,9 +13,9 @@ It **supersedes** the mechanism «The agent runs without user or project setting
 read from its files» (F79, which never had an ADR). It **amends**:
 
 - **ADR-0018**, on what Bash admits (point 5 below);
-- **ADR-0020**, points 2 and 6: the agent tools' paths leave the profiles' `forbidden_paths` for
-  the adapter's harness roots, and `rule_files` leaves the fields only a profile declares (points
-  7 and 9);
+- **ADR-0020**, points 6 and 4: the agent tools' paths leave the profiles' `forbidden_paths` for
+  the adapter's harness roots, and `rule_files` leaves the fields only a profile declares, in
+  point 4's table (points 7 and 9 here; the review's C13 said «point 2», which is the gaps);
 - **ADR-0010**, amendment of 0.31.0, point 4: the project's own rules that reach a refactor are
   `hints` and the harness's instructions, no longer `conventions`. Their order is kept: the
   quality goals stay below the project's instructions (point 9).
