@@ -19,6 +19,7 @@ from lictor.domain.driver_repair import (
     FROM_HEAD,
     GONE,
     IDS_MAX_CHARS,
+    JUDGED,
     TAMPERED,
     UNCHANGED,
     RepairBase,
@@ -981,8 +982,30 @@ def test_a_copy_with_the_attempt_is_told_even_without_an_error(tmp_path: Path) -
     assert "El intento anterior falló" not in prompt
 
 
+def test_the_call_after_attempt_0_repairs_heads_driver_and_hears_its_rejection(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: attempt 0 spends no call, so the first call follows a rejection all the same; its
+    copy of HEAD is the judged driver, whose tests a person decides it doesn't change."""
+    attempt_0 = replace(_PREVIOUS, attempt=0)
+
+    _, executor, event_log, vcs = _repair(
+        tmp_path, RepairBase(reason=JUDGED), driver_attempts=0, rejections=(attempt_0,)
+    )
+
+    prompt = _prompt(executor)
+    assert "Tu copia tiene el driver del proyecto, que Lictor ya juzgó" in prompt
+    assert "El driver del proyecto falló:" in prompt
+    assert "IVA-002: su test no falla por un rojo válido." in prompt
+    assert "No cambies los tests de IVA-003: los decide una persona." in prompt
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert _started(event_log).data["attempt"] == 1
+
+
 def test_the_first_call_has_no_repair_block(tmp_path: Path) -> None:
-    _, executor, event_log, vcs = _repair(tmp_path, FROM_HEAD, driver_attempts=0)
+    _, executor, event_log, vcs = _repair(
+        tmp_path, FROM_HEAD, driver_attempts=0, rejections=(), last_error=None, failed_at=None
+    )
 
     assert "Tu copia" not in _prompt(executor)
     assert "El intento anterior" not in _prompt(executor)

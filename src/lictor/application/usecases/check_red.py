@@ -75,6 +75,7 @@ from lictor.domain.declared_stubs import (
     form_problem_text,
     single_variant,
 )
+from lictor.domain.driver_head import HEAD_GREENS_BROKEN
 from lictor.domain.driver_measures import (
     DeclaredMeasure,
     DriverMeasures,
@@ -150,6 +151,7 @@ from lictor.domain.rules import (
     judge_red,
     map_test_cases_to_scenarios,
     mapping_failure_reason,
+    path_within,
     present_scenarios,
     reason_room,
     registration_subject,
@@ -228,6 +230,9 @@ class CheckRedRequest:
     conflict: DeclaredConflict | None = None
     # The tree the call repaired (0.33.0); None if it started from HEAD. Only measured.
     repair_from: str | None = None
+    # HEAD's fresh driver judged as it is, with no agent call before it (attempt 0, 0.36.0): a
+    # green that fails is HEAD's, and stops the run as with a sealed driver.
+    from_head: bool = False
     # What is due when the driver's commit passes its controls: the greens (ADR-0026).
     waits: WaitRules | None = None
     # The person's tests that wait, as the controls on HEAD found them before the run (ADR-0026):
@@ -1280,6 +1285,10 @@ class CheckRed:
         # Git says what was green, and for which specification: the checkpoint has no say.
         classes = self.history.classify({sid: request.scenario_hashes.get(sid, "") for sid in ids})
         verdict, judging, whole = self._judge_red(request, mapped, classes)
+        if whole is not None and request.from_head:
+            whole = replace(whole, all_cases=cases, output=raw_output)
+            stopped = self._reject(request, step_dir, whole, final=True)
+            raise DriverError(f"{HEAD_GREENS_BROKEN}\n{stopped.last_error}")
         if whole is not None:
             whole = replace(whole, all_cases=cases, output=raw_output)
             rejected = _Registration(red_cases=tuple(cases), red_output=raw_output, judging=judging)
@@ -1727,6 +1736,7 @@ class CheckRed:
             "lictor.driver.sealed.v1",
             request.run_id,
             data={
+                "attempt": request.driver_attempts,
                 "commit": commit_sha,
                 "files": seal_data.get("files", {}),
                 "stub_impostors": registration.stub_impostors,
@@ -1741,7 +1751,7 @@ class CheckRed:
                 "scenarios": judgement.record(),
                 "to_assert": list(judgement.to_assert),
                 **told_path,
-                "public_names": self._created_names(request, commit_sha, step_dir),
+                **self._driver_origin(request, candidate, commit_sha, step_dir),
                 **(
                     {"conflict": conflict_record(request.conflict)}
                     if request.conflict is not None and request.driver_fresh
@@ -1753,6 +1763,41 @@ class CheckRed:
         )
         self.event_log.append(event)
         return commit_sha
+
+    def _driver_origin(
+        self,
+        request: CheckRedRequest,
+        candidate: Candidate | None,
+        commit: str,
+        step_dir: Path,
+    ) -> dict[str, object]:
+        """What the seal says of where its driver comes from.
+
+        A driver commit made the public names it measures (S64), also one of this run a resume
+        finds at HEAD. Without one, HEAD's driver was sealed as it is (attempt 0, or an attempt
+        that changed nothing): HEAD may be a person's commit or a merge, so no name is put down to
+        the driver (`public_names` None, `no_driver_commit`), and the driver files changed since
+        the newest commit of a run are told instead. Attempt 0 never has a commit of its own,
+        whatever HEAD carries: after a cut HEAD may be this run's registration of a green.
+        """
+        if not request.from_head and (
+            candidate is not None or request.run_id in self.vcs.get_trailers("Lictor-Run", commit)
+        ):
+            return {"public_names": self._created_names(request, commit, step_dir)}
+        return {
+            "public_names": None,
+            "no_driver_commit": True,
+            "driver_changed": self._driver_changed(request),
+        }
+
+    def _driver_changed(self, request: CheckRedRequest) -> list[str] | None:
+        """The driver files changed since the newest commit of a run in HEAD's history; None
+        if no run ever committed there."""
+        runs = self.vcs.trailer_commits("Lictor-Run")
+        if not runs:
+            return None
+        changed = self.vcs.changed_paths(runs[0][0], "HEAD")
+        return [path for path in changed if path_within(path, request.driver_paths)]
 
     def _created_names(
         self, request: CheckRedRequest, commit: str, step_dir: Path

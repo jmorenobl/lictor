@@ -49,7 +49,8 @@ DECLARED_DRIVER = "driver_declarado"
 # from the red (S69): nobody else may change the sealed driver.
 DRIVER_DECLARED_REMEDY: Final = (
     "Para seguir: 1. integra la rama del run; 2. corrige el driver en el checkout sin tocar el "
-    "escenario; 3. lanza `lictor run --new`."
+    "escenario; 3. lanza `lictor run --new`, que juzga ese driver tal como lo dejes antes de "
+    "llamar a ningún agente."
 )
 # What the clock generates: the date first, so that sorting the names sorts the runs.
 RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
@@ -184,12 +185,22 @@ def _raise_mapping_problems(
         raise DriverError("\n".join(problems))
 
 
+def id_pattern(sid: str) -> re.Pattern[str]:
+    """What finds a scenario's ID in a normalized text: `iva_001` for `IVA-001`, whole."""
+    return re.compile(rf"(^|_){re.escape(_normalize(sid))}(_|$)")
+
+
+def normalized_text(text: str) -> str:
+    """A text as the IDs are searched in it: lowercase, each run of other characters a `_`."""
+    return _normalize(text)
+
+
 def named_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
     """Return the scenarios whose ID the test carries in its name or class."""
     names = (_normalize(case.name), _normalize(case.classname))
     found: list[str] = []
     for sid in scenario_ids:
-        pattern = re.compile(rf"(^|_){re.escape(_normalize(sid))}(_|$)")
+        pattern = id_pattern(sid)
         if any(pattern.search(name) for name in names):
             found.append(sid)
     return found

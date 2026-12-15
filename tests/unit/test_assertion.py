@@ -118,7 +118,8 @@ def test_what_cant_be_asked_says_why_and_how_to_fix_it() -> None:
     reason = stop_reason([invalid, failing])
     assert reason.startswith("No se puede preguntar a una persona por A, B: A: su test")
     assert reason.endswith(
-        "`lictor run --new --branch <nombre> --replace` desde el checkout principal."
+        "`lictor run --new --branch <nombre> --replace` desde el checkout principal, que juzga "
+        "tal como esté el test que HEAD ya tenga, sin reescribirlo."
     )
     assert "Sin preguntar" not in reason
 
@@ -515,7 +516,7 @@ def test_a_test_the_second_run_held_is_waited_and_nobody_is_asked_about_it() -> 
     assert why_text("waited:falla") == told
     at_end = problem_text(held, "pause")
     assert at_end.startswith(f"A: {told}. ")
-    assert "átalo a otro, o rehaz el driver con `--new`" in at_end
+    assert "átalo a otro, o corrige el driver en el checkout y lanza `--new`" in at_end
     assert problem_text(held).endswith("lanza `lictor run` para que su implementador lo haga pasar")
     assert stop_reason([held]).startswith("No se puede preguntar a una persona por A: A: un test")
     # M9 of the review of 0.34.0 B: the driver's remedy only where a driver's test is to blame.

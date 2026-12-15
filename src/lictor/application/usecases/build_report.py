@@ -45,6 +45,7 @@ from lictor.domain.driver_measures import (
     lone_catches,
     measures_from_record,
 )
+from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
@@ -239,7 +240,7 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     if timing is None:
         return
     attempt = ev.data.get("attempt")
-    which = f"intento {attempt}, " if attempt is not None else ""
+    which = f"{attempt_label(attempt)}, " if attempt is not None else ""
     took = ev.data.get("duration_ms")
     info["red_checks"].append(
         (f"- {which}{outcome}: {timing}", took if isinstance(took, int) else 0)
@@ -774,12 +775,35 @@ def _note_durations(
 
 
 def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
-    """The public names a sealed driver created (S64), by its commit; nothing if unmeasured."""
+    """The public names a sealed driver created (S64), by its commit; nothing if unmeasured.
+
+    A driver sealed as HEAD holds it has no commit of its own: nothing is put down to it, and
+    the driver files changed since the newest commit of a run are named instead (0.36.0).
+    """
+    if sealed.get("no_driver_commit"):
+        return _no_commit_lines(sealed)
     names = sealed.get("public_names")
     if not isinstance(names, list):
         return []
     named = ", ".join(f"`{n}`" for n in names) or "ningún nombre público nuevo"
     return [f"- `{_short(str(sealed.get('commit', '')))}`: {named}"]
+
+
+def _no_commit_lines(sealed: Mapping[str, Any]) -> list[str]:
+    """A driver sealed as HEAD holds it: attempt 0, with no agent called, or an attempt whose
+    call changed nothing. Either way it has no commit of its own."""
+    head = _short(str(sealed.get("commit", "")))
+    attempt = sealed.get("attempt")
+    if attempt == HEAD_ATTEMPT:
+        said = f"- Driver de HEAD (`{head}`), sellado sin llamar a ningún agente: "
+    else:
+        said = f"- El intento {attempt} no cambió nada; se selló el driver de HEAD (`{head}`): "
+    lines = [f"{said}no tiene commit propio, y ninguna interfaz se le atribuye."]
+    changed = sealed.get("driver_changed")
+    if isinstance(changed, list):
+        named = ", ".join(f"`{path}`" for path in changed) or "ninguno"
+        lines.append(f"- Ficheros del driver cambiados desde el último commit de un run: {named}.")
+    return lines
 
 
 def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | None:
@@ -1017,7 +1041,12 @@ def _driver_measure_lines(
     lines = [_MEASURES_NOTE]
     for attempt, step, measures in sorted(entries, key=lambda entry: entry[:2]):
         where = f" (`{step}`)" if step else ""
-        lines += ["", f"### Intento {attempt}{where}", *_measure_totals(measures), ""]
+        lines += [
+            "",
+            f"### {attempt_label(attempt, capital=True)}{where}",
+            *_measure_totals(measures),
+            "",
+        ]
         lines += [
             "| Escenario | Rojo | Stubs, por constante | Con C | Interfaz | "
             "Falla en, por modo | "
@@ -1034,7 +1063,7 @@ def _status_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
     lines = [_UNCLASSIFIED_NOTE]
     for attempt, step, measures in sorted(entries, key=lambda entry: entry[:2]):
         where = f" (`{step}`)" if step else ""
-        lines += ["", f"### Intento {attempt}{where}", ""]
+        lines += ["", f"### {attempt_label(attempt, capital=True)}{where}", ""]
         declared = measures.declared
         if declared is None:
             lines += ["| Escenario | Rojo |", "|---|---|"]
@@ -1606,7 +1635,7 @@ class BuildReport:
         if ev.data.get("final"):
             info["driver"]["status"] = "rechazado"
         info["rejected_drivers"].append(
-            f"- Intento {ev.data.get('attempt')}: {ev.data.get('reason')} "
+            f"- {attempt_label(ev.data.get('attempt'), capital=True)}: {ev.data.get('reason')} "
             f"(`{ev.data.get('error_path')}`)"
         )
 

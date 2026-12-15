@@ -403,8 +403,10 @@ class PrepareDriver:
 
         repair = ""
         start = base or request.base
-        # A copy that holds the attempt says so even without an error to tell (N8).
-        if request.driver_attempts > 0 and (request.last_error or start.tree):
+        # A copy that holds the attempt says so even without an error to tell (N8). After a
+        # rejection: of an agent's attempt, or of HEAD's driver judged with no call (attempt 0).
+        rejected = request.driver_attempts > 0 or bool(request.rejections)
+        if rejected and (request.last_error or start.holds_attempt):
             error = error_for_agent(request.failed_at, request.last_error or "", then="")
             repair = repair_block(start, request.rejections, error)
 

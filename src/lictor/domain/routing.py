@@ -36,8 +36,11 @@ def route_load_spec(state: Mapping[str, Any]) -> str:
     """Route after load_spec node."""
     if state.get("exit_code") is not None:
         return END
-    # With nothing pending, HEAD's driver is only run: no driver is built (0.36.0).
-    return "red_check" if state.get("seal_ok") or state.get("idle_reason") else "build_driver"
+    # One rule for every entry to the red check without an agent (0.36.0): a driver sealed in
+    # this worktree, HEAD's run as a sealed one with nothing pending, and HEAD's fresh driver
+    # judged first (attempt 0). Only a fresh driver HEAD doesn't hold yet calls the agent.
+    writes_first = state.get("driver_fresh", True) and not state.get("head_first")
+    return "build_driver" if writes_first else "red_check"
 
 
 def route_build_driver(state: Mapping[str, Any]) -> str:

@@ -252,6 +252,28 @@ def test_the_terminal_warns_of_runs_told_to_be_alone_that_ran_more() -> None:
     assert RunProgress().observe(_event("assertion.crowded", crowded="x")) == []
 
 
+def test_heads_driver_judged_first_is_told_and_its_seal_and_rejection_say_so() -> None:
+    """0.36.0, attempt 0: the terminal says no agent was called before the red check."""
+    one = _event("driver.planned", head_first=True, pending=["IVA-003"], named=["IVA-003"])
+    two = _event("driver.planned", head_first=True, pending=["A", "B"], named=["A", "B"])
+
+    assert RunProgress().observe(one) == [
+        "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran el "
+        "escenario pendiente."
+    ]
+    assert RunProgress().observe(two) == [
+        "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran los "
+        "2 escenarios pendientes."
+    ]
+    assert RunProgress().observe(_event("driver.planned", head_first=False, pending=["A"])) == []
+    assert RunProgress().observe(_event("driver.rejected", attempt=0, reason="mapeo")) == [
+        "driver: el driver de HEAD (sin agente) se rechazó (mapeo)."
+    ]
+    assert RunProgress().observe(_event("driver.sealed", attempt=0)) == [
+        "driver: el de HEAD, sellado (0 llamadas, 0,00 $)."
+    ]
+
+
 def test_a_green_says_its_attempt_time_and_cost() -> None:
     progress = RunProgress()
 
@@ -794,6 +816,17 @@ def test_status_of_a_red_check_gives_the_driver_attempt_being_checked() -> None:
     lines = _status(["red_check"], {"driver_attempts": 1, "status": {}})
 
     assert "Driver: intento 1 de 2." in lines
+
+
+def test_status_of_attempt_0_names_heads_driver_not_an_agents_attempt() -> None:
+    """Fable's review (B2): attempt 0 is outside the agent's attempts."""
+    head = {"driver_attempts": 0, "head_first": True, "status": {}}
+
+    assert "Driver: el driver de HEAD (sin agente), antes de los 2 intentos del agente." in (
+        _status(["red_check"], head)
+    )
+    assert "Driver: intento 1 de 2." in _status(["build_driver"], head)
+    assert "Driver: intento 1 de 2." in _status(["red_check"], {**head, "driver_attempts": 1})
 
 
 def test_status_of_a_paused_run_names_where_it_resumes() -> None:

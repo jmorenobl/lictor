@@ -190,7 +190,8 @@ def test_an_implementer_blaming_the_driver_reads_what_a_person_does() -> None:
         "`tests/acceptance/test_iva.py`, `tests/acceptance/x.py`; "
         "`el paso Entonces compara con 0`.\n"
         "Para seguir: 1. integra la rama del run; 2. corrige el driver en el checkout sin tocar "
-        "el escenario; 3. lanza `lictor run --new`."
+        "el escenario; 3. lanza `lictor run --new`, que juzga ese driver tal como lo dejes antes "
+        "de llamar a ningún agente."
     )
     bare = _own('{"driver": ["tests/acceptance/test_iva.py"]}')
     assert driver_declared_text("RIT-003", bare).startswith(

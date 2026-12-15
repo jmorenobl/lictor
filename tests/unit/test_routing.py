@@ -26,16 +26,38 @@ def test_route_load_spec_exit_code() -> None:
 
 
 def test_route_load_spec_seal_ok() -> None:
-    assert route_load_spec({"exit_code": None, "seal_ok": True}) == "red_check"
+    state = {"exit_code": None, "seal_ok": True, "driver_fresh": False}
+    assert route_load_spec(state) == "red_check"
 
 
 def test_route_load_spec_seal_not_ok() -> None:
-    assert route_load_spec({"exit_code": None, "seal_ok": False}) == "build_driver"
+    assert route_load_spec({"exit_code": None, "seal_ok": False, "driver_fresh": True}) == (
+        "build_driver"
+    )
 
 
 def test_route_load_spec_runs_heads_driver_with_nothing_pending_even_unsealed() -> None:
     """0.36.0: nothing to write builds no driver; HEAD's runs, as a sealed one."""
-    assert route_load_spec({"seal_ok": False, "idle_reason": "Nada pendiente"}) == "red_check"
+    state = {"seal_ok": False, "driver_fresh": False, "idle_reason": "Nada pendiente"}
+    assert route_load_spec(state) == "red_check"
+
+
+def test_route_load_spec_judges_heads_fresh_driver_first() -> None:
+    """0.36.0: attempt 0 enters the red check by the same rule, with no agent call."""
+    state = {"seal_ok": False, "driver_fresh": True, "head_first": True, "driver_attempts": 0}
+    assert route_load_spec(state) == "red_check"
+
+
+def test_route_load_spec_calls_the_agent_only_for_a_fresh_driver_head_doesnt_hold() -> None:
+    """One rule: the red check first, unless a fresh driver must be written by the agent."""
+    cases = [
+        ({"driver_fresh": True}, "build_driver"),
+        ({"driver_fresh": True, "head_first": False}, "build_driver"),
+        ({"driver_fresh": True, "head_first": True}, "red_check"),
+        ({"driver_fresh": False}, "red_check"),
+        ({"driver_fresh": False, "head_first": True}, "red_check"),
+    ]
+    assert [route_load_spec(state) for state, _ in cases] == [want for _, want in cases]
 
 
 def test_route_red_check_exit_code() -> None:

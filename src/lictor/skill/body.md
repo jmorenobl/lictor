@@ -357,7 +357,9 @@ con un motivo que parezca obvio. Antes de preguntarle:
      sus `.feature` se corrigen antes de otro run.
    - Corregir la especificación: haz un commit con la corrección del `.feature` en el checkout,
      sin integrar la rama del run, y lanza `lictor run --new --branch <nombre> --replace`. El
-     driver empieza de cero: cuesta otra llamada del driver y otra comprobación del rojo.
+     driver se juzga de nuevo: si el driver de HEAD nombra todos los pendientes, tal como esté y
+     sin llamar a ningún agente; si no, con otra llamada del driver. Cuesta al menos otra
+     comprobación del rojo.
 Relanzar sin `--conflict` repite la pausa y no gasta nada; la misma decisión dos veces no hace nada
 la segunda, y otra distinta sale con 10.
 
@@ -374,8 +376,9 @@ elige `--assert` ni `--no-assert` por ella**. Antes de preguntarle:
      terminal). Entran en verde en un commit con su identidad; los que no nombre quedan sin
      afirmar.
    - No afirmar ninguno: `lictor run --branch <nombre> --no-assert`. Quedan pendientes y el run
-     acaba con 10; el siguiente en ese worktree vuelve a preguntar. Para que un driver nuevo rehaga
-     el test, `lictor run --new --branch <nombre> --replace` desde el checkout.
+     acaba con 10; el siguiente en ese worktree vuelve a preguntar. Para que un driver nuevo lo
+     juzgue de nuevo, `lictor run --new --branch <nombre> --replace` desde el checkout; juzga el
+     test que HEAD ya tenga tal como esté, así que la persona lo cambia antes si quiere otro.
 Relanzar sin opciones repite la pausa y no gasta nada; la misma afirmación dos veces no hace nada la
 segunda, y otra distinta sale con 10.
 

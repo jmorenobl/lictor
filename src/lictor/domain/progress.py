@@ -39,6 +39,7 @@ from lictor.domain.driver_measures import (
     crowded_text,
     measures_from_record,
 )
+from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.model import Event
@@ -464,6 +465,7 @@ class RunProgress:
             CONFLICT_DECIDED: self._conflict_decided,
             ASSERTION_DECIDED: self._assertion_decided,
             SCENARIO_ASSERTED: self._asserted,
+            "lictor.driver.planned.v1": self._driver_planned,
         }
 
     def _owner(self, event: Event) -> Spend:
@@ -576,17 +578,34 @@ class RunProgress:
         told = crowded_text(crowded_from_record(event.data.get("crowded")) or ())
         return [f"⚠ prueba del final: {told}"] if told else []
 
+    @staticmethod
+    def _driver_planned(event: Event) -> list[str]:
+        """HEAD's driver judged first, with no agent call (attempt 0, 0.36.0); nothing else."""
+        if not event.data.get("head_first"):
+            return []
+        pending = _strings(event.data.get("pending"))
+        named = (
+            "el escenario pendiente"
+            if len(pending) == 1
+            else f"los {len(pending)} escenarios pendientes"
+        )
+        return [
+            "driver: se juzga el de HEAD antes de llamar a ningún agente; sus ficheros nombran "
+            f"{named}."
+        ]
+
     def _driver_rejected(self, event: Event) -> list[str]:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")
         timing = red_timing_text(event.data)
         took = f"; {timing}" if timing else ""
-        return [f"driver: el intento {attempt} se rechazó ({reason}{took})."]
+        return [f"driver: {attempt_name(attempt)} se rechazó ({reason}{took})."]
 
     def _driver_sealed(self, event: Event) -> list[str]:
         spend = self.spend(DRIVER_OWNER)
         timing = red_timing_text(event.data)
         took = f", {timing}" if timing else ""
-        lines = [f"driver: sellado ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
+        what = "el de HEAD, sellado" if event.data.get("attempt") == HEAD_ATTEMPT else "sellado"
+        lines = [f"driver: {what} ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
         self.to_assert = _strings(event.data.get("to_assert"))
         if self.to_assert:
             lines.append(f"⚠ {to_assert_line(self.to_assert)}")
@@ -830,14 +849,21 @@ def _step(view: StatusView) -> str | None:
     return resume if isinstance(resume, str) else None
 
 
+def _driver_attempt_line(node: str, values: Mapping[str, Any], limit: int) -> str:
+    """The driver's attempt in progress. Its call counts the attempt when it ends: the red check
+    judges that one. Attempt 0 judges HEAD's driver before any call, outside the agent's."""
+    done = int(values.get("driver_attempts") or 0)
+    if node == "red_check" and values.get("head_first") and done == HEAD_ATTEMPT:
+        return f"Driver: el {HEAD_DRIVER}, antes de los {limit} intentos del agente."
+    attempt = done + 1 if node == "build_driver" else max(done, 1)
+    return f"Driver: intento {attempt} de {limit}."
+
+
 def _attempt_line(view: StatusView) -> list[str]:
     """The step in progress, or the one a resume goes back to, with its attempt."""
     node, values = _step(view), view.values
     if node in _DRIVER_NODES:
-        # The driver's call counts its attempt when it ends: the red check judges that one.
-        done = int(values.get("driver_attempts") or 0)
-        attempt = done + 1 if node == "build_driver" else max(done, 1)
-        return [f"Driver: intento {attempt} de {view.max_driver_attempts}."]
+        return [_driver_attempt_line(node, values, view.max_driver_attempts)]
     current = values.get("current")
     if node not in _SCENARIO_NODES or not current:
         return []

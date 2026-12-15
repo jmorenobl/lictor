@@ -21,9 +21,12 @@ from lictor.application.run_files import _scratch_root
 from lictor.application.run_index import read_run_index
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
+    DRIVER,
+    DRIVER_PATH,
     GOOD_1,
     GOOD_3,
     MODULE_PATH,
+    STUB,
     events_of,
     false_greens,
     git,
@@ -61,6 +64,10 @@ EXPECTED = {
     "afirmar": (0, [*ALL_GREEN, "IVA-001"], []),
     # The driver's first attempt rejected by L0, and its retry repairing it (0.33.0).
     "reparar": (0, ALL_GREEN, []),
+    # HEAD's driver judged with no agent call first (attempt 0, 0.36.0): sealed, or rejected
+    # for a test it lacks and repaired by the driver's one call.
+    "head": (0, ALL_GREEN, []),
+    "head_rejected": (0, ALL_GREEN, []),
 }
 # A run that pauses for its driver's conflict (0.32.0), by point: the decision of the launch that
 # gets killed and of the relaunch, as `LICTOR_KILL_CONFLICT` gives them. Killed short of the
@@ -92,6 +99,16 @@ REPROBED = frozenset(
 )
 # Inside the driver's retry, which works on a copy of the attempt L0 rejected (0.33.0).
 REPAIR_POINTS = ("build_driver:reparando",)
+# Attempt 0 (0.36.0), by point, with the mode whose HEAD holds the driver it judges: during it,
+# after its seal, and after its rejection, none in the checkpoint yet.
+HEAD_POINTS: dict[str, str] = {
+    "red_check:head_durante": "head",
+    "red_check:head_sellado": "head",
+    "red_check:head_rejected": "head_rejected",
+}
+# The driver calls each of those modes makes, whatever the kill: none for HEAD's sealed driver,
+# and the one repair of a rejected one; never the call a fresh worktree made before 0.36.0.
+HEAD_DRIVER_CALLS = {"head": 0, "head_rejected": 1}
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
 NOT_A_MOMENT = {"pick_next:durante", "pause:despues"}
 NODES = (
@@ -119,6 +136,7 @@ POINTS = [
     *DECISION_POINTS,
     *ASSERT_POINTS,
     *REPAIR_POINTS,
+    *HEAD_POINTS,
 ]
 # Each class is one recovery mechanism: what the kill leaves and what the resume has to do with it.
 # The first point of each one runs in every PR; the rest only in the exhaustive matrix (nightly and
@@ -190,6 +208,15 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     # The second run before asking about a test a person's test waits for (ADR-0026) outlives
     # Lictor in its clean clone: the clone goes, and the probe and its second run repeat.
     "segunda pasada a medias": ("assert_scenarios:segunda_pasada",),
+    # Attempt 0 runs in a clean clone that outlives Lictor: the clone goes, and attempt 0
+    # repeats with no agent call (0.36.0).
+    "intento 0 a medias": ("red_check:head_durante",),
+    # Attempt 0 sealed HEAD's driver with no commit, and the checkpoint doesn't know: it is
+    # judged again, and sealed over HEAD again.
+    "sello del intento 0 sin registrar": ("red_check:head_sellado",),
+    # Attempt 0 rejected, and the checkpoint doesn't know: it is judged again, and its rejection
+    # reaches the driver's one call.
+    "rechazo del intento 0 sin registrar": ("red_check:head_rejected",),
     "informe": ("report:durante", "report:antes", "report:despues"),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
@@ -424,6 +451,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     mode = "conflicto" if point in DECISION_POINTS else MODE_BY_NODE.get(node, "verde")
     mode = "afirmar" if point in ASSERT_POINTS else mode
     mode = "reparar" if point in REPAIR_POINTS else mode
+    mode = HEAD_POINTS.get(point, mode)
     marker = tmp_path / "alcanzado"
     in_a_command = point == "verify:durante"
     extra = [_control_killed_midway(marker)] if in_a_command else []
@@ -437,6 +465,8 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     if mode == "afirmar":
         _waiting_for_iva_001(root)
         _reopened_by_hand(root)
+    if mode in HEAD_DRIVER_CALLS:
+        _a_person_wrote_the_driver(root, complete=mode == "head")
     head = git(root, "rev-parse", "HEAD")
 
     exit_code, relaunches, left_by_the_kill = _kill_and_relaunch(
@@ -459,6 +489,8 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert (worktree / ".lictor" / "report.md").is_file()
     if mode == "reparar":
         _repaired_twice_from_one_tree(worktree)
+    if mode in HEAD_DRIVER_CALLS:
+        _heads_driver_judged_first(worktree, HEAD_DRIVER_CALLS[mode])
     if mode == "afirmar":
         _second_run_proved_it(root, point, left_by_the_kill)
         message = git(worktree, "log", "-1", "--format=%B")
@@ -476,6 +508,38 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
             sorted(set(quarantined(worktree))),
         )
     )
+
+
+# HEAD's driver without IVA-003's test, which it names only in a comment: the hint says it holds
+# the driver, and attempt 0's mapping rejects it.
+_WITHOUT_IVA_003 = DRIVER.replace(
+    '@scenario(FEATURE, "Importe negativo")\ndef test_iva_003():\n    pass\n\n\n',
+    "# test_iva_003: por escribir\n\n\n",
+)
+
+
+def _a_person_wrote_the_driver(root: Path, *, complete: bool) -> None:
+    """Before the run, a person committed the interface and the driver of every scenario, or of
+    all but IVA-003, which the driver only names (0.36.0)."""
+    require(_WITHOUT_IVA_003 != DRIVER, "the driver had to lose IVA-003's test")
+    write(root, MODULE_PATH, STUB)
+    write(root, DRIVER_PATH, DRIVER if complete else _WITHOUT_IVA_003)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "test: el driver, escrito por una persona")
+
+
+def _heads_driver_judged_first(worktree: Path, calls: int) -> None:
+    """Attempt 0 judged HEAD's driver before any call, and no relaunch called the agent again
+    nor made a driver commit for a driver HEAD holds."""
+    planned = [e["data"]["head_first"] for e in events_of(worktree, "driver.planned")]
+    assert planned == [True]
+    started = [e["data"] for e in events_of(worktree, "agent.started")]
+    assert len([d for d in started if d["role"] == "driver"]) == calls
+    subjects = git(worktree, "log", "--format=%s").splitlines()
+    assert subjects.count("chore(lictor): driver de aceptación") == calls
+    sealed = events_of(worktree, "driver.sealed")
+    assert sealed, "sealed once at least: a relaunch may seal it again"
+    assert {e["data"]["attempt"] for e in sealed} == {calls}
 
 
 def _repaired_twice_from_one_tree(worktree: Path) -> None:

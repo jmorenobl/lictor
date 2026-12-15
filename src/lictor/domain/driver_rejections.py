@@ -8,6 +8,7 @@ on `"driver": false` comes with any control, whichever attempt it rejected.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Final
 
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_text
 from lictor.domain.driver_verdict import SCENARIOS_KIND, kind_text
@@ -44,6 +45,25 @@ _KIND_TEXT: Mapping[str, str] = {
 }
 
 
+# The attempt that judges HEAD's driver as it is, before any agent call (0.36.0).
+HEAD_ATTEMPT = 0
+
+
+HEAD_DRIVER: Final = "driver de HEAD (sin agente)"
+
+
+def attempt_label(attempt: object, *, capital: bool = False) -> str:
+    """An attempt as a list names it, without an article: attempt 0 is HEAD's driver, judged
+    with no agent; `capital` for one that opens a line."""
+    label = HEAD_DRIVER if attempt == HEAD_ATTEMPT else f"intento {attempt}"
+    return label[0].upper() + label[1:] if capital else label
+
+
+def attempt_name(attempt: object) -> str:
+    """How an attempt is named in a sentence: «el driver de HEAD (sin agente)», «el intento 2»."""
+    return f"el {attempt_label(attempt)}"
+
+
 def _line(rejection: DriverRejection) -> str:
     if rejection.kind == "control" and rejection.controls:
         names = ", ".join(f"'{cid}'" for cid in rejection.controls)
@@ -54,7 +74,7 @@ def _line(rejection: DriverRejection) -> str:
     declared = f" ({rejection.declared})" if rejection.declared else ""
     tests = "; ".join(f"{sid}: {kind_text(kind)}" for sid, kind in rejection.tests)
     each = f"\n  {tests}." if tests else ""
-    return f"- Intento {rejection.attempt}: {cause}{declared}.{each}"
+    return f"- {attempt_label(rejection.attempt, capital=True)}: {cause}{declared}.{each}"
 
 
 def driver_exhausted_reason(
@@ -64,12 +84,19 @@ def driver_exhausted_reason(
     error, and the note on `"driver": false` if a control rejected any of them."""
     controls = sorted({cid for rejection in rejections for cid in rejection.controls})
     parts = [
-        "\n".join([f"Driver rechazado tras {attempts} intentos:", *map(_line, rejections)]),
+        "\n".join([_exhausted_headline(attempts, rejections), *map(_line, rejections)]),
         f"Último error:\n{last_error.strip()}",
     ]
     if controls:
         parts.append(driver_controls_note(controls))
     return "\n\n".join(parts)
+
+
+def _exhausted_headline(attempts: int, rejections: Sequence[DriverRejection]) -> str:
+    """How many attempts the agent spent, and whether HEAD's driver was judged before them."""
+    spent = "1 intento" if attempts == 1 else f"{attempts} intentos"
+    head = any(r.attempt == HEAD_ATTEMPT for r in rejections)
+    return f"Driver rechazado tras {spent}{' y el driver de HEAD' if head else ''}:"
 
 
 def driver_conflict_reason(conflict: DeclaredConflict, error: str) -> str:

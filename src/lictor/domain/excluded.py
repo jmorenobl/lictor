@@ -42,10 +42,12 @@ def to_assert_left(excluded: Mapping[str, str] | None, status: Mapping[str, str]
 
 
 # What a person does with a test nobody proved and nobody asserted (M4 of the third review): in a
-# linked worktree the seal outlives the run, and only a fresh driver writes the test again.
+# linked worktree the seal outlives the run, and only a fresh driver judges the test again. Since
+# 0.36.0 a new run judges HEAD's driver as it is first: it rewrites no test HEAD already holds.
 REMEDY: Final = (
-    "Corrige el test a mano y relanza, o empieza con un driver fresco que lo rehaga: "
-    "`lictor run --new --branch <nombre> --replace` desde el checkout principal."
+    "Corrige el test a mano y relanza, o empieza con un driver fresco que lo juzgue de nuevo: "
+    "`lictor run --new --branch <nombre> --replace` desde el checkout principal, que juzga tal "
+    "como esté el test que HEAD ya tenga, sin reescribirlo."
 )
 
 
