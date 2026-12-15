@@ -424,7 +424,7 @@ class InterfaceCheck:
         """Note a run told to judge some tests alone whose report had more: a fact of its
         report, never of the plugin's word.
 
-        Tests, not cases: pytest writes two cases for a test that fails in its call and errors
+        Tests, not cases: a runner may write two cases for a test that fails in its call and errors
         in its teardown. A case whose identity is a target's is that target's; the targets told
         by their bare ID (no identity) leave room for as many other tests.
         """
