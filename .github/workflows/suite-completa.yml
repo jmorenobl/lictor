@@ -100,6 +100,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: go install gotest.tools/gotestsum@v1.13.0
+      # `generic`'s complexity recipe reads lizard from the PATH (0.36.0).
+      - run: uv tool install lizard==1.25.0
+      - run: echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
       - run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: uv sync --all-groups --frozen
       - run: uv run pytest tests -n auto --dist worksteal -q -m "toolchain"

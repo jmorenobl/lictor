@@ -20,6 +20,7 @@ from pydantic.config import JsonDict
 
 from lictor.domain.api import reference_name_problem
 from lictor.domain.controls import (
+    COMPLEXITY_REPORTS,
     CommandControl,
     Control,
     ReaderControl,
@@ -44,7 +45,7 @@ from lictor.domain.survey import GROUPS_PLACEHOLDER
 
 ControlLevel = Literal["L1", "L2", "L4", "L5"]
 ReportFormat = Literal[
-    "exit-code", "junit", "mutation", "coverage", "complexity", "duplication", "api"
+    "exit-code", "junit", "mutation", "coverage", "complexity", "lizard", "duplication", "api"
 ]
 ControlMode = Literal["block", "measure"]
 # When a control runs: in every attempt of a run, or only in `lictor check` (ADR-0007).
@@ -765,7 +766,7 @@ class CommandControlConfig(BaseModel):
             raise ValueError(msg)
         _check_min_score(self.id, self.report, self.min_score)
         _check_max_skipped(self.id, self.report, self.max_skipped)
-        if (self.report == "complexity") != (self.limit is not None):
+        if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
             raise ValueError(complexity_limit_message(self.id, self.report))
         return self
 

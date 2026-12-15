@@ -219,6 +219,7 @@
             "mutation",
             "coverage",
             "complexity",
+            "lizard",
             "duplication",
             "api"
           ],

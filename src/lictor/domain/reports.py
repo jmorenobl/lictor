@@ -4,6 +4,7 @@ A reader turns a file into one of these and decides nothing: the verdict is a ru
 (`verdicts.py`). A report whose counts can't be true is not a report, so building one checks them.
 """
 
+import csv
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -13,7 +14,7 @@ from lictor.domain.model import CoverageScore, MutationScore, TestCaseResult
 from lictor.domain.rules import coverage_score, mutation_score
 
 ReportFormat = Literal[
-    "exit-code", "junit", "coverage", "mutation", "complexity", "duplication", "api"
+    "exit-code", "junit", "coverage", "mutation", "complexity", "lizard", "duplication", "api"
 ]
 
 
@@ -362,6 +363,47 @@ def _function_place(index: int, raw: dict[str, object]) -> tuple[str, str] | Inv
     if path.is_absolute() or ".." in path.parts:
         return InvalidReport(f"la función {index} está fuera del árbol medido: {file!r}")
     return path.as_posix(), name
+
+
+# lizard's CSV, by position: it writes no header (0.36.0, ADR-0010 point 5).
+_LIZARD_CCN, _LIZARD_FILE, _LIZARD_NAME, _LIZARD_START, _LIZARD_END = 1, 6, 7, 9, 10
+_LIZARD_COLUMNS = 11
+
+
+def lizard_report(text: str) -> ComplexityReport | InvalidReport:
+    """The functions of a `lizard --csv` export, as a complexity report.
+
+    Its definition is lizard's own (in Python it matches Lictor's on every function measured).
+    A leading `./` goes, since git names `pkg/b.py`; a method's name is taken unqualified
+    (`A::m` is `m`), since the line tells two of them apart. Every row is read by position, as
+    CSV, because a signature holds quoted commas.
+    """
+    found: list[FunctionComplexity] = []
+    for index, row in enumerate(csv.reader(text.splitlines()), start=1):
+        function = _lizard_function(index, row)
+        if isinstance(function, InvalidReport):
+            return function
+        found.append(function)
+    return ComplexityReport(tuple(found))
+
+
+def _lizard_function(index: int, row: Sequence[str]) -> FunctionComplexity | InvalidReport:
+    if len(row) != _LIZARD_COLUMNS:
+        return InvalidReport(f"la fila {index} no tiene las {_LIZARD_COLUMNS} columnas de lizard")
+    file = row[_LIZARD_FILE].removeprefix("./")
+    name = row[_LIZARD_NAME].rsplit("::", 1)[-1]
+    raw = {
+        "file": file,
+        "function": name,
+        "complexity": _digits(row[_LIZARD_CCN]),
+        "line": _digits(row[_LIZARD_START]),
+        "end_line": _digits(row[_LIZARD_END]),
+    }
+    return _function_complexity(index, raw)
+
+
+def _digits(text: str) -> int | None:
+    return int(text) if text.isdigit() else None
 
 
 def complexity_report(data: object) -> ComplexityReport | InvalidReport:

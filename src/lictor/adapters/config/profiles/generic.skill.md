@@ -47,7 +47,8 @@ Para cualquier lenguaje que deje un informe JUnit (Go, Node, Python sin `uv` o s
   refactor que toque uno se descarta en `L0-alcance`.
 - **Sin controles que midan el código no hay refactor.** El perfil no declara ninguno de
   complejidad ni de duplicación, así que tras cada verde el refactor se omite («sin medidas» en el
-  informe) salvo que el proyecto declare uno con `report: "complexity"` o `"duplication"`.
+  informe) salvo que el proyecto declare uno con `report: "complexity"`, `"lizard"` o
+  `"duplication"`. Para la complejidad en cualquier lenguaje, ofrece la receta de lizard (abajo).
 - **Adoptar un proyecto con código:** Lictor no prueba un escenario que el código ya cumple: el
   driver se sella sin él y, al final del run, lo afirma una persona (`--assert`). Con su test ya
   en HEAD, `lictor register <ID>…` lo pide fuera de un run.
@@ -161,6 +162,22 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
   medir: la pasada de Go no la cubre.)
 - Stubs: `raise NotImplementedError("lictor: no implementado")  # lictor-impostor: return 1 | return 2`.
 - `banned_patterns`: `#\s*noqa`, `#\s*type:\s*ignore`, `pytest\.(skip|xfail)\(`.
+
+**Complejidad con lizard** (Go, Node, Java, C, Python…; lizard 1.25.0):
+
+- lizard tiene que estar en el `PATH` de la verificación, instalado en la máquina (`uv tool
+  install lizard==1.25.0` o `pipx install lizard==1.25.0`): el `HOME` de cada orden está vacío, así
+  que `uvx` no sirve. En Python mide como Lictor; en otro lenguaje, con su propia definición.
+- El control, con las rutas del código del proyecto en lugar de `iva/`, en `controls`:
+  `{"id": "complexity", "level": "L1", "run": "lizard --csv -o {out} iva/", "report": "lizard", "mode": "measure", "limit": 10, "agent_run": "lizard -C 10 -i -1 -W /dev/null iva/"}`.
+  El informe CSV sale siempre con 0. La orden del agente señala las funciones por encima de 10
+  (`-C 10`; sin él, las de 15), sale con 0 aunque haya alguna (`-i -1`: si no, el agente leería
+  un fallo) y no lee `whitelizard.txt` (`-W /dev/null`), que calla avisos que el informe sí trae.
+  En `mode: "measure"` el refactor recibe las funciones por encima del límite en lo que cambió
+  cada escenario; en `"block"`, el verde no pasa con una.
+- `agent_tools`: `"Bash(lizard:*)"`. `banned_patterns`: `"#\\s*lizard\\s+forgive"`: un
+  comentario `# lizard forgive` (o `// #lizard forgives`) saca una función del informe, y en
+  Python, escrito tras el cuerpo de una, la de arriba.
 
 **Tests de la persona que esperan a un escenario** (el patrón de la skill de Lictor): valen si el
 JUnit de la orden de la persona conserva el motivo del salto (`lictor: espera a <ID>`) en el

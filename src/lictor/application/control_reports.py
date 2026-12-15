@@ -84,7 +84,7 @@ def read_and_judge(
         case "mutation":
             mutation = readers.mutation.read(report_path)
             return Judged(mutation, mutation_verdict(mutation, run))
-        case "complexity" | "duplication" | "api":
+        case "complexity" | "lizard" | "duplication" | "api":
             return _judge_the_code(readers, rule, report_path, run, api_base)
         case _:
             assert_never(rule.report)
@@ -106,7 +106,8 @@ def _judge_the_code(
         return Judged(api, api_verdict(api, run))
     if rule.limit is None:  # a CommandControl can't be built so
         raise InternalLictorError("Un control de complejidad sin límite")
-    complexity = readers.complexity.read(report_path)
+    reader = readers.lizard if rule.report == "lizard" else readers.complexity
+    complexity = reader.read(report_path)
     return Judged(complexity, complexity_verdict(complexity, run, rule.limit))
 
 
@@ -282,5 +283,6 @@ def measuring_without(readers: ReportReaders, generated: Sequence[str]) -> Repor
     return replace(
         readers,
         complexity=_WithoutGenerated(readers.complexity, patterns),
+        lizard=_WithoutGenerated(readers.lizard, patterns),
         duplication=_WithoutGenerated(readers.duplication, patterns),
     )

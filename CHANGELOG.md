@@ -7,6 +7,14 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Complejidad con lizard en `generic` (enmienda de 0.36.0 del ADR-0010).** Un control con
+  `report: "lizard"` lee el CSV de `lizard --csv` como un informe de complejidad, con su `limit`:
+  mide, bloquea y alimenta el refactor como el de `python-uv`, en cualquier lenguaje que lizard
+  lea. La skill de `generic` trae la receta (lizard 1.25.0 en el `PATH`, la orden del agente y un
+  `banned_patterns` para `# lizard forgive`, que saca una función del informe).
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

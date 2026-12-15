@@ -233,6 +233,8 @@ TOOLCHAIN = {
         "test_go_one_rejection_says_both_the_vacuous_test_and_the_vet_warning",
         "test_go_constants_that_dont_compile_at_all_are_told_without_blaming_each_test",
     ),
+    # lizard 1.25.0's CSV, which `generic`'s recipe reads (0.36.0).
+    "test_v0_36_0_lizard": ("test_lizard_1_25_0_writes_what_the_reader_reads",),
 }
 
 
