@@ -206,7 +206,7 @@ def _command_files(command: str, files: Collection[str]) -> Iterator[str]:
 
     A word that is a path, one that carried the project's directory or `./` in front or holds a
     `/`, is named whether HEAD holds it or not, as an import is: a script the attempt wrote there
-    would run with the harness. A bare word counts only as a file of `files`: `uv` or `run` name
+    would run with the harness. A bare word counts only as a file of `files`: `bash` or `run` name
     nothing. Quotes don't separate (a script inside `bash -c '…'` counts). A name built from
     another variable, an option, a URL and a path outside the project aren't resolved.
     """
