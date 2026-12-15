@@ -125,15 +125,13 @@ def test_the_red_check_records_in_which_step_each_impostor_caught_each_test(
     assert "- **Interfaz**: 2 `probado`" in report
 
 
+# The other shapes that ignore the result (`atributo-suelto`, `no-none`, `isinstance`,
+# `verdadero`) are rows of the plugin's table (`test_atributo_suelto`, `test_no_none`,
+# `test_isinstance`, `test_debil` of `test_lictor_impostor.py`); the Then that never reads its
+# value is `_ignores` of `test_lictor_gherkin.py`, and the red check's retry that names it,
+# `test_check_red_a_value_the_then_never_reads_is_told_to_the_agent_without_more_runs`.
 _CHECKS_THAT_IGNORE_THE_RESULT = cells(
-    "oracle/interface-impostor",
-    [
-        pytest.param("calculo()", id="sin-assert"),
-        pytest.param("calculo().real", id="atributo-suelto"),
-        pytest.param("assert calculo() is not None", id="no-none"),
-        pytest.param("assert isinstance(calculo(), float)", id="isinstance"),
-        pytest.param("assert calculo()", id="verdadero"),
-    ],
+    "oracle/interface-impostor", [pytest.param("calculo()", id="sin-assert")]
 )
 
 

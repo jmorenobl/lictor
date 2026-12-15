@@ -393,10 +393,6 @@
   "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_new_scenario_the_code_already_meets_goes_green_without_a_person": 14.319,
   "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_run_stopped_after_registering_resumes_and_tests_them_as_greens": 21.515,
   "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_test_that_copies_a_wrong_result_of_the_code_is_a_false_green": 14.319,
-  "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_test_that_ignores_the_result_still_stops_the_run[atributo-suelto]": 22.911,
-  "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_test_that_ignores_the_result_still_stops_the_run[isinstance]": 22.904,
-  "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_test_that_ignores_the_result_still_stops_the_run[no-none]": 22.077,
   "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_test_that_ignores_the_result_still_stops_the_run[sin-assert]": 23.216,
-  "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_a_test_that_ignores_the_result_still_stops_the_run[verdadero]": 22.443,
   "tests/integration/repro/test_v0_8_0_interface_impostor.py::test_the_red_check_records_in_which_step_each_impostor_caught_each_test": 14.292
 }
