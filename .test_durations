@@ -265,7 +265,6 @@
   "tests/integration/repro/test_v0_16_0_start_contract.py::test_f67_f70_what_the_controls_dont_see_is_told_and_stops_nothing": 3.604,
   "tests/integration/repro/test_v0_17_0_coroutines_and_libraries.py::test_a_command_a_library_runs_is_sealed_without_for_a_person_at_the_first_attempt": 23.486,
   "tests/integration/repro/test_v0_17_0_coroutines_and_libraries.py::test_an_async_interface_the_code_already_meets_goes_green_without_a_person": 15.757,
-  "tests/integration/repro/test_v0_18_0_objects_of_value.py::test_an_object_of_value_the_code_already_meets_is_proved": 15.364,
   "tests/integration/repro/test_v0_19_0_api.py::test_a_blocking_api_control_fails_the_attempt_and_the_retry_hears_what_broke": 18.975,
   "tests/integration/repro/test_v0_19_0_api.py::test_a_green_that_breaks_the_api_passes_in_measure_and_the_report_names_it": 15.857,
   "tests/integration/repro/test_v0_19_0_api.py::test_a_refactor_that_breaks_what_its_green_didnt_is_discarded": 18.335,

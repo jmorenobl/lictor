@@ -2889,13 +2889,15 @@ _WITH_GHERKIN = InterfaceImpostor("LICTOR_IMPOSTOR", "control", ("mas", "menos")
 _UNREAD = json.dumps([["el IVA es 21", "tipo", "21"]])
 
 
-def _gherkin_xml(name: str, failure: str = "", altered: str = "0", unread: str = "[]") -> str:
+def _gherkin_xml(
+    name: str, failure: str = "", altered: str = "0", unread: str = "[]", alterable: str = "0"
+) -> str:
     """A test whose Then receives one value of the Gherkin, as both impostors report it."""
     case = _iface_xml(name, failure)
     props = {
         "lictor.interface.trace": "0:aa:x1",
         "lictor.gherkin.values": "1",
-        "lictor.gherkin.alterable": "0",
+        "lictor.gherkin.alterable": alterable,
         "lictor.gherkin.unread": unread,
         "lictor.gherkin.altered": altered,
     }
@@ -3022,6 +3024,33 @@ def test_check_red_a_value_the_then_never_reads_is_told_to_the_agent_without_mor
     assert len(runner.told) == 4  # the red and the interface's three: the code says it
     assert result.last_error is not None
     assert "el Entonces «el IVA es 21» recibe «21» del escenario y no lo usa" in result.last_error
+
+
+def test_check_red_a_test_the_interface_proved_runs_nothing_of_the_gherkin(tmp_path: Path) -> None:
+    """The object of value of `test_v0_18_0_objects_of_value` (ADR-0016): its Then reads the
+    scenario's value, which the Gherkin's impostor could change, but the interface proved the
+    test: the values are reported with no run of their own, and the scenario was already met."""
+    control = _suite(
+        _iface_xml("test_iva_001", "assertion"), _gherkin_xml("test_iva_002", alterable="1")
+    )
+    reports = {
+        "red": (_IFACE_RED, 1),
+        "first": (control, 1),
+        "mas": (_IFACE_CAUGHT, 1),
+        "menos": (_IFACE_CAUGHT, 1),
+    }
+    use_case, request, event_log, runner = _gherkin_check(tmp_path, reports)
+
+    assert use_case.execute(request).ok is True
+
+    assert len(runner.told) == 4  # the red and the interface's three
+    assert runner.targets[1:] == [None, None, None]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    found = measured.data["interface"]["IVA-002"]
+    assert (found["outcome"], found["interface"]) == ("probado", "probado")
+    assert (found["gherkin"]["values"], found["gherkin"]["read"]) == (1, [])
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert sealed.data["already_met"] == ["IVA-002"]
 
 
 def test_the_exhausted_driver_names_the_cause_of_each_attempt(tmp_path: Path) -> None:
