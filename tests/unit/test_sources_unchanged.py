@@ -1,7 +1,8 @@
 """A project without a workspace resolves what `python-uv@0.3` resolved (ADR-0027, point 11).
 
 `tests/fixtures/python_uv_0_3_resolved.json` was captured with 0.34.0, before the profile
-learned its code roots. What may differ is listed in `_ALLOWED`, each with its point of the ADR.
+learned its code roots. What may differ is listed in `_ALLOWED`, each with its point of the ADR
+or the version that changed it.
 """
 
 import json
@@ -65,6 +66,7 @@ _ALLOWED = (
     "defences.verification.prepare",  # point 5: one command for both shapes
     "defences.verification.env.LICTOR_SOURCES",  # point 3: the roots, for the modules
     "defences.verification.env.LICTOR_DRIVER",  # 0.36.0: the driver's tests, told by path
+    "defences.verification.env.PYC_INVALIDATION_MODE",  # 0.36.0: prepare's bytecode, by hash
 )
 
 
