@@ -2068,10 +2068,13 @@ def test_a_driver_exemption_over_a_harness_root_is_refused(exempt: list[str]) ->
 
 
 def test_the_refusal_names_only_the_exemptions_over_a_root() -> None:
-    message = harness_exempt_message(["conftest.py", "AGENTS.md"], _ROOTS)
+    message = harness_exempt_message(["AGENTS.md", "conftest.py", ".mcp.json"], _ROOTS)
 
-    assert message is not None
-    assert message.startswith("El perfil exime al driver de AGENTS.md en")
+    assert message == (
+        "El perfil exime al driver de AGENTS.md, .mcp.json en `driver_exempt_paths`, que es una "
+        "ruta del arnés del agente: las instrucciones y la configuración del agente las cambia "
+        "solo una persona, también en los tests del driver. Quítalo de `driver_exempt_paths`."
+    )
 
 
 @pytest.mark.parametrize(
