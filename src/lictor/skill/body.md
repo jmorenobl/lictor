@@ -149,6 +149,44 @@ pierde con él.
   todo en verde, todo test corre. En un clon superficial no ve los verdes, no fija la variable y
   corre todos.
 
+**Una regla de estructura, como test.** Una regla de arquitectura que un programa puede decidir
+leyendo el código, o lo que el código construye, es uno de esos tests de la persona; el código de
+cada forma está en la parte del perfil.
+
+1. **¿Es de estructura?** Lo es si un programa la decide sin juzgar: qué importa cada módulo,
+   dónde vive una capacidad, la forma del modelo, cómo se llama una clase. Si hay que juzgar («una
+   responsabilidad por módulo», «los nombres dicen lo que son»), es texto.
+2. **¿Ya se cumple en HEAD?** Entonces el test no lleva marca y vale desde ya, en cada intento.
+   Si no se cumple, o habla de una pieza que aún no existe, espera al primer escenario pendiente
+   cuya implementación no puede estar bien sin la regla (el que trae la pieza nueva, no el
+   primero que toca la vieja), en el orden en que el run los toma («Orden de los escenarios» de
+   `lictor doctor`). Nunca a uno verde: estaría vencido y el run no arrancaría. Si ningún
+   escenario pendiente la toca, no es trabajo de este run: que la persona arregle el código antes,
+   o escribe el escenario. El vehículo carga con todo el cambio, también el de lo que ya era verde.
+3. **Que no dependa de cómo se llamen las cosas** que la regla no nombra. Primero lo que el código
+   produce (llama a la interfaz y mira el resultado), después la introspección (que un tipo sea un
+   registro inmutable, que dos tipos compartan otro, bajando por todos los argumentos de cada
+   tipo), y por último los nombres. Pide lo que la regla dice, no más: que compartan uno, no que
+   sea el único. Una prohibición nombra lo que retira **y existe en HEAD**; no adivina por sufijo
+   cómo se llamarán las copias que aún no existen: lo nuevo se pide en positivo. Todo nombre que
+   el test exige y no existe en HEAD está en el texto de la regla, o el test lo busca por su tipo.
+   Buscar un nombre por todo el árbol falla en falso: el mismo nombre puede existir con razón en
+   otra parte.
+4. **El mensaje del fallo es lo que el agente lee.** Lictor guarda 300 caracteres del mensaje de
+   cada caso y quita el centro; en ellos van también el nombre de la excepción y la comparación
+   que añade el ejecutor. Primero la regla en imperativo y qué retirar, en una frase; las listas
+   (los campos, la cadena de importaciones), detrás. De una herramienta, solo las líneas del
+   incumplimiento, nunca su informe entero. La regla en texto vive en un solo sitio (`hints`, o el
+   fichero al que remite); el mensaje la cita.
+5. **Una regla por fichero, una espera por fichero.**
+6. **Míralo fallar una vez** sobre código que la rompe, y pasar sobre código que la cumple, antes
+   de confirmarlo: un test de estructura que no falla nunca no lo juzga nadie.
+7. **La CI del proyecto** corre el test sin la variable: desde el commit que lo añade hasta el
+   verde de su vehículo, está en rojo por él. Es lo esperado; díselo a la persona.
+8. **Si el vehículo acaba en cuarentena** (exit 30, 10 u 11, con el test nombrado bajo su
+   escenario), los otros verdes de la tanda no han pasado la regla: no se lanza la tanda siguiente
+   hasta resolverlo.
+
 **Lo que no es un escenario:** si algo solo se cumple cambiando una ruta que solo puede tocar una
 persona (una pipeline, una dependencia, la configuración de una herramienta), díselo:
 «eso es configuración tuya, no un escenario». Lictor no puede verificarlo y el run pararía con

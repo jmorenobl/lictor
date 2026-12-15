@@ -3,7 +3,8 @@
 ADR-0026 reads the mark `lictor: espera a <ID>` from the JUnit of a skipped case, and `generic`'s
 recipe offers the pattern to Go and Node only if their reporters keep it. This is the adapter's
 contract, without a run (docs/internals/repro.md): each tool runs the rule test `generic.skill.md`
-shows on a toy project, and Lictor's own reader and functions read its report.
+shows (`tests/fixtures/person_marks/`) on a toy project, and Lictor's own reader and functions read
+its report.
 
 - Without the scenario in `LICTOR_DUE`, the case skips and `read_mark` reads `Waits(<ID>)`.
 - With it due, the rule passes on code that keeps it, and fails without a mark on code that
@@ -37,70 +38,13 @@ pytestmark = pytest.mark.toolchain
 SCENARIO = "PED-001"
 RULE = "Regla: el dominio no importa los adaptadores"
 
-# The Go rule test of `generic.skill.md`: it reads the code with `go/parser` and doesn't import
-# the package it judges, which wouldn't compile before its scenario and would fail, not skip.
-GO_RULE_TEST = """\
-package reglas
-
-import (
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
-	"testing"
-)
-
-func espera(t *testing.T, escenario string) {
-	due, ok := os.LookupEnv("LICTOR_DUE")
-	if ok && !slices.Contains(strings.Fields(due), escenario) {
-		t.Skip("lictor: espera a " + escenario + ": el dominio no importa los adaptadores")
-	}
-}
-
-func TestElDominioNoImportaLosAdaptadores(t *testing.T) {
-	espera(t, "PED-001")
-	ficheros, _ := filepath.Glob("../dominio/*.go")
-	for _, f := range ficheros {
-		leido, err := parser.ParseFile(token.NewFileSet(), f, nil, parser.ImportsOnly)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, imp := range leido.Imports {
-			ruta, _ := strconv.Unquote(imp.Path.Value)
-			if strings.Contains(ruta, "/adaptadores") {
-				t.Errorf("Regla: el dominio no importa los adaptadores; recibe un puerto. "+
-					"%s importa %s", f, ruta)
-			}
-		}
-	}
-}
-"""
-
-# The Node rule test of `generic.skill.md`, inside a `describe` named after its file.
-NODE_RULE_TEST = r"""import { describe, test } from 'node:test';
-import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-
-function espera(t, escenario) {
-  const due = process.env.LICTOR_DUE;
-  if (due === undefined || due.split(' ').includes(escenario)) return false;
-  t.skip(`lictor: espera a ${escenario}: el dominio no importa los adaptadores`);
-  return true;
-}
-
-describe('reglas/capas.test.mjs', () => {
-  test('el dominio no importa los adaptadores', (t) => {
-    if (espera(t, 'PED-001')) return;
-    const rotos = readdirSync('dominio').filter((f) =>
-      /from\s+['"][^'"]*\/adaptadores/.test(readFileSync(`dominio/${f}`, 'utf8')));
-    const regla = 'Regla: el dominio no importa los adaptadores; recibe un puerto.';
-    assert.deepEqual(rotos, [], `${regla} Lo importan: ${rotos.join(', ')}`);
-  });
-});
-"""
+# The rule tests `generic.skill.md` shows, byte for byte (`tests/unit/test_skill_examples.py`). The
+# Go one reads the code with `go/parser` and doesn't import the package it judges, which wouldn't
+# compile before its scenario and would fail, not skip; the Node one is inside a `describe` named
+# after its file.
+RULES = Path(__file__).resolve().parents[1] / "fixtures" / "person_marks" / "reglas"
+GO_RULE_TEST = (RULES / "capas_test.go").read_text(encoding="utf-8")
+NODE_RULE_TEST = (RULES / "capas.test.mjs").read_text(encoding="utf-8")
 
 GO_CLEAN = "package dominio\n\n// Total de un pedido.\nfunc Total(n int) int { return n }\n"
 GO_BROKEN = 'package dominio\n\nimport _ "example.com/pedidos/adaptadores"\n'

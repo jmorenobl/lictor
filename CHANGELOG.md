@@ -27,6 +27,24 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **Una regla de estructura, como test de la persona: la receta en la skill.** La skill dice qué
+  regla es de estructura (la decide un programa leyendo el código o lo que construye), cuándo vale
+  desde ya y cuándo espera, y a qué escenario: el primero pendiente que no puede estar bien sin
+  ella, en el orden del run. Cómo escribirla sin depender de nombres que la regla no dice (lo que
+  produce el código, después la introspección, por último los nombres; existencia y no unicidad;
+  una prohibición nombra solo lo que existe en HEAD), y un mensaje que cabe en los 300 caracteres
+  que Lictor guarda: la regla y qué retirar primero, las listas detrás. La parte de `python-uv`
+  trae el control `architecture` y cuatro módulos, uno por forma (lo que produce el parser,
+  introspección del modelo, capas con import-linter dentro de pytest con `cache_dir=None`, lugar y
+  nombres con `ast`); la de `generic`, un test de Go y otro de Node que esperan, con la
+  herramienta de cada ecosistema para lo que ya se cumple.
+- **`examples/structure-rules/`**, la copia comprobada de esos cuatro módulos: un proyecto
+  pequeño con una tanda hecha y otra pendiente. `test_example_structure_rules.py` hace fallar cada
+  regla una vez sobre el código que la rompe, sola, con un mensaje que llega entero al reintento, y
+  pasar al deshacerlo; comprueba que el control deja `git status` limpio y que el ejemplo pasa
+  `lint`, `format` y `types`. `test_skill_examples.py` exige que cada bloque de la skill sea byte a
+  byte su copia, y un presupuesto: 5000 caracteres los bloques de la sección y 40 líneas cada
+  módulo.
 - **La marca de un test que espera, comprobada con `gotestsum` y `node --test`.**
   `tests/integration/test_person_marks_reporters.py` (marca `toolchain`) corre un test de regla de
   Go y otro de Node con los reporteros de `generic` y lee su JUnit con el lector de Lictor: sin
