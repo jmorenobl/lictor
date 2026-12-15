@@ -3,11 +3,12 @@
 import json
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from lictor import __version__
 from lictor.adapters.agents.claude_cli import ClaudeCLI, context_tokens
+from lictor.adapters.agents.claude_project import project_harness
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.ci.yaml_ci import YamlCiReader
 from lictor.adapters.config.loader import (
@@ -20,8 +21,6 @@ from lictor.adapters.config.loader import (
     load_profile,
     project_root_of,
     resolve_defences,
-    rule_files,
-    write_reviewed_conventions,
 )
 from lictor.adapters.config.models import (
     LictorConfig,
@@ -46,8 +45,8 @@ from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.control_reports import measuring_without
-from lictor.application.conventions import rule_files_at
 from lictor.application.events import ObservedEventLog
+from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -88,12 +87,6 @@ from lictor.application.verification_env import VerificationEnvironment, Verific
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.budget import Budget
 from lictor.domain.controls import ACCEPTANCE_ID, Control, command_controls, controls_of_stage
-from lictor.domain.conventions import (
-    RuleFile,
-    describe_conventions,
-    describe_recorded,
-    reviewed_record,
-)
 from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
@@ -102,7 +95,7 @@ from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.rules import NO_COMMITS, RedOracle, control_label
+from lictor.domain.rules import RedOracle, control_label, harness_exempt_message
 from lictor.domain.run_standing import WorktreeFacts
 from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
 from lictor.domain.stages import ATTEMPT, CHECK, ResultBranch
@@ -217,29 +210,6 @@ def retired_runs_kept(project_root: Path) -> int:
         return load_config(project_root).retention.keep_retired
     except ConfigError:
         return RetentionConfig().keep_retired
-
-
-def project_conventions(project_root: Path) -> str:
-    """What `lictor conventions` prints: the project's rules and each rule file's state (F79)."""
-    root = project_root.resolve()
-    config = load_config(root)
-    files = _head_rule_files(root, config)
-    return describe_conventions(config.conventions.text, files, config.conventions.reviewed)
-
-
-def record_reviewed_conventions(project_root: Path) -> str:
-    """Take HEAD's rule files as reviewed, as they are now, in `lictor.json` (F79)."""
-    root = project_root.resolve()
-    files = _head_rule_files(root, load_config(root))
-    write_reviewed_conventions(root, reviewed_record(files))
-    return describe_recorded(files)
-
-
-def _head_rule_files(root: Path, config: LictorConfig) -> tuple[RuleFile, ...]:
-    vcs = GitCli(root)
-    if not vcs.has_commits():
-        raise ConfigError(f"Los ficheros de reglas se leen de HEAD. {NO_COMMITS}")
-    return rule_files_at(vcs, "HEAD", rule_files(config))
 
 
 def _source_facts(config: LictorConfig, root: Path) -> SourcesFacts | None:
@@ -421,6 +391,39 @@ def _generated(config: LictorConfig) -> Generated:
     return Generated(tuple(config.paths.generated), tuple(config.generators))
 
 
+def _configured_executor(
+    config: LictorConfig, runner: SubprocessRunner, lictor_dir: Path
+) -> Executor:
+    """The backend `lictor.json` names: Claude's CLI, or the fake one `fake_executor.json` sets."""
+    if config.backend.kind == "claude-cli":
+        return ClaudeCLI(runner, auth=config.backend.auth, lictor_env=agent_env(config))
+    if config.backend.kind == "fake":
+        fake_config_path = lictor_dir / "fake_executor.json"
+        if not fake_config_path.is_file():
+            return FakeExecutor(mode="good")
+        try:
+            fake_data = json.loads(fake_config_path.read_text(encoding="utf-8"))
+            return FakeExecutor(**fake_data)
+        except (json.JSONDecodeError, OSError, TypeError) as exc:
+            raise ConfigError(f"Error al leer fake_executor.json: {exc}") from exc
+    raise ConfigError(f"Tipo de backend no soportado: '{config.backend.kind}'")
+
+
+def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
+    """The profile's defences with the backend's harness roots among its `forbidden_paths`.
+
+    The roots are the agent's backend's, not the toolchain's (0.37.0, P3): every request that
+    reads `forbidden_paths` (the attempt's routes, the driver's discarded paths, the refactor's
+    scope, the blind spots and the prompts) treats them as it treats the profile's. A profile
+    whose `driver_exempt_paths` would let the driver plant one doesn't load.
+    """
+    problem = harness_exempt_message(defences.driver_exempt_paths, roots)
+    if problem is not None:
+        raise ConfigError(problem)
+    joined = tuple(dict.fromkeys([*defences.forbidden_paths, *roots]))
+    return replace(defences, forbidden_paths=joined)
+
+
 def bootstrap_runtime(
     project_root: Path,
     *,
@@ -432,7 +435,8 @@ def bootstrap_runtime(
     """Assemble all adapters, use cases, and graph context from lictor.json."""
     resolved_root = project_root.resolve()
     active_config = config if config is not None else load_config(resolved_root)
-    defences = resolve_defences(active_config)
+    # What the run depends on is the profile's: the harness roots are the backend's constants.
+    profile_defences = resolve_defences(active_config)
 
     active_clock = clock if clock is not None else SystemClock()
     lictor_dir = resolved_root / ".lictor"
@@ -457,22 +461,17 @@ def bootstrap_runtime(
     spec_source = GherkinSource()
 
     if executor is None:
-        if active_config.backend.kind == "claude-cli":
-            executor = ClaudeCLI(
-                runner, auth=active_config.backend.auth, lictor_env=agent_env(active_config)
-            )
-        elif active_config.backend.kind == "fake":
-            fake_config_path = lictor_dir / "fake_executor.json"
-            if fake_config_path.is_file():
-                try:
-                    fake_data = json.loads(fake_config_path.read_text(encoding="utf-8"))
-                    executor = FakeExecutor(**fake_data)
-                except (json.JSONDecodeError, OSError, TypeError) as exc:
-                    raise ConfigError(f"Error al leer fake_executor.json: {exc}") from exc
-            else:
-                executor = FakeExecutor(mode="good")
-        else:
-            raise ConfigError(f"Tipo de backend no soportado: '{active_config.backend.kind}'")
+        executor = _configured_executor(active_config, runner, lictor_dir)
+    defences = with_harness_roots(profile_defences, executor.harness_roots())
+    # The person's local files of the harness, read at every call, and the harness's paths,
+    # computed from HEAD when the preconditions are checked (0.37.0, P3).
+    local_harness = LocalHarness(
+        vcs,
+        executor.harness_local(),
+        executor.harness_roots(),
+        (resolved_root, vcs.main_checkout()),
+    )
+    harness_closure = HarnessClosure(vcs, executor, local_harness)
 
     initializer = ProfileConfigInitializer()
     init_uc = InitProject(initializer=initializer)
@@ -485,6 +484,7 @@ def bootstrap_runtime(
         executor=executor,
         event_log=active_event_log,
         clock=active_clock,
+        local=local_harness,
     )
 
     audit_sink = AuditSink(event_log=active_event_log, clock=active_clock)
@@ -511,6 +511,7 @@ def bootstrap_runtime(
         spec_source=spec_source,
         event_log=active_event_log,
         clock=active_clock,
+        local=local_harness,
     )
 
     verify_attempt_uc = VerifyAttempt(
@@ -579,8 +580,6 @@ def bootstrap_runtime(
         head_controls=attempt_controls,
         readers=readers,
         api=_api_baseline(active_config, readers),
-        rule_files=rule_files(active_config),
-        reviewed=active_config.conventions.reviewed,
         proof=proof_defences(defences, attempt_controls),
         env_prepared=bool(defences.verification.prepare),
         acceptance_run=active_config.acceptance.run,
@@ -596,14 +595,18 @@ def bootstrap_runtime(
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
-        guidance=guidance_texts(
-            active_config.hints, active_config.conventions.text, domain_scoped_hints(active_config)
-        ),
+        guidance=guidance_texts(active_config.hints, domain_scoped_hints(active_config)),
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
         generated=_generated(active_config),
         sources=_source_facts(active_config, resolved_root),
         turn_limits=active_config.backend.max_turns.limits(),
+        # What HEAD holds of the person's harness, in Claude Code's own files (0.37.0).
+        project_harness=(project_harness if active_config.backend.kind == "claude-cli" else None),
+        harness_closure=harness_closure,
+        paths_writable=active_config.paths.writable,
+        paths_driver=active_config.paths.driver,
+        driver_exempt_paths=defences.driver_exempt_paths,
     )
 
     graph_context = GraphContext(
@@ -615,7 +618,6 @@ def bootstrap_runtime(
         driver_hints=defences.driver_hints,
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
-        conventions=active_config.conventions.text,
         api_base_ref=active_config.api.base,
         unexecuted=unexecuted,
         budget=Budget(active_config.limits.budget.cost_usd, active_config.limits.budget.minutes),
@@ -670,7 +672,9 @@ def bootstrap_runtime(
         targets_variable=defences.targets_variable,
         # The refactor after each implemented green (ADR-0010), unless the project turned it off.
         refactor_scenario=(
-            RefactorScenario(vcs, executor, spec_source, active_event_log, active_clock)
+            RefactorScenario(
+                vcs, executor, spec_source, active_event_log, active_clock, local_harness
+            )
             if active_config.refactor.enabled
             else None
         ),
@@ -681,7 +685,9 @@ def bootstrap_runtime(
         ),
         # The consolidation of the work's design at the end of the run (0.36.0), with the refactor.
         consolidate_run=(
-            ConsolidateRun(vcs, executor, spec_source, active_event_log, active_clock)
+            ConsolidateRun(
+                vcs, executor, spec_source, active_event_log, active_clock, local_harness
+            )
             if active_config.refactor.enabled
             else None
         ),
@@ -694,11 +700,12 @@ def bootstrap_runtime(
         refactor_hints=defences.refactor_hints,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         agent_files=tuple(defences.verification.files),
+        harness=harness_closure,
     )
 
     return BootstrapResult(
         config=active_config,
-        config_hash=config_fingerprint(active_config, defences),
+        config_hash=config_fingerprint(active_config, profile_defences),
         controls=controls,
         clock=active_clock,
         event_log=active_event_log,

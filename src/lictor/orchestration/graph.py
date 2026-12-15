@@ -1,6 +1,5 @@
 """LangGraph state graph orchestration for Lictor v0.1 execution cycle."""
 
-import hashlib
 import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -20,6 +19,7 @@ from lictor import __version__
 from lictor.application.anchor import observe_anchor
 from lictor.application.api_baseline import resolve_base
 from lictor.application.events import new_event
+from lictor.application.harness import HarnessClosure, harness_named
 from lictor.application.ports import (
     Clock,
     EventLog,
@@ -178,6 +178,13 @@ from lictor.domain.excluded import (
 )
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.harness import HarnessRefusal, harness_digest
+from lictor.domain.harness_paths import HarnessPaths
+from lictor.domain.harness_record import (
+    declaration_from_record,
+    declaration_record,
+    refusals_record,
+)
 from lictor.domain.hints import ScopedHint
 from lictor.domain.idle import (
     IDLE_CLASS,
@@ -196,6 +203,7 @@ from lictor.domain.model import (
     AgentStatus,
     Candidate,
     Effort,
+    HarnessDeclaration,
     RoleModels,
     Scenario,
     ScenarioId,
@@ -271,6 +279,7 @@ from lictor.domain.routing import (
     route_verify_refactor,
 )
 from lictor.domain.rules import (
+    HarnessRoutes,
     Impostors,
     MapLink,
     RedOracle,
@@ -376,6 +385,13 @@ class GraphState(TypedDict, total=False):
     last_agent_status: AgentStatus | None
     agent_detail: str
     agent_status: AgentStatus | None  # of the last agent call, whatever its role
+    # The person's harness as the run's last call declared it (0.37.0): its digest and its
+    # record, which the next call is compared with. From the checkpoint on a resume, so a harness
+    # that changed while the run was stopped shows at its first call.
+    harness_sha: str | None
+    harness: dict[str, Any] | None
+    # The command a hook of the harness rewrote into a denied one, which paused the run.
+    harness_refusal: dict[str, Any] | None
     totals: Annotated[dict[str, Any], reduce_totals]
     exit_code: int | None
     exit_reason: str
@@ -477,6 +493,8 @@ class _WriteRules(TypedDict):
     suppressions: Sequence[str]
     forbidden_paths: Sequence[str]
     banned_patterns: Sequence[str]
+    harness_roots: Sequence[str]
+    harness_named: Sequence[str]
 
 
 class _AgentLimits(TypedDict):
@@ -572,8 +590,6 @@ class GraphContext:
     consolidation_attempts: int = 0
     # The profile's files, copied next to an agent call whose `agent_run` names them (ADR-0013).
     agent_files: Sequence[Path] = ()
-    # The project's rules of code (F79): every agent gets them, and nothing checks them.
-    conventions: str = ""
     # The project's hints scoped to some feature files: each agent hears those of its scenarios.
     scoped_hints: tuple[ScopedHint, ...] = ()
     # Where the work will be integrated (`api.base`, H4 of 0.20.0): the API is compared with where
@@ -585,6 +601,8 @@ class GraphContext:
     budget: Budget = field(default_factory=Budget)
     invocation: Invocation = field(default_factory=Invocation)
     generated: Generated = NO_GENERATED  # new files only, and their generators (ADR-0024)
+    # The harness's paths, computed from HEAD when the run's preconditions are checked (P3).
+    harness: HarnessClosure | None = None
 
     @property
     def refactor(self) -> bool:
@@ -600,13 +618,6 @@ class GraphContext:
             and self.commit_consolidation is not None
             and self.consolidation_attempts > 0
         )
-
-
-def _conventions_record(text: str) -> dict[str, str] | None:
-    """The rules the run's agents get, for `report.md` to say them once, with their hash."""
-    if not text.strip():
-        return None
-    return {"text": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
 
 
 def _verified_step(res: VerifyResult) -> dict[str, Any]:
@@ -658,13 +669,19 @@ def _refactor_update(res: RefactorScenarioResult, resume_to: str) -> dict[str, A
     """What a refactor's call, a green's or the consolidation's, leaves in the state."""
     return {
         "attempt_tree": res.tree,
-        **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, resume_to),
+        **_agent_update(
+            res.agent_result, res.agent_signal, res.agent_failures, resume_to, res.blocked
+        ),
         "refactor_declared": dict(res.declared),
     }
 
 
 def _agent_update(
-    result: AgentResult, signal: AgentSignal, failures: int, resume_to: str
+    result: AgentResult,
+    signal: AgentSignal,
+    failures: int,
+    resume_to: str,
+    blocked: HarnessRefusal | None = None,
 ) -> dict[str, Any]:
     """What an agent's call leaves in the state: how it ended, what it cost, where to resume."""
     return {
@@ -674,7 +691,24 @@ def _agent_update(
         "agent_status": result.status,
         "totals": _agent_totals(result),
         "resume_to": resume_to,
+        **_harness_update(result, blocked),
     }
+
+
+def _harness_update(result: AgentResult, blocked: HarnessRefusal | None) -> dict[str, Any]:
+    """What a call leaves of the person's harness: its declaration, the run's last from then on
+    (a call that declared none keeps the one before), and the command that paused the run."""
+    [refusal] = refusals_record([blocked]) if blocked is not None else [None]
+    update: dict[str, Any] = {"harness_refusal": refusal}
+    if result.harness is not None:
+        update["harness_sha"] = harness_digest(result.harness)
+        update["harness"] = declaration_record(result.harness)
+    return update
+
+
+def _last_harness(state: GraphState) -> HarnessDeclaration | None:
+    """The run's last declaration of the harness, which the next call is compared with."""
+    return declaration_from_record(state.get("harness"))
 
 
 def _blocked(exc: CandidateError, resume_to: str) -> dict[str, Any]:
@@ -877,7 +911,7 @@ class _GraphNodes:
             self.ctx.code_paths,
             ScratchArea(
                 tuple(self.ctx.paths_writable),
-                tuple(self.ctx.paths_protected),
+                (*self.ctx.paths_protected, *self._harness_named()),
                 tuple(self.ctx.generated.paths),
                 tuple(self.ctx.forbidden_paths),
             ),
@@ -941,11 +975,14 @@ class _GraphNodes:
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
                 "driver_prompt": list(report.prompt_warnings),
-                "conventions": _conventions_record(self.ctx.conventions),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
                 "person_waits": waits_record(report.person_waits),
+                # The `allow` rules of HEAD's settings a run doesn't apply, by file (D6).
+                "ignored_allow": dict(report.ignored_allow),
+                # What only a person changes of the agent's harness, and the local files (P3).
+                **_harness_paths_record(report.harness_paths),
             },
         )
         self.ctx.event_log.append(event)
@@ -1124,7 +1161,16 @@ class _GraphNodes:
             suppressions=self.ctx.suppressions,
             forbidden_paths=self.ctx.forbidden_paths,
             banned_patterns=self.ctx.banned_patterns,
+            harness_roots=self.ctx.executor.harness_roots(),
+            harness_named=self._harness_named(),
         )
+
+    def _harness_named(self) -> Sequence[str]:
+        """The exact paths the agent's harness names, which no role may write (P3)."""
+        return harness_named(self.ctx.harness)
+
+    def _harness_routes(self) -> HarnessRoutes:
+        return HarnessRoutes(self.ctx.executor.harness_roots(), self._harness_named())
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:
         # Checked before each call of the driver too, not only between scenarios (aip §9.1).
@@ -1141,6 +1187,7 @@ class _GraphNodes:
             _scenario_files(state), state.get("status", {}), state.get("reopened", [])
         )
         return PrepareDriverRequest(
+            last_harness=_last_harness(state),
             project_root=self.ctx.project_root,
             run_id=state["run_id"],
             **self._agent_limits("driver"),
@@ -1152,7 +1199,6 @@ class _GraphNodes:
             hints=self.ctx.hints,
             scoped_hints=self.ctx.scoped_hints,
             pending_files=_pending_files(state),
-            conventions=self.ctx.conventions,
             interface_impostor=self.ctx.interface_impostor is not None,
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
@@ -1173,6 +1219,7 @@ class _GraphNodes:
             agent_failures=state.get("agent_failures", 0),
             forbidden_paths=self.ctx.forbidden_paths,
             driver_exempt_paths=self.ctx.driver_exempt_paths,
+            harness_named=self._harness_named(),
             max_driver_attempts=self.ctx.max_driver_attempts,
             # Its commit passes the blocking controls before the seal (G3): it hears the fixes
             # as the implementer does, after its checks.
@@ -1212,7 +1259,13 @@ class _GraphNodes:
             **rejected,
             "attempt_tree": res.tree,
             "driver_attempts": res.driver_attempts,
-            **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, "build_driver"),
+            **_agent_update(
+                res.agent_result,
+                res.agent_signal,
+                res.agent_failures,
+                "build_driver",
+                res.blocked,
+            ),
             "conflict": state_record(res.conflict),
         }
 
@@ -1431,6 +1484,7 @@ class _GraphNodes:
         try:
             res = self.ctx.implement_scenario.execute(
                 ImplementScenarioRequest(
+                    last_harness=_last_harness(state),
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     scenario=scenario,
@@ -1448,7 +1502,6 @@ class _GraphNodes:
                     ),
                     hints=self.ctx.hints,
                     scoped_hints=self.ctx.scoped_hints,
-                    conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),
                     failed_at=state.get("last_failed_at"),
                     idle_attempts=state.get("idle_attempts", 0),
@@ -1474,6 +1527,7 @@ class _GraphNodes:
 
         return {
             **rejected,
+            **_harness_update(res.agent_result, res.blocked),
             "attempt_tree": res.tree,
             "attempt": res.attempt,
             "attempt_slot": res.attempt_slot,
@@ -1569,7 +1623,9 @@ class _GraphNodes:
         ambiguous = with_mapping(
             state.get("ambiguous_scenarios", []), res.ambiguous, mapped=bool(res.scenario_results)
         )
-        reason = person_stop_reason(current_id, needed, ambiguous, res.ambiguous)
+        reason = person_stop_reason(
+            current_id, needed, ambiguous, res.ambiguous, self._harness_routes()
+        )
         stop = self._finish(state, int(ExitCode.PRECONDITION), reason) if reason else {}
         return {
             **stop,
@@ -1654,6 +1710,7 @@ class _GraphNodes:
         try:
             res = refactor.execute(
                 RefactorScenarioRequest(
+                    last_harness=_last_harness(state),
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     scenario=scenario,
@@ -1662,6 +1719,7 @@ class _GraphNodes:
                     **self._refactor_call(state),
                     code_paths=self.ctx.code_paths,
                     baseline=_baseline(state),
+                    harness_named=self._harness_named(),
                 )
             )
         except SealTamperedError as exc:
@@ -1765,7 +1823,6 @@ class _GraphNodes:
             "fixes": self._agent_commands().fixes,
             "hints": self.ctx.hints,
             "scoped_hints": self.ctx.scoped_hints,
-            "conventions": self.ctx.conventions,
             "refactor_hints": self.ctx.refactor_hints,
             "forbidden_paths": self.ctx.forbidden_paths,
             "controls": self.ctx.controls,
@@ -1921,6 +1978,7 @@ class _GraphNodes:
         try:
             res = consolidate.execute(
                 ConsolidateRunRequest(
+                    last_harness=_last_harness(state),
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     attempt=number,
@@ -2225,15 +2283,24 @@ class _GraphNodes:
         }
 
     def pause(self, state: GraphState) -> dict[str, Any]:
-        reason = pause_reason(state.get("agent_signal"), state.get("agent_status"))
+        refusal = state.get("harness_refusal")
+        reason = pause_reason(
+            state.get("agent_signal"), state.get("agent_status"), harness_blocked=bool(refusal)
+        )
         answer = interrupt(
             {
                 "reason": reason,
                 "resume_to": state.get("resume_to"),
                 "detail": state.get("agent_detail", ""),
+                "refusal": refusal,
             }
         )
-        cleared = {"agent_failures": 0, "agent_signal": None, "agent_status": None}
+        cleared = {
+            "agent_failures": 0,
+            "agent_signal": None,
+            "agent_status": None,
+            "harness_refusal": None,
+        }
         if reason not in (SEALED_CONFLICT, AWAITING_ASSERTION):
             return cleared
         if reason == AWAITING_ASSERTION:
@@ -3040,6 +3107,13 @@ def create_graph(
     builder.add_edge("report", END)
 
     return builder.compile(checkpointer=checkpointer)
+
+
+def _harness_paths_record(paths: HarnessPaths | None) -> dict[str, object]:
+    """`run.started`'s `harness_paths` and `local_harness`, when the backend has a harness."""
+    if paths is None:
+        return {}
+    return {"harness_paths": paths.record(), "local_harness": paths.local_record()}
 
 
 def _api_start(compared: ApiComparison | None) -> dict[str, object] | None:

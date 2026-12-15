@@ -2,23 +2,37 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
 from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
 from lictor.domain.declared_open import open_declaration_in
+from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
     AgentStatus,
     AgentTask,
     ConflictDeclaration,
+    HarnessDeclaration,
     Health,
+    PermissionDenial,
     Tokens,
 )
 
 FAKE_CLI_VERSION = "fake-1.0.0"
+# What the fake's harness declares at every call, unless a test gives another; with no model of
+# its own, it declares the call's, as the backend does.
+FAKE_HARNESS = HarnessDeclaration(
+    cli_version=FAKE_CLI_VERSION,
+    permission_mode="dontAsk",
+    skills=("demo",),
+    agents=("general-purpose",),
+)
 
 FakeMode = Literal[
     "good",
@@ -88,6 +102,8 @@ class FakeExecutor:
         refactor_mode: FakeMode = "good",
         files_to_delete: dict[str, list[str]] | None = None,
         answers: dict[str, str] | None = None,
+        harness: HarnessDeclaration | None = FAKE_HARNESS,
+        denials: Mapping[str, Sequence[PermissionDenial]] | None = None,
     ) -> None:
         self.default_mode = mode
         self.scenario_modes = scenario_modes or {}
@@ -111,6 +127,12 @@ class FakeExecutor:
         # `LICTOR: OPEN {...}`.
         self.answers = answers or {}
         self.calls: list[str] = []
+        self.harness = harness
+        # What the backend refuses at a call, by its call key (`<ID>`, `driver`, `refactor:<ID>`),
+        # such as a command a hook of the harness rewrote (0.37.0).
+        self.denials = {key: tuple(found) for key, found in (denials or {}).items()}
+        # The skills each call was told to keep out, in order: the fake has none to keep out.
+        self.excluded_skills: list[tuple[str, ...]] = []
 
     def health(self) -> Health:
         """Return healthy fake status."""
@@ -192,6 +214,20 @@ class FakeExecutor:
             return self.scenario_modes[scenario_id]
         return self.default_mode
 
+    def harness_roots(self) -> tuple[str, ...]:
+        """Claude Code's: the fake emulates it, so the repro cases prove the defence without it."""
+        return HARNESS_ROOTS
+
+    def harness_named(
+        self, files: Collection[str], read: Callable[[str], str | None]
+    ) -> HarnessNames:
+        """What the CLI's files name in the project: only a person changes it either (P3)."""
+        return harness_names(files, read)
+
+    def harness_local(self) -> tuple[str, ...]:
+        """What the CLI loads of the person's that git ignores (C1)."""
+        return LOCAL_PATTERNS
+
     def run(self, task: AgentTask) -> AgentResult:
         """Execute a deterministic fake agent run according to active mode."""
         named = task.role in ("implement", "refactor")
@@ -209,6 +245,7 @@ class FakeExecutor:
 
         call_key = _call_key(task.role, scenario_id)
         self.calls.append(call_key)
+        self.excluded_skills.append(tuple(task.excluded_skills))
         if task.role == "refactor":
             self._apply_refactor_effects(task.cwd, scenario_id)
         else:
@@ -262,4 +299,16 @@ class FakeExecutor:
             cost_kind="notional_subscription",
             raw_path=task.raw_path,
             cli_version=FAKE_CLI_VERSION,
+            harness=self._harness(task),
+            permission_denials=self.denials.get(_call_key(task.role, self._key_id(task)), ()),
         )
+
+    def _harness(self, task: AgentTask) -> HarnessDeclaration | None:
+        """The harness it declares; with no model of its own, the call's."""
+        if self.harness is None or self.harness.model:
+            return self.harness
+        return replace(self.harness, model=task.model)
+
+    def _key_id(self, task: AgentTask) -> str | None:
+        named = task.role in ("implement", "refactor")
+        return self._detect_scenario_id(task.prompt, task.role) if named else None

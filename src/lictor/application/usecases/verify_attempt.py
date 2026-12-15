@@ -114,6 +114,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rules import (
     ACCEPTANCE_ENV,
+    HarnessRoutes,
     MapLink,
     acceptance_failure,
     also_ambiguous,
@@ -171,6 +172,11 @@ class VerifyAttemptRequest:
     attempt: int = 1
     acceptance_failure_exit_codes: Sequence[int] = (1,)
     forbidden_paths: Sequence[str] = ()
+    # The backend's harness roots, already among `forbidden_paths`: here only for `L0-rutas` to
+    # tell the agent that a rejected path configures it (0.37.0, P3).
+    harness_roots: Sequence[str] = ()
+    # The exact paths the harness names, which no role may write, even inside `paths_writable`.
+    harness_named: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
     tree: str | None = None
     link: MapLink = "name"
@@ -267,6 +273,8 @@ class AgentCopyOutcome:
     tampered: tuple[str, ...] = ()
     unreadable: str | None = None
     reverted: tuple[str, ...] = ()
+    # The person's local files of the harness the call changed in its copy, lost with it (P3).
+    local_changed: tuple[str, ...] = ()
 
     @property
     def failed_at(self) -> str:
@@ -662,6 +670,8 @@ class VerifyAttempt:
         rejected.update(change.path for change in changes if change.is_link)
         generated = changed_generated(changes, req.paths_generated)
         rejected.update(generated)
+        harness = HarnessRoutes(req.harness_roots, req.harness_named)
+        rejected.update(harness.configures(changed_files))
         carved = carved_out(req.paths_writable, req.paths_protected)
         forbidden: list[str] = [
             f
@@ -670,7 +680,7 @@ class VerifyAttempt:
         ]
 
         if forbidden:
-            err = routes_rejected(forbidden, req.paths_driver, generated)
+            err = routes_rejected(forbidden, req.paths_driver, generated, harness)
             return self._fail(req, _Failure("L0-rutas", err, reverted_files=tuple(forbidden)))
         return VerifyResult(ok=True)
 
@@ -686,7 +696,7 @@ class VerifyAttempt:
                 return self._fail(req, _Failure(REFACTOR_SCOPE, blind))
         area = ScratchArea(
             tuple(req.paths_writable),
-            tuple(req.paths_protected),
+            (*req.paths_protected, *req.harness_named),
             tuple(req.paths_generated),
             tuple(req.forbidden_paths),
         )

@@ -160,6 +160,26 @@ def role_text(role: str) -> str:
     return next((text for known, text in ROLE_TEXT.items() if known == role), role)
 
 
+_FILE_MODES = ("100644", "100755")
+_LINK_MODE = "120000"
+
+
+@dataclass(frozen=True)
+class TreeEntry:
+    """A path of a commit's tree with its git mode."""
+
+    path: str
+    mode: str
+
+    @property
+    def is_file(self) -> bool:
+        return self.mode in _FILE_MODES
+
+    @property
+    def is_link(self) -> bool:
+        return self.mode == _LINK_MODE
+
+
 @dataclass(frozen=True)
 class ModelChoice:
     """The model a role's calls use, and the effort they ask of it."""
@@ -228,9 +248,13 @@ class AgentTask:
     # `LICTOR_DUE` so its own run of the tests gives what Lictor's does; None: it gets none.
     due: Sequence[str] | None = None
     effort: Effort | None = None  # the role's effort, as `--effort`; None: the backend's own
+    # Lictor's own skills, which the backend keeps out of the call by the means of its CLI.
+    excluded_skills: Sequence[str] = ()
+    phase: str | None = None  # the call's phase, as the journal names it (the consolidation's)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "allowed_tools", tuple(self.allowed_tools))
+        object.__setattr__(self, "excluded_skills", tuple(self.excluded_skills))
         if self.due is not None:
             object.__setattr__(self, "due", tuple(self.due))
         object.__setattr__(self, "cwd", Path(self.cwd))
@@ -246,14 +270,28 @@ FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 # What a call means for the run, once its status and what it left in the copy are read.
 AgentSignal = Literal["ok", "spec_conflict", "rate_limited", "unavailable", "error", "rejected"]
 CostKind = Literal["notional_subscription", "estimated"]
+# Why the backend refused a tool call, reduced by its adapter from what the backend says: one of
+# Lictor's own denials, the permission mode (a granted command reaching outside the copy), a rule
+# of the person's, a hook of the person's, or a reason the adapter doesn't know (0.37.0, C3).
+DenialCause = Literal["lictor", "mode", "person_rule", "hook", "unknown"]
+DENIAL_CAUSES: Final[tuple[DenialCause, ...]] = get_args(DenialCause)
 
 
 @dataclass(frozen=True)
 class PermissionDenial:
-    """A tool call the agent attempted and the backend refused."""
+    """A tool call the agent attempted and the backend refused.
+
+    `target` is what was refused (for Bash, the command as the backend judged it, after any hook);
+    `asked` is the command the model asked for in that call, joined by `tool_use_id`, empty when
+    the stream doesn't hold it.
+    """
 
     tool: str
     target: str = ""
+    tool_use_id: str = ""
+    asked: str = ""
+    by_subagent: bool = False
+    cause: DenialCause = "unknown"
 
 
 @dataclass(frozen=True)
@@ -278,6 +316,73 @@ class OpenDeclaration:
 
 
 @dataclass(frozen=True)
+class HarnessPlugin:
+    """A plugin the harness loaded, without its path: that holds the person's home."""
+
+    name: str
+    source: str = ""
+    version: str = ""
+
+
+@dataclass(frozen=True)
+class McpServer:
+    """An MCP server the harness declared; `status` is the one at start, out of the digest."""
+
+    name: str
+    source: str = ""
+    status: str = ""
+
+
+@dataclass(frozen=True)
+class HarnessDeclaration:
+    """What the backend declared about the person's harness when the call started.
+
+    `local_files` are the paths the run brought to the copy from the person's checkout, with the
+    sha256 of each, as `(path, sha)` pairs. The `account_*` fields are what came with the
+    account's session rather than from a file (synced plugins with their skills and servers, the
+    account's connectors, an origin the adapter doesn't know): they come and go between calls,
+    so they are recorded and never hashed (D2). The adapter splits them, knowing the backend's
+    vocabulary.
+    """
+
+    cli_version: str = ""
+    model: str = ""
+    permission_mode: str = ""
+    skills: tuple[str, ...] = ()
+    agents: tuple[str, ...] = ()
+    plugins: tuple[HarnessPlugin, ...] = ()
+    mcp_servers: tuple[McpServer, ...] = ()
+    memory: bool = False
+    api_key_source: str = ""
+    additional_directories: tuple[str, ...] = ()
+    sandbox: str = ""
+    output_style: str = ""
+    local_files: tuple[tuple[str, str], ...] = ()
+    account_plugins: tuple[HarnessPlugin, ...] = ()
+    account_mcp_servers: tuple[McpServer, ...] = ()
+    account_skills: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ModelUsage:
+    """What one model of a call spent, its subagents' included: the backend's own count."""
+
+    model: str
+    cost_usd: float = 0.0
+    tokens: Tokens = field(default_factory=Tokens)
+
+
+@dataclass(frozen=True)
+class HookRuns:
+    """How many times a hook of the harness ran in a call, and how many of those rewrote the
+    tool's input."""
+
+    name: str
+    runs: int = 0
+    rewrote: int = 0
+
+
+@dataclass(frozen=True)
 class AgentResult:
     """Result returned by an agent executor."""
 
@@ -285,7 +390,7 @@ class AgentResult:
     conflict: ConflictDeclaration | None = None  # the last one its answer declared
     text: str = ""
     session_id: str | None = None
-    turns: int = 0  # model calls, the unit of `AgentTask.max_turns`
+    turns: int = 0  # the main loop's model calls, the unit of `AgentTask.max_turns`
     duration_ms: int = 0
     tokens: Tokens = field(default_factory=Tokens)
     cost_usd: float | None = None
@@ -295,9 +400,19 @@ class AgentResult:
     exit_code: int | None = None
     stderr_path: Path | None = None
     cli_version: str = ""  # as the backend reported it when the call started
-    project_skills: tuple[str, ...] = ()  # the project's skills the backend loaded; never any
     bash_commands: tuple[str, ...] = ()  # what the agent gave Bash, in order, refused or not
     declared_open: OpenDeclaration | None = None  # the last `LICTOR: OPEN` its answer wrote
+    # What the person's harness declared when the call started (0.37.0); None: nothing declared.
+    harness: HarnessDeclaration | None = None
+    # The subagents' model calls, by model, apart from `turns`: no limit of Lictor's counts them.
+    subagent_turns: tuple[tuple[str, int], ...] = ()
+    # The cost and tokens of each model, when more than one model worked or a subagent did.
+    model_usage: tuple[ModelUsage, ...] = ()
+    hooks: tuple[HookRuns, ...] = ()  # the harness's hooks that ran, by name
+    backgrounded: bool = False  # a subagent ran in the background despite Lictor turning it off
+    # The context the main loop's first model call read, in tokens (input and cache): what the
+    # prompt, the instructions and the harness weigh together before any work.
+    context_at_start: int = 0
 
 
 @dataclass(frozen=True)

@@ -5,9 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from lictor.adapters.agents.fake import FakeExecutor, FakeMode
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
+from lictor.adapters.agents.fake import FAKE_HARNESS, FakeExecutor, FakeMode
 from lictor.application.ports import Executor
-from lictor.domain.model import AgentTask
+from lictor.domain.model import AgentTask, HarnessDeclaration, PermissionDenial
 
 
 def _sample_task(
@@ -32,6 +34,41 @@ class TestFakeExecutor:
     def test_implements_executor_protocol(self) -> None:
         fake = FakeExecutor()
         assert isinstance(fake, Executor)
+
+    def test_declares_claude_codes_harness_roots(self) -> None:
+        """It emulates Claude Code, so the repro cases prove the defence without the CLI."""
+        assert FakeExecutor().harness_roots() == HARNESS_ROOTS
+        assert HARNESS_ROOTS
+
+    def test_names_and_brings_as_claude_code_does(self) -> None:
+        fake = FakeExecutor()
+        files = {"AGENTS.md": "@docs/reglas.md"}
+
+        assert fake.harness_named({"AGENTS.md"}, files.get).imports == ("docs/reglas.md",)
+        assert fake.harness_local() == LOCAL_PATTERNS
+
+    def test_keeps_the_excluded_skills_and_declares_its_harness(self, tmp_path: Path) -> None:
+        fake = FakeExecutor()
+        task = replace(_sample_task(tmp_path, tmp_path / "raw.json"), excluded_skills=("lictor",))
+
+        res = fake.run(task)
+
+        assert fake.excluded_skills == [("lictor",)]
+        assert res.harness == replace(FAKE_HARNESS, model="fake-model")
+
+    def test_a_test_gives_its_own_harness_or_none(self, tmp_path: Path) -> None:
+        mine = HarnessDeclaration(model="otro", skills=("otra",))
+        task = _sample_task(tmp_path, tmp_path / "raw.json")
+
+        assert FakeExecutor(harness=mine).run(task).harness == mine
+        assert FakeExecutor(harness=None).run(task).harness is None
+
+    def test_a_test_gives_what_the_backend_refuses_at_a_call(self, tmp_path: Path) -> None:
+        denial = PermissionDenial("Bash", "rtk ls", asked="ls", cause="mode")
+        task = _sample_task(tmp_path, tmp_path / "raw.json")
+
+        assert FakeExecutor(denials={"IVA-001": [denial]}).run(task).permission_denials == (denial,)
+        assert FakeExecutor(denials={"IVA-002": [denial]}).run(task).permission_denials == ()
 
     def test_health(self) -> None:
         fake = FakeExecutor()

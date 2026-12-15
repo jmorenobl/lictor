@@ -73,8 +73,15 @@ MECHANISMS: dict[str, str] = {
     "agent/status-from-structured-output": (
         "An agent's status comes from structured fields, never from text."
     ),
-    "agent/no-user-settings": "The agent runs without the user's or the project's settings.",
+    "agent/persons-harness": (
+        "The agent runs with the person's harness, which `LICTOR_AGENT_ROLE` tells it runs under "
+        "Lictor, and without Lictor's own skill."
+    ),
     "agent/backend-down": "A backend that answers badly pauses the run and costs no scenario.",
+    "agent/harness-blocked": (
+        "A granted command a hook of the person's harness rewrites, and the backend denies, "
+        "pauses the run without spending the attempt."
+    ),
     "agent/commands-from-controls": "The agent's commands come from the controls.",
     "agent/prompt-content": "The prompt gets the scenario whole, bounded, with what a person owns.",
     # Its PR cell proves the copy's side; that a run passes `gitignore` to its Vcs
@@ -124,7 +131,9 @@ MECHANISMS: dict[str, str] = {
         "A design finding left with its reason is applied, and the run names what stays."
     ),
     "refactor/consolidation": "The consolidation at the end closes what the refactors left.",
-    "l0/forbidden-paths": "L0-rutas rejects what the profile forbids, each evasion on its own.",
+    "l0/forbidden-paths": (
+        "L0-rutas rejects what the profile and the agent's backend forbid, each evasion on its own."
+    ),
     "l0/suppressions": (
         "L0-supresiones rejects a suppression in a path L0-rutas allows, each on its own."
     ),
@@ -133,6 +142,14 @@ MECHANISMS: dict[str, str] = {
         "A protected file can't be deleted, renamed away, or reached by the agent."
     ),
     "isolation/lockfile": "The lockfile can't bring a plugin in, nor be opened to the agent.",
+    "isolation/harness-paths": (
+        "An attempt can't change what configures the next calls: the harness's roots and what "
+        "they name; insisting stops the run with 10, with the `.gitignore` as remedy for what "
+        "a tool leaves."
+    ),
+    "isolation/local-harness": (
+        "The person's local files of the harness reach every call's copy and never a tree."
+    ),
     "isolation/copy-without-git-or-state": (
         "The agent and the driver work in a copy without git or state."
     ),

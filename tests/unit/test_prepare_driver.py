@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.prepare_driver import (
     REPAIR_COMMIT_MESSAGE,
     PrepareDriver,
@@ -27,7 +28,7 @@ from lictor.domain.driver_repair import (
 from lictor.domain.driver_verdict import RED_RULE, RESPECIFIED
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import Generated
-from lictor.domain.hints import ScopedHint
+from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.model import (
     DELETED_MODE,
     AgentResult,
@@ -180,7 +181,10 @@ def test_prepare_driver_reverts_unauthorized_paths(tmp_path: Path) -> None:
     result = use_case.execute(req)
 
     workspace = executor.run.call_args.args[0].cwd
-    assert vcs.capture.call_args_list == [call(workspace), call(workspace, skip=["pyproject.toml"])]
+    assert vcs.capture.call_args_list == [
+        call(workspace, skip=[]),
+        call(workspace, skip=["pyproject.toml"]),
+    ]
     assert result.reverted_files == ("pyproject.toml",)
     assert event_log.append.call_args_list[1].args[0].data["reverted_files"] == ["pyproject.toml"]
 
@@ -459,6 +463,56 @@ def test_prepare_driver_reverts_forbidden_paths_in_project_code(tmp_path: Path) 
     )
 
 
+def test_prepare_driver_discards_a_path_the_harness_names_whatever_exempts_it(
+    tmp_path: Path,
+) -> None:
+    """0.37.0, P3: an imported `conftest.py` is the harness's: no exemption, no own path."""
+    (tmp_path / "features").mkdir()
+    vcs = MagicMock(spec=Vcs)
+    vcs.changes.return_value = [
+        _changed("tests/acceptance/conftest.py"),
+        _changed("tests/acceptance/guia.md"),
+        _changed("tests/acceptance/test_a.py"),
+        _changed("src/reglas.md"),
+    ]
+    executor = MagicMock(spec=Executor)
+    executor.run.return_value = AgentResult(status="ok")
+    use_case = PrepareDriver(
+        vcs=vcs, executor=executor, event_log=MagicMock(spec=EventLog), clock=MagicMock(spec=Clock)
+    )
+
+    result = use_case.execute(
+        PrepareDriverRequest(
+            project_root=tmp_path,
+            run_id="R",
+            model="m",
+            allowed_tools=[],
+            max_turns=1,
+            timeout_s=1,
+            paths_writable=["src/"],
+            paths_driver=["tests/acceptance/"],
+            paths_protected=[],
+            driver_hints="",
+            hints="",
+            green_ids=[],
+            driver_attempts=0,
+            forbidden_paths=["conftest.py"],
+            driver_exempt_paths=["conftest.py"],
+            harness_named=[
+                "tests/acceptance/conftest.py",
+                "tests/acceptance/guia.md",
+                "src/reglas.md",
+            ],
+        )
+    )
+
+    assert result.reverted_files == (
+        "tests/acceptance/conftest.py",
+        "tests/acceptance/guia.md",
+        "src/reglas.md",
+    )
+
+
 def test_prepare_driver_discards_a_protected_file_inside_writable(tmp_path: Path) -> None:
     """S59: the driver writes its stubs in the agent's paths, never the person's files there."""
     (tmp_path / "features").mkdir()
@@ -712,14 +766,15 @@ def test_driver_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> No
     )
 
     prompt = _prompt(executor)
+    assert executor.run.call_args.args[0].excluded_skills == LICTOR_SKILLS
     # F83: Bash by prefix; its call has no copy of the profile's files, so what names them goes.
-    assert "Bash solo admite órdenes que empiecen por: `make`." in prompt
+    assert "Lictor te concede en Bash las órdenes que empiezan por: `make`." in prompt
     assert (
         "El proyecto se comprueba con estas órdenes; no las relances sin haber cambiado nada:\n"
         "  - `make lint`\n  - `make test`\n"
     ) in prompt
     assert "lictor_files" not in prompt
-    assert "un intérprete o un script" in prompt
+    assert "Otra orden\n  puede denegarse y costarte turnos." in prompt
     assert "Lee con Read, Grep y Glob" in prompt
     # S31: the agent tried pipes and `;` first, and each denial cost turns.
     assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in prompt
@@ -763,23 +818,19 @@ def test_the_driver_hears_the_form_of_the_stubs_only_with_declared_impostors(
     assert "su traza.\n- Un test cuyo escenario espera un error" in _prompt(plain)
 
 
-def test_the_driver_hears_the_projects_rules_and_names_the_code_by_them(tmp_path: Path) -> None:
-    # F79: the driver fixes the names of the interface before anything is implemented.
-    _, executor, _ = _execute_driver(
-        tmp_path, AgentResult(status="ok"), conventions="Identificadores en inglés."
-    )
-
-    prompt = _prompt(executor)
-    assert "Reglas del proyecto:\nIdentificadores en inglés." in prompt
-    assert "no el idioma del Gherkin" in prompt
-    assert "y las instrucciones del perfil, después los valores literales" in prompt
-
-
-def test_the_driver_prompt_has_no_rules_block_without_rules(tmp_path: Path) -> None:
+def test_the_driver_ranks_the_projects_instructions_and_names_the_code_by_them(
+    tmp_path: Path,
+) -> None:
+    # F79, 0.37.0: the driver fixes the names of the interface before anything is implemented.
     _, executor, _ = _execute_driver(tmp_path, AgentResult(status="ok"))
 
-    assert "Reglas del proyecto" not in _prompt(executor)
-    assert "{conventions}" not in _prompt(executor)
+    prompt = _prompt(executor)
+    assert precedence_block("driver") in prompt
+    assert "no el idioma del Gherkin" in prompt
+    assert "y las instrucciones del perfil, después los valores literales" in prompt
+    assert "declara el conflicto con tu marca `LICTOR: SPEC_CONFLICT`)" in prompt
+    assert "{precedencia}" not in prompt
+    assert "{conventions}" not in prompt
 
 
 def test_the_stubs_fail_never_return_and_only_fail_their_test_in_any_profile(
@@ -828,7 +879,7 @@ def test_the_forbidden_paths_name_their_exception_only_when_there_is_one(tmp_pat
     )
 
     assert "en ninguna carpeta: conftest.py. Se descartan" in " ".join(_prompt(executor).split())
-    assert "salvo" not in _prompt(executor)
+    assert "conftest.py, salvo" not in " ".join(_prompt(executor).split())
     assert "conftest.py, salvo conftest.py dentro de tests/acceptance/." in " ".join(
         _prompt(exempt).split()
     )
@@ -1091,4 +1142,4 @@ def test_the_driver_never_gets_lictors_delete_command(tmp_path: Path) -> None:
     assert task.allowed_tools == ("Bash(make:*)",)
     assert "lictor_remove" not in task.prompt
     assert "Para borrar un fichero" not in task.prompt
-    assert "Bash solo admite órdenes que empiecen por: `make`." in task.prompt
+    assert "Lictor te concede en Bash las órdenes que empiezan por: `make`." in task.prompt

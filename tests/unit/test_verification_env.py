@@ -4,12 +4,15 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 
+from lictor.adapters.config.loader import list_profiles
+from lictor.adapters.config.models import Profile
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
@@ -20,6 +23,7 @@ from lictor.application.verification_env import (
     VerificationEnvSpec,
 )
 from lictor.domain.errors import EnvironmentUnavailableError
+from lictor.domain.harness import AGENT_ROLE_VARIABLE
 from lictor.domain.model import CommandOutput
 
 COMMAND_HOME = Path("/casa-de-la-verificacion")
@@ -838,3 +842,24 @@ def test_commands_look_for_their_program_on_the_path_they_get(
     assert inherited.search_path() == "/uno:/dos"
     assert fixed.search_path() == "/tres"
     assert bare.search_path() == os.pathsep.join(os.get_exec_path({}))
+
+
+def test_the_agents_role_never_reaches_a_verification_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C15: `LICTOR_AGENT_ROLE` is the agent's call's, never verification's."""
+    monkeypatch.setenv(AGENT_ROLE_VARIABLE, "implement")
+    environment, _ = _environment(tmp_path, FakeRunner(), VerificationEnvSpec(inherit=("PATH",)))
+
+    assert AGENT_ROLE_VARIABLE not in environment.command_env(COMMAND_HOME)
+
+
+@pytest.mark.parametrize("profile", list_profiles(), ids=lambda profile: profile.name)
+def test_every_profile_keeps_the_agents_role_from_a_project_s_verification(
+    profile: Profile,
+) -> None:
+    """No project may inherit it: every profile reserves Lictor's variables."""
+    verification = profile.verification
+
+    assert AGENT_ROLE_VARIABLE not in (*verification.inherit, *verification.env)
+    assert any(fnmatchcase(AGENT_ROLE_VARIABLE, p) for p in verification.reserved)

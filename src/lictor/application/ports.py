@@ -1,13 +1,13 @@
 """Ports (Protocols) of the application layer in hexagonal architecture."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from lictor.domain.ci import CiSteps
-from lictor.domain.conventions import TreeEntry
+from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
@@ -20,6 +20,7 @@ from lictor.domain.model import (
     RepoPin,
     Scenario,
     TreeChange,
+    TreeEntry,
 )
 from lictor.domain.reports import (
     ApiReport,
@@ -46,6 +47,37 @@ class Executor(Protocol):
 
     def run(self, task: AgentTask) -> AgentResult:
         """Execute an agent task and return the result."""
+        ...
+
+    def harness_roots(self) -> tuple[str, ...]:
+        """The paths the backend loads its harness from: instructions, settings, MCP servers.
+
+        Patterns with the meaning of `forbidden_paths` (each path component, ignoring case). An
+        attempt that changed them would reconfigure every call after its commit, which no gate
+        judges, so no role may write them (0.37.0, P3). A backend that declares none protects
+        none of its harness.
+        """
+        ...
+
+    def harness_named(
+        self, files: Collection[str], read: Callable[[str], str | None]
+    ) -> HarnessNames:
+        """The paths of the project the harness's files name: what its instructions import,
+        whether it exists or not; the files its hooks and servers run; the folders it loads
+        plugins from (0.37.0, P3).
+
+        `files` are the paths the copy will hold, HEAD's and the local ones; `read` gives the text
+        of one of them, or of another file of HEAD, or None. A backend that names nothing leaves
+        only its roots protected.
+        """
+        ...
+
+    def harness_local(self) -> tuple[str, ...]:
+        """What the backend loads of the person's that git ignores, a closed list (C1).
+
+        Each is a path matched in any folder; one ending in `/` stands for what is under that
+        folder. They reach every call's copy, never a candidate.
+        """
         ...
 
 
@@ -149,6 +181,15 @@ class Vcs(Protocol):
         """Return modified or untracked file paths."""
         ...
 
+    def ignored_files(self, root: Path, patterns: Sequence[str]) -> list[str]:
+        """The files git ignores and doesn't index in the checkout at `root`, among `patterns`.
+
+        Each pattern is a path matched in any folder, and one ending in `/` what is under that
+        folder. Any source of what is ignored counts, the person's own too: it says what is local
+        to them, not what enters a candidate (0.37.0, P3).
+        """
+        ...
+
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
         """Return the tree of HEAD with what `workdir` holds, leaving the paths in `skip` alone."""
         ...
@@ -178,11 +219,6 @@ class Vcs(Protocol):
 
     def added_paths(self, base: str, head: str) -> list[str]:
         """Return the paths `head` has and `base` didn't: the files a range added (0.36.0)."""
-        ...
-
-    def path_history(self, path: str, limit: int) -> list[str]:
-        """Return the commits of HEAD that added or changed `path`, newest first, at most
-        `limit`."""
         ...
 
     def line_origins(self, base: str, head: str) -> list[LineOrigin]:

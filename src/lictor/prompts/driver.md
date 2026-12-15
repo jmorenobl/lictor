@@ -32,8 +32,8 @@ Reglas:
   los anteriores dejan de fallar.
 {regla_protegidas}{regla_generadas}{regla_prohibidas}{regla_tests_persona}- Trabajas en una copia sin historial: no hay git ni commits.
 {regla_supresiones}- Lee con Read, Grep y Glob, y crea y edita archivos solo con Edit y Write.
-- Bash solo admite órdenes que empiecen por: {bash_admite}. Cualquier otra orden,
-  un intérprete o un script incluidos, se deniega y te cuesta turnos.
+- Lictor te concede en Bash las órdenes que empiezan por: {bash_admite}. Otra orden
+  puede denegarse y costarte turnos.
 - Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega aunque cada parte esté
   permitida. Lee su salida entera, sin filtrarla.
 - El proyecto se comprueba con estas órdenes; no las relances sin haber cambiado nada:
@@ -45,7 +45,7 @@ Reglas:
 
 Instrucciones del perfil: {driver_hints}
 
-{conventions}Contexto del proyecto: {hints}
+{precedencia}Contexto del proyecto: {hints}
 {contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de
 estos escenarios.
 Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el

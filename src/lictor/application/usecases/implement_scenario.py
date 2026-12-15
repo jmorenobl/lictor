@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lictor.application.harness import LocalHarness
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.run_files import (
     LictorTools,
@@ -16,6 +17,7 @@ from lictor.application.run_files import (
     unused_path,
 )
 from lictor.application.usecases.agent_events import started_call
+from lictor.application.usecases.agent_task import agent_task
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.complexity import implementer_complexity_text
@@ -36,13 +38,14 @@ from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.harness import HarnessRefusal
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
     AgentStatus,
-    AgentTask,
     Effort,
+    HarnessDeclaration,
     Scenario,
 )
 from lictor.domain.person_tests import WaitingTest
@@ -104,7 +107,6 @@ class ImplementScenarioRequest:
     installed_plugins: Sequence[str] = ()
     # The profile's files, copied next to the call when a control the agent must meet names them.
     agent_files: Sequence[Path] = ()
-    conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
@@ -117,11 +119,13 @@ class ImplementScenarioRequest:
     due: Sequence[str] | None = None
     # The person's tests that wait for its scenario: due now, they must pass (ADR-0026, point 5).
     person_tests: Sequence[WaitingTest] = ()
+    # The run's last declaration of the harness, which the call's is compared with (0.37.0).
+    last_harness: HarnessDeclaration | None = None
 
     @property
     def guidance(self) -> Guidance:
-        """What the person tells the agent: the project's rules and the hints."""
-        return Guidance(self.conventions, self.hints, self.scoped_hints)
+        """What the person tells the agent through Lictor: the hints, common and scoped."""
+        return Guidance(self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)
@@ -138,24 +142,20 @@ class ImplementScenarioResult:
     failed_at: str | None = None
     error: str | None = None
     conflict: DeclaredConflict | None = None  # what the call declared, judged
+    # The command a hook of the person's harness rewrote into a denied one: the run pauses.
+    blocked: HarnessRefusal | None = None
 
 
+@dataclass
 class ImplementScenario:
     """Use case to execute an implementation attempt on a single scenario."""
 
-    def __init__(
-        self,
-        vcs: Vcs,
-        executor: Executor,
-        spec_source: SpecSource,
-        event_log: EventLog,
-        clock: Clock,
-    ) -> None:
-        self.vcs = vcs
-        self.executor = executor
-        self.spec_source = spec_source
-        self.event_log = event_log
-        self.clock = clock
+    vcs: Vcs
+    executor: Executor
+    spec_source: SpecSource
+    event_log: EventLog
+    clock: Clock
+    local: LocalHarness | None = None  # the person's local files of the harness (0.37.0, P3)
 
     def execute(self, request: ImplementScenarioRequest) -> ImplementScenarioResult:
         """Verify seal, invoke agent on a copy of HEAD with integrity snapshot, read its result."""
@@ -192,25 +192,24 @@ class ImplementScenario:
                 prefix.with_name(f"{prefix.name}-implement.json"), request.agent_failures
             )
 
-            task = AgentTask(
-                role="implement",
-                prompt=prompt,
-                prompt_sha=prompt_sha,
-                cwd=request.project_root,
-                model=request.model,
-                effort=request.effort,
-                allowed_tools=tools.call_rules(request.allowed_tools, files),
-                max_turns=request.max_turns,
-                timeout_s=request.timeout_s,
-                raw_path=raw_path,
-                due=request.due,
+            task = agent_task(
+                request,
+                "implement",
+                (prompt, prompt_sha),
+                tools.call_rules(request.allowed_tools, files),
+                raw_path,
             )
             prompt_file = save_prompt(raw_path, prompt, request.project_root)
             started = started_call(
                 request, task, request.scenario.id.value, request.attempt + 1, prompt_file
             )
             turn = AgentTurns(
-                self.vcs, self.executor, self.event_log, self.clock, request.paths_driver
+                self.vcs,
+                self.executor,
+                self.event_log,
+                self.clock,
+                request.paths_driver,
+                self.local,
             ).take(
                 task,
                 started,
@@ -232,6 +231,7 @@ class ImplementScenario:
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
             error=outcome.error if agent_signal == "rejected" else None,
             conflict=turn.conflict,
+            blocked=turn.blocked,
         )
 
     def _prompt(

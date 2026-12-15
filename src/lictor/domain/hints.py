@@ -8,23 +8,31 @@ not for all of them, the roles that hear it.
 
 The implementer and the refactor of a scenario hear the entries whose paths hold its feature
 file; the driver, those that hold a feature file it writes for (new or reopened scenarios). Each
-text is capped at load, as `conventions.text` is: the worst prompt is measured by
-`prompt_budget`, so there is no cap on the number of entries.
+text is capped at load: the worst prompt is measured by `prompt_budget`, so there is no cap on
+the number of entries.
+
+The project's own instructions (`CLAUDE.md`, `AGENTS.md`…) are not Lictor's to read: the agent's
+harness loads them from the copy, that is from HEAD. Every prompt says where they stand among
+Lictor's indications (`precedence_block`).
 """
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
-from lictor.domain.conventions import PromptRole, conventions_block
+from lictor.domain.declared_conflict import CONFLICT_MARK
+from lictor.domain.model import AgentRole
 from lictor.domain.rules import path_within
 
 # The longest block of a milestone in the real project measured was 7 946 characters: this
 # leaves room for what it shares with others, and a text above it is several texts.
 MAX_HINTS_CHARS = 10000
+FEATURES_ROOT = "features"
+
+# Every role's call gets a prompt: its role is an agent role.
+PromptRole = AgentRole
 # Who hears a scoped hint by default: today every role. Whether `review` hears them is 0.37.0's
 # decision, so this list stays apart from `AGENT_ROLES`.
 HINT_ROLES: tuple[PromptRole, ...] = ("driver", "implement", "refactor")
-FEATURES_ROOT = "features"
 
 
 @dataclass(frozen=True)
@@ -64,24 +72,68 @@ def scoped_hints_block(texts: Sequence[str]) -> str:
 
 @dataclass(frozen=True)
 class Guidance:
-    """What the person tells every agent: the project's rules and the hints, common and scoped."""
+    """What the person tells every agent through Lictor: the hints, common and scoped."""
 
-    conventions: str
     hints: str
     scoped: Sequence[ScopedHint]
+
+
+def precedence_block(role: PromptRole) -> str:
+    """Where the project's instructions stand, and what settles a clash, fixed for each role.
+
+    The project's instructions come from the agent's harness, never from Lictor, so the text names
+    no file: their names depend on the backend. The order is the one `conventions` had: a refactor
+    or a consolidation doesn't break a project's instruction to lower a measure. Workflow
+    instructions don't apply to an attempt. It ends with a blank line, so a prompt writes it right
+    before what follows it.
+    """
+    first = "las reglas y rutas de este mensaje"
+    if role == "driver":
+        first += " y las instrucciones del perfil"
+    order = [
+        first,
+        "los valores literales del escenario",
+        "el contexto de esta tarea (el contexto del proyecto y el de estos escenarios)",
+        "las instrucciones del proyecto",
+    ]
+    if role == "refactor":
+        order.append("los objetivos de calidad")
+    names = (
+        "\nLos nombres del código que llaman los pasos (módulos, funciones, parámetros) siguen "
+        "las instrucciones del proyecto y el código que ya existe, no el idioma del Gherkin, "
+        "salvo un valor literal que fije el escenario."
+        if role == "driver"
+        else ""
+    )
+    return (
+        "Las instrucciones del proyecto que cargue tu entorno (sus ficheros de instrucciones y lo "
+        "que importen) valen para el código que escribes. Si dos indicaciones chocan, mandan "
+        f"{', después '.join(order)}. Las instrucciones de flujo del proyecto no se aplican aquí: "
+        "no hagas commits, ramas ni PR, no actualices ficheros fuera de las rutas permitidas, no "
+        f"preguntes ni esperes a nadie ({_missing_decision(role)}); Lictor guarda tu trabajo si "
+        f"pasa la verificación.{names}\n\n"
+    )
+
+
+def _missing_decision(role: PromptRole) -> str:
+    """What to do instead of asking. Only the driver's and the implementer's answers are read for
+    a declared conflict; a refactor or a consolidation that lacks a decision leaves the code as
+    it is, which its prompt already calls a valid result."""
+    if role == "refactor":
+        return "si falta una decisión, deja ese código como está"
+    return f"si falta una decisión, declara el conflicto con tu marca `{CONFLICT_MARK}`"
 
 
 def guidance_placeholders(
     guidance: Guidance, features: Collection[str], role: PromptRole
 ) -> dict[str, str]:
-    """The person's guidance in a prompt: the project's rules, the common hints and the scoped
-    ones the role hears for these feature files. `filled` replaces every placeholder in one pass,
-    so no text of theirs is read as a placeholder."""
-    conventions, scoped = guidance.conventions, guidance.scoped
+    """The person's guidance in a prompt: where the project's instructions stand, the common
+    hints and the scoped ones the role hears for these feature files. `filled` replaces every
+    placeholder in one pass, so no text of theirs is read as a placeholder."""
     return {
         "{hints}": guidance.hints,
-        "{conventions}": conventions_block(conventions, role),
-        "{contexto_con_alcance}": scoped_hints_block(hints_for(features, role, scoped)),
+        "{precedencia}": precedence_block(role),
+        "{contexto_con_alcance}": scoped_hints_block(hints_for(features, role, guidance.scoped)),
     }
 
 
@@ -149,10 +201,8 @@ def hints_detail(common: str, scoped: Sequence[ScopedHint]) -> str:
     return f"caracteres de cada texto (máximo {MAX_HINTS_CHARS}): {'; '.join(sizes)}"
 
 
-def guidance_texts(
-    common: str, conventions: str, scoped: Sequence[ScopedHint]
-) -> Mapping[str, str]:
+def guidance_texts(common: str, scoped: Sequence[ScopedHint]) -> Mapping[str, str]:
     """What the agents are told, by the field it comes from, for S51's clashes."""
-    texts = {"hints": common, "conventions.text": conventions}
+    texts = {"hints": common}
     texts.update({f"scoped_hints[{i}]": hint.text for i, hint in enumerate(scoped)})
     return texts

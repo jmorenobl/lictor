@@ -7,8 +7,7 @@ from lictor.application.ports import ReportReader, Vcs, VerificationCommands
 from lictor.application.start_survey import StartSurvey
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.domain.blind_spots import StartRules
-from lictor.domain.conventions import TreeEntry
-from lictor.domain.model import TestCaseResult
+from lictor.domain.model import TestCaseResult, TreeEntry
 from lictor.domain.reports import JUnitReport, MissingReport
 from lictor.domain.survey import SurveyedCommand, SurveyedTests, SurveyReport
 from lictor.domain.unexecuted import Unexecuted, UnexecutedChanges

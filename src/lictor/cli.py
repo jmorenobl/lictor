@@ -69,8 +69,6 @@ from lictor.bootstrap import (
     checkout_repository,
     new_run_id,
     observed_journal,
-    project_conventions,
-    record_reviewed_conventions,
     retired_runs_kept,
     run_facts,
     skill_content,
@@ -127,6 +125,8 @@ from lictor.domain.errors import (
     RunInProgressError,
 )
 from lictor.domain.excluded import to_assert_left
+from lictor.domain.harness import HarnessRefusal
+from lictor.domain.harness_record import harness_blocked_reason, refusal_from_record
 from lictor.domain.model import Event
 from lictor.domain.person_tests import waiting_lines
 from lictor.domain.progress import RunProgress, StatusView, describe_status, person_tests_of
@@ -410,44 +410,6 @@ def skill_command(
     _safe_run(_execute)
 
 
-@app.command("conventions")
-def conventions_command(
-    reviewed: Annotated[
-        bool,
-        typer.Option(
-            "--reviewed",
-            help=(
-                "Dar por revisados los ficheros de reglas tal como están en HEAD: escribe su hash "
-                "en conventions.reviewed de lictor.json, sin tocar lo demás"
-            ),
-        ),
-    ] = False,
-    cwd: Annotated[
-        Path,
-        typer.Option(
-            "--cwd",
-            help="Directorio de trabajo del proyecto",
-            hidden=True,
-        ),
-    ] = DEFAULT_CWD,
-) -> None:
-    """Muestra las reglas del proyecto (conventions) y si cada fichero de reglas está revisado.
-
-    Lictor da esas reglas a sus agentes y no comprueba que se sigan.
-    """
-
-    def _execute() -> int:
-        if not reviewed:
-            typer.echo(project_conventions(cwd), nl=False)
-            return 0
-        # It rewrites `lictor.json`, which a run in progress guards as its own state.
-        with exclusive_run(cwd, "lictor conventions --reviewed"):
-            typer.echo(record_reviewed_conventions(cwd), nl=False)
-        return 0
-
-    _safe_run(_execute)
-
-
 def _doctor_checks(root: Path) -> tuple[CheckPreconditions, Clock, str | None, str]:
     """The checks `doctor` makes, why the configuration didn't load, if it didn't, and the key
     its kept environment is rebuilt for: the configuration's hash (G5)."""
@@ -549,7 +511,6 @@ def doctor(
                 config_problem=config_problem,
                 check_stage=True,
                 survey_dir=log_dir / "survey",
-                conventions=True,
                 config_advice=True,
             )
             report = preconditions.execute(request)
@@ -1026,7 +987,8 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
         return _assertion_paused(runtime, run_id, values)
     detail = str(interrupts[0].value.get("detail", ""))
     resume_to = interrupts[0].value.get("resume_to")
-    code, reason, detail = _pause_explained(pause_reason, detail, resume_to)
+    refusal = refusal_from_record(interrupts[0].value.get("refusal"))
+    code, reason, detail = _pause_explained(pause_reason, detail, resume_to, refusal)
     # What is left to assert, never asked: the run asks at its end (M10).
     left = (
         []
@@ -1076,9 +1038,18 @@ def _conflict_pause_text(runtime: BootstrapResult, values: Any) -> str:
 
 
 def _pause_explained(
-    pause_reason: object, detail: str, resume_to: object = None
+    pause_reason: object,
+    detail: str,
+    resume_to: object = None,
+    refusal: HarnessRefusal | None = None,
 ) -> tuple[int, str, str]:
-    """The exit code of a pause, what it says, and the detail that follows it."""
+    """The exit code of a pause, what it says, and the detail that follows it.
+
+    A pause of the person's harness names the command a hook rewrote, and its remedies (0.37.0);
+    the agent's answer adds nothing to it.
+    """
+    if pause_reason == "harness_blocked":
+        return int(ExitCode.ENVIRONMENT_UNAVAILABLE), harness_blocked_reason(refusal), ""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
         reason = (

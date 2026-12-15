@@ -49,6 +49,7 @@ from lictor.domain.driver_measures import (
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
+from lictor.domain.harness_record import HarnessWatch
 from lictor.domain.model import Event
 from lictor.domain.model_spend import SpendByModel
 from lictor.domain.open_findings import findings_of
@@ -410,6 +411,8 @@ class RunProgress:
     _api_broken: dict[str, str | None] = field(default_factory=dict)
     # What was already broken: at the start against `api.base`, or by an earlier green.
     _api_known: set[str] = field(default_factory=set)
+    # What the person's harness declared and refused, told as it comes (0.37.0).
+    _harness: HarnessWatch = field(default_factory=HarnessWatch)
 
     def _all_spend(self) -> list[Spend]:
         return [*self._spend.values(), *self._refactor_spend.values()]
@@ -533,14 +536,7 @@ class RunProgress:
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
         self.by_model.add(event.data)
         owner = _owner_name(event)
-        lines: list[str] = []
-        skills = event.data.get("project_skills")
-        if isinstance(skills, list) and skills:
-            names = ", ".join(str(name) for name in skills)
-            lines.append(
-                f"⚠ {owner}: el agente cargó skills del proyecto ({names}), y no debería: "
-                "comprueba la versión de Claude Code."
-            )
+        lines = self._harness.observe(owner, event.data)
         if event.data.get("signal") == "error":
             again = (
                 "se repite"

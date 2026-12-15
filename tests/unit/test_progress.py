@@ -892,26 +892,6 @@ def test_status_tells_greens_registered_again() -> None:
     assert "  - A-001: verde (registrado de nuevo)" in lines
 
 
-def test_a_call_that_loaded_a_skill_of_the_project_says_so() -> None:
-    progress = RunProgress()
-    event = _event(
-        "agent.finished",
-        "A-001",
-        role="implement",
-        attempt=1,
-        signal="ok",
-        cost_usd=0.0,
-        duration_ms=10,
-        project_skills=["lictor"],
-    )
-
-    [line] = progress.observe(event)
-
-    assert line.startswith("⚠ A-001:")
-    assert "lictor" in line
-    assert progress.observe(_finished("A-001", 0.0, 10)) == []
-
-
 # The refactor after each implemented green (ADR-0010): its own lines, and its spend apart.
 
 
@@ -1738,3 +1718,37 @@ def test_status_says_the_run_is_consolidating() -> None:
 
     assert "Consolidando el diseño del trabajo: 1 intento hecho." in lines
     assert any("consolidar el diseño del trabajo" in line for line in lines)
+
+
+def test_the_terminal_names_the_harness_and_warns_of_what_it_refused_once() -> None:
+    """0.37.0: the harness is the person's; the run records it and tells it, and goes on."""
+    progress = RunProgress()
+    harness = {"skills": ["demo"], "agents": [], "plugins": [], "mcp_servers": []}
+    refused = [{"kind": "denied", "asked": "uv run ruff check", "denied": "uv run ruff check"}]
+
+    first = progress.observe(
+        _event(
+            "agent.finished",
+            role="driver",
+            attempt=1,
+            signal="ok",
+            harness=harness,
+            harness_refusals=refused,
+        )
+    )
+    again = progress.observe(
+        _event(
+            "agent.finished",
+            "IVA-001",
+            role="implement",
+            attempt=1,
+            signal="ok",
+            harness_refusals=refused,
+        )
+    )
+
+    assert first[0] == (
+        "Arnés del agente: 1 skill, 0 subagentes, 0 plugins, 0 servidores MCP; memoria apagada."
+    )
+    assert first[1].startswith("⚠ driver: tu arnés denegó `uv run ruff check`")
+    assert again == []

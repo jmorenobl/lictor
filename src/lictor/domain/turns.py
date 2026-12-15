@@ -21,8 +21,8 @@ TURN_LIMITS_CHECK: Final = "Turnos por llamada"
 
 _HEADER: Final = (
     "| Papel | Llamadas | Turnos (máximo) | Límite | Desde el 80 % | Cortadas | Perdidas | "
-    "Coste perdido | Aceptación entera |",
-    "|---|---|---|---|---|---|---|---|---|",
+    "Coste perdido | Aceptación entera | Turnos de subagentes |",
+    "|---|---|---|---|---|---|---|---|---|---|",
 )
 
 # Which attempt a call was: its role, scenario and attempt, as its verification names it.
@@ -39,6 +39,7 @@ class RoleTurns:
     near: int = 0  # calls at NEAR_SHARE of their limit or past it, the cut ones among them
     cut: dict[Attempt, float] = field(default_factory=dict)  # each cut call, and its cost
     whole_acceptance: int = 0
+    subagents: int = 0  # the model calls of its subagents, which no limit of Lictor's counts
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class TurnsCall:
     whole_acceptance: int = 0
     scenario: str | None = None
     attempt: int = 0
+    subagent_turns: int = 0  # its subagents' model calls, apart from `turns` (0.37.0)
 
 
 @dataclass
@@ -78,6 +80,7 @@ class Turns:
             key = (call.role, call.scenario, call.attempt)
             role.cut[key] = role.cut.get(key, 0.0) + call.cost_usd
         role.whole_acceptance += call.whole_acceptance
+        role.subagents += call.subagent_turns
 
     def verified(self, role: str, scenario: str | None, attempt: int) -> None:
         """Note an attempt whose verification passed: a cut call of it wasn't lost."""
@@ -103,7 +106,7 @@ class Turns:
             lost_text = f"{len(lost)} | {cost_text(sum(lost.values()))}"
         return (
             f"| {ROLE_TEXT[name]} | {role.calls} | {role.most} | {limit} | {role.near} | "
-            f"{len(role.cut)} | {lost_text} | {role.whole_acceptance} |"
+            f"{len(role.cut)} | {lost_text} | {role.whole_acceptance} | {role.subagents} |"
         )
 
 

@@ -421,7 +421,7 @@ def test_an_empty_list_of_the_project_takes_nothing_from_the_profile(tmp_path: P
 
 
 def test_every_field_only_a_profile_declares_has_the_common_sentence(tmp_path: Path) -> None:
-    for key in ("name", "detect", "rule_files", "hint_values", "retired_versions"):
+    for key in ("name", "detect", "hint_values", "retired_versions"):
         message = _refused(_write(tmp_path / key, profile="python-uv@0.5", **{key: []}))
         assert message == (
             f"lictor.json no puede declarar {key}: solo lo declara el perfil, y ningún proyecto "

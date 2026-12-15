@@ -401,6 +401,24 @@ def test_a_budget_pause_before_the_driver_says_so(capsys: pytest.CaptureFixture[
     assert "terminó el escenario" not in capsys.readouterr().err
 
 
+def test_a_pause_of_the_persons_harness_names_the_rewritten_command_and_its_remedies(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """0.37.0, §2.4 with C5 and D6: 40, the hook honouring `LICTOR_AGENT_ROLE` first."""
+    runtime = _Runtime()
+    refusal = {"kind": "rewritten", "asked": "uv run pytest -q", "denied": "rtk uv run pytest -q"}
+    value = {"reason": "harness_blocked", "detail": "texto del agente", "refusal": refusal}
+    snapshot = _snapshot({}, "pause", interrupts=[SimpleNamespace(value=value)])
+
+    assert cli._paused_exit_code(runtime.as_bootstrap(), "r1", snapshot) == 40
+    [stop] = runtime.stops()
+    reason = str(stop["reason"])
+    assert "reescribió `uv run pytest -q`" in reason
+    assert reason.index("LICTOR_AGENT_ROLE") < reason.index("en tus ajustes de usuario")
+    assert "una regla en los ajustes del proyecto no se aplica en un run" in reason
+    assert "texto del agente" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("reason", ["branch_blocked", "budget", "rate_limited"])
 def test_a_pause_after_a_seal_with_a_conflict_tells_it(
     reason: str, capsys: pytest.CaptureFixture[str]

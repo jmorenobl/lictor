@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, TypedDict, Unpack
 
 from lictor.domain.errors import (
     AmbiguousMappingError,
@@ -1207,6 +1207,32 @@ def forbidden_paths(paths: Sequence[str], patterns: Sequence[str]) -> list[str]:
     ]
 
 
+def harness_exempt_message(exempt: Sequence[str], roots: Sequence[str]) -> str | None:
+    """Why a profile can't exempt the driver from a root of the backend's harness, if it tries.
+
+    The driver is sealed and committed, so a `CLAUDE.md` it planted would configure every call
+    after the seal as one in `src/` would (0.37.0, P3). A pattern of `driver_exempt_paths` that
+    matches a root, ignoring case, would let it through: the profile doesn't load.
+    """
+    folded = [root.casefold() for root in roots]
+    exempting = [
+        pattern
+        for pattern in exempt
+        if any(
+            fnmatch.fnmatchcase(root, pattern.casefold())
+            or fnmatch.fnmatchcase(pattern.casefold(), root)
+            for root in folded
+        )
+    ]
+    if not exempting:
+        return None
+    return (
+        f"El perfil exime al driver de {', '.join(exempting)} en `driver_exempt_paths`, que es "
+        "una ruta del arnés del agente: las instrucciones y la configuración del agente las cambia "
+        "solo una persona, también en los tests del driver. Quítalo de `driver_exempt_paths`."
+    )
+
+
 def banned_matches(lines: Sequence[str], patterns: Sequence[str]) -> list[str]:
     """Return the regular expressions, ignoring case, that some line matches."""
     return sorted(
@@ -1221,7 +1247,7 @@ def guidance_conflicts(
 ) -> list[str]:
     """What the guidance the agent reads asks for that `L0-supresiones` refuses (S51).
 
-    `texts` maps each field (`hints`, `conventions.text`) to its text. An attempt that follows it
+    `texts` maps each field (`hints`, `scoped_hints[i]`) to its text. An attempt that follows it
     is rejected, so the clash costs attempts; it is told before any is spent.
     """
     found = [
@@ -1315,57 +1341,78 @@ PauseReason = Literal[
     "budget",
     "sealed_conflict",
     "awaiting_assertion",
+    "harness_blocked",
 ]
 
 
-def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
+# The pauses a signal of its own names, whatever the call's status.
+_SIGNAL_PAUSES: Final[Mapping[str | None, PauseReason]] = {
+    "sealed_conflict": "sealed_conflict",
+    "awaiting_assertion": "awaiting_assertion",
+    "rate_limited": "rate_limited",
+    "blocked": "branch_blocked",
+    "budget": "budget",
+}
+
+
+def pause_reason(
+    signal: str | None, status: AgentStatus | None, *, harness_blocked: bool = False
+) -> PauseReason:
     """Why a run pauses, from the last call's signal and status: what its exit will say.
 
     `sealed_conflict` is the red check's: the driver was sealed with a conflict a person decides
     (0.32.0). `awaiting_assertion` is the end's: tests Lictor couldn't prove, which a person
-    asserts (0.33.0).
+    asserts (0.33.0). `harness_blocked` is a fact of the last call, given by its caller and never
+    read from any text: a hook of the person's harness rewrote a command Lictor grants into one
+    the backend denied, in the main loop or in a subagent alike (`harness_blocks`, 0.37.0). It
+    only explains a call the backend couldn't do, so a pause of its own signal keeps its reason.
     """
-    if signal == "sealed_conflict":
-        return "sealed_conflict"
-    if signal == "awaiting_assertion":
-        return "awaiting_assertion"
-    if signal == "rate_limited":
-        return "rate_limited"
-    if signal == "blocked":
-        return "branch_blocked"
-    if signal == "budget":
-        return "budget"
+    named = _SIGNAL_PAUSES.get(signal)
+    if named is not None:
+        return named
+    if harness_blocked:
+        return "harness_blocked"
     return "agent_not_started" if status == "not_started" else "agent_unavailable"
 
 
-def classify_agent(
-    status: AgentStatus,
-    failures: int,
-    *,
-    spec_conflict: bool = False,
-    tampered: bool = False,
-    unreadable: bool = False,
-) -> AgentSignal:
+class CallFacts(TypedDict, total=False):
+    """What a call left besides its status, as `classify_agent` weighs it; each one False if
+    not given."""
+
+    spec_conflict: bool  # the agent declared a conflict with the scenario
+    tampered: bool  # it wrote where only Lictor writes
+    unreadable: bool  # its copy can't be read
+    harness_blocked: bool  # the person's harness rewrote a granted command into a denied one
+
+
+def classify_agent(status: AgentStatus, failures: int, **facts: Unpack[CallFacts]) -> AgentSignal:
     """Decide what a call means: tampering first, then the backend, then what the agent left.
 
     `failures` already counts this call. A copy that can't be read only matters when the agent
-    finished its turn: a declared conflict or a backend at fault says more.
+    finished its turn: a declared conflict or a backend at fault says more. A call the person's
+    harness blocked (`harness_blocks`, 0.37.0) is `unavailable` whatever its status: the same
+    cause repeats at every call, and no scenario is at fault.
     """
-    if tampered:
+    if facts.get("tampered"):
         return "rejected"
-    if status == "rate_limited":
+    blocked = facts.get("harness_blocked")
+    if status == "rate_limited" and not blocked:
         return "rate_limited"
-    if is_agent_unavailable(status, failures):
+    if blocked or is_agent_unavailable(status, failures):
         return "unavailable"
-    if spec_conflict:
+    if facts.get("spec_conflict"):
         return "spec_conflict"
-    if unreadable:
+    if facts.get("unreadable"):
         return "rejected"
     return "ok" if status in FINISHED_TURN else "error"
 
 
 def keeps_attempt(signal: AgentSignal, failures: int) -> bool:
-    """Tell whether a call leaves the attempt unspent: the backend failed, not the work."""
+    """Tell whether a call leaves the attempt unspent: the backend failed, not the work.
+
+    `unavailable` covers a call the person's harness blocked: the run pauses with its tree
+    discarded, and the call is repeated when the run resumes.
+    """
     if signal in ("rate_limited", "unavailable"):
         return True
     return signal == "error" and failures > 0
@@ -1377,6 +1424,10 @@ ROUTES_GUIDANCE = (
     "Esos cambios se han descartado: solo una persona puede hacerlos. Si el escenario no se puede "
     "cumplir sin ellos, repite exactamente el mismo cambio y Lictor parará para pedírselo a una "
     "persona; si no hacen falta, no los toques."
+)
+HARNESS_GUIDANCE = (
+    "Las instrucciones y la configuración del agente las cambia solo una persona ({files}). Si lo "
+    "deja una herramienta de tu arnés y no el agente, ignóralo en el `.gitignore` del proyecto."
 )
 ORACLE_GUIDANCE = (
     "Los tests de aceptación y los features no se tocan nunca: si contradicen el escenario, "
@@ -1397,17 +1448,38 @@ def _generated_guidance(generated: Sequence[str]) -> list[str]:
     return [GENERATED_GUIDANCE.format(files=", ".join(generated))] if generated else []
 
 
+@dataclass(frozen=True)
+class HarnessRoutes:
+    """What of the agent's harness no role may write: the backend's roots, patterns with the
+    meaning of `forbidden_paths`, and the exact paths their files name (0.37.0, P3)."""
+
+    roots: Sequence[str] = ()
+    named: Sequence[str] = ()
+
+    def configures(self, paths: Sequence[str]) -> list[str]:
+        """The paths among these that configure the agent, in their order."""
+        under = set(forbidden_paths(paths, self.roots))
+        return [path for path in paths if path in under or path_within(path, self.named)]
+
+
 def routes_rejected(
-    paths: Sequence[str], paths_driver: Sequence[str] = (), generated: Sequence[str] = ()
+    paths: Sequence[str],
+    paths_driver: Sequence[str] = (),
+    generated: Sequence[str] = (),
+    harness: HarnessRoutes | None = None,
 ) -> str:
     """What `L0-rutas` says of an attempt: what it discarded, and what the agent may do next.
 
     Only a change outside the oracle may be asked of a person; one to the oracle is never needed
     to meet a scenario, and a test that contradicts it is a conflict to declare. A generated file
-    HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024).
+    HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024). A path
+    under a root of the backend's harness or one the harness names (`harness`) gets a line of its
+    own: what configures the agent is a person's, and what a tool of the harness leaves there goes
+    away by ignoring it (0.37.0, P3).
     """
     oracle = _oracle(paths_driver)
     guidance = _generated_guidance(generated)
+    guidance.extend(_harness_guidance(paths, harness))
     if any(not path_within(path, oracle) for path in paths):
         guidance.append(ROUTES_GUIDANCE)
     if any(path_within(path, oracle) for path in paths):
@@ -1437,14 +1509,29 @@ def paths_only_a_person_can_change(
     return sorted(path for path in common if not path_within(path, oracle))
 
 
-def person_only_reason(scenario_id: str, paths: Sequence[str]) -> str:
-    """Why the run stops: the scenario needs a change that is a person's to make."""
+def _harness_guidance(paths: Sequence[str], harness: HarnessRoutes | None) -> list[str]:
+    """The line of the paths that configure the agent, with the remedy for what a tool of the
+    harness leaves in the copy (C7); none when no path does."""
+    configures = harness.configures(paths) if harness is not None else []
+    return [HARNESS_GUIDANCE.format(files=", ".join(configures))] if configures else []
+
+
+def person_only_reason(
+    scenario_id: str, paths: Sequence[str], harness: HarnessRoutes | None = None
+) -> str:
+    """Why the run stops: the scenario needs a change that is a person's to make.
+
+    A path of the agent's harness adds the line `L0-rutas` gave: what a tool of the harness leaves
+    in the copy stops the run too, and the project's `.gitignore` is its remedy (0.37.0, C7).
+    """
     joined = ", ".join(paths)
-    return (
+    lines = [
         f"{scenario_id} necesita cambiar {joined}, que solo puede tocar una persona. Haz tú el "
         "cambio, confírmalo y vuelve a lanzar `lictor run`; si el escenario no debería "
-        "necesitarlo, revisa el escenario."
-    )
+        "necesitarlo, revisa el escenario.",
+        *_harness_guidance(paths, harness),
+    ]
+    return " ".join(lines)
 
 
 def ambiguous_with_sealed_driver(scenario: str, cases: Sequence[str]) -> str:
@@ -1510,14 +1597,16 @@ def person_stop_reason(
     paths: Sequence[str],
     ambiguous: Sequence[str | None],
     found: tuple[str, Sequence[str]] | None,
+    harness: HarnessRoutes | None = None,
 ) -> str | None:
     """Why the run stops after a verification of the implementer, when only a person can go on.
 
     Either the scenario needs a path only a person may change, or the sealed driver keeps mapping
-    a scenario to several cases (G1 of 0.23.2).
+    a scenario to several cases (G1 of 0.23.2). `harness` tells which paths configure the agent,
+    which the reason says apart (0.37.0, C7).
     """
     if paths:
-        return person_only_reason(scenario, paths)
+        return person_only_reason(scenario, paths, harness)
     sealed = sealed_driver_cases(ambiguous)
     if sealed is not None and found is not None:
         return sealed_driver_reason(sealed, found[1])

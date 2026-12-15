@@ -23,6 +23,7 @@ from lictor.domain.rules import (
     SUSPICIOUS_DRIVER,
     SYNTHETIC_MODEL,
     CheckpointNames,
+    HarnessRoutes,
     HeadCommit,
     RedOracle,
     ScenarioClass,
@@ -51,6 +52,7 @@ from lictor.domain.rules import (
     guarded_quarantine_note,
     guarded_regression,
     guidance_conflicts,
+    harness_exempt_message,
     impostor_problem,
     impostor_source,
     integrated_files,
@@ -1599,6 +1601,14 @@ def test_run_outcome_suspicion_message_is_exact() -> None:
         ("rate_limited", 0, {"spec_conflict": True}, "rate_limited"),
         ("auth", 0, {"spec_conflict": True}, "unavailable"),
         ("ok", 0, {"spec_conflict": True, "unreadable": True}, "spec_conflict"),
+        ("ok", 0, {"harness_blocked": True}, "unavailable"),
+        ("max_turns", 0, {"harness_blocked": True}, "unavailable"),
+        ("rate_limited", 0, {"harness_blocked": True}, "unavailable"),
+        ("ok", 0, {"harness_blocked": True, "spec_conflict": True}, "unavailable"),
+        ("ok", 0, {"harness_blocked": True, "unreadable": True}, "unavailable"),
+        ("ok", 0, {"harness_blocked": True, "tampered": True}, "rejected"),
+        ("ok", 0, {"harness_blocked": False}, "ok"),
+        ("rate_limited", 0, {"harness_blocked": False}, "rate_limited"),
     ],
 )
 def test_classify_agent_puts_tampering_first_then_the_backend(
@@ -2004,6 +2014,148 @@ def test_routes_rejected_lists_the_paths_and_says_what_to_do() -> None:
     )
 
 
+def test_routes_rejected_on_a_generated_file_says_only_new_ones_are_added() -> None:
+    message = routes_rejected(["gen/a.py", "gen/b.py"], generated=["gen/a.py", "gen/b.py"])
+
+    assert message.startswith(
+        "Archivos modificados fuera de las rutas permitidas: gen/a.py, gen/b.py. gen/a.py, "
+        "gen/b.py los escribió un generador y ya existían: en esas rutas solo se añaden "
+        "ficheros nuevos. Esos cambios"
+    )
+
+
+_ROOTS = (".claude", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json")
+
+
+def test_routes_rejected_on_the_harness_says_only_a_person_configures_the_agent() -> None:
+    message = routes_rejected([".claude/settings.json", "uv.lock"], harness=HarnessRoutes(_ROOTS))
+
+    assert message == (
+        "Archivos modificados fuera de las rutas permitidas: .claude/settings.json, uv.lock. "
+        "Las instrucciones y la configuración del agente las cambia solo una persona "
+        "(.claude/settings.json). Si lo deja una herramienta de tu arnés y no el agente, "
+        "ignóralo en el `.gitignore` del proyecto. Esos cambios se han descartado: solo una "
+        "persona puede hacerlos. Si el escenario no se puede cumplir sin ellos, repite "
+        "exactamente el mismo cambio y Lictor parará para pedírselo a una persona; si no hacen "
+        "falta, no los toques."
+    )
+
+
+@pytest.mark.parametrize(
+    ("paths", "named"),
+    [
+        (["src/iva/claude.md"], "src/iva/claude.md"),  # what macOS opens as CLAUDE.md
+        (["src/.Claude/agents/x.md", "src/a.py"], "src/.Claude/agents/x.md"),
+        (["tests/acceptance/AGENTS.md"], "tests/acceptance/AGENTS.md"),
+        ([".mcp.json", "docs/CLAUDE.local.md"], ".mcp.json, docs/CLAUDE.local.md"),
+    ],
+)
+def test_routes_rejected_names_each_path_of_the_harness(paths: list[str], named: str) -> None:
+    assert f"solo una persona ({named})." in routes_rejected(paths, harness=HarnessRoutes(_ROOTS))
+
+
+@pytest.mark.parametrize("path", ["src/claude.py", "docs/MCP.json", "src/CLAUDE.mdx"])
+def test_routes_rejected_outside_the_harness_says_nothing_of_it(path: str) -> None:
+    assert "configuración del agente" not in routes_rejected([path], harness=HarnessRoutes(_ROOTS))
+
+
+def test_routes_rejected_names_a_path_the_harness_names() -> None:
+    """An imported file or a hook's script is the harness's too, exactly: not its folder."""
+    harness = HarnessRoutes(_ROOTS, ("docs/reglas.md", "scripts/revisa.sh"))
+
+    message = routes_rejected(
+        ["docs/reglas.md", "docs/otra.md", "scripts/revisa.sh"], (), (), harness
+    )
+
+    assert "solo una persona (docs/reglas.md, scripts/revisa.sh)." in message
+    assert "configuración del agente" not in routes_rejected(["docs/otra.md"], harness=harness)
+
+
+def test_harness_routes_name_a_named_folder_whole() -> None:
+    harness = HarnessRoutes((), ("plugins/mio",))
+
+    assert harness.configures(["plugins/mio/x.md", "plugins/otro.md", "plugins/mio"]) == [
+        "plugins/mio/x.md",
+        "plugins/mio",
+    ]
+
+
+def test_person_only_reason_on_the_harness_gives_the_remedy() -> None:
+    """C7: what a tool of the harness leaves stops the run too; the `.gitignore` is the remedy."""
+    reason = person_only_reason(
+        "ROM-007", [".claude/agent-memory/x.md", "uv.lock"], HarnessRoutes(_ROOTS)
+    )
+
+    assert reason == (
+        "ROM-007 necesita cambiar .claude/agent-memory/x.md, uv.lock, que solo puede tocar una "
+        "persona. Haz tú el cambio, confírmalo y vuelve a lanzar `lictor run`; si el escenario no "
+        "debería necesitarlo, revisa el escenario. Las instrucciones y la configuración del "
+        "agente las cambia solo una persona (.claude/agent-memory/x.md). Si lo deja una "
+        "herramienta de tu arnés y no el agente, ignóralo en el `.gitignore` del proyecto."
+    )
+    assert "gitignore" not in person_only_reason("ROM-007", ["uv.lock"], HarnessRoutes(_ROOTS))
+
+
+def test_person_stop_reason_tells_the_harness_apart() -> None:
+    harness = HarnessRoutes((), ("docs/reglas.md",))
+
+    reason = person_stop_reason("B-002", ["docs/reglas.md"], [], None, harness)
+
+    assert reason == person_only_reason("B-002", ["docs/reglas.md"], harness)
+    assert reason is not None
+    assert "gitignore" in reason
+
+
+def test_insisting_on_a_harness_root_is_a_persons_change() -> None:
+    rejected: list[list[str] | None] = [[".claude/settings.json"], [".claude/settings.json"]]
+
+    assert paths_only_a_person_can_change(rejected, ["tests/acceptance"]) == [
+        ".claude/settings.json"
+    ]
+
+
+@pytest.mark.parametrize(
+    "exempt", [["CLAUDE.md"], ["conftest.py", "claude.md"], ["*.md"], [".claude"], ["*"]]
+)
+def test_a_driver_exemption_over_a_harness_root_is_refused(exempt: list[str]) -> None:
+    message = harness_exempt_message(exempt, _ROOTS)
+
+    assert message is not None
+    assert "`driver_exempt_paths`" in message
+    assert "solo una persona" in message
+
+
+def test_the_refusal_names_only_the_exemptions_over_a_root() -> None:
+    message = harness_exempt_message(["AGENTS.md", "conftest.py", ".mcp.json"], _ROOTS)
+
+    assert message == (
+        "El perfil exime al driver de AGENTS.md, .mcp.json en `driver_exempt_paths`, que es una "
+        "ruta del arnés del agente: las instrucciones y la configuración del agente las cambia "
+        "solo una persona, también en los tests del driver. Quítalo de `driver_exempt_paths`."
+    )
+
+
+@pytest.mark.parametrize(
+    ("exempt", "roots"),
+    [
+        (["conftest.py"], _ROOTS),
+        ([], _ROOTS),
+        (["CLAUDE.md"], ()),
+        (["claude.py", "mcp.json"], _ROOTS),
+        # A root that is a pattern: what an exemption names may match it from either side.
+        (["conftest.py"], ("*.md",)),
+    ],
+)
+def test_a_driver_exemption_outside_the_harness_loads(
+    exempt: list[str], roots: tuple[str, ...]
+) -> None:
+    assert harness_exempt_message(exempt, roots) is None
+
+
+def test_a_root_given_as_a_pattern_refuses_what_it_matches() -> None:
+    assert harness_exempt_message(["NOTES.md"], ("*.md",)) is not None
+
+
 @pytest.mark.parametrize(
     "path",
     ["features/iva.feature", "tests/acceptance/test_iva.py", "tests/acceptance/conftest.py"],
@@ -2389,11 +2541,40 @@ def test_a_pause_is_named_by_the_signal_and_a_process_that_never_started(
     assert pause_reason(signal, status) == reason
 
 
+@pytest.mark.parametrize(
+    ("signal", "status", "reason"),
+    [
+        ("unavailable", "ok", "harness_blocked"),
+        ("unavailable", "not_started", "harness_blocked"),
+        (None, None, "harness_blocked"),
+        ("rate_limited", "rate_limited", "rate_limited"),
+        ("blocked", None, "branch_blocked"),
+        ("budget", None, "budget"),
+        ("sealed_conflict", None, "sealed_conflict"),
+        ("awaiting_assertion", None, "awaiting_assertion"),
+    ],
+)
+def test_a_call_the_harness_blocked_pauses_with_its_reason_unless_its_signal_names_one(
+    signal: str | None, status: AgentStatus | None, reason: str
+) -> None:
+    """C14: the fact is a parameter, given by the caller, never read from a text."""
+    assert pause_reason(signal, status, harness_blocked=True) == reason
+
+
+def test_a_call_the_harness_blocked_doesn_t_spend_the_attempt() -> None:
+    """A rewritten granted command pauses the run with 40, and the call repeats on resume."""
+    signal = classify_agent("ok", count_agent_failures("ok", 0), harness_blocked=True)
+
+    assert signal == "unavailable"
+    assert keeps_attempt(signal, 0)
+    assert pause_reason(signal, "ok", harness_blocked=True) == "harness_blocked"
+
+
 def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
     """S51: `hints` asked for a `skipif` the profile's patterns refuse in the agent's lines."""
     texts = {
         "hints": "Marca el test con pytest.mark.skipif(connection.vendor != 'sqlite').",
-        "conventions.text": "Sin supresiones.",
+        "scoped_hints[0]": "Sin supresiones.",
     }
 
     assert guidance_conflicts(texts, ["# noqa"], [r"pytest\.mark\.(skip|skipif|xfail)\b"]) == [

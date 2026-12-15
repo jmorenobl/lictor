@@ -15,6 +15,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.config.loader import (
     DEFAULT_PROFILES_DIR,
     PackagedProfiles,
@@ -52,6 +53,7 @@ from lictor.adapters.config.models import (
     SurveyConfig,
     TurnLimitsConfig,
     agent_run_problems,
+    conventions_message,
     domain_control,
     domain_controls,
 )
@@ -87,7 +89,7 @@ from lictor.domain.model import (
     RoleModels,
     TurnLimits,
 )
-from lictor.domain.rules import StubConstant, banned_matches
+from lictor.domain.rules import StubConstant, banned_matches, harness_exempt_message
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1344,6 +1346,17 @@ def test_init_copies_no_defence(tmp_path: Path) -> None:
     assert not defences & set(written)
 
 
+@pytest.mark.parametrize("name", ["python-uv", "generic"])
+def test_the_profiles_leave_the_agents_harness_to_its_backend(name: str) -> None:
+    """0.37.0, P3: `.claude`, `CLAUDE.md` and the rest are the backend's (`harness_roots`);
+    a profile keeps what makes another tool run code: an editor's tasks and the pipelines."""
+    profile = load_profile(name)
+
+    assert not set(HARNESS_ROOTS) & set(profile.forbidden_paths)
+    assert {".vscode", ".github"} <= set(profile.forbidden_paths)
+    assert harness_exempt_message(profile.driver_exempt_paths, HARNESS_ROOTS) is None
+
+
 def test_demo_declares_nothing_of_its_own() -> None:
     assert load_config(REPO_ROOT / "examples" / "demo-iva" / "lictor.json").verification == (
         ProjectVerification()
@@ -1632,6 +1645,34 @@ def test_a_lictor_json_with_agent_commands_is_refused_naming_where_they_go(tmp_p
     assert exc_info.value.exit_code == ExitCode.PRECONDITION
     assert "agent_commands" in str(exc_info.value)
     assert "agent_run o el agent_fix" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("conventions", [{"text": "Todo en inglés."}, {}, None])
+def test_a_lictor_json_with_conventions_is_refused_naming_where_the_rules_go(
+    tmp_path: Path, conventions: object
+) -> None:
+    """0.37.0, P4: a key that no longer exists, in its own words, not pydantic's."""
+    path = _project(tmp_path, conventions=conventions)
+
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(path)
+
+    assert exc_info.value.exit_code == ExitCode.PRECONDITION
+    assert str(exc_info.value) == conventions_message()
+    assert "CLAUDE.md" in str(exc_info.value)
+    assert "Extra inputs" not in str(exc_info.value)
+
+
+def test_a_profile_with_rule_files_does_not_load(tmp_path: Path) -> None:
+    """0.37.0, P4: the rule files left the profiles; one that still names them is an old one."""
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    data = load_profile("python-uv").model_dump(mode="json")
+    data["rule_files"] = ["AGENTS.md"]
+    (profiles / "python-uv.json").write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="rule_files"):
+        load_profile("python-uv", profiles)
 
 
 @pytest.mark.parametrize(

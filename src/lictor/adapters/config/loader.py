@@ -9,7 +9,6 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
-from lictor.adapters.config.json_text import set_member
 from lictor.adapters.config.models import (
     DEFAULT_MODEL,
     AcceptanceConfig,
@@ -30,6 +29,7 @@ from lictor.adapters.config.models import (
     agent_run_problems,
     allow_empty_message,
     code_exclude_message,
+    conventions_message,
     driver_hints_message,
     granted_check,
     needs_plugins_message,
@@ -45,7 +45,7 @@ from lictor.adapters.config.sources import read_sources
 from lictor.application.ports import ConfigInitializer, ProfileInitConfig
 from lictor.application.verification_env import VerificationEnvSpec
 from lictor.domain.controls import complexity_limit_message
-from lictor.domain.errors import ConfigError, InternalLictorError
+from lictor.domain.errors import ConfigError
 from lictor.domain.generated import generator_tools
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import AGENT_ROLES
@@ -752,6 +752,8 @@ def load_config(path_or_dir: Path, profiles_dir: Path | None = None) -> LictorCo
         _reject_exclusive_fields(known, parsed)
     # Refused once the profile it asks for is known: a retired profile says more (F83).
     old_commands = parsed.pop("agent_commands", None) is not None
+    old_conventions = "conventions" in parsed
+    parsed.pop("conventions", None)
     try:
         written = LictorFile.model_validate(parsed)
     except ValidationError as exc:
@@ -760,6 +762,8 @@ def load_config(path_or_dir: Path, profiles_dir: Path | None = None) -> LictorCo
     merged = _merge_profile_defaults(parsed, written, profiles_dir, config_path.parent)
     if old_commands:
         raise ConfigError(agent_commands_message())
+    if old_conventions:
+        raise ConfigError(conventions_message())
     try:
         config = LictorConfig.model_validate(merged)
     except ValidationError as exc:
@@ -1103,41 +1107,6 @@ def _interface_impostor(oracle: ProfileOracle) -> InterfaceImpostor | None:
     return InterfaceImpostor(face.variable, face.control, tuple(face.modes), face.gherkin)
 
 
-def rule_files(config: LictorConfig, profiles_dir: Path | None = None) -> tuple[str, ...]:
-    """The profile's rule files (F79). Only `doctor` and `lictor conventions` read them, so they
-    stay out of the defences and of the fingerprint: a new name mustn't keep a run from resuming.
-    """
-    return tuple(load_profile(config.profile, profiles_dir).rule_files)
-
-
-def write_reviewed_conventions(project_dir: Path, reviewed: Mapping[str, str]) -> None:
-    """Write `conventions.reviewed` into `lictor.json` and leave every other byte as it is.
-
-    Only that value changes, or that member is added after the last one: the person's layout
-    stays (`set_member`). The file is replaced at once, so a kill leaves one or the other. The
-    file must load first: a broken one is the person's to fix, not to overwrite.
-    """
-    target = project_dir / CONFIG_FILENAME
-    load_config(target)
-    text = target.read_text(encoding="utf-8")
-    raw = json.loads(text)
-    conventions = raw.get("conventions")
-    written = dict(conventions) if isinstance(conventions, dict) else {}
-    written["reviewed"] = dict(sorted(reviewed.items()))
-    raw["conventions"] = written
-    payload = set_member(text, ("conventions", "reviewed"), written["reviewed"])
-    if json.loads(payload) != raw:
-        msg = f"Escribir conventions.reviewed en '{target}' cambiaría algo más: no se ha tocado"
-        raise InternalLictorError(msg)
-    partial = target.with_name(f".{CONFIG_FILENAME}.tmp")
-    try:
-        partial.write_text(payload, encoding="utf-8")
-        partial.replace(target)
-    except OSError as exc:
-        msg = f"No se pudo escribir '{target}': {exc}"
-        raise ConfigError(msg) from exc
-
-
 def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
     """Hash what a run depends on: the resolved values, whatever file each one came from."""
     payload = fingerprint_payload(config, defences)
@@ -1155,8 +1124,7 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
         for source in defences.verification.files
     }
     # Retention is read only when a run starts: changing it mustn't keep one from resuming.
-    # So are the blind spots a person accepts: only the reports read them (ADR-0015), and the
-    # rule files the person reviewed: only `doctor` reads them. The rules themselves count (F79).
+    # So are the blind spots a person accepts: only the reports read them (ADR-0015).
     # The budget is each invocation's own: a resume may bring another (S61). The selector of the
     # agent's loop decides nothing, and one that selects nothing is found mid-run: fixing it
     # mustn't keep the run from resuming. Nor do the agent's turn limits change what a green
@@ -1168,7 +1136,6 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "backend": {"max_turns"},
             "retention": True,
             "blind_spots": True,
-            "conventions": {"reviewed"},
             "limits": {"budget"},
             "acceptance": {"agent_select"},
         },
