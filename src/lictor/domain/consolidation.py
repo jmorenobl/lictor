@@ -13,13 +13,17 @@ from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from lictor.domain.open_findings import OpenFinding, findings_of
-from lictor.domain.refactor import refactor_subject
+from lictor.domain.refactor import (
+    NOTHING_ADDED,
+    REFACTOR_OF_TRAILER,
+    Added,
+    refactor_subject,
+)
 from lictor.domain.refactor_scope import CodePaths, RefactorNeed, RefactorScope
 from lictor.domain.rewritten import Rewritten
 
 CONSOLIDATION_SUBJECT: Final[str] = "refactor: consolidar el diseño del trabajo"
 CONSOLIDATION_TRAILER: Final[str] = "Lictor-Consolidation"
-REFACTOR_OF_TRAILER: Final[str] = "Lictor-Refactor-Of"
 RUN_TRAILER: Final[str] = "Lictor-Run"
 # The phase its events carry, and the owner of its evidence under `runs/<run>/`.
 CONSOLIDATION: Final[str] = "consolidation"
@@ -199,6 +203,8 @@ class ConsolidationRecord:
     declared: Mapping[str, str] | None = None
     rewritten: Mapping[str, object] | None = None
     collateral: tuple[str, ...] = ()
+    added: Added = NOTHING_ADDED  # the public names it added: told, never judged (S42)
+    open_error: str | None = None  # why what it was asked and left couldn't be read (M3)
 
     def data(self) -> dict[str, object]:
         """The event's data."""
@@ -214,6 +220,8 @@ class ConsolidationRecord:
             "declared": dict(self.declared or {}),
             "rewritten": dict(self.rewritten) if self.rewritten is not None else None,
             "collateral": list(self.collateral),
+            "added": self.added.record(),
+            **({"open_error": self.open_error} if self.open_error else {}),
         }
 
 
@@ -286,9 +294,12 @@ def consolidation_lines(data: Mapping[str, object]) -> list[str]:
     commit = data.get("commit")
     where = f" en `{commit[:12]}`" if isinstance(commit, str) and commit else ""
     asked, left = findings_of(data.get("asked")) or (), findings_of(data.get("open"))
-    still = f"; {closed_text(asked, left)}"
+    error = data.get("open_error")
+    why = f" ({error})" if left is None and isinstance(error, str) and error else ""
+    still = f"; {closed_text(asked, left)}{why}"
     last = "; no cerró ninguno, y fue el último" if data.get("stopped") else ""
     return [
         f"{head}{where}{still}{last}.",
         *Rewritten.of(data.get("rewritten")).report_lines(),
+        *Added.of(data.get("added")).report_lines(),
     ]

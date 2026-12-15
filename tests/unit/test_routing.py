@@ -430,6 +430,9 @@ def test_route_verify_consolidation() -> None:
     ok = {"last_verify": {"ok": True}}
     assert route_verify_consolidation(ok) == "commit_consolidation"
     assert route_verify_consolidation({"last_verify": {"ok": False}}) == "consolidate"
+    # Nothing to judge it against: the consolidation stopped, whatever the last verification said.
+    stopped = {"last_verify": {"ok": True}, "consolidation_outcome": "unmeasured"}
+    assert route_verify_consolidation(stopped) == "report"
 
 
 def test_route_commit_consolidation() -> None:

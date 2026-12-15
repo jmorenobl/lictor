@@ -3357,3 +3357,102 @@ def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with
     assert checked["waited"]["candidates"] == ["IVA-002"]
     assert checked["waited"]["held"] == {"IVA-002": "falla"}
     assert second["person_held"] == {"IVA-002": "falla"}
+
+
+def test_a_discarded_consolidation_attempt_is_followed_by_an_applied_one(tmp_path: Path) -> None:
+    """The first attempt leaves its scope and is discarded at L0-alcance; the second, from HEAD,
+    deletes the dead module and is applied with its own number (0.36.0)."""
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role != "refactor" or sid is not None:
+            return None
+        if count == 1:
+            (task.cwd / "src" / "iva.py").write_text("# fuera del alcance\n", encoding="utf-8")
+        else:
+            (task.cwd / "src" / "vacio.py").unlink()
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0007")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    discarded, applied, stopped = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (discarded["outcome"], discarded["attempt"]) == ("discarded", 1)
+    assert (applied["outcome"], applied["attempt"]) == ("applied", 2)
+    assert stopped["stopped"] == "nothing"
+    assert "Lictor-Consolidation: 2" in _last_message(tmp_path)
+
+
+class _IvaAsked(_StructureRunner):
+    """Also reports `src/iva.py` as dead while it lacks IVA-002: the consolidation may touch it."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        done = super().run(cmd, cwd, timeout_s, env)
+        if list(cmd)[:1] == ["estructura"]:
+            report = json.loads(Path(cmd[1]).read_text(encoding="utf-8"))
+            if "IVA-002: OK" not in (cwd / "src" / "iva.py").read_text(encoding="utf-8"):
+                report["modules"].append({"file": "src/iva.py", "kind": "empty"})
+            Path(cmd[1]).write_text(json.dumps(report), encoding="utf-8")
+        return done
+
+
+def test_a_quarantine_the_consolidation_meets_leaves_it_as_a_collateral(tmp_path: Path) -> None:
+    """IVA-002's implementer never changes anything and is quarantined; the consolidation's
+    tree meets it, so it turns green on top of the consolidation's commit (0.36.0)."""
+    files = {
+        "driver": GOOD_FILES["driver"],
+        "IVA-001": GOOD_FILES["IVA-001"],
+        "IVA-002": GOOD_FILES["IVA-001"],
+        "consolidation": GOOD_FILES["IVA-002"],
+    }
+    context = _consolidating(tmp_path, FakeExecutor(files_to_write=files))
+    context.verify_attempt.environment = PlainEnvironment(_IvaAsked(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-110000-0008")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    greens = [d for d in _journal_data(tmp_path, "lictor.scenario.green.v1") if d.get("collateral")]
+    assert [d["after_consolidation"] for d in greens] == [1]
+    [applied, _] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert applied["collateral"] == ["IVA-002"]
+
+
+def test_an_applied_consolidation_is_followed_by_the_probe_on_its_new_head(
+    tmp_path: Path,
+) -> None:
+    """What is left to assert is probed over the consolidation's commit, never the green's."""
+    graph, config, context, executor = _left_to_assert(tmp_path)
+    executor.files_to_write["IVA-001"] = {**executor.files_to_write["IVA-001"], "src/vacio.py": ""}
+    executor.files_to_delete = {"consolidation": ["src/vacio.py"]}
+    vcs, log, clock, spec = context.vcs, context.event_log, context.clock, context.spec_source
+    structure = CommandControl("structure", "L1", "estructura {out}", "structure", mode="measure")
+    context = replace(
+        context,
+        controls=[*context.controls, structure],
+        code_paths=CodePaths(("src/",)),
+        refactor_scenario=RefactorScenario(vcs, executor, spec, log, clock),
+        commit_refactor=CommitRefactor(vcs, log, clock),
+        consolidate_run=ConsolidateRun(vcs, executor, spec, log, clock),
+        commit_consolidation=CommitConsolidation(vcs, log, clock),
+        consolidation_attempts=2,
+    )
+    context.verify_attempt.environment = PlainEnvironment(_StructureRunner(tmp_path))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "consolidated.sqlite")
+    )
+
+    paused = _start(graph, config, _ASSERT_RUN)
+
+    assert executor.calls.count("consolidation") == 1
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    assert _last_message(tmp_path).startswith("refactor: consolidar el diseño del trabajo")
+    assert paused["assertion_probe"]["head"] == context.vcs.get_head_sha()

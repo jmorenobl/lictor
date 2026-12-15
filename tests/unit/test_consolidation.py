@@ -312,6 +312,10 @@ def _data(**fields: object) -> dict[str, object]:
             "último.",
         ),
         (
+            _data(outcome="applied", asked=[], open=None, open_error="OSError: git"),
+            "- Intento 1: aplicado; lo que queda, sin medir (OSError: git).",
+        ),
+        (
             _data(outcome="discarded", failed_at="L0-alcance"),
             "- Intento 1: descartado (L0-alcance).",
         ),

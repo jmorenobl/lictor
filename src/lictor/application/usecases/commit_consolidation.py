@@ -15,6 +15,7 @@ from lictor.application.usecases.commit_refactor import BranchAdvance
 from lictor.domain.consolidation import CONSOLIDATED, ConsolidationRecord, closed_any
 from lictor.domain.model import Candidate, Event
 from lictor.domain.open_findings import OpenFinding
+from lictor.domain.refactor import NOTHING_ADDED, Added
 from lictor.domain.rewritten import (
     DRIVER_COMMIT_MESSAGE,
     NOTHING_REWRITTEN,
@@ -42,6 +43,8 @@ class CommitConsolidationRequest:
     asked: tuple[OpenFinding, ...] = ()
     open: tuple[OpenFinding, ...] | None = ()
     declared: Mapping[str, str] = field(default_factory=dict)
+    added: Added = NOTHING_ADDED  # what its verification found new in the interface (S42)
+    open_error: str | None = None  # why reading what it was asked and left failed, if it did
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,8 @@ class CommitConsolidation(BranchAdvance):
                     declared=request.declared,
                     rewritten=self._rewritten(request, candidate.parent, own).record(),
                     collateral=tuple(request.collateral),
+                    added=request.added,
+                    open_error=request.open_error,
                 ),
             )
         )

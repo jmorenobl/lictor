@@ -1919,8 +1919,9 @@ class _GraphNodes:
         base = state.get("api_base")
         measures = self._head_measures(state)
         if not base or measures is None:
-            reason = "La consolidación no sabe de qué base ni de qué medidas parte"
-            return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
+            # HEAD's measures aren't its tree's (a commit by hand at a pause): nothing to judge
+            # the attempt against, so the consolidation stops; the run goes on to its end.
+            return self._stop_consolidation(state, "unmeasured", attempt, None)
         head = self.ctx.vcs.get_head_sha()
         target = run_target(state["run_id"], attempt, base, head)
         res = self._verify_as_refactor(state, CONSOLIDATION, attempt, target, measures)
@@ -1932,6 +1933,7 @@ class _GraphNodes:
                 "condensed_error": res.condensed_error,
                 "candidate": asdict(res.candidate) if res.candidate else None,
                 "collateral": list(res.collateral),
+                "added": refactor_additions(measures, oracle_measures(res.controls)).record(),
                 **_measured(res),
             },
             **_verified_step(res),
@@ -1973,7 +1975,12 @@ class _GraphNodes:
         candidate = Candidate(**verified) if isinstance(verified, Mapping) else None
         collateral = list(last_verify.get("collateral") or [])
         base = state.get("api_base")
-        asked, left = self._asked_and_left(state, candidate, last_verify)
+        try:
+            asked, left = self._asked_and_left(state, candidate, last_verify)
+            open_error = None
+        except Exception as error:  # told as unmeasured with the attempt, and why (M3)
+            asked, left = (), None
+            open_error = f"{type(error).__name__}: {error}"
         try:
             committed = committer.execute(
                 CommitConsolidationRequest(
@@ -1989,6 +1996,8 @@ class _GraphNodes:
                     asked=asked,
                     open=left,
                     declared=dict(state.get("refactor_declared") or {}),
+                    added=Added.of(last_verify.get("added")),
+                    open_error=open_error,
                 )
             )
         except CandidateError as exc:

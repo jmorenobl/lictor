@@ -200,6 +200,8 @@ def route_verify_consolidation(state: Mapping[str, Any]) -> str:
     and the next attempt, if any, starts from HEAD."""
     if state.get("exit_code") is not None:
         return END
+    if is_stop(state.get("consolidation_outcome")):
+        return route_after_scenarios(state)
     return "commit_consolidation" if _is_verify_ok(state.get("last_verify")) else "consolidate"
 
 

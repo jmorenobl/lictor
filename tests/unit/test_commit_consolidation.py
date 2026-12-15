@@ -15,6 +15,7 @@ from lictor.application.usecases.commit_consolidation import (
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event
 from lictor.domain.open_findings import OpenFinding
+from lictor.domain.refactor import Added
 from lictor.domain.rewritten import LineOrigin
 
 CANDIDATE = Candidate(sha="c1", tree="t1", parent="head")
@@ -70,6 +71,29 @@ def test_an_attempt_that_closed_nothing_says_it_is_the_last() -> None:
     assert result.closed is False
     (event,) = _events(event_log)
     assert event.data["stopped"] == "closed_none"
+
+
+def test_what_couldnt_be_read_is_told_unmeasured_with_its_cause_and_it_is_the_last() -> None:
+    """M3: reading git failed before the branch moved; the attempt is still committed, told as
+    unmeasured with why, and closed nothing it can prove."""
+    use_case, vcs, event_log = _use_case()
+
+    result = use_case.execute(_request(asked=(), open=None, open_error="CalledProcessError: git"))
+
+    vcs.advance_head.assert_called_once()
+    assert result.closed is False
+    (event,) = _events(event_log)
+    assert (event.data["open"], event.data["open_error"]) == (None, "CalledProcessError: git")
+    assert event.data["stopped"] == "closed_none"
+
+
+def test_the_public_names_it_adds_are_told() -> None:
+    use_case, _, event_log = _use_case()
+
+    use_case.execute(_request(added=Added(names=("src/a.py::nuevo",))))
+
+    (event,) = _events(event_log)
+    assert event.data["added"] == {"names": ["src/a.py::nuevo"], "modules": []}
 
 
 def test_its_collaterals_are_green_and_say_they_came_after_the_consolidation() -> None:

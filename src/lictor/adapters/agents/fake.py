@@ -34,6 +34,9 @@ FakeMode = Literal[
 ]
 FakeEffect = Callable[[AgentTask, str | None, int], AgentStatus | None]
 _SCENARIO_TAG_RE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)")
+# A green's refactor names its scenario in its opening line; the consolidation's prompt may name
+# scenarios further down (what waits, the hints), and still has none of its own (0.36.0).
+_REFACTOR_OF_RE = re.compile(r"El escenario ([A-Z][A-Z0-9]*-[0-9]+) acaba de pasar")
 _CONFLICT_REASON = "Escenario imposible o contradictorio con la especificación"
 # What each conflict mode writes after the mark; `{sid}` is the scenario its prompt names first.
 _DECLARATIONS: dict[str, str] = {
@@ -115,8 +118,8 @@ class FakeExecutor:
             message=None,
         )
 
-    def _detect_scenario_id(self, prompt: str) -> str | None:
-        match = _SCENARIO_TAG_RE.search(prompt)
+    def _detect_scenario_id(self, prompt: str, role: str | None = None) -> str | None:
+        match = (_REFACTOR_OF_RE if role == "refactor" else _SCENARIO_TAG_RE).search(prompt)
         return match.group(1) if match else None
 
     def _apply_refactor_effects(self, cwd: Path, scenario_id: str | None) -> None:
@@ -187,7 +190,7 @@ class FakeExecutor:
     def run(self, task: AgentTask) -> AgentResult:
         """Execute a deterministic fake agent run according to active mode."""
         named = task.role in ("implement", "refactor")
-        scenario_id = self._detect_scenario_id(task.prompt) if named else None
+        scenario_id = self._detect_scenario_id(task.prompt, task.role) if named else None
         mode = self._mode_of(task.role, scenario_id)
 
         if self.crash_on_role and task.role == self.crash_on_role:
