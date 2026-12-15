@@ -898,6 +898,43 @@ def test_the_heavy_jobs_of_the_ci_depend_on_the_changes_and_ci_passed_on_all() -
     assert jobs["changes"]["steps"][0]["with"]["fetch-depth"] == 0
 
 
+def _ci_passed(layer: str, ran: set[str]) -> subprocess.CompletedProcess[str]:
+    """Run `CI passed`'s script for `layer`, with the jobs in `ran` successful and the rest
+    skipped."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))[
+        "jobs"
+    ]
+    step = jobs["ci-passed"]["steps"][0]
+    results = " ".join(
+        f"{name}={'success' if name in ran else 'skipped'}" for name in jobs["ci-passed"]["needs"]
+    )
+    env = {"SUITE": "true", "LAYER": layer, "RESULTS": results, "PATH": "/usr/bin:/bin"}
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def test_a_drafts_ci_passed_fails_even_when_its_fast_layer_passes() -> None:
+    """Fable's review of 0.36.0: a draft's success would stand for the same SHA once the pull
+    request is ready, and could let it merge before the full layer finishes; it fails instead of
+    skipping, since a skipped required check counts as passed."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))[
+        "jobs"
+    ]
+    layers = _ci_passed_layers(jobs["ci-passed"]["steps"][0]["run"])
+
+    for layer, (suite, always) in layers.items():
+        passed = _ci_passed(layer, suite | always)
+        assert (passed.returncode == 0) is (layer != "draft"), (layer, passed.stdout)
+    draft = _ci_passed("draft", layers["draft"][0] | layers["draft"][1])
+    assert draft.stdout.strip() == (
+        "::error::Borrador: solo la capa rápida; marca la PR como lista para la CI completa"
+    )
+    failed = _ci_passed("draft", layers["draft"][1])
+    assert failed.returncode == 1
+    assert "In the 'draft' layer 'gates' ended as 'skipped', not 'success'" in failed.stdout
+
+
 def test_the_full_suite_audits_dependencies_and_secrets_as_a_pull_request_does() -> None:
     """Master doesn't repeat the audit, so the nightly and each release run it: an advisory
     published after the last pull request shows the next morning, and blocks a release."""

@@ -11,7 +11,7 @@ from typing import Protocol
 from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.domain.errors import CandidateError
-from lictor.domain.green_origin import refactored_by
+from lictor.domain.green_origin import GreenOrigin, refactored_by
 from lictor.domain.model import Candidate, Event
 from lictor.domain.open_findings import OpenFinding
 from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added, RefactorRecord
@@ -96,16 +96,17 @@ class BranchAdvance:
         return self.vcs.parent_of(candidate.sha) if chained else candidate.sha
 
     def _collaterals(
-        self, request: ChainedRequest, candidate: Candidate, after: Mapping[str, object]
+        self, request: ChainedRequest, candidate: Candidate, origin: GreenOrigin
     ) -> None:
-        """Mark green each collateral, on the empty commit chained on top of the refactor."""
+        """Mark green each collateral, on the empty commit chained on top of the refactor, with
+        the commit that turned it green (0.36.0)."""
         for sid in request.collateral:
             data: dict[str, object] = {
                 "commit": candidate.sha,
                 "tree": candidate.tree,
                 "attempt": 0,
                 "collateral": True,
-                **after,
+                "origin": origin.record(),
             }
             if sid in request.released:
                 data["quarantined"] = request.released[sid]
@@ -150,9 +151,7 @@ class CommitRefactor(BranchAdvance):
             )
         )
         # The refactor's own commit turned it green, not its scenario's green (0.36.0).
-        self._collaterals(
-            request, candidate, {"origin": refactored_by(own, request.scenario_id).record()}
-        )
+        self._collaterals(request, candidate, refactored_by(own, request.scenario_id))
         return CommitRefactorResult(commit_sha=own)
 
     def _rewritten(self, request: CommitRefactorRequest, parent: str, own: str) -> Rewritten:

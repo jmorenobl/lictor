@@ -107,7 +107,6 @@ def test_its_collaterals_are_green_and_say_they_came_after_the_consolidation() -
     assert result.commit_sha == "propio"
     assert consolidated.data["collateral"] == ["IVA-002", "IVA-003"]
     assert plain.scenarioid == "IVA-002"
-    assert plain.data["after_consolidation"] == 1
     assert plain.data["origin"] == {"kind": "consolidation", "commit": "propio"}
     assert plain.data["collateral"] is True
     assert "quarantined" not in plain.data

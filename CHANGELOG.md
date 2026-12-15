@@ -99,20 +99,20 @@ en su significado se anota en «Cambiado».
 - **Los tests del driver se reconocen por su ruta, no por el proceso:** cada orden recibe
   `paths.driver` en `LICTOR_DRIVER`, y lo que la próxima versión mayor de pytest quitará deja de
   fallar en ellos fuera de la aceptación, como en ella.
-- **Cada verde colateral dice qué commit lo puso en verde.** Un colateral se contaba sin su
-  origen, y quien revisaba el run no distinguía el trabajo de otro escenario de un escenario
-  débil. Ahora `scenario.green` lleva `origin`: el commit propio de la implementación o del
-  refactor que lo hizo pasar, con su escenario («TRA-006: verde colateral por db4787d, de
-  RUN-018»), o que el código ya lo cumplía antes del run, cuando lo registra la comprobación del
-  rojo con un driver sellado («ya se cumplía antes del run: su test, del driver sellado, ya
-  pasaba»), que ya no cuenta como colateral sino con los que ya se cumplían. Lo dicen el
-  terminal, una línea por commit; `status` («colateral por db4787d, de RUN-018», o «ya se cumplía
-  antes del run»); `status --json`, en `greens.origins` y `greens.already_met_sealed`; y
-  `report.md`, en «Verdes colaterales», «Salieron de cuarentena» y «Ya se cumplían», con una
-  columna propia en «Por fichero», de modo que el aviso de un fichero que salió casi entero con
-  el primero ya no cuenta lo que ya se cumplía. Solo lo que prueba la interfaz al final del run o
-  `lictor register` va sin `origin`: su `moment` ya dice cuándo. El evento deja de llevar `with`
-  y `after_refactor`, que `origin` sustituye.
+- **Cada verde colateral dice qué commit lo puso en verde.** Un colateral se contaba sin su origen,
+  y quien revisaba el run no distinguía el trabajo de otro escenario de un escenario débil. Ahora
+  `scenario.green` lleva `origin`: el commit propio de la implementación o del refactor que lo hizo
+  pasar, con su escenario («TRA-006: verde colateral por db4787d, de RUN-018»), el de la
+  consolidación del final («…, de la consolidación del diseño»), o que el código ya lo cumplía antes
+  del run, cuando lo registra la comprobación del rojo con un driver sellado («ya se cumplía antes
+  del run: su test, del driver sellado, ya pasaba»), que ya no cuenta como colateral sino con los
+  que ya se cumplían. Lo dicen el terminal, una línea por commit; `status` («colateral por db4787d,
+  de RUN-018», o «ya se cumplía antes del run»); `status --json`, en `greens.origins` y
+  `greens.already_met_sealed`; y `report.md`, en «Verdes colaterales», «Salieron de cuarentena» y
+  «Ya se cumplían», con una columna propia en «Por fichero», de modo que el aviso de un fichero que
+  salió casi entero con el primero ya no cuenta lo que ya se cumplía. Solo lo que prueba la interfaz
+  al final del run o `lictor register` va sin `origin`: su `moment` ya dice cuándo. El evento deja
+  de llevar `with` y `after_refactor`, que `origin` sustituye.
 - **Un intento que no cambia nada para su escenario con su motivo** (enmienda de la ADR-0004).
   En encina, 23 de 27 intentos fallidos acabaron en `L0-sin-cambios`, y 15 eran preguntas a una
   persona escritas en la respuesta, que Lictor no lee: cada una gastó un intento. Ahora un
@@ -183,7 +183,8 @@ en su significado se anota en «Cambiado».
   la pull request ya los pasó sobre el árbol que llega. Una pull request en borrador corre solo la
   capa rápida (puertas de Linux con Python 3.12 y dependencias, unos 3 min), y la entera corre al
   marcarla lista (`ready_for_review`). «CI passed» exige a cada capa sus jobs y que el resto se
-  salte; en `master`, un fallo de macOS la hace fallar. `ci_budget.py full-suite-jobs` pasa a
+  salte; en `master`, un fallo de macOS la hace fallar, y en un borrador falla siempre, tras
+  comprobar la capa rápida, para que su éxito no deje integrar la PR antes de la CI completa. `ci_budget.py full-suite-jobs` pasa a
   llamarse `apart-jobs`, porque también mide los jobs de macOS de `master`. «Dependencias y
   secretos» deja `master` y entra en la suite completa: una alerta publicada tras la última pull
   request se ve a la mañana siguiente, y una release no publica sobre ella.

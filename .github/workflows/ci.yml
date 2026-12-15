@@ -341,7 +341,9 @@ jobs:
   # Each layer names the jobs that must succeed; every other job must be skipped, so a job that
   # ran where its layer leaves it out fails this too. When `changes` said the change touches only
   # `site/`, only `changes` and `supply-chain` run. Any other result fails it: on master, a failed
-  # macOS job fails it as it fails the run.
+  # macOS job fails it as it fails the run. A draft's fails even when its fast layer passes: a
+  # success there would stand for the same SHA once the PR is ready, and could let it merge before
+  # the full layer finishes. It runs and fails, never skips: a skipped required check passes.
   ci-passed:
     name: CI passed
     needs:
@@ -391,3 +393,7 @@ jobs:
               exit 1
             fi
           done
+          if [ "$LAYER" = "draft" ]; then
+            echo "::error::Borrador: solo la capa rápida; marca la PR como lista para la CI completa"
+            exit 1
+          fi

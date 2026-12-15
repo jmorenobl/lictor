@@ -4202,7 +4202,7 @@ def test_a_quarantine_the_consolidation_meets_leaves_it_as_a_collateral(tmp_path
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
     greens = [d for d in _journal_data(tmp_path, "lictor.scenario.green.v1") if d.get("collateral")]
-    assert [d["after_consolidation"] for d in greens] == [1]
+    assert [d["origin"]["kind"] for d in greens] == ["consolidation"]
     [applied, _] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
     assert applied["collateral"] == ["IVA-002"]
 

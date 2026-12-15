@@ -178,7 +178,7 @@
       "properties": {
         "attempts": {
           "default": 2,
-          "description": "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. Usa el modelo y los turnos del refactor, y se para con el presupuesto.",
+          "description": "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. Usa el modelo, el esfuerzo y los turnos del refactor, y se para con el presupuesto.",
           "minimum": 0,
           "title": "Attempts",
           "type": "integer"

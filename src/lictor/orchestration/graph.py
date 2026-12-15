@@ -181,6 +181,7 @@ from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import ScopedHint
 from lictor.domain.idle import (
     IDLE_CLASS,
+    NO_CHANGES,
     answer_excerpt,
     idle_note,
     idle_streak,
@@ -1559,8 +1560,7 @@ class _GraphNodes:
         )
 
         verify_duration = verification_duration(res.controls, res.acceptance)
-        idle = idle_streak(state.get("idle_attempts", 0), state.get("agent_signal"), res.failed_at)
-        self._verified(state, current_id, "implement", state.get("attempt", 0), res)
+        idle = self._verified(state, current_id, "implement", state.get("attempt", 0), res)
         discarded = list(res.reverted_files) if res.failed_at == "L0-rutas" else None
         rejected_paths = [*state.get("rejected_paths", []), discarded]
         needed = (
@@ -1681,7 +1681,7 @@ class _GraphNodes:
             return None
         settled = settled_without_verifying(res.agent_signal, res.agent_result.status, res.changed)
         if settled is not None:
-            failed_at = res.failed_at or ("L0-sin-cambios" if settled == "discarded" else None)
+            failed_at = res.failed_at or (NO_CHANGES if settled == "discarded" else None)
             self._refactored(
                 state,
                 RefactorRecord(
@@ -1957,7 +1957,7 @@ class _GraphNodes:
         if settled is None:
             return {"consolidation_outcome": None}
         outcome: AttemptOutcome = "unchanged" if settled == "unchanged" else "discarded"
-        failed_at = res.failed_at or ("L0-sin-cambios" if settled == "discarded" else None)
+        failed_at = res.failed_at or (NO_CHANGES if settled == "discarded" else None)
         asked = tuple(finding for _, finding in found)
         reasons = reasons_by_key(res.declared, {i: f.key for i, f in found})
         self._consolidated(
@@ -2140,9 +2140,10 @@ class _GraphNodes:
 
     def _verified(
         self, state: GraphState, sid: str, role: str, attempt: int, res: VerifyResult
-    ) -> None:
+    ) -> int:
         """Record how a verification ended, an attempt's, a refactor's or the consolidation's,
-        and whether an attempt was idle, with the idle attempts in a row it makes (0.36.0)."""
+        and whether an attempt was idle, with the idle attempts in a row it makes (0.36.0), which
+        it returns: 0 for anything but an implement attempt."""
         idle = (
             idle_streak(state.get("idle_attempts", 0), state.get("agent_signal"), res.failed_at)
             if role == "implement"
@@ -2178,6 +2179,7 @@ class _GraphNodes:
                 },
             )
         )
+        return idle
 
     def _green_slot(self, state: GraphState) -> int:
         """The attempt that turned the current scenario green; its refactor is filed with it."""
@@ -2550,7 +2552,7 @@ def _told_waiting(state: GraphState, sid: str, details: str) -> str:
     the second run couldn't prove the tree already met it."""
     notes = []
     held = state.get("person_held", {}).get(sid)
-    if held is not None and state.get("last_failed_at") == "L0-sin-cambios":
+    if held is not None and state.get("last_failed_at") == NO_CHANGES:
         notes.append(unproved_note(sid, held))
     modules = waiting_modules(_person_waits(state), (sid,))
     if modules:

@@ -94,10 +94,7 @@ class CommitConsolidation(BranchAdvance):
                 ),
             )
         )
-        origin = consolidated_by(own).record()
-        self._collaterals(
-            request, candidate, {"after_consolidation": request.attempt, "origin": origin}
-        )
+        self._collaterals(request, candidate, consolidated_by(own))
         return CommitConsolidationResult(commit_sha=own, stopped=stopped)
 
     def _rewritten(self, request: CommitConsolidationRequest, parent: str, own: str) -> Rewritten:

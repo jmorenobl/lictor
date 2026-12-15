@@ -1409,7 +1409,7 @@ class ConsolidationConfig(BaseModel):
         description=(
             "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones "
             "por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. "
-            "Usa el modelo y los turnos del refactor, y se para con el presupuesto."
+            "Usa el modelo, el esfuerzo y los turnos del refactor, y se para con el presupuesto."
         ),
     )
 
