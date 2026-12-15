@@ -260,8 +260,6 @@
   "tests/integration/repro/test_v0_13_0_complexity.py::test_a_refactor_that_leaves_more_complexity_is_discarded_and_the_green_stays": 18.247,
   "tests/integration/repro/test_v0_13_0_complexity.py::test_every_verification_measures_complexity_without_blocking": 15.48,
   "tests/integration/repro/test_v0_14_0_duplication.py::test_a_refactor_that_leaves_more_repeated_code_is_discarded_and_the_green_stays": 17.954,
-  "tests/integration/repro/test_v0_14_0_duplication.py::test_every_verification_measures_duplication_without_blocking": 16.651,
-  "tests/integration/repro/test_v0_14_0_duplication.py::test_the_refactor_hears_the_clones_its_green_left_and_removing_one_is_applied": 17.682,
   "tests/integration/repro/test_v0_14_1_init_stub.py::test_a_driver_whose_constructor_is_a_stub_is_sealed_at_the_first_attempt": 12.194,
   "tests/integration/repro/test_v0_15_0_refactor_guards.py::test_a_refactor_that_joins_three_suppressions_into_one_is_applied": 17.226,
   "tests/integration/repro/test_v0_15_0_refactor_guards.py::test_a_refactor_that_moves_a_suppressed_function_to_a_new_module_is_applied": 18.404,
