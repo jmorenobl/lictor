@@ -21,6 +21,18 @@ en su significado se anota en «Cambiado».
   control lo mide; `run.finished` lo guarda en `design_open` y `design_gap`. El diseño nunca
   bloquea un verde ni cambia el código de salida. `lictor check` y `report.md` dicen cuántos
   módulos muertos mide `structure`.
+- **El run consolida el diseño de su trabajo al final (enmienda de 0.36.0 del ADR-0010, punto
+  3).** Cuando no queda nada por implementar, un agente recibe todo lo que el trabajo dejó abierto
+  (funciones por encima del límite, clones, módulos muertos, nombres provisionales) y puede tocar
+  solo los ficheros que tienen un hallazgo y los otros sitios de sus clones, y crear ficheros
+  nuevos. Su cambio pasa las mismas puertas que el refactor de un verde, y se registra como
+  `refactor: consolidar el diseño del trabajo` con `Lictor-Consolidation`. Para cuando no queda
+  nada abierto, cuando se agotan los intentos (`refactor.consolidation.attempts`, 2 por defecto;
+  0 la apaga), cuando un intento aplicado no cierra ningún hallazgo o cuando se pasa el
+  presupuesto: entonces el run termina con normalidad y su última línea añade «Consolidación
+  detenida por presupuesto.». `report.md` añade la sección «Consolidación», el progreso cuenta sus
+  llamadas con las del refactor y `run.consolidated` guarda cada intento. Nunca cambia el código
+  de salida.
 - **Control `structure` en `python-uv@0.5`**: mide los módulos muertos, los que solo tienen su
   docstring (salvo `__init__.py` y `conftest.py`) y los que tapa un paquete con su mismo nombre
   (`x.py` junto a `x/__init__.py`). Mide sin bloquear, y un refactor no puede dejar más que su
