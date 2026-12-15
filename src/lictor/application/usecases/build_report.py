@@ -216,6 +216,28 @@ def _seconds_between(start: str, end: str) -> int | None:
     return int(elapsed.total_seconds() * _MS_PER_SECOND)
 
 
+def _verification_of(
+    info: dict[str, Any], ev: Event, *, refactor: bool
+) -> tuple[str, str, dict[str, Any] | None]:
+    """Whose a verification is: its name in the report, the label of a refactor's attempt, and
+    the record its time adds to; the consolidation's is its own (0.36.0)."""
+    if ev.data.get("phase") == CONSOLIDATION:
+        return CONSOLIDATION_OWNER, CONSOLIDATION_OWNER, info["consolidation"]
+    sid = ev.scenarioid
+    return str(sid), "refactor", _verified_owner(info, sid, refactor=refactor)
+
+
+def _verified_outcome(data: Mapping[str, Any]) -> str:
+    """A verification's cell in the attempts table: green, or where it failed."""
+    return "verde" if data.get("ok") else str(data.get("failed_at") or "falló")
+
+
+def _error_cell(data: Mapping[str, Any]) -> str:
+    """Where a verification's full error is, or a dash."""
+    error_path = data.get("error_path")
+    return f"`{error_path}`" if error_path else "-"
+
+
 def _verified_owner(
     info: dict[str, Any], sid: str | None, *, refactor: bool
 ) -> dict[str, Any] | None:
@@ -1729,20 +1751,14 @@ class BuildReport:
         """A verification of a scenario's attempt, of its refactor or of the consolidation
         (0.36.0): one body for all, so nothing they measured drops by omission."""
         sid = ev.scenarioid
-        consolidating = ev.data.get("phase") == CONSOLIDATION
-        name = CONSOLIDATION_OWNER if consolidating else str(sid)
         controls = recorded_controls(ev.data.get("controls"))
         acceptance = acceptance_from_record(ev.data.get("acceptance"))
         refactor = ev.data.get("role") == REFACTOR_ROLE
         attempt = ev.data.get("attempt")
         if ev.data.get("ok") and isinstance(attempt, int):
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
+        name, label, owner = _verification_of(info, ev, refactor=refactor)
         info["held"].verified(name, ev.data)
-        owner = (
-            info["consolidation"]
-            if consolidating
-            else _verified_owner(info, sid, refactor=refactor)
-        )
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info["durations"], controls, acceptance)
@@ -1752,13 +1768,9 @@ class BuildReport:
         if not ev.data.get("ok") and not refactor and failed_at:
             info["failed_by_level"][str(failed_at)] += 1
 
-        label = CONSOLIDATION_OWNER if consolidating else "refactor"
         attempt = f"{attempt} ({label})" if refactor else attempt
-        outcome = "verde" if ev.data.get("ok") else str(ev.data.get("failed_at") or "falló")
-        outcome += _note_fix(info, name, attempt, ev.data)
-        error_path = ev.data.get("error_path")
-        error_cell = f"`{error_path}`" if error_path else "-"
-        info["attempts"].append(f"| {name} | {attempt} | {outcome} | {error_cell} |")
+        outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
+        info["attempts"].append(f"| {name} | {attempt} | {outcome} | {_error_cell(ev.data)} |")
         info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 
         for control_id, recorded in controls.items():
