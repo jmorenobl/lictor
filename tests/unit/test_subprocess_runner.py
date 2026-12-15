@@ -293,8 +293,10 @@ def test_subprocess_runner_returns_from_a_finished_command_without_a_poll_wait(
     assert out.stdout == "salida\n"
     assert out.stderr == "error\n"
     assert out.returncode == 0
-    assert waits.timed == [], "una orden acabada no espera un intervalo"
-    assert waits.sleeps == [], "una orden acabada no espera un intervalo"
+    # The kernel closes the child's pipes before the child can be reaped, so after both EOFs the
+    # runner may still find it running and wait for it: that wait polls for a millisecond or so.
+    # What must not happen is a fixed interval after the command ended.
+    assert sum(waits.sleeps) < subprocess_runner._POLL_S, "una orden acabada no espera un intervalo"
 
 
 def test_subprocess_runner_waits_for_a_command_that_closed_its_pipes_without_spinning(
@@ -315,4 +317,7 @@ def test_subprocess_runner_waits_for_a_command_that_closed_its_pipes_without_spi
     assert out.stdout == "antes"
     assert out.returncode == 0
     assert waits.timed, "con las tuberías cerradas, el runner espera al proceso"
-    assert len(waits.timed) <= 0.3 / max(waits.timed) + 4, "sin bucle activo"
+    # Each wait lasts its whole timeout unless the command ends: no more of them than fit in its
+    # duration, plus the last one.
+    most = out.duration_ms / 1000 / subprocess_runner._POLL_S + 2
+    assert len(waits.timed) <= most, "sin bucle activo"

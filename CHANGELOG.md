@@ -10,11 +10,17 @@ en su significado se anota en «Cambiado».
 ### Cambiado
 
 - **Verificar es más rápido.** El runner ya no espera 50 ms después de cada orden que terminó: con
-  las dos tuberías cerradas sale en cuanto la orden acaba, y mientras sigue viva espera al proceso,
-  no un intervalo fijo. El `prepare` de `python-uv` compila el bytecode de lo que instala
-  (`--compile-bytecode`), antes del hash del entorno, así que cada pytest de la verificación ya no
-  recompila pytest y sus plugins; el proyecto, que no se instala, sigue sin bytecode, y verificar
-  sigue sin escribirlo. Un caso de `repro` tarda un 35-40 % menos.
+  las dos tuberías cerradas espera al proceso, que vuelve en cuanto acaba, y no un intervalo fijo.
+  El `prepare` de `python-uv` compila el bytecode de lo que instala (`--compile-bytecode`, con
+  `PYC_INVALIDATION_MODE=UNCHECKED_HASH`, así que el hash del entorno se repite al reconstruirlo con
+  el mismo lock), antes del hash del entorno, y cada pytest de la verificación ya no recompila
+  pytest y sus plugins; el proyecto, que no se instala, sigue sin bytecode, y verificar sigue sin
+  escribirlo. Un caso de `repro` tarda entre un 34 y un 37 % menos, medido. A cambio, `prepare`
+  tarda más (0,18 → 0,37 s en el proyecto de los casos, con la caché caliente) y el entorno ocupa
+  más (170 → 220 MB).
+- **Un run empezado con la 0.35.x no se reanuda con esta versión**: el `prepare` y el entorno del
+  perfil cambian la huella de la configuración. Integra la rama del run y lanza `lictor run --new`.
+  El perfil sigue en `python-uv@0.4`.
 
 ## [0.35.0] - 2026-12-11
 

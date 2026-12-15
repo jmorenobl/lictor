@@ -737,6 +737,7 @@ def test_profile_declares_how_verification_stays_out_of_the_agents_reach() -> No
     assert env["UV_LINK_MODE"] == "copy"
     assert env["UV_NO_SYNC"] == "1"
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert env["PYC_INVALIDATION_MODE"] == "UNCHECKED_HASH"
     assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
     assert env["PYTHONNOUSERSITE"] == "1"
     assert env["UV_NO_ENV_FILE"] == "1"
