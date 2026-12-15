@@ -248,6 +248,27 @@ def test_scenarios_that_dont_load_leave_the_prompt_unmeasured(
     assert check.skipped == "no comprobado: los escenarios no cargan"
 
 
+def test_without_a_commit_the_prompt_is_unmeasured_and_head_is_never_read(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """The measure reads the harness's paths from HEAD (0.37.0): a repository with no commit
+    has none, and «Repositorio con commits» already stops the run."""
+
+    def reads_head() -> str:
+        raise AssertionError("the driver's prompt was built without a HEAD")
+
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.has_commits.return_value = False
+    parts.use_case.driver_prompt = reads_head
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    report = parts.use_case.execute(RUN)
+
+    [check] = [c for c in report.checks if c.name == PROMPT_CHECK]
+    assert check.skipped == "no comprobado: el repositorio no tiene commits"
+    assert report.problems == [PreconditionProblem("repository", NO_COMMITS)]
+
+
 def test_a_temporary_directory_that_isnt_private_stops_the_build(
     tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

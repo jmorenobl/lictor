@@ -146,6 +146,7 @@ NO_CODE_YET = (
 )
 AGENT_COMMANDS = "Órdenes del agente"
 SCENARIOS_UNLOADED = "no comprobado: los escenarios no cargan"
+NO_COMMITS_SKIP = "no comprobado: el repositorio no tiene commits"
 
 
 @dataclass(frozen=True)
@@ -330,7 +331,7 @@ class CheckPreconditions:
         executor, cli_version = self._executor()
         checks.append(executor)
         instructions = harness.instruction_bytes if harness is not None else 0
-        if (prompt := self._driver_prompt(instructions)) is not None:
+        if (prompt := self._driver_prompt(instructions, has_commits=has_commits)) is not None:
             checks.append(prompt)
         scratch = self._scratch()
         checks.append(scratch)
@@ -514,15 +515,20 @@ class CheckPreconditions:
             return []
         return [PreconditionCheck(GENERATED_PATHS, detail=self.generated.doctor_detail)]
 
-    def _driver_prompt(self, instructions: int = 0) -> PreconditionCheck | None:
+    def _driver_prompt(
+        self, instructions: int = 0, *, has_commits: bool = True
+    ) -> PreconditionCheck | None:
         """How big the driver's prompt gets, against the model's context: a warning, never a stop.
 
         It counts the project's instructions in HEAD, which the backend puts in the context too,
         and says what it can't count (0.37.0). Scenarios that don't load are told by
-        «Escenarios»; without them there is nothing to measure.
+        «Escenarios»; without them there is nothing to measure. Without a commit there is no HEAD
+        to read the harness's paths from, and «Repositorio con commits» already stops the run.
         """
         if self.driver_prompt is None or self.prompt_budget is None:
             return None
+        if not has_commits:
+            return PreconditionCheck(PROMPT_CHECK, skipped=NO_COMMITS_SKIP)
         try:
             size = len(self.driver_prompt().encode("utf-8")) + instructions
         except SpecError:
