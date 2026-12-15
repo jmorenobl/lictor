@@ -37,3 +37,13 @@ ended.
   leave sealed, pending scenarios and make «finished» ambiguous. Committing a milestone's features in
   batches already partitions it, and with the integrated ones named in a line (S65) it no longer
   grows the driver's prompt.
+
+## Amendment for 0.36.0 (2026-12-15): the budget is checked before each call of the driver too
+
+Seen in aip-runner (§9.1 of its feedback): `lictor run --max-cost 0.01` on a project with nothing
+pending still called the driver. Two changes follow. A run with nothing pending no longer calls
+any agent (it only runs the greens on HEAD, see «A run with nothing pending calls no agent» in
+`docs/internals/agent-and-lifecycle.md`). And point 2 grows: `build_driver` checks
+`budget_exceeded` before each call of the driver, its retries included, and past it pauses with
+`budget` and `resume_to: build_driver`; the exit (60) says it stopped before calling the driver.
+The call that crosses the budget still ends, as a scenario does: nothing is cut inside a call.

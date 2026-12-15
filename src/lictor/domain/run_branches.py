@@ -55,6 +55,30 @@ def integration_hint(branch: str, worktree: str) -> str:
     )
 
 
+def empty_branch_hint(branch: str, worktree: str, *, ahead: int, retirable: bool) -> str:
+    """Tell that a run which wrote nothing added no commit to its branch (0.36.0).
+
+    Only the fact: the branch may still hold commits the checkout lacks (an earlier run's, or the
+    person's), and then they are to be integrated. `lictor retire` is offered only for a worktree
+    of the checkout's index: any other was made by the person, and retire wouldn't find it.
+    """
+    said = f"Esta ejecución no ha añadido commits a la rama {branch}, en `{worktree}`."
+    if ahead:
+        commits, them = (
+            ("1 commit", "intégralo") if ahead == 1 else (f"{ahead} commits", "intégralos")
+        )
+        said += (
+            f" La rama tiene {commits} que tu checkout no tiene: {them} con "
+            f"`git merge {branch}` o con una pull request."
+        )
+    if retirable:
+        name = branch.removeprefix(RUN_BRANCH_PREFIX)
+        then = "Después, " if ahead else ""
+        retire = f"`lictor retire {name}` retira el worktree."
+        said += f" {then}{retire}"
+    return said
+
+
 def unseen_commits_note(count: int, source: str, name: str) -> str:
     """What a resume says of the commits its checkout's branch gained after the run started (S29).
 

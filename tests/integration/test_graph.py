@@ -77,6 +77,7 @@ from lictor.domain.model import (
 )
 from lictor.domain.progress import node_text
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
+from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
     GraphContext,
@@ -585,7 +586,7 @@ def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     context = dataclasses.replace(
         _setup_test_environment(tmp_path, executor),
         check_controls=CHECK_CONTROLS,
-        result_branch="lictor/iva",
+        result=ResultBranch("lictor/iva", str(tmp_path), reached_end=False),
     )
 
     final = _run_to_the_end(context, "20261113-100000-0002")
@@ -1301,6 +1302,134 @@ def test_a_run_past_its_budget_pauses_between_scenarios_and_resumes_with_another
     assert graph.get_state(config=config).values["status"]["IVA-002"] == "green"
 
 
+def _fresh_state(run_id: str) -> dict[str, object]:
+    return {
+        "run_id": run_id,
+        "config_hash": "h",
+        "driver_fresh": True,
+        "driver_attempts": 0,
+        "attempt": 0,
+        "status": {},
+        "reasons": {},
+        "totals": {},
+    }
+
+
+def test_a_budget_already_spent_pauses_before_the_driver_is_called(tmp_path: Path) -> None:
+    """aip §9.1 (0.36.0): the budget is checked before the driver's call too."""
+    executor = FakeExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), budget=Budget(cost_usd=0.0))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    run_id = "20261030-150000-0062"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+
+    context.invocation.begin(0.0, context.clock.now())
+    graph.invoke(_fresh_state(run_id), config=config, durability=DURABILITY)
+    paused = graph.get_state(config=config)
+
+    (interrupt,) = [i for task in paused.tasks for i in task.interrupts]
+    assert interrupt.value["reason"] == "budget"
+    assert interrupt.value["resume_to"] == "build_driver"
+    assert executor.calls == []
+
+    context = replace(context, budget=Budget())
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    final_state = graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+
+    assert final_state["exit_code"] == 0, final_state.get("exit_reason")
+    assert executor.calls[0] == "driver"
+
+
+def _all_green_once(tmp_path: Path) -> tuple[GraphContext, FakeExecutor]:
+    executor = FakeExecutor(
+        mode="good",
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    done = create_graph(context).invoke(_fresh_state("20261030-150000-0063"))
+    assert done["exit_code"] == 0, done.get("exit_reason")
+    return context, executor
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
+def test_a_run_with_nothing_pending_calls_no_agent(tmp_path: Path, sealed: bool) -> None:
+    """aip §9.1 (0.36.0): every scenario green and none retired calls no agent, also in a
+    worktree without the seal of the run that made them green; HEAD still runs the greens."""
+    context, executor = _all_green_once(tmp_path)
+    calls = list(executor.calls)
+    if not sealed:
+        (tmp_path / ".lictor" / "seal.json").unlink()
+
+    again = create_graph(context).invoke(_fresh_state("20261030-150000-0064"))
+
+    assert executor.calls == calls
+    assert again["exit_code"] == 0
+    assert again["exit_reason"].startswith(
+        "Nada pendiente: sus 2 escenarios siguen en verde en HEAD, con la aceptación pasada sobre "
+        "HEAD, y ninguno se ha retirado. No se ha llamado a ningún agente."
+    )
+    assert not (tmp_path / ".lictor" / "seal.json").exists() or sealed
+    assert again["seal_ok"] is sealed, "never a seal the run didn't write"
+
+
+def test_a_run_with_nothing_pending_in_a_worktree_says_what_its_branch_holds(
+    tmp_path: Path,
+) -> None:
+    """Fable's review of #116: only the fact that the run added no commit, the commits the branch
+    holds that the checkout lacks, and `lictor retire` for a worktree of the index."""
+    context, _ = _all_green_once(tmp_path)
+    branch = ResultBranch("lictor/iva", str(tmp_path), reached_end=False, ahead=3, retirable=True)
+
+    again = create_graph(dataclasses.replace(context, result=branch)).invoke(
+        _fresh_state("20261030-150000-0066")
+    )
+
+    assert again["exit_code"] == 0
+    assert again["exit_reason"].endswith(
+        f"No se ha llamado a ningún agente. Esta ejecución no ha añadido commits a la rama "
+        f"lictor/iva, en `{tmp_path}`. La rama tiene 3 commits que tu checkout no tiene: "
+        "intégralos con `git merge lictor/iva` o con una pull request. Después, "
+        "`lictor retire iva` retira el worktree."
+    )
+
+
+@pytest.mark.parametrize("sealed", [True, False], ids=["sellado", "sin-sello"])
+def test_a_run_with_nothing_pending_never_claims_a_green_broken_on_head(
+    tmp_path: Path, sealed: bool
+) -> None:
+    """Fable's review of #116: no green is claimed without running it on HEAD."""
+    context, executor = _all_green_once(tmp_path)
+    calls = list(executor.calls)
+    if not sealed:
+        (tmp_path / ".lictor" / "seal.json").unlink()
+    (tmp_path / "src" / "iva.py").write_text("# IVA-001: OK\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "rompe IVA-002"], cwd=tmp_path, check=True)
+
+    again = create_graph(context).invoke(_fresh_state("20261030-150000-0065"))
+
+    assert executor.calls == calls
+    assert again["exit_code"] == int(ExitCode.PRECONDITION), again.get("exit_reason")
+    assert "test_iva_002" in again["exit_reason"]
+    assert "Nada pendiente" not in again["exit_reason"]
+    headline = "El driver sellado no es válido." if sealed else "Un verde no pasa en HEAD."
+    assert headline in again["exit_reason"]
+
+
 def test_graph_mode_rate_limit_and_resume(tmp_path: Path) -> None:
     executor = FakeExecutor(
         mode="rate_limit",
@@ -1572,6 +1701,8 @@ def test_the_worst_drivers_prompt_is_the_next_drivers_with_a_full_error(
 
     assert "@IVA-001" in prompt
     assert "x" * context.error_max_chars in prompt
+    # The list of what is pending is measured too, with each scenario's name (0.36.0).
+    assert "(2 en 1 fichero):\nfeatures/iva.feature\n- IVA-001: " in prompt
     # The repair at its worst (0.33.0): every pending one accepted and left to a person, and a
     # problem of the whole driver.
     assert "el rojo aceptó los tests de IVA-001, IVA-002." in prompt
@@ -1826,6 +1957,7 @@ def test_verify_files_its_evidence_under_the_attempt_of_the_call(
 
 def test_build_driver_hands_the_forbidden_paths_to_the_use_case() -> None:
     context = MagicMock(forbidden_paths=("*.pth",), driver_exempt_paths=("conftest.py",))
+    context.invocation.at = None  # no budget: the call goes ahead
     context.prepare_driver.execute.return_value = MagicMock(
         agent_result=MagicMock(
             text="", duration_ms=0, cost_usd=0.0, tokens=MagicMock(input=0, output=0)

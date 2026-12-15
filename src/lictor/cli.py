@@ -97,7 +97,7 @@ from lictor.domain.assertion import (
 from lictor.domain.assertion import options_problem as assertion_options_problem
 from lictor.domain.assertion import pause_text as assertion_pause_text
 from lictor.domain.assertion import refusal_text as assertion_refusal_text
-from lictor.domain.budget import Budget
+from lictor.domain.budget import Budget, budget_pause_text
 from lictor.domain.complexity import describe_over, over_limit
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
@@ -830,7 +830,8 @@ def run(
             min=0.01,
             help=(
                 "Dólares que puede gastar esta invocación: al pasarlos termina el escenario en "
-                "curso y se pausa (salida 60). Manda sobre limits.budget de lictor.json"
+                "curso y se pausa (salida 60), o se pausa antes de llamar al driver. Manda sobre "
+                "limits.budget de lictor.json"
             ),
         ),
     ] = None,
@@ -1020,7 +1021,8 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
     if pause_reason == AWAITING_ASSERTION:
         return _assertion_paused(runtime, run_id, values)
     detail = str(interrupts[0].value.get("detail", ""))
-    code, reason, detail = _pause_explained(pause_reason, detail)
+    resume_to = interrupts[0].value.get("resume_to")
+    code, reason, detail = _pause_explained(pause_reason, detail, resume_to)
     # What is left to assert, never asked: the run asks at its end (M10).
     left = (
         []
@@ -1069,7 +1071,9 @@ def _conflict_pause_text(runtime: BootstrapResult, values: Any) -> str:
     return pause_text(sealed, pending, name=_run_name(root), report=report)
 
 
-def _pause_explained(pause_reason: object, detail: str) -> tuple[int, str, str]:
+def _pause_explained(
+    pause_reason: object, detail: str, resume_to: object = None
+) -> tuple[int, str, str]:
     """The exit code of a pause, what it says, and the detail that follows it."""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
@@ -1080,13 +1084,7 @@ def _pause_explained(pause_reason: object, detail: str) -> tuple[int, str, str]:
         )
         return code, reason, ""
     if pause_reason == "budget":
-        code = int(ExitCode.BUDGET)
-        reason = (
-            "Ejecución pausada por presupuesto, sin penalizar ningún escenario: terminó el "
-            f"escenario en curso y {detail}. Vuelve a lanzar "
-            "`lictor run` para seguir, con otro presupuesto si hace falta."
-        )
-        return code, reason, ""
+        return int(ExitCode.BUDGET), budget_pause_text(detail, resume_to == "build_driver"), ""
     if pause_reason == "agent_not_started":
         code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
         reason = (

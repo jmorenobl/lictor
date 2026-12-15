@@ -4,7 +4,7 @@ import hashlib
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, TypedDict
@@ -182,6 +182,7 @@ from lictor.domain.person_tests import (
     waits_record,
 )
 from lictor.domain.progress import api_start_record
+from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.proof_level import proof_record
 from lictor.domain.refactor import (
     Added,
@@ -226,6 +227,7 @@ from lictor.domain.rules import (
     collateral_candidates,
     guarded_quarantine_note,
     integrated_files,
+    nothing_pending_reason,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
@@ -328,6 +330,8 @@ class GraphState(TypedDict, total=False):
     assertion_probe: dict[str, Any] | None
     assertion_decision: dict[str, Any] | None
     seal_ok: bool
+    # Why a run with nothing pending ends with 0, once HEAD passed every green (0.36.0).
+    idle_reason: str | None
     resume_to: str | None
     reopened: list[str]
     retired: list[str]  # green in git, no longer in the specification (S23)
@@ -464,8 +468,9 @@ class GraphContext:
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
-    # The branch of a linked worktree, which the person integrates; "" in a normal checkout.
-    result_branch: str = ""
+    # The branch of a linked worktree, which the person integrates, as the run starts (its end
+    # fills `reached_end` and `empty`); None in a normal checkout.
+    result: ResultBranch | None = None
     build_report: BuildReport | None = None
     acceptance_failure_exit_codes: Sequence[int] = (1,)
     forbidden_paths: Sequence[str] = ()
@@ -652,8 +657,12 @@ class _GraphNodes:
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
             result=(
-                ResultBranch(self.ctx.result_branch, str(self.ctx.project_root), at != "early")
-                if self.ctx.result_branch
+                replace(
+                    self.ctx.result,
+                    reached_end=at != "early",
+                    empty=bool(state.get("idle_reason")) and code == int(ExitCode.OK),
+                )
+                if self.ctx.result
                 else None
             ),
         )
@@ -786,17 +795,8 @@ class _GraphNodes:
         )
         self.ctx.event_log.append(event)
 
-        return {
-            "scenarios": [
-                {
-                    "id": s.id.value,
-                    "name": s.name,
-                    "file": s.file,
-                    "line": s.line,
-                    "spec_hash": s.spec_hash,
-                }
-                for s in scenarios
-            ],
+        loaded: dict[str, Any] = {
+            "scenarios": _scenario_records(scenarios),
             "status": {
                 sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()
             },
@@ -806,6 +806,12 @@ class _GraphNodes:
             "seal_ok": seal_ok,
             "driver_fresh": not seal_ok,
         }
+        # Nothing for any agent to write (aip §9.1, 0.36.0): no driver is built, and HEAD's is
+        # only run, as a sealed one, so that no green is claimed without passing on HEAD.
+        idle = nothing_pending_reason(classes, retired)
+        if idle is not None:
+            return {**loaded, "driver_fresh": False, "idle_reason": idle}
+        return loaded
 
     def _scenario_event(self, state: GraphState, kind: str, sid: str, commit: str) -> None:
         self.ctx.event_log.append(
@@ -869,6 +875,9 @@ class _GraphNodes:
         )
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:
+        # Checked before each call of the driver too, not only between scenarios (aip §9.1).
+        if (over := self._over_budget(state)) is not None:
+            return {"agent_signal": "budget", "agent_detail": over, "resume_to": "build_driver"}
         res = self.ctx.prepare_driver.execute(self.driver_request(state))
         return self._driver_outcome(state, res)
 
@@ -896,11 +905,7 @@ class _GraphNodes:
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
-            pending_ids=[
-                s["id"]
-                for s in state.get("scenarios", [])
-                if state.get("status", {}).get(s["id"]) != "green"
-            ],
+            pending=_pending_scenarios(state),
             retired_ids=state.get("retired", []),
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
@@ -1000,6 +1005,7 @@ class _GraphNodes:
                     repair_from=state.get("driver_from"),
                     waits=_waits(state),
                     person_waits=_person_waits(state),
+                    sealed=bool(state.get("seal_ok")),
                 )
             )
         except DriverError as exc:
@@ -1021,7 +1027,8 @@ class _GraphNodes:
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
                 **FROM_HEAD.record(),
-                "seal_ok": True,
+                # With nothing pending HEAD's driver ran as sealed, but no seal was written.
+                "seal_ok": bool(state.get("seal_ok")) or not state.get("idle_reason"),
                 "agent_signal": None,
                 "anchor": self._anchor(),
                 **self._conflict_pause(state, sealed, res.scenario_status),
@@ -1874,6 +1881,9 @@ class _GraphNodes:
             state.get("excluded", {}),
             state.get("same_as_red", []),
         )
+        idle = state.get("idle_reason")
+        if idle and code == int(ExitCode.OK):
+            reason = idle
         return self._finish(state, code, reason, at="end")
 
 
@@ -2084,6 +2094,24 @@ def _pending_files(state: GraphState) -> list[str]:
     )
 
 
+def _scenario_records(scenarios: Sequence[Scenario]) -> list[dict[str, Any]]:
+    """What the state keeps of each scenario of the specification."""
+    return [
+        {"id": s.id.value, "name": s.name, "file": s.file, "line": s.line, "spec_hash": s.spec_hash}
+        for s in scenarios
+    ]
+
+
+def _pending_scenarios(state: GraphState) -> list[PendingScenario]:
+    """Each scenario not green, in the specification's order (0.36.0)."""
+    status = state.get("status", {})
+    return [
+        PendingScenario(s["file"], s["id"], s.get("name", ""))
+        for s in state.get("scenarios", [])
+        if status.get(s["id"]) != "green"
+    ]
+
+
 def _scenario_files(state: GraphState) -> dict[str, str]:
     """Each scenario's feature file: the one its test must execute it from."""
     return {s["id"]: s["file"] for s in state.get("scenarios", [])}
@@ -2232,7 +2260,7 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     )
     state = GraphState(
         run_id="doctor",
-        scenarios=[{"id": s.id.value, "file": s.file} for s in scenarios],
+        scenarios=[{"id": s.id.value, "file": s.file, "name": s.name} for s in scenarios],
         status={sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()},
         reopened=[sid for sid, cls in classes.items() if cls == "reopened"],
         driver_attempts=1,

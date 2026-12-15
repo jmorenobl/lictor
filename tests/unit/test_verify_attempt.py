@@ -19,12 +19,13 @@ from lictor.application.usecases.verify_attempt import (
     RoleKind,
     VerifyAttempt,
     VerifyAttemptRequest,
+    _unmapped_reason,
     control_summaries,
 )
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.conventions import TreeEntry
-from lictor.domain.errors import InternalLictorError
+from lictor.domain.errors import AmbiguousMappingError, InternalLictorError
 from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Candidate, CommandOutput, RepoPin, TestCaseResult, TreeChange
@@ -38,6 +39,7 @@ from lictor.domain.person_tests import (
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport
+from lictor.domain.rules import map_test_cases_to_scenarios
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
@@ -2491,3 +2493,55 @@ def test_the_second_run_after_lictors_fix_runs_over_the_fixed_candidate(tmp_path
     assert result.waited == proved
     [asked] = [call.args[0] for call in waited.prove.call_args_list]
     assert asked.evidence_dir.parts[-2:] == ("fixed-verify", "waited-verify")
+
+
+def test_a_sealed_drivers_ambiguity_tells_the_implementer_the_other_problems_too() -> None:
+    """Fable's review of #116: beside several cases, a case missing is told as cut short."""
+    ids = ("IVA-001", "IVA-002")
+    cases = [TestCaseResult(name="test_iva_001_a"), TestCaseResult(name="test_iva_001_b")]
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id="r",
+        all_scenario_ids=ids,
+        paths_writable=("src/",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+    )
+    with pytest.raises(AmbiguousMappingError) as raised:
+        map_test_cases_to_scenarios(cases, ids)
+
+    told, found = _unmapped_reason(req, raised.value, cases, "")
+
+    assert found == ("IVA-001", ("test_iva_001_a", "test_iva_001_b"))
+    assert "El escenario 'IVA-001' sale en 2 casos del informe de la aceptación" in told
+    assert (
+        "La aceptación se cortó antes de ejecutar 1 test: su informe no tiene caso de IVA-002"
+        in (told)
+    )
+
+
+def test_a_sealed_drivers_ambiguity_names_every_scenario_with_several_cases() -> None:
+    """Fable's review of #116: a second ambiguous scenario is named too, not only counted."""
+    ids = ("IVA-001", "IVA-002")
+    names = ("test_iva_001_a", "test_iva_001_b", "test_iva_002_a", "test_iva_002_b")
+    cases = [TestCaseResult(name=name) for name in names]
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id="r",
+        all_scenario_ids=ids,
+        paths_writable=("src/",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+    )
+    with pytest.raises(AmbiguousMappingError) as raised:
+        map_test_cases_to_scenarios(cases, ids)
+
+    told, found = _unmapped_reason(req, raised.value, cases, "")
+
+    assert raised.value.others == (("IVA-002", ("test_iva_002_a", "test_iva_002_b")),)
+    assert found == ("IVA-001", ("test_iva_001_a", "test_iva_001_b"))
+    assert told.splitlines()[1] == (
+        "El escenario 'IVA-002' también sale en 2 casos: ['test_iva_002_a', 'test_iva_002_b']."
+    )

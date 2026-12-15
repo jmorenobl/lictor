@@ -115,6 +115,7 @@ from lictor.domain.rules import (
     ACCEPTANCE_ENV,
     MapLink,
     acceptance_failure,
+    also_ambiguous,
     ambiguous_with_sealed_driver,
     carved_out,
     collateral_greens,
@@ -912,11 +913,17 @@ def _unmapped_reason(
     """Why the sealed driver's report doesn't map, and the scenario it gave several cases if so.
 
     Several cases are what the implementer can't change (G1 of 0.23.2); a case missing was cut
-    short.
+    short. Beside several cases, the other scenarios with several cases and the other problems of
+    the report are told too.
     """
     if isinstance(exc, AmbiguousMappingError):
         found = (exc.scenario, exc.cases)
-        return ambiguous_with_sealed_driver(*found), found
+        told = "\n".join((ambiguous_with_sealed_driver(*found), *also_ambiguous(exc.others)))
+        if exc.also:
+            # The rest of the report's problems too: a case missing was cut short (0.36.0).
+            rest = _cut_short_reason(req, "\n".join(exc.also), cases, output)
+            told = f"{told}\n{rest}"
+        return told, found
     return _cut_short_reason(req, str(exc), cases, output), None
 
 

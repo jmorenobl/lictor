@@ -33,6 +33,11 @@ def test_route_load_spec_seal_not_ok() -> None:
     assert route_load_spec({"exit_code": None, "seal_ok": False}) == "build_driver"
 
 
+def test_route_load_spec_runs_heads_driver_with_nothing_pending_even_unsealed() -> None:
+    """0.36.0: nothing to write builds no driver; HEAD's runs, as a sealed one."""
+    assert route_load_spec({"seal_ok": False, "idle_reason": "Nada pendiente"}) == "red_check"
+
+
 def test_route_red_check_exit_code() -> None:
     assert route_red_check({"exit_code": 10, "last_verify": None}) == END
 
@@ -274,6 +279,7 @@ def test_route_commit_goes_on_otherwise() -> None:
     [
         ({"exit_code": 10, "agent_signal": "rejected"}, END),
         ({"agent_signal": "rate_limited"}, "pause"),
+        ({"agent_signal": "budget"}, "pause"),
         ({"agent_signal": "unavailable", "agent_failures": 2}, "pause"),
         ({"agent_signal": "rejected"}, "build_driver"),
         ({"agent_signal": "error", "agent_failures": 1}, "build_driver"),

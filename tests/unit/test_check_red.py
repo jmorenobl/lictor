@@ -3534,3 +3534,23 @@ def test_check_red_a_fresh_driver_rejected_for_its_tests_pays_no_second_run(
     assert result.ok is False
     assert runner.due == [""], "the driver's controls only, no second run"
     assert _events(event_log, "lictor.driver.sealed.v1") == []
+
+
+@pytest.mark.parametrize(
+    ("sealed", "headline"),
+    [(True, "El driver sellado no es válido."), (False, "Un verde no pasa en HEAD.")],
+    ids=["sellado", "sin-sello"],
+)
+def test_a_green_broken_on_head_without_a_seal_is_told_as_such(
+    tmp_path: Path, sealed: bool, headline: str
+) -> None:
+    """Fable's review of #116: with nothing pending and no seal, no sealed driver is to blame."""
+    use_case, request, _, _, _ = _real_check(
+        tmp_path, code=1, driver_fresh=False, driver_attempts=0, **_BROKEN_GREEN
+    )
+
+    with pytest.raises(DriverError) as raised:
+        use_case.execute(replace(request, sealed=sealed))
+
+    assert str(raised.value).splitlines()[0] == headline
+    assert "test_iva_002" in str(raised.value)

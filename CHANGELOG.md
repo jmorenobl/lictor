@@ -94,6 +94,25 @@ en su significado se anota en «Cambiado».
 - **Un run empezado con la 0.35.x no se reanuda con esta versión**: el `prepare` y el entorno del
   perfil cambian la huella de la configuración. Integra la rama del run y lanza `lictor run --new`.
   El perfil sigue en `python-uv@0.4`.
+- **El rechazo del driver nombra todos los escenarios sin test, no el primero.** Con escenarios
+  pendientes en varios ficheros, cada rechazo nombraba uno y el reintento arreglaba solo ese: dos
+  runs seguidos acababan con 10 sin implementar nada. Ahora el mapeo junta en un solo mensaje cada
+  escenario con varios casos, cada escenario sin test y cada test con un problema propio, una
+  línea por clase de problema, y el reintento lo lee dentro de `limits.error_max_chars`. Con el
+  driver sellado, el implementador también lee los demás escenarios con varios casos, por su
+  nombre, y los demás problemas.
+- **El prompt del driver empieza por la lista de escenarios pendientes, por fichero**, con su ID y
+  su nombre, antes de los `.feature` enteros. `doctor` la mide con el resto del prompt.
+- **Un run sin nada pendiente no llama a ningún agente.** Con todos los escenarios en verde para
+  su texto de ahora y ninguno retirado, el run no escribe driver: pasa la aceptación sobre HEAD y
+  acaba con 0 solo si todos los verdes pasan, diciendo «Nada pendiente: … No se ha llamado a
+  ningún agente.» y que esta ejecución no ha añadido commits a su rama. Si la rama tiene commits
+  que el checkout no tiene, dice cuántos y que se integren; `lictor retire` lo ofrece solo para un
+  worktree de Lictor. Un verde roto en HEAD acaba con 10 («Un verde no pasa en HEAD.» sin sello).
+  Antes, en un worktree nuevo, sin sello, escribía y sellaba un driver para nada.
+- **El presupuesto se comprueba también antes de cada llamada del driver** (enmienda de
+  ADR-0023): si la invocación ya lo gastó, el run se pausa antes del driver con salida 60, y el
+  mensaje dice que se detuvo antes de llamarlo.
 
 ## [0.35.0] - 2026-12-11
 

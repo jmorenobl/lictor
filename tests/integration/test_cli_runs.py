@@ -1023,3 +1023,33 @@ def test_a_decision_with_no_run_to_resume_starts_nothing(
     assert "no hay ninguna que reanudar" in result.stderr
     assert started == []
     assert read_run_index(project) == []
+
+
+def test_a_runs_end_knows_what_its_branch_holds_and_whether_retire_can_remove_it(
+    project: Path, started: list[tuple[Path, str | None]]
+) -> None:
+    """Fable's review of #116: a run with nothing pending says the commits its branch holds that
+    the checkout lacks, and offers `lictor retire` only for a worktree of the index."""
+    assert _run(project).exit_code == 0
+    [entry] = read_run_index(project)
+    ours = Path(entry.worktree)
+    (ours / "nota.txt").write_text("x\n", encoding="utf-8")
+    git(ours, "add", ".")
+    git(ours, "commit", "-q", "-m", "chore: nota")
+    theirs = project.parent / "mia"
+    git(project, "worktree", "add", "-q", "-b", "mia", str(theirs))
+
+    result = bootstrap.bootstrap_runtime(ours).graph_context.result
+    other = bootstrap.bootstrap_runtime(theirs).graph_context.result
+    plain = bootstrap.bootstrap_runtime(project).graph_context.result
+
+    assert result is not None
+    assert other is not None
+    assert (result.branch, result.ahead, result.retirable) == (entry.branch, 1, True)
+    assert (other.branch, other.worktree, other.ahead, other.retirable) == (
+        "mia",
+        str(theirs.resolve()),
+        0,
+        False,
+    )
+    assert plain is None
