@@ -368,15 +368,18 @@ def _function_place(index: int, raw: dict[str, object]) -> tuple[str, str] | Inv
 # lizard's CSV, by position: it writes no header (0.36.0, ADR-0010 point 5).
 _LIZARD_CCN, _LIZARD_FILE, _LIZARD_NAME, _LIZARD_START, _LIZARD_END = 1, 6, 7, 9, 10
 _LIZARD_COLUMNS = 11
+_LIZARD_DIGITS = 9  # no line or complexity lizard writes is longer; a longer one is corrupt
 
 
 def lizard_report(text: str) -> ComplexityReport | InvalidReport:
     """The functions of a `lizard --csv` export, as a complexity report.
 
-    Its definition is lizard's own (in Python it matches Lictor's on every function measured).
-    A leading `./` goes, since git names `pkg/b.py`; a method's name is taken unqualified
-    (`A::m` is `m`), since the line tells two of them apart. Every row is read by position, as
-    CSV, because a signature holds quoted commas.
+    Its definition is lizard's own. In Python it resembles Lictor's but isn't the same: it counts
+    a final `case _`, doesn't see one-line methods, and an f-string with nested quotes shifts a
+    function's end, so Python has a profile of its own. A leading `./` goes, since git names
+    `pkg/b.py`: the path's normal form drops it. A method keeps its qualified name (`A::m`), as
+    the agent's command prints it, since `A::m` and `B::m` are two functions. Every row is read
+    by position, as CSV, because a signature holds quoted commas.
     """
     found: list[FunctionComplexity] = []
     for index, row in enumerate(csv.reader(text.splitlines()), start=1):
@@ -390,11 +393,9 @@ def lizard_report(text: str) -> ComplexityReport | InvalidReport:
 def _lizard_function(index: int, row: Sequence[str]) -> FunctionComplexity | InvalidReport:
     if len(row) != _LIZARD_COLUMNS:
         return InvalidReport(f"la fila {index} no tiene las {_LIZARD_COLUMNS} columnas de lizard")
-    file = row[_LIZARD_FILE].removeprefix("./")
-    name = row[_LIZARD_NAME].rsplit("::", 1)[-1]
     raw = {
-        "file": file,
-        "function": name,
+        "file": row[_LIZARD_FILE],
+        "function": row[_LIZARD_NAME],
         "complexity": _digits(row[_LIZARD_CCN]),
         "line": _digits(row[_LIZARD_START]),
         "end_line": _digits(row[_LIZARD_END]),
@@ -403,7 +404,8 @@ def _lizard_function(index: int, row: Sequence[str]) -> FunctionComplexity | Inv
 
 
 def _digits(text: str) -> int | None:
-    return int(text) if text.isdigit() else None
+    """A number lizard wrote, or None: `isdigit` alone takes `²`, which `int` refuses."""
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= _LIZARD_DIGITS else None
 
 
 def complexity_report(data: object) -> ComplexityReport | InvalidReport:

@@ -167,17 +167,28 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
 
 - lizard tiene que estar en el `PATH` de la verificación, instalado en la máquina (`uv tool
   install lizard==1.25.0` o `pipx install lizard==1.25.0`): el `HOME` de cada orden está vacío, así
-  que `uvx` no sirve. En Python mide como Lictor; en otro lenguaje, con su propia definición.
+  que `uvx` no sirve. Mide con su propia definición. En Python se parece a la de Lictor, pero no
+  es la misma: cuenta el `case _` final, no ve los métodos de una línea y un f-string con comillas
+  anidadas le descoloca el final de una función; para Python con `uv`, usa `python-uv`.
 - El control, con las rutas del código del proyecto en lugar de `iva/`, en `controls`:
   `{"id": "complexity", "level": "L1", "run": "lizard --csv -o {out} iva/", "report": "lizard", "mode": "measure", "limit": 10, "agent_run": "lizard -C 10 -i -1 -W /dev/null iva/"}`.
   El informe CSV sale siempre con 0. La orden del agente señala las funciones por encima de 10
   (`-C 10`; sin él, las de 15), sale con 0 aunque haya alguna (`-i -1`: si no, el agente leería
-  un fallo) y no lee `whitelizard.txt` (`-W /dev/null`), que calla avisos que el informe sí trae.
+  un fallo) y no lee `whitelizard.txt` (`-W /dev/null`), que calla avisos que el informe sí trae;
+  el aviso de que la lista blanca `"/dev/null"` no existe es de esa opción, y el agente puede
+  ignorarlo. Un método sale con su clase (`Tarifa::precio`), en el informe y en la orden del agente.
   En `mode: "measure"` el refactor recibe las funciones por encima del límite en lo que cambió
   cada escenario; en `"block"`, el verde no pasa con una.
-- `agent_tools`: `"Bash(lizard:*)"`. `banned_patterns`: `"#\\s*lizard\\s+forgive"`: un
-  comentario `# lizard forgive` (o `// #lizard forgives`) saca una función del informe, y en
-  Python, escrito tras el cuerpo de una, la de arriba.
+- `agent_tools`: `"Bash(lizard:*)"`. `banned_patterns`: `"#\\s*lizard\\s+forgive"` y
+  `"(?-i:GENERATED CODE)"`. Un comentario `# lizard forgive` (o `// #lizard forgives`) saca una
+  función del informe, y en Python, escrito tras el cuerpo de una, la de arriba. Un comentario
+  con `GENERATED CODE`, en mayúsculas, hace que lizard deje de leer el fichero: en Go desaparece
+  todo lo que va detrás, y en Python también la función de arriba. La cabecera de Go
+  `// Code generated … DO NOT EDIT.` no lo dispara. El código generado de verdad va en
+  `paths.generated`, que no se mide.
+- Límites de lizard: una ruta que no existe sale con 0 y un CSV vacío (el control pasa sin medir
+  nada: que las rutas sean las del código); de dos ficheros idénticos solo mide uno; y mide los
+  `*_test.go` bajo la ruta, salvo con `-x "*_test.go"` en las dos órdenes.
 
 **Tests de la persona que esperan a un escenario** (el patrón de la skill de Lictor): valen si el
 JUnit de la orden de la persona conserva el motivo del salto (`lictor: espera a <ID>`) en el

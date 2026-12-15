@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from lictor.adapters.readers.files import json_text, report_bytes
+from lictor.adapters.readers.files import report_bytes, utf8_text
 from lictor.application.ports import ReportReader
 from lictor.domain.reports import ComplexityReport, ReportOf, lizard_report
 
@@ -14,5 +14,5 @@ class LizardReader(ReportReader[ComplexityReport]):
         raw = report_bytes(path)
         if not isinstance(raw, bytes):
             return raw
-        text = json_text(raw)  # lizard writes UTF-8, as JSON is
+        text = utf8_text(raw)
         return text if not isinstance(text, str) else lizard_report(text)

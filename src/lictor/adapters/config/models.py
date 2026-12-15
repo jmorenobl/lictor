@@ -697,7 +697,7 @@ def _check_max_skipped(control_id: str, report: str, max_skipped: int | None) ->
 
 LIMIT_DESCRIPTION = (
     "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con "
-    "report='complexity' (ADR-0013)."
+    "report='complexity' o 'lizard' (ADR-0013)."
 )
 
 AGENT_RUN_DESCRIPTION = (
