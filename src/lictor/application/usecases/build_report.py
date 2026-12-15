@@ -44,7 +44,7 @@ from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.model import Event, JournalDamage
-from lictor.domain.open_findings import OpenFinding, findings_of, with_reasons
+from lictor.domain.open_findings import Design, design_of, findings_of, with_reasons
 from lictor.domain.progress import (
     DRIVER_OWNER,
     REFACTOR_ROLE,
@@ -95,6 +95,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
+from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
 from lictor.domain.unexecuted import (
@@ -461,9 +462,11 @@ def _design_lines(info: Mapping[str, Any]) -> list[str]:
     A refactor's reason follows its finding's key; the run's end measures afresh, so the reason
     of the last refactor that declared one for that key is the one told.
     """
-    found: tuple[OpenFinding, ...] | None = info["design_open"]
-    if found is None:
+    found: Design = info["design_open"]
+    if found == "unmeasured":
         return ["- *Sin medir en este run.*"]
+    if found == "no_controls":
+        return ["- *Ningún control mide el código.*"]
     if not found:
         return ["- *Nada abierto en lo que cambió el trabajo.*"]
     reasons = {
@@ -520,6 +523,8 @@ def _judged_score(judged: RecordedJudged) -> str:
     if judged.duplication is not None:
         d = judged.duplication
         return f", {describe_duplication(d.clones, d.in_clones, d.code_tokens)}"
+    if judged.structure is not None:
+        return f", {describe_structure(judged.structure)}"
     if judged.api is not None:
         a = judged.api
         described = describe_api(a.symbols, a.base, len(a.broken), len(a.accepted), a.problem)
@@ -1347,7 +1352,7 @@ class BuildReport:
             # What each refactor ended in and cost, by scenario (ADR-0010): apart from its green.
             "refactors": {},
             # What stays open on what the work wrote, from `run.finished` (0.36.0).
-            "design_open": None,
+            "design_open": "unmeasured",
             "driver_seen": False,
             # The person's tests that wait for a scenario, and the second runs (ADR-0026).
             "person_tests": PersonTestsReport(),
@@ -1586,7 +1591,7 @@ class BuildReport:
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
             info["totals"] = totals
-        info["design_open"] = findings_of(ev.data.get("design_open"))
+        info["design_open"] = design_of(ev.data.get("design_open"), ev.data.get("design_gap"))
 
     def _on_agent_denied(self, ev: Event, info: dict[str, Any]) -> None:
         denials = ev.data.get("denials")

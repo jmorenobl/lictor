@@ -84,7 +84,12 @@ def test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays(
     assert (left["kind"], left["subject"], left["reason"]) == ("complexity", "`_clasifica`", REASON)
     assert not (root / PROBE).exists()
     [finished] = events_of(root, "run.finished")
-    assert finished["data"]["reason"].count("Diseño del trabajo: 1 función por encima de 10") == 1
+    assert (
+        finished["data"]["reason"].count(
+            "Diseño del trabajo: queda por cerrar 1 función por encima de 10"
+        )
+        == 1
+    )
     assert REASON not in finished["data"]["reason"]
     design = (root / ".lictor" / "report.md").read_text(encoding="utf-8").split("## Diseño")[1]
     assert f"(motivo: {REASON})" in design.split("##")[0]

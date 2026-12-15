@@ -136,6 +136,7 @@ from lictor.domain.reports import (
     ApiReport,
     ComplexityReport,
     DuplicationReport,
+    StructureReport,
 )
 from lictor.domain.results import (
     ControlEntry,
@@ -182,6 +183,7 @@ from lictor.domain.run_standing import (
     standing_note,
     unlinked_note,
 )
+from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
 from lictor.domain.verdicts import Passed
 from lictor.orchestration.graph import (
@@ -760,6 +762,8 @@ def _executed_lines(
         score = (
             f": {describe_duplication(len(report.clones), report.in_clones, report.code_tokens)}"
         )
+    if isinstance(judgement.report, StructureReport):
+        score = f": {describe_structure(len(judgement.report.modules))}"
     score = _api_phrase(judgement.report) or score
     if isinstance(judgement.verdict, Passed):
         return [f"✓ {name}{stage} {took}{score}"]

@@ -45,15 +45,29 @@ def judged(root: Path, raw: str) -> Path | str:
     return f"{raw}: es un directorio; borra sus ficheros uno a uno" if final.is_dir() else final
 
 
+def root_of(text: str | None) -> Path | str:
+    """The copy to delete under, from the variable the adapter sets, or why there is none: it
+    must be an absolute directory that exists, never relative to wherever the process runs."""
+    if not text:
+        return f"Sin {ROOT_VARIABLE}: no se borra nada."
+    given = Path(text)
+    if not given.is_absolute():
+        return f"{ROOT_VARIABLE} no es una ruta absoluta: no se borra nada."
+    try:
+        root = given.resolve(strict=True)
+    except OSError:
+        return f"{ROOT_VARIABLE} no existe: no se borra nada."
+    return root if root.is_dir() else f"{ROOT_VARIABLE} no es un directorio: no se borra nada."
+
+
 def main(argv: list[str]) -> int:
-    root_text = os.environ.get(ROOT_VARIABLE)
-    if not root_text:
-        print(f"Sin {ROOT_VARIABLE}: no se borra nada.", file=sys.stderr)
+    root = root_of(os.environ.get(ROOT_VARIABLE))
+    if isinstance(root, str):
+        print(root, file=sys.stderr)
         return 2
     if not argv:
         print("Uso: lictor_remove.py <ruta> [<ruta>...]", file=sys.stderr)
         return 2
-    root = Path(root_text).resolve(strict=True)
     found = [judged(root, raw) for raw in argv]
     refused = [why for why in found if isinstance(why, str)]
     if refused:

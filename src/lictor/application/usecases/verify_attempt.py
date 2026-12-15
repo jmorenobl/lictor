@@ -133,6 +133,7 @@ from lictor.domain.rules import (
     suppression_matches,
     suppressions_not_moved,
 )
+from lictor.domain.scratch import ScratchArea
 from lictor.domain.verdicts import (
     Crashed,
     Execution,
@@ -676,7 +677,10 @@ class VerifyAttempt:
             blind = excluded_everything(green_files, req.code_paths)
             if blind is not None:
                 return self._fail(req, _Failure(REFACTOR_SCOPE, blind))
-        scope = green_scope(self.vcs, req.refactor_of, req.baseline, req.code_paths)
+        area = ScratchArea(
+            tuple(req.paths_writable), tuple(req.paths_protected), tuple(req.paths_generated)
+        )
+        scope = green_scope(self.vcs, req.refactor_of, req.baseline, req.code_paths, area)
         outside = out_of_scope(scope, self.vcs.changes(self._tree(req)), req.code_paths)
         if outside:
             failure = _Failure(

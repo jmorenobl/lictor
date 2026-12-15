@@ -6,6 +6,7 @@ import pytest
 
 from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CommandControl, ReaderControl
+from lictor.domain.duplication import Duplication
 from lictor.domain.model import (
     AgentSignal,
     AgentStatus,
@@ -34,9 +35,21 @@ from lictor.domain.refactor import (
     score_misses,
     settled_without_verifying,
     skip_reason_of,
+    structure_misses,
     unit_tests_rule,
 )
-from lictor.domain.reports import CoverageReport, FunctionComplexity, JUnitReport
+from lictor.domain.reports import (
+    Clone,
+    CloneOccurrence,
+    CodeFile,
+    ComplexityReport,
+    CoverageReport,
+    DeadModule,
+    DuplicationReport,
+    FunctionComplexity,
+    JUnitReport,
+    StructureReport,
+)
 from lictor.domain.results import (
     CommandEntry,
     Executed,
@@ -48,6 +61,7 @@ from lictor.domain.results import (
     Skipped,
     Unjudged,
 )
+from lictor.domain.structure import Structure
 from lictor.domain.verdicts import Execution, Failed, Passed
 
 _RAN = Ran(("cmd",), Execution(0, 60), "log")
@@ -372,6 +386,13 @@ def test_a_record_carries_everything_but_the_scenario() -> None:
     }
 
 
+def test_a_record_with_nothing_measured_keeps_null_open() -> None:
+    """Nothing measured what it left: not «nothing open» (0.36.0)."""
+    record = RefactorRecord("A-001", "skipped", 1, skipped="no_measures", open=None)
+
+    assert record.data()["open"] is None
+
+
 def test_a_skipped_record_says_why_and_what_was_outside() -> None:
     """Amendment of 0.31.0 of ADR-0010: a refactor with nothing to ask is never called."""
     record = RefactorRecord("A-001", "skipped", 1, skipped="no_findings", outside=Outside(2, 1))
@@ -442,3 +463,97 @@ def test_the_guarded_texts_are_whole() -> None:
         ", salga de lo que cambió el escenario o deje más sin probar que el verde; quitar código\n"
         "probado no cuenta en contra"
     )
+
+
+# Dead modules (0.36.0): a count a refactor may not raise, kept through the checkpoint.
+
+_SHADOWED = DeadModule("src/a.py", "shadowed", "src/a/__init__.py")
+_EMPTY = DeadModule("src/b.py", "empty")
+_STRUCTURE = CommandControl(id="estructura", level="L1", run="s {out}", report="structure")
+
+
+def _structure(*modules: DeadModule) -> Measure:
+    found = Structure(modules)
+    return Measure(misses=structure_misses(found), findings=found)
+
+
+def test_a_structure_control_measures_its_dead_modules() -> None:
+    report = StructureReport((_SHADOWED, _EMPTY))
+    entry = CommandEntry(_STRUCTURE, Executed(_RAN, Judged(report, Failed("muertos"))))
+
+    assert oracle_measures([entry]) == {
+        "estructura": Measure(misses=(("modules", 2),), findings=Structure((_SHADOWED, _EMPTY)))
+    }
+    assert structure_misses(Structure()) == (("modules", 0),)
+
+
+def test_a_duplication_and_a_complexity_control_measure_their_findings() -> None:
+    clone = Clone(
+        (CloneOccurrence("src/a.py", 1, 5, 0, 60), CloneOccurrence("src/b.py", 1, 5, 0, 60))
+    )
+    duplication = DuplicationReport(50, (CodeFile("src/a.py", 100, ((0, 60),)),), (clone,))
+    cx = CommandControl(id="cx", level="L1", run="c {out}", report="complexity", limit=10)
+    complexity = ComplexityReport((FunctionComplexity("src/a.py", "f", 1, 12, 9),))
+    dup = CommandControl(id="dup", level="L1", run="d {out}", report="duplication")
+    entries = [
+        CommandEntry(dup, Executed(_RAN, Judged(duplication, Passed()))),
+        CommandEntry(cx, Executed(_RAN, Judged(complexity, Passed()))),
+    ]
+
+    found = oracle_measures(entries)
+
+    assert found["dup"] == Measure(
+        misses=(("duplicated", 60),), findings=Duplication(50, 60, (clone,))
+    )
+    assert found["cx"].misses == (("excess", 2), ("peak", 2))
+    assert isinstance(found["cx"].findings, OverLimit)
+
+
+def test_dead_modules_go_through_the_checkpoint_as_they_were() -> None:
+    measures = {"estructura": _structure(_SHADOWED, _EMPTY), "vacia": _structure()}
+
+    record = measures_record(measures)
+
+    assert record["estructura"]["findings"] == {
+        "kind": "structure",
+        "modules": [
+            ["src/a.py", "shadowed", "src/a/__init__.py"],
+            ["src/b.py", "empty", None],
+        ],
+    }
+    assert measures_from_record(record) == measures
+
+
+@pytest.mark.parametrize(
+    "modules",
+    [
+        None,
+        "src/a.py",
+        [["src/a.py", "empty", "src/a/__init__.py"]],
+        [["src/a.py", "shadowed", None]],
+        [["src/a.py", "otro", None]],
+        [[1, "empty", None]],
+        [["src/a.py", "empty"]],
+        [["src/b.py", "empty", None], ["src/a.py"]],
+    ],
+)
+def test_dead_modules_out_of_their_shape_read_as_unmeasured(modules: object) -> None:
+    record = {
+        "estructura": {
+            "passed": None,
+            "misses": {"modules": 1},
+            "findings": {"kind": "structure", "modules": modules},
+        }
+    }
+
+    assert measures_from_record(record)["estructura"] == Measure(misses=(("modules", 1),))
+
+
+def test_more_dead_modules_than_the_green_is_a_regression_and_as_many_is_not() -> None:
+    green = {"estructura": _structure(_EMPTY)}
+
+    assert refactor_regressions(green, {"estructura": _structure(_EMPTY, _SHADOWED)}) == [
+        "estructura: módulos muertos: 2, y en el verde 1"
+    ]
+    assert refactor_regressions(green, {"estructura": _structure(_SHADOWED)}) == []
+    assert refactor_regressions(green, {"estructura": _structure()}) == []

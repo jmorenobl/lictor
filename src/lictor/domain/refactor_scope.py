@@ -25,7 +25,6 @@ from lictor.domain.open_findings import ID_LETTER, FindingKind, OpenFinding
 from lictor.domain.refactor import Findings, Measure, Outside, SkipReason
 from lictor.domain.reports import Clone, DeadModule, FunctionComplexity
 from lictor.domain.rules import path_within
-from lictor.domain.scratch import scratch_paths
 from lictor.domain.structure import Structure, module_line
 
 REFACTOR_SCOPE = "L0-alcance"
@@ -129,16 +128,16 @@ def refactor_scope(
     changed: ChangedLines,
     code: CodePaths,
     findings: Iterable[Findings],
-    added: Iterable[str] = (),
+    scratch: Sequence[str] = (),
 ) -> RefactorScope:
     """The scope of a refactor, from what a change wrote and what the measures found.
 
     A function is named when a line of it is on the change's lines, a nested one and the one that
     holds it alike: both are what the agent reads there. A clone is named when one of its places
     is, and its other places open their files. A dead module is named when the change changed it,
-    or a file of the package that shadows it; a file the change added (`added`) with a scratch
-    name is named too. Without a measure nothing of it is named, and the files come from the diff
-    alone.
+    or a file of the package that shadows it; `scratch` are the files the change added with a
+    scratch name where an agent may rename them (`scratch_paths`), named too. Without a measure
+    nothing of it is named, and the files come from the diff alone.
     """
     found = list(findings)
     functions = _named_functions(changed, _of(found, OverLimit))
@@ -148,7 +147,7 @@ def refactor_scope(
     modules = tuple(
         m for s in _of(found, Structure) for m in s.modules if _module_touched(changed, m)
     )
-    return RefactorScope(files, reached - files, functions, clones, modules, scratch_paths(added))
+    return RefactorScope(files, reached - files, functions, clones, modules, tuple(scratch))
 
 
 def _module_touched(changed: ChangedLines, module: DeadModule) -> bool:
@@ -337,9 +336,19 @@ def function_key(function: FunctionComplexity, among: Sequence[FunctionComplexit
     return f"{function.file}::{function.function}{line}"
 
 
-def clone_key(clone: Clone) -> str:
-    """What ties a declared reason to a clone: the files of its places."""
-    return "clon:" + ",".join(sorted({o.file for o in clone.occurrences}))
+def clone_key(clone: Clone, among: Sequence[Clone]) -> str:
+    """What ties a declared reason to a clone: the files of its places, and where its first
+    place starts when another clone of `among` has the same files (two families between the same
+    two files would otherwise share an id in the prompt and a reason)."""
+    files = _clone_files(clone)
+    repeated = sum(1 for c in among if _clone_files(c) == files)
+    first = clone.occurrences[0]
+    where = f"@{first.file}:{first.first_line}" if repeated > 1 else ""
+    return "clon:" + ",".join(files) + where
+
+
+def _clone_files(clone: Clone) -> list[str]:
+    return sorted({o.file for o in clone.occurrences})
 
 
 def scope_findings(
@@ -368,7 +377,7 @@ def _functions_named(scope: RefactorScope, cid: str, found: object) -> list[Open
 def _clones_named(scope: RefactorScope, cid: str, found: object) -> list[OpenFinding]:
     if not isinstance(found, Duplication):
         return []
-    return [_clone_finding(cid, c) for c in scope.clones_of(found)]
+    return [_clone_finding(cid, c, found) for c in scope.clones_of(found)]
 
 
 def _modules_named(scope: RefactorScope, cid: str, found: object) -> list[OpenFinding]:
@@ -400,14 +409,14 @@ def _function_finding(cid: str, function: FunctionComplexity, over: OverLimit) -
     )
 
 
-def _clone_finding(cid: str, clone: Clone) -> OpenFinding:
+def _clone_finding(cid: str, clone: Clone, duplication: Duplication) -> OpenFinding:
     first = clone.occurrences[0]
     return OpenFinding(
         "duplication",
         cid,
         first.file,
         clone_line(clone),
-        clone_key(clone),
+        clone_key(clone, duplication.clones),
         first.first_line,
         first.last_line,
     )

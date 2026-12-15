@@ -552,8 +552,11 @@ def test_the_refactor_hears_how_to_leave_a_finding_open_and_to_delete(tmp_path: 
     task = _task(executor)
     assert "Cada una es tu objetivo: tiene que quedar en 10 o menos." in task.prompt
     assert 'terminando tu respuesta con una línea `LICTOR: OPEN {"C1": "<motivo' in task.prompt
-    assert "- Para borrar un fichero, ejecuta `" in task.prompt
-    assert any(t.endswith("lictor_remove.py:*)") for t in task.allowed_tools)
+    [remove] = [t for t in task.allowed_tools if t.endswith("lictor_remove.py:*)")]
+    command = remove.removeprefix("Bash(").removesuffix(":*)")
+    assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
+    # What Bash admits is written from the same rules the call gets (0.36.0).
+    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
 
 
 def test_the_reasons_it_declares_are_kept_only_for_the_ids_it_was_shown(tmp_path: Path) -> None:
@@ -582,3 +585,39 @@ def test_a_file_the_green_added_with_a_scratch_name_is_asked_to_be_renamed(
     task = _task(executor)
     assert "- N1 tests/unit/test_tmp_probe.py" in task.prompt
     assert "Un fichero de tests se renombra o se integra en otro, nunca se borra" in task.prompt
+
+
+def test_two_clone_families_between_the_same_files_show_their_own_ids(tmp_path: Path) -> None:
+    """Looked up by a key of their files alone, both showed as `D2` and `D1` never appeared."""
+    first = Clone(
+        (CloneOccurrence("src/iva.py", 1, 5, 0, 60), CloneOccurrence("src/b.py", 1, 5, 0, 60))
+    )
+    second = Clone(
+        (CloneOccurrence("src/iva.py", 10, 15, 0, 60), CloneOccurrence("src/b.py", 20, 25, 0, 60))
+    )
+
+    _, executor, _, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        controls=[_DUPLICATION],
+        baseline=_repeated(first, second),
+    )
+
+    prompt = _task(executor).prompt
+    assert "- D1 src/iva.py:1-5 y src/b.py:1-5" in prompt
+    assert "- D2 src/iva.py:10-15 y src/b.py:20-25" in prompt
+
+
+def test_a_scratch_name_outside_what_the_agent_may_write_is_not_asked(tmp_path: Path) -> None:
+    """A feature, the driver's file or a document is no agent's to rename (0.36.0)."""
+    _, executor, _, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        controls=[_COMPLEXITY],
+        baseline=_over(12, 3),
+        added=["features/debug_mode.feature", "tests/acceptance/test_debug.py", "docs/probe.md"],
+    )
+
+    prompt = _task(executor).prompt
+    assert "nombre provisional" not in prompt
+    assert "debug_mode" not in prompt

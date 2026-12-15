@@ -283,9 +283,13 @@ def test_without_a_narrowed_check_the_loop_says_nothing(tmp_path: Path) -> None:
 def test_prompt_falls_back_when_the_profile_has_no_commands(tmp_path: Path) -> None:
     _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
 
-    prompt = executor.run.call_args.args[0].prompt
-    assert "no las relances sin haber cambiado nada.\n  - los tests del proyecto\n" in prompt
-    assert "Bash solo admite órdenes que empiecen por: ninguna." in prompt
+    task = executor.run.call_args.args[0]
+    assert "no las relances sin haber cambiado nada.\n  - los tests del proyecto\n" in task.prompt
+    # Lictor's delete command is the only one, and the prompt says so where it says what Bash
+    # admits: the two sentences never disagree (0.36.0).
+    command = _remove_command(task)
+    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
+    assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
 
 
 def test_the_prompt_says_the_generated_paths_only_take_new_files(tmp_path: Path) -> None:
@@ -750,9 +754,12 @@ def test_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> None:
         allowed_tools=["Bash(make:*)", "Read"],
     )
 
-    prompt = executor.run.call_args.args[0].prompt
+    task = executor.run.call_args.args[0]
+    prompt = task.prompt
     # F83: what Bash admits comes from the tools, by prefix; what checks the work, one per line.
-    assert "Bash solo admite órdenes que empiecen por: `make`." in prompt
+    assert f"Bash solo admite órdenes que empiecen por: `make`, `{_remove_command(task)}`." in (
+        prompt
+    )
     assert "no las relances sin haber cambiado nada.\n  - `make test`\n" in prompt
     assert "un intérprete o un script" in prompt
     assert "Lee con Read, Grep y Glob" in prompt
@@ -818,13 +825,18 @@ def _profile_rules(task: AgentTask) -> list[str]:
     return [rule for rule in task.allowed_tools if not rule.endswith("lictor_remove.py:*)")]
 
 
+def _remove_command(task: AgentTask) -> str:
+    """The command of Lictor's own delete rule in the call."""
+    [remove] = [rule for rule in task.allowed_tools if rule.endswith("lictor_remove.py:*)")]
+    return remove.removeprefix("Bash(").removesuffix(":*)")
+
+
 def test_every_implementer_can_delete_files_with_lictors_command(tmp_path: Path) -> None:
     """0.36.0: Edit and Write can't delete; Lictor's command, confined to the copy, can."""
     _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), check_commands=["tests"])
 
     task = executor.run.call_args.args[0]
-    [remove] = [rule for rule in task.allowed_tools if rule.endswith("lictor_remove.py:*)")]
-    command = remove.removeprefix("Bash(").removesuffix(":*)")
+    command = _remove_command(task)
     assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
     assert "-I -B" in command
 

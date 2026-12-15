@@ -7,6 +7,7 @@ still counts. A reason is the agent's own words, read only by the person: no rou
 or count reads it, and no later prompt carries it.
 """
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Final, Literal
@@ -100,9 +101,32 @@ def findings_of(value: object) -> tuple[OpenFinding, ...] | None:
     return tuple(f for f in found if f is not None)
 
 
-def design_record(found: Sequence[OpenFinding] | None) -> list[dict[str, object]] | None:
+# Why the design of the work wasn't measured (0.36.0), as `refactor_need` tells it: nothing
+# measured HEAD's tree, or a control of the code left no findings (`unmeasured`); or no control
+# measures the code and the work added no file with a scratch name (`no_controls`). Neither is
+# «nothing open»: the person is told which.
+DesignGap = Literal["unmeasured", "no_controls"]
+_GAPS: Final[Mapping[str, DesignGap]] = {"unmeasured": "unmeasured", "no_controls": "no_controls"}
+# What the end of a run tells of the design of the work: what stays open, or why nothing measured.
+type Design = tuple[OpenFinding, ...] | DesignGap
+
+
+def design_record(design: Design) -> list[dict[str, object]] | None:
     """What `run.finished` keeps of the design: each finding, or None when nothing measured it."""
-    return None if found is None else [finding.record() for finding in found]
+    return None if isinstance(design, str) else [finding.record() for finding in design]
+
+
+def design_gap(design: Design) -> DesignGap | None:
+    """What `run.finished` keeps of why nothing measured the design, or None if something did."""
+    return design if isinstance(design, str) else None
+
+
+def design_of(found: object, gap: object) -> Design:
+    """Read back what `design_record` and `design_gap` wrote; with neither, nothing measured."""
+    findings = findings_of(found)
+    if findings is not None:
+        return findings
+    return _GAPS.get(str(gap), "unmeasured")
 
 
 def with_reasons(
@@ -114,17 +138,15 @@ def with_reasons(
 
 def counts_text(findings: Sequence[OpenFinding], limits: Sequence[int] = ()) -> str:
     """The open findings counted by kind, in one phrase: «1 función por encima de 10 y 1 clon»."""
-    by_kind: dict[FindingKind, int] = {}
-    for finding in findings:
-        by_kind[finding.kind] = by_kind.get(finding.kind, 0) + 1
-    modules = by_kind.get("empty", 0) + by_kind.get("shadowed", 0)
+    by_kind = Counter(finding.kind for finding in findings)
+    modules = by_kind["empty"] + by_kind["shadowed"]
     limit = f" de {limits[0]}" if len(set(limits)) == 1 else " del límite"
     parts = [
-        *_counted(by_kind.get("complexity", 0), "función", "funciones", f" por encima{limit}"),
-        *_counted(by_kind.get("duplication", 0), "clon", "clones", ""),
+        *_counted(by_kind["complexity"], "función", "funciones", f" por encima{limit}"),
+        *_counted(by_kind["duplication"], "clon", "clones", ""),
         *_counted(modules, "módulo muerto", "módulos muertos", ""),
         *_counted(
-            by_kind.get("scratch", 0),
+            by_kind["scratch"],
             "fichero con nombre provisional",
             "ficheros con nombre provisional",
             "",
@@ -142,22 +164,25 @@ def _counted(count: int, one: str, many: str, tail: str) -> list[str]:
 
 
 UNMEASURED_DESIGN: Final[str] = "Diseño: sin medir en este run."
+_GAP_LINES: Final[Mapping[DesignGap, str]] = {
+    "unmeasured": UNMEASURED_DESIGN,
+    "no_controls": "Diseño: ningún control mide el código.",
+}
 
 
-def design_line(
-    found: Sequence[OpenFinding] | None, *, told: bool, limits: Sequence[int] = (), ref: str = ""
-) -> str:
+def design_line(design: Design, *, told: bool, limits: Sequence[int] = (), ref: str = "") -> str:
     """The sentence the run's last line adds on its design (0.36.0): what stays open on what the
-    work wrote, or that nothing measured it; nothing when there is nothing to say.
+    work wrote, or why nothing measured it; nothing when nothing is open.
 
     `told` says whether the run did anything to tell: a run that stopped before any work says
-    nothing of its design. The run never blocks a green for it: the sentence only tells.
+    nothing of what it didn't measure. The run never blocks a green for it: the sentence only
+    tells.
     """
-    if found is None:
-        return UNMEASURED_DESIGN if told else ""
-    counted = counts_text(found, limits)
+    if isinstance(design, str):
+        return _GAP_LINES[design] if told else ""
+    counted = counts_text(design, limits)
     if not counted:
         return ""
     since = f" del trabajo desde {ref}" if ref else " del trabajo"
-    verb = "sigue abierto" if len(found) == 1 else "siguen abiertos"
-    return f"Diseño{since}: {counted} {verb} (ver report.md)."
+    verb = "queda" if len(design) == 1 else "quedan"
+    return f"Diseño{since}: {verb} por cerrar {counted} (ver report.md)."

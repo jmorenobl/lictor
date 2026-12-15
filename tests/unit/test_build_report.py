@@ -1656,6 +1656,20 @@ def test_report_shows_how_much_code_is_repeated(tmp_path: Path) -> None:
     )
 
 
+def test_report_shows_how_many_modules_are_dead(tmp_path: Path) -> None:
+    """0.36.0: the structure measure, in one phrase beside its result, like the other two."""
+    controls: dict[str, object] = {
+        "structure": _executed(
+            mode="measure", passed=False, output="r/s.log", structure={"modules": 2}
+        ),
+    }
+
+    report = _report(tmp_path, [_verify_event(controls)])
+
+    section = report.split("## Puntuaciones")[1].split("##")[0]
+    assert "**structure** (IVA-001, intento 1): fallo, 2 módulos muertos" in section
+
+
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
@@ -2212,15 +2226,21 @@ def test_the_design_section_names_what_stays_open_with_the_refactors_reason(
 
 
 @pytest.mark.parametrize(
-    ("design_open", "line"),
-    [(None, "- *Sin medir en este run.*"), ([], "- *Nada abierto en lo que cambió el trabajo.*")],
+    ("design_open", "gap", "line"),
+    [
+        (None, "unmeasured", "- *Sin medir en este run.*"),
+        (None, None, "- *Sin medir en este run.*"),
+        (None, "no_controls", "- *Ningún control mide el código.*"),
+        ([], None, "- *Nada abierto en lo que cambió el trabajo.*"),
+    ],
 )
 def test_the_design_section_says_when_nothing_was_measured_or_nothing_stays(
-    tmp_path: Path, design_open: list[object] | None, line: str
+    tmp_path: Path, design_open: list[object] | None, gap: str | None, line: str
 ) -> None:
     run = _refactor_run("applied")
     finished = run[-1]
-    run[-1] = replace(finished, data={**finished.data, "design_open": design_open})
+    data = {**finished.data, "design_open": design_open, "design_gap": gap}
+    run[-1] = replace(finished, data=data)
 
     design = _report(tmp_path, run).split("## Diseño")[1].split("##")[0]
 

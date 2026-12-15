@@ -23,6 +23,7 @@ from typing import NoReturn
 
 from lictor.application.ports import Vcs
 from lictor.application.seal import hash_file, hash_tree
+from lictor.domain.controls import call_tools
 from lictor.domain.errors import CleanupError, EnvironmentUnavailableError, RunInProgressError
 from lictor.domain.model import CommandOutput
 from lictor.domain.removal import REMOVE_SCRIPT, remove_command, remove_rule
@@ -447,6 +448,11 @@ class LictorTools:
 
     remove: str  # the command, before the paths
     rule: str  # the Bash rule that allows it
+
+    def call_rules(self, agent_tools: Sequence[str], files_dir: str | None) -> tuple[str, ...]:
+        """The call's rules, as the call gets them and its prompt says what Bash admits: the
+        agent's as this call can run them, then this one (`call_tools`)."""
+        return call_tools(agent_tools, files_dir, (self.rule,))
 
 
 @contextlib.contextmanager

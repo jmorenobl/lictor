@@ -27,7 +27,12 @@ from lictor.application.ports import (
     Vcs,
     VerificationCommands,
 )
-from lictor.application.refactor_scope import declared_reasons, design_open, open_after
+from lictor.application.refactor_scope import (
+    FindingRules,
+    declared_reasons,
+    design_open,
+    open_after,
+)
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.agent_events import tokens_data
@@ -103,6 +108,7 @@ from lictor.domain.controls import (
     AgentCommands,
     Control,
     agent_commands,
+    code_controls,
     granted_tools,
     scenario_check,
 )
@@ -160,7 +166,7 @@ from lictor.domain.model import (
     ScenarioId,
     TurnLimits,
 )
-from lictor.domain.open_findings import OpenFinding, design_line, design_record
+from lictor.domain.open_findings import Design, design_gap, design_line, design_record
 from lictor.domain.person_tests import (
     WaitingTest,
     WaitRules,
@@ -230,7 +236,8 @@ from lictor.domain.rules import (
     with_mapping,
 )
 from lictor.domain.run_standing import Checkpoint
-from lictor.domain.stages import ResultBranch, committed_greens, final_reason
+from lictor.domain.scratch import ScratchArea
+from lictor.domain.stages import ResultBranch, committed_greens, final_reason, with_sentence
 from lictor.domain.unexecuted import UNEXECUTED, UNREAD_BY_PROFILE, unexecuted_record
 
 
@@ -656,10 +663,10 @@ class _GraphNodes:
         if at == "early" and not state.get("assertion_decision"):
             left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
             reason = f"{reason} {unasked_note(left, ending=True)}" if left else reason
-        reason = _with_waiting(reason, code, state)
-        # What stayed open of the design, before what the person decided and what is left.
+        # What stayed open of the design, before what waits and what is left to check.
         design = self._design(state)
         reason = self._with_design(reason, design, state, told=at != "early")
+        reason = _with_waiting(reason, code, state)
         reason = final_reason(
             with_decided_conflict(
                 reason, state.get("sealed_conflict"), state.get("conflict_decision")
@@ -680,8 +687,10 @@ class _GraphNodes:
             data={
                 "exit_code": code,
                 "reason": reason,
-                # What stays open on what the work wrote; None: nothing measured HEAD (0.36.0).
+                # What stays open on what the work wrote; None: nothing measured it, and
+                # `design_gap` says why (0.36.0).
                 "design_open": design_record(design),
+                "design_gap": design_gap(design),
                 "totals": state.get("totals", {}),
                 # What still waits, and what the probe's second run held (ADR-0026).
                 "person_waits": state.get("person_waits") or {},
@@ -695,36 +704,43 @@ class _GraphNodes:
             )
         return {"exit_code": code, "exit_reason": reason}
 
-    def _with_design(
-        self,
-        reason: str,
-        design: tuple[OpenFinding, ...] | None,
-        state: GraphState,
-        *,
-        told: bool,
-    ) -> str:
+    def _with_design(self, reason: str, design: Design, state: GraphState, *, told: bool) -> str:
         """The reason with what stays open of the design; a run that stopped before any work,
-        and moved nothing, says nothing of it."""
+        and moved nothing, says nothing of what it didn't measure."""
         line = design_line(
             design,
             told=told or self._moved(state),
             limits=_limits(state),
             ref=self.ctx.api_base_ref or "",
         )
-        return f"{reason} {line}" if line else reason
+        # `report` finishes again with the reason of a node that already finished: once is enough.
+        return with_sentence(reason, line) if line and line not in reason else reason
 
-    def _design(self, state: GraphState) -> tuple[OpenFinding, ...] | None:
-        """What stays open on what the work wrote, as HEAD measured it; None when what was
-        measured isn't HEAD's tree (no verified commit of the run, a commit by hand at a pause)."""
+    def _design(self, state: GraphState) -> Design:
+        """What stays open on what the work wrote, as HEAD measured it; `unmeasured` when what
+        was measured isn't HEAD's tree (no verified commit of the run, a commit by hand at a
+        pause)."""
         measured = state.get("head_measures")
         base = state.get("api_base")
         if not measured or not base:
-            return None
+            return "unmeasured"
         head = self.ctx.vcs.get_head_sha()
         if measured.get("tree") != self.ctx.vcs.get_tree(head):
-            return None
+            return "unmeasured"
         measures = measures_from_record(measured.get("measures") or {})
-        return design_open(self.ctx.vcs, base, measures, self.ctx.code_paths)
+        return design_open(self.ctx.vcs, base, measures, self._finding_rules())
+
+    def _finding_rules(self) -> FindingRules:
+        """What decides a change's findings beside the change, as every verification judges."""
+        return FindingRules(
+            self.ctx.code_paths,
+            ScratchArea(
+                tuple(self.ctx.paths_writable),
+                tuple(self.ctx.paths_protected),
+                tuple(self.ctx.generated.paths),
+            ),
+            code_controls(self.ctx.controls),
+        )
 
     def _moved(self, state: GraphState) -> bool:
         """Whether the run moved its branch: then its last line tells its design."""
@@ -1524,16 +1540,31 @@ class _GraphNodes:
         if not refactor_of:
             return {"open": None, "declared": dict(declared)}
         baseline = _baseline(state)
-        code = self.ctx.code_paths
-        reasons = declared_reasons(self.ctx.vcs, refactor_of, baseline, code, declared)
+        rules = self._finding_rules()
+        reasons = declared_reasons(self.ctx.vcs, refactor_of, baseline, rules, declared)
         found = open_after(
             self.ctx.vcs,
             (refactor_of, result or refactor_of),
             baseline if measures is None else measures,
-            code,
+            rules,
             reasons,
         )
         return {"open": found, "declared": dict(declared)}
+
+    def _left_open_told(self, state: GraphState, last_verify: Mapping[str, Any]) -> dict[str, Any]:
+        """What a verified refactor left open, before its commit: it only tells, so a failure
+        reading it is told as unmeasured and never keeps the refactor from its commit (M3)."""
+        declared = state.get("refactor_declared") or {}
+        verified = last_verify.get("candidate")
+        try:
+            return self._left_open(
+                state,
+                declared,
+                verified.get("sha") if isinstance(verified, Mapping) else None,
+                measures_from_record(last_verify.get("measures") or {}),
+            )
+        except Exception:  # told as unmeasured with the refactor, never swallowed silently
+            return {"open": None, "declared": dict(declared)}
 
     def _skipped_refactor(
         self, state: GraphState, scenario: Scenario, skipped: RefactorSkipped
@@ -1545,6 +1576,8 @@ class _GraphNodes:
             self._green_slot(state),
             skipped=skipped.reason,
             outside=skipped.outside,
+            # Nothing measures the code: not «nothing open» (0.36.0).
+            open=None if skipped.reason == "no_measures" else (),
         )
         self._refactored(state, record)
         return {"attempt_tree": None, "agent_signal": None, "refactor_outcome": "skipped"}
@@ -1626,13 +1659,7 @@ class _GraphNodes:
         last_verify = state.get("last_verify") or {}
         verified = last_verify.get("candidate")
         collateral = list(last_verify.get("collateral") or [])
-        measures = measures_from_record(last_verify.get("measures") or {})
-        left = self._left_open(
-            state,
-            state.get("refactor_declared") or {},
-            verified.get("sha") if isinstance(verified, Mapping) else None,
-            measures,
-        )
+        left = self._left_open_told(state, last_verify)
         try:
             committer.execute(
                 CommitRefactorRequest(

@@ -16,9 +16,11 @@ en su significado se anota en «Cambiado».
   `LICTOR: OPEN {"C1": "motivo"}`. Lo abierto se mide, nunca se declara: un refactor que baja una
   función sin llegar al límite se aplica, y el motivo solo lo lee la persona. `report.md` nombra
   lo abierto de cada refactor y añade la sección «Diseño»; la última línea del run dice
-  «Diseño del trabajo: 1 función por encima de 10 sigue abierto (ver report.md).», o «Diseño: sin
-  medir en este run.» si nada midió HEAD, y `run.finished` lo guarda en `design_open`. El diseño
-  nunca bloquea un verde ni cambia el código de salida.
+  «Diseño del trabajo: queda por cerrar 1 función por encima de 10 (ver report.md).»; «Diseño: sin
+  medir en este run.» si nada midió HEAD, y «Diseño: ningún control mide el código.» si ningún
+  control lo mide; `run.finished` lo guarda en `design_open` y `design_gap`. El diseño nunca
+  bloquea un verde ni cambia el código de salida. `lictor check` y `report.md` dicen cuántos
+  módulos muertos mide `structure`.
 - **Control `structure` en `python-uv@0.5`**: mide los módulos muertos, los que solo tienen su
   docstring (salvo `__init__.py` y `conftest.py`) y los que tapa un paquete con su mismo nombre
   (`x.py` junto a `x/__init__.py`). Mide sin bloquear, y un refactor no puede dejar más que su
@@ -26,10 +28,11 @@ en su significado se anota en «Cambiado».
   verde no lo cambiara, y solo borrarlo.
 - **Nombres provisionales**: un fichero que añade un escenario con `tmp`, `probe`, `scratch` o
   `debug` como palabra de su nombre (`test_tmp_probe.py`) se pide renombrar al refactor, en
-  cualquier perfil. Un fichero de tests se renombra, nunca se borra.
+  cualquier perfil, si está en `paths.writable` y no es generado. Un fichero de tests se renombra,
+  nunca se borra.
 - **El agente puede borrar ficheros.** El implementador y el refactor reciben una orden de Lictor,
   `lictor_remove.py`, que borra solo dentro de su copia (ni directorios, ni `.git`, ni `.lictor`;
-  todo o nada). Mover un fichero es crearlo con Write y borrar el viejo.
+  todo o nada), y el prompt la nombra también entre lo que Bash admite. Mover un fichero es crearlo con Write y borrar el viejo.
 
 ### Cambiado
 

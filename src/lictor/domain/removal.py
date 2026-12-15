@@ -10,8 +10,6 @@ refuses anything outside. What a deletion breaks, the gates judge as any change.
 import shlex
 from typing import Final
 
-# The directory of Lictor's own tools for one call, written into its command and its rule.
-LICTOR_TOOLS: Final[str] = "{lictor_tools}"
 REMOVE_SCRIPT: Final[str] = "lictor_remove.py"
 # The copy the call works in: the only root the command deletes under.
 REMOVE_ROOT_VARIABLE: Final[str] = "LICTOR_REMOVE_ROOT"

@@ -523,12 +523,14 @@ rename, the same thing.
      range). No profile module: newness is a git fact, and `generic` gets it too.
    - *(c) Deleting.* The implementer and the refactor (and the consolidation) get a command of
      Lictor's, not of the profile: `lictor_remove.py` (package data of Lictor, Python 3.12) in a
-     directory of Lictor's own copied to every such call (`lictor_tools_dir`, marker
-     `{lictor_tools}`, apart from the profile's `{lictor_files}`, so the profile's rules still drop
-     when its files aren't there and this one never does). The application composes the rule,
-     `Bash(<python> -I -B {lictor_tools}/lictor_remove.py:*)` with Lictor's interpreter; the
+     directory of Lictor's own copied to every such call (`lictor_tools_dir`, apart from the
+     profile's `{lictor_files}`, so the profile's rules still drop when its files aren't there and
+     this one never does). The application composes the rule with the directory's real path,
+     `Bash(<python> -I -B <directory>/lictor_remove.py:*)` with Lictor's interpreter, into the
+     call's rules (`call_tools`), from which the prompt's «Bash solo admite» is written too; the
      adapter only passes the call's copy (`task.cwd`) as `LICTOR_REMOVE_ROOT`, and the script
-     refuses to run without it, resolving every path against that root: no `..`, nothing
+     refuses to run without it, or with a root that isn't an absolute directory, resolving every
+     path against that root: no `..`, nothing
      absolute outside, no directory, no link out, all or nothing; it prints what it removed. A
      rule is a prefix, so the agent can't put another variable before it. The copy has no `.git`
      nor `.lictor` (`agent_workspace`); refusing them is defence, not need. A move is Write plus
@@ -614,8 +616,10 @@ rename, the same thing.
      on HEAD at the end, from `head_measures`, whether consolidation ran, was off, skipped or
      stopped; `null` when nothing measured HEAD (a run with no verified commit of its own, an early
      exit, a commit by hand at a pause), and then the last line says «Diseño: sin medir en este
-     run» instead of nothing. With findings it adds «Diseño: 1 función por encima de 10 y 1 clon
-     del trabajo siguen abiertos (ver report.md)». `_finish` is the only exit, so the rule goes
+     run» instead of nothing; with no control of the code and no scratch name (`refactor_need`'s
+     `no_controls`), `null` too, and «Diseño: ningún control mide el código» (`run.finished` keeps
+     which in `design_gap`). With findings it adds «Diseño del trabajo: quedan por cerrar 1 función
+     por encima de 10 y 1 clon (ver report.md)». `_finish` is the only exit, so the rule goes
      there. `report.md` gains «Diseño» (open findings with reasons) and «Consolidación»
      (attempts, cost); `status` says «consolidando».
    - *Graph, state, resume.* Three nodes (16 → 19), the first two `untrusted`; routing in

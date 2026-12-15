@@ -16,8 +16,10 @@ from lictor.domain.reports import (
     CloneOccurrence,
     CodeFile,
     ComplexityReport,
+    DeadModule,
     DuplicationReport,
     FunctionComplexity,
+    StructureReport,
 )
 
 _MIGRATIONS = ("src/*/migrations",)
@@ -74,6 +76,15 @@ def test_the_complexity_of_a_generated_file_is_not_measured() -> None:
     )
 
     assert without_generated(report, _MIGRATIONS) == ComplexityReport((kept,))
+    assert without_generated(report, ()) is report
+
+
+def test_a_generated_dead_module_is_not_measured() -> None:
+    """A migration with nothing but its docstring is the generator's, never a finding (0.36.0)."""
+    kept = DeadModule("src/prestamos/vacio.py", "empty")
+    report = StructureReport((DeadModule("src/prestamos/migrations/__main__.py", "empty"), kept))
+
+    assert without_generated(report, _MIGRATIONS) == StructureReport((kept,))
     assert without_generated(report, ()) is report
 
 

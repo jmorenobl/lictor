@@ -21,6 +21,8 @@ def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "tests" / "test_tmp_probe.py").write_text("", "utf-8")
     (root / ".git").mkdir()
     (root / ".git" / "HEAD").write_text("ref", "utf-8")
+    (root / ".lictor").mkdir()
+    (root / ".lictor" / "journal.jsonl").write_text("{}", "utf-8")
     (tmp_path / "fuera.py").write_text("", "utf-8")
     monkeypatch.setenv(REMOVE_ROOT_VARIABLE, str(root))
     return root
@@ -43,6 +45,7 @@ def test_it_deletes_the_files_it_is_given(copy: Path, capsys: pytest.CaptureFixt
     [
         ("../fuera.py", "está fuera de la copia"),
         (".git/HEAD", "no se puede borrar"),
+        (".lictor/journal.jsonl", "no se puede borrar"),
         (".", "está fuera de la copia"),
         ("src/app", "es un directorio"),
         ("src/nada.py", "no existe"),
@@ -77,6 +80,30 @@ def test_without_its_root_it_deletes_nothing(copy: Path, monkeypatch: pytest.Mon
     assert lictor_remove.main([]) == 2
 
 
+@pytest.mark.parametrize(
+    ("root", "why"),
+    [
+        ("copia", "no es una ruta absoluta"),
+        ("{tmp}/no-existe", "no existe"),
+        ("{tmp}/fuera.py", "no es un directorio"),
+    ],
+)
+def test_a_root_that_isnt_an_absolute_directory_deletes_nothing(
+    copy: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    root: str,
+    why: str,
+) -> None:
+    """A relative root would resolve against wherever the process runs, which the CLI decides."""
+    monkeypatch.chdir(copy.parent)
+    monkeypatch.setenv(REMOVE_ROOT_VARIABLE, root.format(tmp=copy.parent))
+
+    assert lictor_remove.main(["src/app/adapters.py"]) == 2
+    assert f"{REMOVE_ROOT_VARIABLE} {why}: no se borra nada." in capsys.readouterr().err
+    assert (copy / "src" / "app" / "adapters.py").exists()
+
+
 def test_the_call_gets_the_command_its_rule_allows_and_it_runs(copy: Path, tmp_path: Path) -> None:
     """The command runs with Lictor's interpreter, isolated, from a directory of its own."""
     project = tmp_path / "proyecto"
@@ -100,6 +127,13 @@ def test_the_call_gets_the_command_its_rule_allows_and_it_runs(copy: Path, tmp_p
     assert not (copy / "src" / "app" / "adapters.py").exists()
     assert not directory.exists()
     assert remove_text(None) == ""
+
+
+def test_the_prompt_says_how_to_delete_and_to_move() -> None:
+    assert remove_text("py rm.py") == (
+        "- Para borrar un fichero, ejecuta `py rm.py <ruta> [<ruta>…]` (rutas relativas a la "
+        "copia); para moverlo, créalo con Write en su sitio nuevo y borra el viejo así.\n"
+    )
 
 
 def test_a_path_given_twice_is_deleted_once(copy: Path) -> None:

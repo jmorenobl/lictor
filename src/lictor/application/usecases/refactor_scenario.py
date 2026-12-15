@@ -17,6 +17,7 @@ from typing import Final
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.refactor_scope import baseline_findings, green_scope
 from lictor.application.run_files import (
+    LictorTools,
     agent_files_dir,
     attempt_prefix,
     lictor_tools_dir,
@@ -34,7 +35,6 @@ from lictor.domain.controls import (
     Control,
     agent_command,
     agent_command_lines,
-    agent_tools_with_files,
     code_controls,
     refactor_measures,
     refactor_measures_text,
@@ -66,8 +66,6 @@ from lictor.domain.refactor_scope import (
     NO_CODE,
     CodePaths,
     RefactorScope,
-    clone_key,
-    function_key,
     outside_counts,
     outside_scope,
     refactor_need,
@@ -76,6 +74,7 @@ from lictor.domain.refactor_scope import (
     skip_reason,
 )
 from lictor.domain.removal import remove_text
+from lictor.domain.scratch import ScratchArea
 from lictor.domain.structure import Structure, refactor_structure_text
 
 ROLE: Final[AgentRole] = "refactor"
@@ -130,6 +129,13 @@ class RefactorScenarioRequest:
     code_paths: CodePaths = NO_CODE
     # What its verification has due, which its process gets too: the greens (ADR-0026).
     due: Sequence[str] | None = None
+
+    @property
+    def area(self) -> ScratchArea:
+        """Where a scratch name is the refactor's to close: what it may write, not generated."""
+        return ScratchArea(
+            tuple(self.paths_writable), tuple(self.paths_protected), tuple(self.generated.paths)
+        )
 
     @property
     def guidance(self) -> Guidance:
@@ -188,7 +194,9 @@ class RefactorScenario:
                 "La especificación o el driver cambiaron fuera de Lictor. "
                 "Edición manual detectada; ejecución terminada."
             )
-        scope = green_scope(self.vcs, request.refactor_of, request.baseline, request.code_paths)
+        scope = green_scope(
+            self.vcs, request.refactor_of, request.baseline, request.code_paths, request.area
+        )
         code = code_controls(request.controls)
         reason = skip_reason(refactor_need(scope, request.baseline, code))
         if reason is not None:
@@ -210,7 +218,7 @@ class RefactorScenario:
             lictor_tools_dir(request.project_root) as tools,
         ):
             files = str(files_dir) if files_dir is not None else None
-            prompt = self._prompt(request, template, files, scope, tools.remove)
+            prompt = self._prompt(request, template, files, scope, tools)
 
             sid = request.scenario.id.value
             prefix = attempt_prefix(request.project_root, request.run_id, sid, request.attempt_slot)
@@ -222,7 +230,7 @@ class RefactorScenario:
                 prompt_sha=prompt_sha,
                 cwd=request.project_root,
                 model=request.model,
-                allowed_tools=(*agent_tools_with_files(request.allowed_tools, files), tools.rule),
+                allowed_tools=tools.call_rules(request.allowed_tools, files),
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
@@ -265,7 +273,7 @@ class RefactorScenario:
         template: str,
         files: str | None,
         scope: RefactorScope,
-        remove: str,
+        tools: LictorTools,
     ) -> str:
         measures = _runnable_measures(request, files)
         code = code_controls(request.controls)
@@ -280,16 +288,16 @@ class RefactorScenario:
             ),
             "{cambiados}": ", ".join(changed) or "nada",
             "{alcance}": scope_rule(scope),
+            "{regla_borrar}": remove_text(tools.remove),
             "{refactor_hints}": request.refactor_hints,
             "{writable}": ", ".join(request.paths_writable),
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "refactor"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "refactor"),
-            "{regla_borrar}": remove_text(remove),
             "{regla_verdes}": greens_rule(len(request.green_ids), "refactor")
             + guarded_rule(request.guarded_ids),
             **agent_command_lines(
-                request.allowed_tools,
+                tools.call_rules(request.allowed_tools, files),
                 request.check_commands,
                 request.fixes,
                 files,
@@ -325,11 +333,13 @@ def _code_text(
     changed, each with its id; then the files it added with a scratch name, one line counting
     the rest (F84), and the rule of the public API (ADR-0017).
     """
-    ids = {finding.key: i for i, finding in scope_findings(scope, request.baseline)}
+    asked = scope_findings(scope, request.baseline)
     texts = [
-        text for control in controls if (text := _control_text(request, control, files, scope, ids))
+        text
+        for control in controls
+        if (text := _control_text(request, control, files, scope, asked))
     ]
-    texts.append(scratch_text(scope.scratch, ids))
+    texts.append(scratch_text(scope.scratch, {f.path: i for i, f in asked if f.control is None}))
     texts.append(outside_scope(baseline_findings(request.baseline), scope))
     # The public API has no findings to name: only what the green already broke (ADR-0017).
     if any(m.breaks is not None for m in request.baseline.values()):
@@ -342,44 +352,41 @@ def _control_text(
     control: CommandControl,
     files: str | None,
     scope: RefactorScope,
-    ids: Mapping[str, str],
+    asked: Sequence[tuple[str, OpenFinding]],
 ) -> str:
+    """One control's block, each finding with its id: `scope_findings` lists a control's
+    findings in the order its block names them, so the ids go by position, never by key."""
     measure = request.baseline.get(control.id)
     findings = measure.findings if measure else None
     text = _BLOCKS.get(control.report, _complexity_block)
-    return text(findings, scope, agent_command(control, files), ids)
+    labels = [i for i, finding in asked if finding.control == control.id]
+    return text(findings, scope, agent_command(control, files), labels)
 
 
 def _complexity_block(
-    findings: object, scope: RefactorScope, command: str | None, ids: Mapping[str, str]
+    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
 ) -> str:
     over = findings if isinstance(findings, OverLimit) else None
-    functions = scope.functions_of(over)
-    among = over.functions if over else ()
-    labels = [ids.get(function_key(f, among), "") for f in functions]
-    return refactor_complexity_text(over, functions, command, labels)
+    return refactor_complexity_text(over, scope.functions_of(over), command, labels)
 
 
 def _duplication_block(
-    findings: object, scope: RefactorScope, command: str | None, ids: Mapping[str, str]
+    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
 ) -> str:
     repeated = findings if isinstance(findings, Duplication) else None
-    named = scope.clones_of(repeated)
-    labels = [ids.get(clone_key(c), "") for c in named]
-    return refactor_duplication_text(repeated, named, command, labels)
+    return refactor_duplication_text(repeated, scope.clones_of(repeated), command, labels)
 
 
 def _structure_block(
-    findings: object, scope: RefactorScope, command: str | None, ids: Mapping[str, str]
+    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
 ) -> str:
     structure = findings if isinstance(findings, Structure) else None
     modules = [m for m in structure.modules if m in scope.modules] if structure else []
-    labels = [ids.get(m.file, "") for m in modules]
     return refactor_structure_text(structure, modules, command, labels)
 
 
 # The block of each kind of report that measures the code, by `report`; complexity otherwise.
-type _Block = Callable[[object, RefactorScope, str | None, Mapping[str, str]], str]
+type _Block = Callable[[object, RefactorScope, str | None, Sequence[str]], str]
 _BLOCKS: Final[Mapping[str, _Block]] = {
     "duplication": _duplication_block,
     "structure": _structure_block,

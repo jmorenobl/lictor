@@ -29,7 +29,6 @@ from lictor.domain.controls import (
     agent_command_lines,
     agent_measures,
     agent_measures_text,
-    agent_tools_with_files,
     code_controls,
     runnable_command,
 )
@@ -189,7 +188,7 @@ class ImplementScenario:
                 prompt_sha=prompt_sha,
                 cwd=request.project_root,
                 model=request.model,
-                allowed_tools=(*agent_tools_with_files(request.allowed_tools, files), tools.rule),
+                allowed_tools=tools.call_rules(request.allowed_tools, files),
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
@@ -254,7 +253,7 @@ class ImplementScenario:
             "{regla_tests_persona}": person_tests_rule(request.person_tests),
             "{bucle}": loop_rule(request.scenario_check, request.failed_at == "acceptance"),
             **agent_command_lines(
-                request.allowed_tools,
+                tools.call_rules(request.allowed_tools, files),
                 request.check_commands,
                 request.fixes,
                 files,

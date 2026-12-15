@@ -279,13 +279,16 @@ ejecutar, y el run lo salta.
 6. Dale el comando: `lictor run`, o `lictor run --branch <nombre>`.
    Va en su propio worktree y rama, `lictor/<nombre>`: la persona puede seguir haciendo commits.
    `lictor status`, en otra terminal, dice por dónde va. Tras cada verde que implementa, si las
-   medidas del código (complejidad, duplicación) encuentran algo en lo que cambió su escenario, un
-   refactor aparte mejora el diseño sin cambiar el comportamiento, solo en ese código (otro
-   fichero que ya existía lo descarta en `L0-alcance`): entra como un commit `refactor(<ID>)`
-   propio o se descarta, y el verde se queda; `"refactor": {"enabled": false}` lo apaga. Sin
-   hallazgos no se llama («omitido» en el informe), y un perfil sin controles que midan el código
-   no refactoriza nunca, salvo que el proyecto declare uno: las reglas de refactor del proyecto
-   (`hints`, `conventions`) solo llegan al agente junto a un hallazgo medido. Al acabar, la persona integra la rama (un merge o una pull request) y
+   medidas del código (complejidad, duplicación, módulos muertos) encuentran algo en lo que cambió
+   su escenario, o el escenario añadió un fichero con nombre provisional (`tmp`, `probe`,
+   `scratch`, `debug`), un refactor aparte mejora el diseño sin cambiar el comportamiento, solo en
+   ese código (otro fichero que ya existía lo descarta en `L0-alcance`): entra como un commit
+   `refactor(<ID>)` propio o se descarta, y el verde se queda; `"refactor": {"enabled": false}` lo
+   apaga. Sin hallazgos no se llama («omitido» en el informe); un perfil sin controles que midan el
+   código solo refactoriza por un nombre provisional, salvo que el proyecto declare uno: las
+   reglas de refactor del proyecto (`hints`, `conventions`) solo llegan al agente junto a un
+   hallazgo. La última línea del run dice lo que queda por cerrar del diseño del trabajo, que
+   nunca bloquea un verde, o que no se midió. Al acabar, la persona integra la rama (un merge o una pull request) y
    `lictor retire <nombre>` retira el worktree. Retira antes de borrar la rama: una pull
    request integrada con `--delete-branch` puede llevarse el worktree. La evidencia del run queda
    además en `.lictor/retired/` desde que termina.
@@ -303,7 +306,9 @@ ejecutar, y el run lo salta.
   queda también en `.lictor/runs/<run_id>/report.md`, para compararlos. Las secciones que más
   dicen son «Verificaciones» (qué puerta paró cada intento), «Intentos fallidos por nivel»,
   «Cuarentenas», «Drivers rechazados», «Denegaciones» (órdenes que el agente intentó y no podía),
-  «Verdes colaterales», «Refactors» (cómo acabó cada uno y dónde falló el descartado) y
+  «Verdes colaterales», «Refactors» (cómo acabó cada uno, dónde falló el descartado y qué dejó
+  abierto, con el motivo que dio), «Diseño» (lo que queda por cerrar en lo que escribió el
+  trabajo, o por qué no se midió) y
   «Verdes registrados a mano» (afirmados por una persona, en un run o con `lictor register`, o
   commits a mano).
 - Si hace falta más: `.lictor/runs/<run_id>/<escenario o driver>/`, con el prompt de cada intento

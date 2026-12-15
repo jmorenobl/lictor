@@ -1,5 +1,7 @@
 """What a refactor leaves open, and the reasons it declares (0.36.0, ADR-0010)."""
 
+from dataclasses import replace
+
 import pytest
 
 from lictor.domain.declared_open import (
@@ -12,9 +14,12 @@ from lictor.domain.marked_line import json_object, marked_text
 from lictor.domain.model import OpenDeclaration
 from lictor.domain.open_findings import (
     UNMEASURED_DESIGN,
+    Design,
     OpenFinding,
     counts_text,
+    design_gap,
     design_line,
+    design_of,
     design_record,
     findings_of,
     with_reasons,
@@ -104,6 +109,30 @@ def test_a_finding_reads_back_what_it_kept(finding: OpenFinding) -> None:
     assert OpenFinding.of(finding.record()) == finding
 
 
+@pytest.mark.parametrize(
+    ("change", "read"),
+    [
+        ({"key": None}, replace(_FUNCTION, key="src/a.py")),
+        ({"control": 3}, replace(_FUNCTION, control=None)),
+        ({"line": True, "end_line": "20"}, replace(_FUNCTION, line=None, end_line=None)),
+        ({"amount": 12}, replace(_FUNCTION, amount="")),
+        ({"reason": ["x"]}, _FUNCTION),
+        ({"reason": "porque sí"}, replace(_FUNCTION, reason="porque sí")),
+    ],
+)
+def test_a_field_out_of_its_shape_reads_as_its_default(
+    change: dict[str, object], read: OpenFinding
+) -> None:
+    assert OpenFinding.of({**_FUNCTION.record(), **change}) == read
+
+
+@pytest.mark.parametrize(
+    "change", [{"path": None}, {"subject": 1}, {"kind": None}, {"kind": "complejidad"}]
+)
+def test_a_finding_without_its_kind_path_or_subject_is_dropped(change: dict[str, object]) -> None:
+    assert OpenFinding.of({**_FUNCTION.record(), **change}) is None
+
+
 def test_a_finding_that_cant_be_read_is_dropped() -> None:
     assert OpenFinding.of({"kind": "otro", "path": "a", "subject": "a"}) is None
     assert OpenFinding.of("texto") is None
@@ -144,15 +173,33 @@ def test_the_findings_are_counted_by_kind() -> None:
     assert counts_text([]) == ""
 
 
+def test_each_kind_is_counted_in_the_plural_and_modules_together() -> None:
+    empty = OpenFinding("empty", "structure", "src/e.py", "src/e.py", "src/e.py")
+    scratch = OpenFinding("scratch", None, "src/tmp.py", "src/tmp.py", "src/tmp.py")
+
+    assert counts_text([_CLONE, _CLONE]) == "2 clones"
+    assert counts_text([_MODULE, empty]) == "2 módulos muertos"
+    assert counts_text([empty]) == "1 módulo muerto"
+    assert counts_text([_SCRATCH, scratch]) == "2 ficheros con nombre provisional"
+    assert counts_text([_FUNCTION, _FUNCTION]) == "2 funciones por encima del límite"
+    assert counts_text([_CLONE, _SCRATCH]) == "1 clon y 1 fichero con nombre provisional"
+    assert counts_text([_FUNCTION, _CLONE, _MODULE], [12]) == (
+        "1 función por encima de 12, 1 clon y 1 módulo muerto"
+    )
+
+
 def test_the_last_line_names_what_stays_open_since_the_base() -> None:
-    line = design_line([_FUNCTION, _CLONE], told=True, limits=[10], ref="master")
+    line = design_line((_FUNCTION, _CLONE), told=True, limits=[10], ref="master")
 
     assert line == (
-        "Diseño del trabajo desde master: 1 función por encima de 10 y 1 clon siguen abiertos "
+        "Diseño del trabajo desde master: quedan por cerrar 1 función por encima de 10 y 1 clon "
         "(ver report.md)."
     )
-    assert design_line([_CLONE], told=True) == (
-        "Diseño del trabajo: 1 clon sigue abierto (ver report.md)."
+    assert design_line((_CLONE,), told=True) == (
+        "Diseño del trabajo: queda por cerrar 1 clon (ver report.md)."
+    )
+    assert design_line((_CLONE,), told=False) == (
+        "Diseño del trabajo: queda por cerrar 1 clon (ver report.md)."
     )
 
 
@@ -160,11 +207,29 @@ def test_nothing_open_says_nothing() -> None:
     assert design_line((), told=True) == ""
 
 
-def test_nothing_measured_says_so_only_when_the_run_did_something() -> None:
-    assert design_line(None, told=True) == UNMEASURED_DESIGN
-    assert design_line(None, told=False) == ""
+def test_nothing_measured_says_why_only_when_the_run_did_something() -> None:
+    assert design_line("unmeasured", told=True) == UNMEASURED_DESIGN
+    assert design_line("no_controls", told=True) == "Diseño: ningún control mide el código."
+    assert design_line("unmeasured", told=False) == ""
+    assert design_line("no_controls", told=False) == ""
 
 
-def test_run_finished_keeps_each_finding_or_null_when_nothing_measured() -> None:
-    assert design_record(None) is None
-    assert design_record([_CLONE]) == [_CLONE.record()]
+def test_run_finished_keeps_each_finding_or_null_and_why() -> None:
+    assert design_record("unmeasured") is None
+    assert design_record("no_controls") is None
+    assert design_record((_CLONE,)) == [_CLONE.record()]
+    assert design_record(()) == []
+    assert design_gap("no_controls") == "no_controls"
+    assert design_gap("unmeasured") == "unmeasured"
+    assert design_gap((_CLONE,)) is None
+    assert design_gap(()) is None
+
+
+@pytest.mark.parametrize("design", [(), (_CLONE,), "unmeasured", "no_controls"])
+def test_the_design_reads_back_what_run_finished_kept(design: Design) -> None:
+    assert design_of(design_record(design), design_gap(design)) == design
+
+
+def test_a_design_with_nothing_kept_was_not_measured() -> None:
+    assert design_of(None, None) == "unmeasured"
+    assert design_of(None, "otro") == "unmeasured"
