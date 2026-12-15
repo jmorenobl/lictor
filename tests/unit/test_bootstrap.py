@@ -158,7 +158,7 @@ def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) ->
     """`python-uv`'s `suite` only runs in `lictor check`: no attempt of a run pays for it."""
     config = {
         "profile": "python-uv@0.4",
-        "backend": {"kind": "fake", "model": "claude-sonnet-4-5-20250929"},
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
     }
     (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
 
