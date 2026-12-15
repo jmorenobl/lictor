@@ -7,6 +7,16 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Las ejecuciones del rojo que juzgan solos los tests nuevos vuelven a ir solas en proyectos
+  sin marcas de pytest-bdd.** `lictor_targets` elegía los tests por las marcas, y un proyecto
+  cuyo `pytest_bdd_apply_tag` devuelve `True` (para `--strict-markers`) no deja ninguna: cada
+  ejecución «sola» corría la aceptación entera. Ahora Lictor le pasa la identidad de cada test tal
+  como la dio el informe del rojo (`classname` y `name`), y las marcas quedan de respaldo.
+  `driver.measured` anota en `crowded` cada ejecución que debía ir sola y corrió más tests, y el
+  informe lo dice.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

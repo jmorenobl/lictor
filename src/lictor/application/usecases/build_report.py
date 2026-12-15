@@ -37,6 +37,7 @@ from lictor.domain.driver_measures import (
     DriverMeasures,
     InterfaceMeasure,
     StubMeasure,
+    crowded_text,
     lone_catches,
     measures_from_record,
 )
@@ -767,6 +768,7 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Tests que prueba un solo valor",
         *_lone_catch_lines(info["driver_measures"]),
+        *_crowded_lines(info["driver_measures"]),
         "",
         "## Datos de un Dado que no llegan al código",
         *_unused_given_lines(info["driver_measures"]),
@@ -834,6 +836,16 @@ def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[st
         "",
         *(f"- **{sid}**: solo con `{name}`" for sid, name in sorted(lone.items())),
     ]
+
+
+def _crowded_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
+    """The runs of the last red check that should have judged tests alone and ran more (0.36.0):
+    told under the section of what the constants proved, which those runs measured."""
+    if not entries:
+        return []
+    last = max(entries, key=lambda entry: entry[:2])[2]
+    told = crowded_text(last.crowded)
+    return ["", f"*{told}*"] if told else []
 
 
 def _retired_lines(info: Mapping[str, Any]) -> list[str]:

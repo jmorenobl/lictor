@@ -21,6 +21,7 @@ from lictor.application.run_files import (
     verification_tree,
 )
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.domain.driver_measures import Crowded
 from lictor.domain.errors import DriverError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.interface_proof import (
@@ -44,7 +45,7 @@ from lictor.domain.rules import (
     stub_lines,
 )
 from lictor.domain.value_runs import ValueGroup, value_groups
-from lictor.domain.verdicts import Crashed, Execution, trust
+from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,9 @@ class AcceptanceSetup:
     impostors: Impostors | None = None
     # The variable that tells the profile's plugins the scenarios a run judges (None: run them all).
     targets_variable: str | None = None
+    # Each scenario's test as the red run's report named it, (classname, name): what the plugins
+    # select a run's tests by, whatever marks the project leaves (0.36.0). Empty: by the IDs.
+    identities: Mapping[str, tuple[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -179,6 +183,8 @@ class InterfaceCheck:
         self.reader = reader
         # Told of each run of the acceptance, with its report and how long it took.
         self._on_run = on_run
+        # The runs told to judge tests alone that ran more of them (0.36.0); the caller resets it.
+        self.crowded: list[Crowded] = []
 
     def prove(self, proving: Proving) -> InterfaceRuns | RunBroken:
         """Run the acceptance once per mode of the impostor, each in a clean clone of its revision.
@@ -411,14 +417,34 @@ class InterfaceCheck:
         snapshot.verify_and_restore()
         if self._on_run is not None:
             self._on_run(out_file, output.duration_ms)
+        self._count_alone(setup, out_file, extra_env or {})
         return cmd_args, output, snapshot.changes
+
+    def _count_alone(self, setup: AcceptanceSetup, out_file: Path, env: Mapping[str, str]) -> None:
+        """Note a run told to judge some tests alone whose report had more: a fact of its
+        report, never of the plugin's word."""
+        told = env.get(setup.targets_variable) if setup.targets_variable else None
+        if told is None:
+            return
+        wanted = len(json.loads(told))
+        ran = len(report_cases(self.reader.read(out_file)))
+        if ran > wanted:
+            self.crowded.append(Crowded(out_file.parent.name, wanted, ran))
 
 
 def targets_env(setup: AcceptanceSetup, targets: Sequence[str] | None) -> dict[str, str]:
-    """The variable that tells the profile's plugins which scenarios a run judges alone."""
+    """The variable that tells the profile's plugins which tests a run judges alone: each
+    scenario's by the identity the red run's report gave it, or its bare ID without one."""
     if targets is None or setup.targets_variable is None:
         return {}
-    return {setup.targets_variable: json.dumps(list(targets))}
+    return {setup.targets_variable: json.dumps([_target(setup, sid) for sid in targets])}
+
+
+def _target(setup: AcceptanceSetup, sid: str) -> str | dict[str, str]:
+    identity = setup.identities.get(sid)
+    if identity is None:
+        return sid
+    return {"id": sid, "classname": identity[0], "name": identity[1]}
 
 
 def _gherkin_targets(

@@ -496,6 +496,13 @@ class CheckRed:
         # The signature of each failed test in each run with the stubs at a constant (S69).
         self._constant_signs: list[Mapping[str, str]] = []
         self.interface = InterfaceCheck(environment, vcs, self.reader, on_run=self._ran)
+        # Each scenario's test as this red check's red run reported it: what a run of some tests
+        # alone selects them by (0.36.0).
+        self._identities: dict[str, tuple[str, str]] = {}
+
+    def _setup(self, request: CheckRedRequest) -> AcceptanceSetup:
+        """How the acceptance runs, with the identity of each test the red run reported."""
+        return replace(request.setup, identities=dict(self._identities))
 
     def execute(self, request: CheckRedRequest) -> CheckRedResult:
         """Run acceptance tests, check red rule, and seal driver if fresh and valid."""
@@ -508,6 +515,8 @@ class CheckRed:
         self._step_name = step_dir.name
         self._measures_recorded = False
         self._constant_signs = []
+        self._identities = {}
+        self.interface.crowded = []
 
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
@@ -704,7 +713,7 @@ class CheckRed:
         if face is None or face.gherkin is None or request.impostors is None:
             return None
         judged = ToProve(ids, stubs_at=request.impostors.replacements[0], wrap_stubs=True)
-        proving = Proving(request.setup, request.scenario_ids, step_dir, rev, face, judged)
+        proving = Proving(self._setup(request), request.scenario_ids, step_dir, rev, face, judged)
         told = {"mode": face.control, "given": True}
         control = self.interface.gherkin_run(
             proving, proving.evidence("dado", face.control), told, ids
@@ -934,7 +943,7 @@ class CheckRed:
                 changed, count = declared_variant(text, variant)
                 if count:
                     path.write_bytes(changed.encode("utf-8"))
-            ran = self.interface.run_suite(request.setup, run_dir / "acceptance.xml", clone)
+            ran = self.interface.run_suite(self._setup(request), run_dir / "acceptance.xml", clone)
         broken = self._after_run(request, run_dir, ran)
         if broken is not None:
             return broken
@@ -1067,7 +1076,8 @@ class CheckRed:
         there, and hashes it then. It measures the attempt as a repair too (0.33.0): a blocking
         control that may still reject it judges the whole driver, never one test.
         """
-        self._record_measures(request, step_dir, measures_record(measures), judging.judgement())
+        crowded = replace(measures, crowded=tuple(self.interface.crowded))
+        self._record_measures(request, step_dir, measures_record(crowded), judging.judgement())
 
     def _record_measures(
         self,
@@ -1210,7 +1220,7 @@ class CheckRed:
         tree: Path,
     ) -> tuple[CheckRedResult, _Registration | None]:
         out_file = step_dir / "acceptance.xml"
-        command, output, tampered = self.interface.run_suite(request.setup, out_file, tree)
+        command, output, tampered = self.interface.run_suite(self._setup(request), out_file, tree)
         save_output(step_dir / "acceptance.log", command, output)
         if tampered:
             reason = describe_tampering(tampered)
@@ -1247,6 +1257,7 @@ class CheckRed:
             rejection = _mapping_rejection(request, reason, cases, raw_output)
             return self._reject_or_raise(request, step_dir, rejection), None
 
+        self._identities = {sid: (case.classname, case.name) for sid, case in mapped.items()}
         extra = unmapped_cases(cases, mapped)
         if request.driver_fresh and extra:
             names = ", ".join(case.name for case in extra)
@@ -1424,10 +1435,10 @@ class CheckRed:
         with verification_tree(self.vcs, rev, request.project_root) as clone:
             self.interface.impersonate(clone, request.oracle, impostors.pattern, replacement.code)
             ran = self.interface.run_suite(
-                request.setup,
+                self._setup(request),
                 run_dir / "acceptance.xml",
                 clone,
-                targets_env(request.setup, targets),
+                targets_env(self._setup(request), targets),
             )
         broken = self._after_run(request, run_dir, ran)
         output = ran[1]
@@ -1444,7 +1455,7 @@ class CheckRed:
         self, request: CheckRedRequest, run_dir: Path, ran: SuiteRun
     ) -> _Rejection | None:
         """Keep a run of the impostors' log, and say if it tampered or changed the environment."""
-        broken = self.interface.after_run(request.setup, run_dir, ran)
+        broken = self.interface.after_run(self._setup(request), run_dir, ran)
         return None if broken is None else _broken(broken)
 
     def _prove_interface(
@@ -1456,7 +1467,9 @@ class CheckRed:
         judged: ToProve,
     ) -> InterfaceRuns | _Rejection:
         """The impostor of the interface over `judged`, each run mapping every scenario."""
-        proving = Proving(request.setup, request.scenario_ids, step_dir, rev, impostor, judged)
+        proving = Proving(
+            self._setup(request), request.scenario_ids, step_dir, rev, impostor, judged
+        )
         ran = self.interface.prove(proving)
         if isinstance(ran, RunBroken):
             return _broken(ran)

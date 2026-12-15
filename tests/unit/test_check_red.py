@@ -1259,6 +1259,13 @@ def _case_xml(name: str, failure: str = "", step: str = "then", message: str = "
     return f'<testcase name="{name}"><properties>{body}</properties>{fails}</testcase>'
 
 
+def _target_ids(told: str | None) -> list[str] | None:
+    """The scenarios a run was told to judge alone, whatever identity each carries (0.36.0)."""
+    if not told:
+        return None
+    return [t["id"] if isinstance(t, dict) else t for t in json.loads(told)]
+
+
 class _ImpostorRunner(_SuiteRunner):
     """Reports by what the clone holds (the stub or a constant) and, when the impostor of the
     interface runs over the stubs, by its mode (`interfaz-<mode>`)."""
@@ -1269,6 +1276,7 @@ class _ImpostorRunner(_SuiteRunner):
         self.sources: list[str] = []
         self.told: list[dict[str, Any]] = []
         self.targets: list[list[str] | None] = []
+        self.raw_targets: list[str | None] = []
 
     def run(
         self,
@@ -1289,7 +1297,8 @@ class _ImpostorRunner(_SuiteRunner):
         else:
             key = next(k for k in self.reports if k in source)
         targets = (env or {}).get("LICTOR_TARGETS")
-        self.targets.append(json.loads(targets) if targets else None)
+        self.targets.append(_target_ids(targets))
+        self.raw_targets.append(targets)
         if targets and f"{key} solos" in self.reports:
             key = f"{key} solos"  # what the run with the new tests alone reports
         self.report, self.code = self.reports[key]
@@ -1392,6 +1401,7 @@ def test_the_constants_after_the_first_run_the_new_tests_alone_when_a_witness_al
     ]
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["apart"] == []
+    assert measured.data["crowded"] == []
     assert (step / "impostor-1-solos" / "acceptance.xml").is_file()
 
 
@@ -1414,6 +1424,37 @@ def test_a_new_test_that_ends_otherwise_alone_keeps_the_constants_on_the_whole_a
     assert runner.targets == [None, None, ["IVA-001", "IVA-002"], None]
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["apart"] == ["IVA-001"]
+
+
+def test_a_run_alone_selects_each_test_by_the_identity_the_red_reported(tmp_path: Path) -> None:
+    """0.36.0: not by the marks, which a project's `pytest_bdd_apply_tag` may leave out."""
+    use_case, request, _, _, runner = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    told = [json.loads(raw) for raw in runner.raw_targets if raw]
+    assert told[0] == [
+        {"id": "IVA-001", "classname": "", "name": "test_iva_001"},
+        {"id": "IVA-002", "classname": "", "name": "test_iva_002"},
+    ]
+
+
+def test_a_run_alone_that_ran_more_tests_is_measured_as_crowded(tmp_path: Path) -> None:
+    """encina, 0.36.0: every «alone» run ran the 17 tests and `apart: []` read as alone."""
+    crowded = _suite(
+        _case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002"), _case_xml("test_otro")
+    )
+    reports = {**_caught_by_a_constant_each(), "return None solos": (crowded, 1)}
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    assert use_case.execute(request).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["crowded"] == [{"run": "impostor-1-solos", "told": 2, "ran": 3}]
 
 
 def test_a_first_constant_that_told_nothing_has_no_witness_and_the_rest_run_whole(
@@ -2710,7 +2751,7 @@ class _GherkinRunner(_InterfaceRunner):
         gherkin = json.loads(raw) if raw else None
         self.gherkins.append(gherkin)
         targets = (env or {}).get("LICTOR_TARGETS")
-        self.targets.append(json.loads(targets) if targets else None)
+        self.targets.append(_target_ids(targets))
         if gherkin is not None and targets:
             name = (
                 "bis"
@@ -2939,7 +2980,7 @@ class _GivenRunner(_ImpostorRunner):
         raw = (env or {}).get("LICTOR_GHERKIN")
         told = json.loads(raw) if raw else {}
         targets = (env or {}).get("LICTOR_TARGETS")
-        self.given.append({**told, "targets": json.loads(targets) if targets else None})
+        self.given.append({**told, "targets": _target_ids(targets)})
         if told.get("given"):
             target = told.get("given_target")
             key = "dado-control" if target is None else f"dado-{told['mode']}-{target}"
