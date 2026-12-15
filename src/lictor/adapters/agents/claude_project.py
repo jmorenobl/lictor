@@ -202,15 +202,29 @@ def _server_commands(servers: object) -> list[str]:
 
 
 def _command_files(command: str, files: Collection[str]) -> Iterator[str]:
-    """The files of `files` a command names by a word of its own, never a folder.
+    """The paths a command names by a word of its own, never a folder of HEAD.
 
-    Quotes don't separate (a script inside `bash -c '…'` counts), and the project's directory in
-    front of a path is dropped. A name built from another variable isn't resolved.
+    A word that is a path, one that carried the project's directory or `./` in front or holds a
+    `/`, is named whether HEAD holds it or not, as an import is: a script the attempt wrote there
+    would run with the harness. A bare word counts only as a file of `files`: `uv` or `run` name
+    nothing. Quotes don't separate (a script inside `bash -c '…'` counts). A name built from
+    another variable, an option, a URL and a path outside the project aren't resolved.
     """
     for word in _WORDS.split(command.translate(_QUOTES)):
         path = _in_project(word)
         if path in files:
             yield path
+        elif path != word or "/" in path:
+            named = _named_path(path)
+            if named is not None and not any(f.startswith(f"{named}/") for f in files):
+                yield named
+
+
+def _named_path(word: str) -> str | None:
+    """The project's path a command's word names, or None if it names none it can resolve."""
+    if not word or word.startswith("-") or any(mark in word for mark in "$:="):
+        return None
+    return _resolved("", word)
 
 
 def _in_project(word: str) -> str:

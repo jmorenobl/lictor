@@ -195,6 +195,34 @@ def test_hooks_status_line_and_key_helper_name_the_files_they_run() -> None:
     assert sorted(found.commands) == sorted(present)
 
 
+def test_a_path_a_hook_names_is_named_whether_head_holds_it_or_not() -> None:
+    """E2: a script the attempt wrote at a path a hook names would run with the harness."""
+    command = (
+        "$CLAUDE_PROJECT_DIR/scripts/nuevo.sh; ./tools/k.sh; bash hooks/a.py; ./suelto.sh; "
+        "revisa.sh; /usr/bin/env x; ~/x.sh; ../vecino.sh; $HOME/y.sh; https://e.com/a/b; "
+        "--config=a/b; ./scripts; ./src"
+    )
+    settings = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
+
+    found = _names({".claude/settings.json": json.dumps(settings)}, "src/a.py")
+
+    assert found.commands == (
+        "scripts/nuevo.sh",
+        "tools/k.sh",
+        "hooks/a.py",
+        "suelto.sh",
+        "scripts",
+    )
+
+
+def test_a_bare_word_names_a_file_only_if_head_holds_it() -> None:
+    settings = {"hooks": {"Stop": [{"hooks": [{"command": "revisa.sh && uv run x"}]}]}}
+    files = {".claude/settings.json": json.dumps(settings)}
+
+    assert _names(files).commands == ()
+    assert _names(files, "revisa.sh").commands == ("revisa.sh",)
+
+
 def test_a_server_names_its_files_but_never_a_folder() -> None:
     mcp = {
         "mcpServers": {
