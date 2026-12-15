@@ -1367,7 +1367,6 @@ class BuildReport:
             "lictor.driver.sealed.v1": self._on_driver_sealed,
             "lictor.driver.checked.v1": self._on_driver_checked,
             "lictor.driver.measured.v1": self._on_driver_measured,
-            PROBE_CROWDED: self._on_probe_crowded,
             "lictor.scenario.reopened.v1": self._on_scenario_reopened,
             "lictor.scenario.reregistered.v1": self._on_scenario_reregistered,
             REFACTORED: self._on_scenario_refactored,
@@ -1375,6 +1374,7 @@ class BuildReport:
             CONFLICT_DECIDED: self._on_conflict_decided,
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
+            PROBE_CROWDED: self._on_probe_crowded,
         }
         handler = handlers.get(ev.type)
         if handler is not None:
