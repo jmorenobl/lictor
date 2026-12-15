@@ -1,12 +1,13 @@
 """Ports (Protocols) of the application layer in hexagonal architecture."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from lictor.domain.ci import CiSteps
+from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
@@ -55,6 +56,27 @@ class Executor(Protocol):
         attempt that changed them would reconfigure every call after its commit, which no gate
         judges, so no role may write them (0.37.0, P3). A backend that declares none protects
         none of its harness.
+        """
+        ...
+
+    def harness_named(
+        self, files: Collection[str], read: Callable[[str], str | None]
+    ) -> HarnessNames:
+        """The paths of the project the harness's files name: what its instructions import,
+        whether it exists or not; the files its hooks and servers run; the folders it loads
+        plugins from (0.37.0, P3).
+
+        `files` are the paths the copy will hold, HEAD's and the local ones; `read` gives the text
+        of one of them, or of another file of HEAD, or None. A backend that names nothing leaves
+        only its roots protected.
+        """
+        ...
+
+    def harness_local(self) -> tuple[str, ...]:
+        """What the backend loads of the person's that git ignores, a closed list (C1).
+
+        Each is a path matched in any folder; one ending in `/` stands for what is under that
+        folder. They reach every call's copy, never a candidate.
         """
         ...
 
@@ -157,6 +179,15 @@ class Vcs(Protocol):
 
     def status(self) -> list[str]:
         """Return modified or untracked file paths."""
+        ...
+
+    def ignored_files(self, root: Path, patterns: Sequence[str]) -> list[str]:
+        """The files git ignores and doesn't index in the checkout at `root`, among `patterns`.
+
+        Each pattern is a path matched in any folder, and one ending in `/` what is under that
+        folder. Any source of what is ignored counts, the person's own too: it says what is local
+        to them, not what enters a candidate (0.37.0, P3).
+        """
         ...
 
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:

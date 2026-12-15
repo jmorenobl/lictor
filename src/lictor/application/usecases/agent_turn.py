@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lictor.application.harness import NO_LOCAL_FILES, LocalHarness, LocalHarnessFiles
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
 from lictor.application.run_files import agent_workspace
@@ -25,7 +26,7 @@ from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, jud
 from lictor.domain.errors import CandidateError
 from lictor.domain.harness import HarnessRefusal, blocking_refusal, harness_blocks
 from lictor.domain.harness_record import HarnessCall
-from lictor.domain.model import AgentSignal, AgentTask, Event
+from lictor.domain.model import AgentResult, AgentSignal, AgentTask, Event
 from lictor.domain.rules import classify_agent, count_agent_failures, keeps_attempt
 
 
@@ -83,6 +84,7 @@ class AgentTurns:
     event_log: EventLog
     clock: Clock
     driver_roots: Sequence[str] = ()  # where a path a declaration names is the driver's
+    local: LocalHarness | None = None  # the person's local files of the harness (0.37.0, P3)
 
     def take(
         self,
@@ -117,22 +119,33 @@ class AgentTurns:
             signal=signal,
             cli_version=result.cli_version,
         )
-        event = agent_finished_event(
-            self.clock, call, result, extra={**harness.data, **conflict_data(conflict)}
-        )
+        extra = {**harness.data, **local_data(outcome), **conflict_data(conflict)}
+        event = agent_finished_event(self.clock, call, result, extra=extra)
         record_finished(self.event_log, event, outcome)
         return AgentTurn(outcome, signal, failures, keeps, conflict, blocked_by(signal, harness))
 
     def _run_in_copy(self, task: AgentTask, project_root: Path) -> AgentCopyOutcome:
-        return AgentCopy(self.vcs, self.executor).run(task, project_root)
+        return AgentCopy(self.vcs, self.executor, self.local).run(task, project_root)
+
+
+def local_data(outcome: AgentCopyOutcome) -> dict[str, object]:
+    """What `agent.finished` says of the local files the call changed in its copy, if any: lost
+    with it, as evidence and never as tampering (0.37.0, P3)."""
+    return {"local_harness_changed": list(outcome.local_changed)} if outcome.local_changed else {}
 
 
 @dataclass(frozen=True)
 class AgentCopy:
-    """Where every agent call runs: a fresh copy outside the project, without its repository."""
+    """Where every agent call runs: a fresh copy outside the project, without its repository.
+
+    The person's local files of the harness (`local`), read at every call, are written over the
+    copy and skipped by both of its captures: they never reach a candidate, `discard` never sees
+    them and `L0-rutas` never judges them (0.37.0, P3).
+    """
 
     vcs: Vcs
     executor: Executor
+    local: LocalHarness | None = None
 
     def run(
         self,
@@ -150,19 +163,34 @@ class AgentCopy:
         """
         vcs = self.vcs
         snapshot = IntegritySnapshot(project_root / ".lictor", project_root, vcs)
-        with agent_workspace(vcs, project_root, rev) as workspace:
-            agent_result = self.executor.run(replace(task, cwd=workspace))
+        local = self.local.read() if self.local is not None else NO_LOCAL_FILES
+        skip = list(local.paths)
+        with agent_workspace(vcs, project_root, rev, local.files) as workspace:
+            agent_result = with_local_files(self.executor.run(replace(task, cwd=workspace)), local)
+            changed = local.changed_in(workspace)
             snapshot.verify_and_restore()
             if snapshot.changes:
-                return AgentCopyOutcome(agent_result, tampered=tuple(snapshot.changes))
+                return AgentCopyOutcome(
+                    agent_result, tampered=tuple(snapshot.changes), local_changed=changed
+                )
             # A declared conflict keeps its tree: what decides is whether it verifies (F54).
             if agent_result.status == "rate_limited":
-                return AgentCopyOutcome(agent_result)
+                return AgentCopyOutcome(agent_result, local_changed=changed)
             try:
-                tree = vcs.capture(workspace)
+                tree = vcs.capture(workspace, skip=skip)
                 reverted = list(discard(tree)) if discard is not None else []
                 if reverted:
-                    tree = vcs.capture(workspace, skip=reverted)
+                    tree = vcs.capture(workspace, skip=[*skip, *reverted])
             except CandidateError as exc:
-                return AgentCopyOutcome(agent_result, unreadable=str(exc))
-        return AgentCopyOutcome(agent_result, tree=tree, reverted=tuple(reverted))
+                return AgentCopyOutcome(agent_result, unreadable=str(exc), local_changed=changed)
+        return AgentCopyOutcome(
+            agent_result, tree=tree, reverted=tuple(reverted), local_changed=changed
+        )
+
+
+def with_local_files(result: AgentResult, local: LocalHarnessFiles) -> AgentResult:
+    """The call's result with the local files it got in its harness's declaration: the
+    application brought them, so it declares them (P2, `local_files`)."""
+    if result.harness is None or not local.files:
+        return result
+    return replace(result, harness=replace(result.harness, local_files=local.shas))

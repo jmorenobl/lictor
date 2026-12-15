@@ -1,6 +1,7 @@
 """Unit tests for GitCli VCS adapter."""
 
 import hashlib
+import os
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -154,6 +155,70 @@ def test_capture_skips_paths_back_to_their_version_in_head(git_repo: Path, tmp_p
     tree = cli.capture(workdir, skip=["README.md", "fuera.txt"])
 
     assert [c.path for c in cli.changes(tree)] == ["nuevo.txt"]
+
+
+def test_capture_skips_literal_paths_and_one_head_lacks(git_repo: Path, tmp_path: Path) -> None:
+    """0.37.0, P3: the local files of the harness leave the tree, and a name is only itself."""
+    cli = GitCli(repo_dir=git_repo)
+    workdir = _copy(cli, tmp_path)
+    (workdir / ".claude").mkdir()
+    (workdir / ".claude" / "settings.local.json").write_text("{}", encoding="utf-8")
+    (workdir / "a*.txt").write_text("estrella", encoding="utf-8")
+    (workdir / "ab.txt").write_text("otro", encoding="utf-8")
+
+    tree = cli.capture(workdir, skip=[".claude/settings.local.json", "a*.txt", "falta.txt"])
+
+    assert [c.path for c in cli.changes(tree)] == ["ab.txt"]
+
+
+def test_ignored_files_lists_what_git_ignores_and_doesnt_index(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any source of what is ignored counts, `info/exclude` too, in any folder (P3)."""
+    # The machine's own excludes would add to the list: none here.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(git_repo / ".sin-config"))
+    (git_repo / ".gitignore").write_text("**/.claude/settings.local.json\n*.ignored\n", "utf-8")
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("CLAUDE.local.md\n.claude/agents/\n", encoding="utf-8")
+    for path in (
+        ".claude/settings.local.json",
+        "sub/.claude/settings.local.json",
+        "CLAUDE.local.md",
+        ".claude/agents/mio.md",
+        ".claude/agents/deep/x.md",
+        "otro.ignored",
+        ".claude/skills/sin-ignorar/SKILL.md",
+    ):
+        (git_repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (git_repo / path).write_text("x", encoding="utf-8")
+    patterns = (
+        ".claude/settings.local.json",
+        "CLAUDE.local.md",
+        ".claude/agents/",
+        ".claude/skills/",
+    )
+
+    found = GitCli(repo_dir=git_repo).ignored_files(git_repo, patterns)
+
+    assert sorted(found) == [
+        ".claude/agents/deep/x.md",
+        ".claude/agents/mio.md",
+        ".claude/settings.local.json",
+        "CLAUDE.local.md",
+        "sub/.claude/settings.local.json",
+    ]
+    assert GitCli(repo_dir=git_repo).ignored_files(git_repo, ()) == []
+
+
+def test_ignored_files_of_what_isnt_a_checkout_is_nothing(
+    git_repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    elsewhere = tmp_path_factory.mktemp("fuera")
+    (elsewhere / "CLAUDE.local.md").write_text("x", encoding="utf-8")
+
+    assert GitCli(repo_dir=git_repo).ignored_files(elsewhere, ("CLAUDE.local.md",)) == []
 
 
 def test_capture_keeps_links_visible(git_repo: Path, tmp_path: Path) -> None:

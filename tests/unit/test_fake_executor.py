@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
 from lictor.adapters.agents.fake import FAKE_HARNESS, FakeExecutor, FakeMode
 from lictor.application.ports import Executor
 from lictor.domain.model import AgentTask, HarnessDeclaration, PermissionDenial
@@ -38,6 +39,13 @@ class TestFakeExecutor:
         """It emulates Claude Code, so the repro cases prove the defence without the CLI."""
         assert FakeExecutor().harness_roots() == HARNESS_ROOTS
         assert HARNESS_ROOTS
+
+    def test_names_and_brings_as_claude_code_does(self) -> None:
+        fake = FakeExecutor()
+        files = {"AGENTS.md": "@docs/reglas.md"}
+
+        assert fake.harness_named({"AGENTS.md"}, files.get).imports == ("docs/reglas.md",)
+        assert fake.harness_local() == LOCAL_PATTERNS
 
     def test_keeps_the_excluded_skills_and_declares_its_harness(self, tmp_path: Path) -> None:
         fake = FakeExecutor()

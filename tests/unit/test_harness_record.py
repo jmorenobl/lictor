@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from lictor.domain.harness import HarnessRefusal, harness_digest
+from lictor.domain.harness_paths import HarnessPaths, harness_paths_lines
 from lictor.domain.harness_record import (
     HARNESS_TITLE,
     NOT_VERIFIED,
@@ -433,11 +434,30 @@ def test_the_section_says_lictor_doesnt_verify_and_what_it_cant_see() -> None:
     assert HARNESS_TITLE == "Arnés del agente"
 
 
+def test_the_section_lists_the_harness_paths_and_the_local_files() -> None:
+    """P3: what only a person changes, from `run.started`, before what the calls declared."""
+    paths = HarnessPaths(roots=(".claude",), named=("docs/r.md",), files=(("docs/r.md", "a" * 64),))
+    report = HarnessReport()
+    report.run_started({"harness_paths": paths.record(), "local_harness": paths.local_record()})
+
+    assert report.lines()[3:5] == harness_paths_lines(paths)
+    assert report.paths == paths
+
+
+def test_a_start_with_only_the_local_files_reads_them() -> None:
+    paths = HarnessPaths(local=(("CLAUDE.local.md", "a" * 64),))
+    report = HarnessReport()
+    report.run_started({"local_harness": paths.local_record()})
+
+    assert report.paths == paths
+
+
 def test_a_start_without_the_field_ignores_nothing() -> None:
     report = HarnessReport()
     report.run_started({"ignored_allow": "x"})
 
     assert report.ignored_allow == {}
+    assert report.paths is None
 
 
 def test_the_section_gives_the_first_declaration_with_its_context() -> None:

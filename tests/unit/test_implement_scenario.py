@@ -480,7 +480,7 @@ def test_implement_scenario_success(tmp_path: Path) -> None:
     assert workspace == vcs.export_copy.call_args.args[1]
     assert not workspace.is_relative_to(tmp_path)
     assert workspace.name == tmp_path.name
-    vcs.capture.assert_called_once_with(workspace)
+    vcs.capture.assert_called_once_with(workspace, skip=[])
     assert result.tree == vcs.capture.return_value
     assert result.attempt == 1
     assert result.agent_signal == "ok"

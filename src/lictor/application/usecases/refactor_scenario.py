@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Protocol
 
+from lictor.application.harness import LocalHarness
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.refactor_scope import baseline_findings, green_scope
 from lictor.application.run_files import (
@@ -117,6 +118,8 @@ class RefactorScenarioRequest:
     # The tests a person still has to assert: guarded as greens, and told (0.33.0, A1).
     guarded_ids: Sequence[str] = ()
     forbidden_paths: Sequence[str] = ()
+    # The exact paths the agent's harness names: no scratch name there is the refactor's to close.
+    harness_named: Sequence[str] = ()
     controls: Sequence[Control] = ()
     installed_plugins: Sequence[str] = ()
     agent_failures: int = 0
@@ -146,7 +149,7 @@ class RefactorScenarioRequest:
         """Where a scratch name is the refactor's to close: what it may write, not generated."""
         return ScratchArea(
             tuple(self.paths_writable),
-            tuple(self.paths_protected),
+            (*self.paths_protected, *self.harness_named),
             tuple(self.generated.paths),
             tuple(self.forbidden_paths),
         )
@@ -315,23 +318,17 @@ class RefactorSkipped:
     outside: Outside
 
 
+@dataclass
 class RefactorCaller:
     """What a green's refactor and the consolidation share: their ports, the seal they check
     before anything, and the template of their prompt (0.36.0)."""
 
-    def __init__(
-        self,
-        vcs: Vcs,
-        executor: Executor,
-        spec_source: SpecSource,
-        event_log: EventLog,
-        clock: Clock,
-    ) -> None:
-        self.vcs = vcs
-        self.executor = executor
-        self.spec_source = spec_source
-        self.event_log = event_log
-        self.clock = clock
+    vcs: Vcs
+    executor: Executor
+    spec_source: SpecSource
+    event_log: EventLog
+    clock: Clock
+    local: LocalHarness | None = None  # the person's local files of the harness (0.37.0, P3)
 
     def _check_seal(self, request: RefactorCallRequest) -> None:
         """Stop the run if the specification or the driver changed outside Lictor."""
@@ -352,7 +349,9 @@ class RefactorCaller:
         return template, f"sha256:{hashlib.sha256(template.encode('utf-8')).hexdigest()}"
 
     def _turns(self, request: RefactorCallRequest) -> AgentTurns:
-        return AgentTurns(self.vcs, self.executor, self.event_log, self.clock, request.paths_driver)
+        return AgentTurns(
+            self.vcs, self.executor, self.event_log, self.clock, request.paths_driver, self.local
+        )
 
 
 class RefactorScenario(RefactorCaller):

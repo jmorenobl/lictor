@@ -353,6 +353,35 @@ class GitCli(Vcs, Worktrees, TextSearch):
                 paths.append(raw_path)
         return paths
 
+    def ignored_files(self, root: Path, patterns: Sequence[str]) -> list[str]:
+        """List what git ignores and doesn't index at `root` among `patterns`, in any folder.
+
+        Every source of what is ignored counts (`--exclude-standard`: the tree's `.gitignore`,
+        `info/exclude` and the person's `core.excludesFile`), since it says what is the person's
+        own. A checkout git can't read gives nothing: there is nothing local to bring from it.
+        """
+        if not patterns:
+            return []
+        specs = [f":(glob)**/{p}**" if p.endswith("/") else f":(glob)**/{p}" for p in patterns]
+        res = self._run_git(
+            [
+                "-c",
+                "core.quotePath=false",
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+                *specs,
+            ],
+            check=False,
+            cwd=root,
+        )
+        if res.returncode != 0:
+            return []
+        return [path for path in res.stdout.split("\0") if path]
+
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
         """Read a directory into a throwaway index over HEAD, without touching anything else.
 
@@ -360,7 +389,8 @@ class GitCli(Vcs, Worktrees, TextSearch):
         patterns given as `ignored`; nothing of the repository or the user (`info/exclude`,
         `core.excludesFile`) decides it, so the result doesn't depend on the machine. So a
         `.gitignore` in `workdir` can only hide files from the result. A tracked file is always
-        compared, so it can't be hidden, and a deletion counts like any other change.
+        compared, so it can't be hidden, and a deletion counts like any other change. What `skip`
+        names, as literal paths, goes back to HEAD: a path HEAD lacks leaves the tree.
         """
         with tempfile.TemporaryDirectory(prefix="lictor-index-") as tmp:
             excludes = Path(tmp) / "exclude"
@@ -374,7 +404,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
             self._run_git(["read-tree", "HEAD"], env=env)
             self._add_to_index(workdir, env, excludes, Path(tmp) / "new")
             if skip:
-                self._run_git(["reset", "-q", "HEAD", "--", *skip], env=env, cwd=workdir)
+                self._run_git(
+                    ["--literal-pathspecs", "reset", "-q", "HEAD", "--", *skip],
+                    env=env,
+                    cwd=workdir,
+                )
             return self._run_git(["write-tree"], env=env).stdout.strip()
 
     def _add_to_index(

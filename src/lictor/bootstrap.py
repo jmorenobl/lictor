@@ -46,6 +46,7 @@ from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.control_reports import measuring_without
 from lictor.application.events import ObservedEventLog
+from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -462,6 +463,15 @@ def bootstrap_runtime(
     if executor is None:
         executor = _configured_executor(active_config, runner, lictor_dir)
     defences = with_harness_roots(profile_defences, executor.harness_roots())
+    # The person's local files of the harness, read at every call, and the harness's paths,
+    # computed from HEAD when the preconditions are checked (0.37.0, P3).
+    local_harness = LocalHarness(
+        vcs,
+        executor.harness_local(),
+        executor.harness_roots(),
+        (resolved_root, vcs.main_checkout()),
+    )
+    harness_closure = HarnessClosure(vcs, executor, local_harness)
 
     initializer = ProfileConfigInitializer()
     init_uc = InitProject(initializer=initializer)
@@ -474,6 +484,7 @@ def bootstrap_runtime(
         executor=executor,
         event_log=active_event_log,
         clock=active_clock,
+        local=local_harness,
     )
 
     audit_sink = AuditSink(event_log=active_event_log, clock=active_clock)
@@ -500,6 +511,7 @@ def bootstrap_runtime(
         spec_source=spec_source,
         event_log=active_event_log,
         clock=active_clock,
+        local=local_harness,
     )
 
     verify_attempt_uc = VerifyAttempt(
@@ -591,6 +603,10 @@ def bootstrap_runtime(
         turn_limits=active_config.backend.max_turns.limits(),
         # What HEAD holds of the person's harness, in Claude Code's own files (0.37.0).
         project_harness=(project_harness if active_config.backend.kind == "claude-cli" else None),
+        harness_closure=harness_closure,
+        paths_writable=active_config.paths.writable,
+        paths_driver=active_config.paths.driver,
+        driver_exempt_paths=defences.driver_exempt_paths,
     )
 
     graph_context = GraphContext(
@@ -656,7 +672,9 @@ def bootstrap_runtime(
         targets_variable=defences.targets_variable,
         # The refactor after each implemented green (ADR-0010), unless the project turned it off.
         refactor_scenario=(
-            RefactorScenario(vcs, executor, spec_source, active_event_log, active_clock)
+            RefactorScenario(
+                vcs, executor, spec_source, active_event_log, active_clock, local_harness
+            )
             if active_config.refactor.enabled
             else None
         ),
@@ -667,7 +685,9 @@ def bootstrap_runtime(
         ),
         # The consolidation of the work's design at the end of the run (0.36.0), with the refactor.
         consolidate_run=(
-            ConsolidateRun(vcs, executor, spec_source, active_event_log, active_clock)
+            ConsolidateRun(
+                vcs, executor, spec_source, active_event_log, active_clock, local_harness
+            )
             if active_config.refactor.enabled
             else None
         ),
@@ -680,6 +700,7 @@ def bootstrap_runtime(
         refactor_hints=defences.refactor_hints,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         agent_files=tuple(defences.verification.files),
+        harness=harness_closure,
     )
 
     return BootstrapResult(

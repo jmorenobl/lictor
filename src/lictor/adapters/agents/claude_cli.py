@@ -4,16 +4,18 @@ import errno
 import json
 import os
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal
 
 from lictor.adapters.agents import claude_harness
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
 from lictor.application.ports import InputCommandRunner
 from lictor.domain.declared_conflict import declaration_in
 from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.harness import AGENT_ROLE_VARIABLE, agent_role_value
+from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
@@ -517,6 +519,16 @@ class ClaudeCLI:
     def harness_roots(self) -> tuple[str, ...]:
         """The paths the CLI loads the harness from: only a person changes them."""
         return HARNESS_ROOTS
+
+    def harness_named(
+        self, files: Collection[str], read: Callable[[str], str | None]
+    ) -> HarnessNames:
+        """What the CLI's files name in the project: only a person changes it either (P3)."""
+        return harness_names(files, read)
+
+    def harness_local(self) -> tuple[str, ...]:
+        """What the CLI loads of the person's that git ignores (C1)."""
+        return LOCAL_PATTERNS
 
     def run(self, task: AgentTask) -> AgentResult:
         """Run claude -p for the given task and map the output to AgentResult."""

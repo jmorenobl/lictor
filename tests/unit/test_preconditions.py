@@ -10,8 +10,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from lictor.adapters.agents.claude_project import project_harness
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, project_harness
+from lictor.adapters.agents.fake import FakeExecutor
 from lictor.application.api_baseline import ApiBaseline
+from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.skill import install_skill_stub
 from lictor.application.start_survey import StartSurvey
@@ -28,6 +31,7 @@ from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
+from lictor.domain.harness_paths import HARNESS_PATHS_CHECK, in_reach_warning, uncommitted_warning
 from lictor.domain.hints import ScopedHint, guidance_texts
 from lictor.domain.model import (
     CommandOutput,
@@ -1465,3 +1469,93 @@ def test_without_commits_nothing_of_the_harness_is_read(tmp_path: Path, bin_dir:
 
     assert HARNESS_CHECK not in _by_name(report)
     parts.vcs.read_file.assert_not_called()
+
+
+# The harness's paths, which only a person changes, and the local files (0.37.0, P3)
+
+
+def _with_closure(parts: _Parts, files: dict[str, str], local: dict[str, str]) -> Path:
+    """HEAD holds `files`, the checkout ignores `local`, and the closure reads both."""
+    _with_head(parts, files)
+    parts.vcs.read_bytes.side_effect = lambda _rev, path: files[path].encode("utf-8")
+    checkout = parts.use_case.project_root
+    for path, text in local.items():
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / path).write_text(text, encoding="utf-8")
+    parts.vcs.ignored_files.return_value = list(local)
+    local_harness = LocalHarness(parts.vcs, LOCAL_PATTERNS, HARNESS_ROOTS, (checkout,))
+    parts.use_case.harness_closure = HarnessClosure(parts.vcs, FakeExecutor(), local_harness)
+    return checkout
+
+
+def test_doctor_tells_the_harness_paths_and_the_local_files(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_closure(
+        parts,
+        {"CLAUDE.md": "@docs/reglas.md", "docs/reglas.md": "r"},
+        {".claude/settings.local.json": "{}"},
+    )
+
+    report = parts.use_case.execute(RUN)
+
+    check = _by_name(report)[HARNESS_PATHS_CHECK]
+    assert check.detail == (
+        "solo una persona las cambia: raíces CLAUDE.md; 1 ruta que nombran; ficheros locales que "
+        "llegan a la copia: .claude/settings.local.json"
+    )
+    assert check.warnings == check.problems == ()
+    assert report.harness_paths is not None
+    assert report.harness_paths.named == ("docs/reglas.md",)
+    assert [path for path, _ in report.harness_paths.local] == [".claude/settings.local.json"]
+    assert parts.use_case.harness_closure is not None
+    assert parts.use_case.harness_closure.named() == ("docs/reglas.md",)
+
+
+def test_doctor_warns_of_a_named_path_the_agent_writes(tmp_path: Path, bin_dir: Path) -> None:
+    """§3.3: an import of the code is protected inside what the agent writes, and said."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.paths_writable = ("src/",)
+    _with_closure(parts, {"CLAUDE.md": "@src/README.md y @docs/r.md", "src/README.md": "x"}, {})
+
+    check = _by_name(parts.use_case.execute(RUN))[HARNESS_PATHS_CHECK]
+
+    assert check.warnings == (in_reach_warning("src/README.md"),)
+    assert check.problems == ()
+
+
+def test_an_exemption_of_the_driver_over_a_named_path_stops_the_run(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.driver_exempt_paths = ("conftest.py",)
+    _with_closure(parts, {"AGENTS.md": "@tests/conftest.py"}, {})
+
+    report = parts.use_case.execute(RUN)
+
+    [problem] = report.problems
+    assert problem.kind == "config"
+    assert problem.message.startswith("El arnés del agente nombra tests/conftest.py")
+
+
+def test_an_uncommitted_harness_file_is_warned_of(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    _with_closure(parts, {"CLAUDE.md": "c"}, {})
+    parts.vcs.status.return_value = [".claude/skills/nueva/SKILL.md", "src/a.py"]
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", uncommitted_warns=True))
+
+    assert _by_name(report)[HARNESS_PATHS_CHECK].warnings == (
+        uncommitted_warning([".claude/skills/nueva/SKILL.md"]),
+    )
+
+
+def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: Path) -> None:
+    """D6 over the local file that reaches the copy: its `allow` rules don't apply either."""
+    parts = _parts(tmp_path, bin_dir)
+    _with_closure(parts, {"CLAUDE.md": "c"}, {".claude/settings.local.json": _HEAD_SETTINGS})
+
+    report = parts.use_case.execute(RUN)
+
+    [warning] = _by_name(report)[HARNESS_CHECK].warnings
+    assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
+    assert report.ignored_allow == {".claude/settings.local.json": 3}

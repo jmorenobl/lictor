@@ -2,14 +2,16 @@
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
 from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
 from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
 from lictor.domain.declared_open import open_declaration_in
+from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
@@ -215,6 +217,16 @@ class FakeExecutor:
     def harness_roots(self) -> tuple[str, ...]:
         """Claude Code's: the fake emulates it, so the repro cases prove the defence without it."""
         return HARNESS_ROOTS
+
+    def harness_named(
+        self, files: Collection[str], read: Callable[[str], str | None]
+    ) -> HarnessNames:
+        """What the CLI's files name in the project: only a person changes it either (P3)."""
+        return harness_names(files, read)
+
+    def harness_local(self) -> tuple[str, ...]:
+        """What the CLI loads of the person's that git ignores (C1)."""
+        return LOCAL_PATTERNS
 
     def run(self, task: AgentTask) -> AgentResult:
         """Execute a deterministic fake agent run according to active mode."""

@@ -142,6 +142,14 @@ MECHANISMS: dict[str, str] = {
         "A protected file can't be deleted, renamed away, or reached by the agent."
     ),
     "isolation/lockfile": "The lockfile can't bring a plugin in, nor be opened to the agent.",
+    "isolation/harness-paths": (
+        "An attempt can't change what configures the next calls: the harness's roots and what "
+        "they name; insisting stops the run with 10, with the `.gitignore` as remedy for what "
+        "a tool leaves."
+    ),
+    "isolation/local-harness": (
+        "The person's local files of the harness reach every call's copy and never a tree."
+    ),
     "isolation/copy-without-git-or-state": (
         "The agent and the driver work in a copy without git or state."
     ),

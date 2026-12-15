@@ -1448,26 +1448,38 @@ def _generated_guidance(generated: Sequence[str]) -> list[str]:
     return [GENERATED_GUIDANCE.format(files=", ".join(generated))] if generated else []
 
 
+@dataclass(frozen=True)
+class HarnessRoutes:
+    """What of the agent's harness no role may write: the backend's roots, patterns with the
+    meaning of `forbidden_paths`, and the exact paths their files name (0.37.0, P3)."""
+
+    roots: Sequence[str] = ()
+    named: Sequence[str] = ()
+
+    def configures(self, paths: Sequence[str]) -> list[str]:
+        """The paths among these that configure the agent, in their order."""
+        under = set(forbidden_paths(paths, self.roots))
+        return [path for path in paths if path in under or path_within(path, self.named)]
+
+
 def routes_rejected(
     paths: Sequence[str],
     paths_driver: Sequence[str] = (),
     generated: Sequence[str] = (),
-    harness: Sequence[str] = (),
+    harness: HarnessRoutes | None = None,
 ) -> str:
     """What `L0-rutas` says of an attempt: what it discarded, and what the agent may do next.
 
     Only a change outside the oracle may be asked of a person; one to the oracle is never needed
     to meet a scenario, and a test that contradicts it is a conflict to declare. A generated file
     HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024). A path
-    under a root of the backend's harness (`harness`, patterns as `forbidden_paths`) gets a line
-    of its own: what configures the agent is a person's, and what a tool of the harness leaves
-    there goes away by ignoring it (0.37.0, P3).
+    under a root of the backend's harness or one the harness names (`harness`) gets a line of its
+    own: what configures the agent is a person's, and what a tool of the harness leaves there goes
+    away by ignoring it (0.37.0, P3).
     """
     oracle = _oracle(paths_driver)
     guidance = _generated_guidance(generated)
-    configures = forbidden_paths(paths, harness)
-    if configures:
-        guidance.append(HARNESS_GUIDANCE.format(files=", ".join(configures)))
+    guidance.extend(_harness_guidance(paths, harness))
     if any(not path_within(path, oracle) for path in paths):
         guidance.append(ROUTES_GUIDANCE)
     if any(path_within(path, oracle) for path in paths):
@@ -1497,14 +1509,29 @@ def paths_only_a_person_can_change(
     return sorted(path for path in common if not path_within(path, oracle))
 
 
-def person_only_reason(scenario_id: str, paths: Sequence[str]) -> str:
-    """Why the run stops: the scenario needs a change that is a person's to make."""
+def _harness_guidance(paths: Sequence[str], harness: HarnessRoutes | None) -> list[str]:
+    """The line of the paths that configure the agent, with the remedy for what a tool of the
+    harness leaves in the copy (C7); none when no path does."""
+    configures = harness.configures(paths) if harness is not None else []
+    return [HARNESS_GUIDANCE.format(files=", ".join(configures))] if configures else []
+
+
+def person_only_reason(
+    scenario_id: str, paths: Sequence[str], harness: HarnessRoutes | None = None
+) -> str:
+    """Why the run stops: the scenario needs a change that is a person's to make.
+
+    A path of the agent's harness adds the line `L0-rutas` gave: what a tool of the harness leaves
+    in the copy stops the run too, and the project's `.gitignore` is its remedy (0.37.0, C7).
+    """
     joined = ", ".join(paths)
-    return (
+    lines = [
         f"{scenario_id} necesita cambiar {joined}, que solo puede tocar una persona. Haz tú el "
         "cambio, confírmalo y vuelve a lanzar `lictor run`; si el escenario no debería "
-        "necesitarlo, revisa el escenario."
-    )
+        "necesitarlo, revisa el escenario.",
+        *_harness_guidance(paths, harness),
+    ]
+    return " ".join(lines)
 
 
 def ambiguous_with_sealed_driver(scenario: str, cases: Sequence[str]) -> str:
@@ -1570,14 +1597,16 @@ def person_stop_reason(
     paths: Sequence[str],
     ambiguous: Sequence[str | None],
     found: tuple[str, Sequence[str]] | None,
+    harness: HarnessRoutes | None = None,
 ) -> str | None:
     """Why the run stops after a verification of the implementer, when only a person can go on.
 
     Either the scenario needs a path only a person may change, or the sealed driver keeps mapping
-    a scenario to several cases (G1 of 0.23.2).
+    a scenario to several cases (G1 of 0.23.2). `harness` tells which paths configure the agent,
+    which the reason says apart (0.37.0, C7).
     """
     if paths:
-        return person_only_reason(scenario, paths)
+        return person_only_reason(scenario, paths, harness)
     sealed = sealed_driver_cases(ambiguous)
     if sealed is not None and found is not None:
         return sealed_driver_reason(sealed, found[1])

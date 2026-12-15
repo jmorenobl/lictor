@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from lictor.application.harness import LocalFile
 from lictor.application.ports import Vcs
 from lictor.application.seal import hash_file, hash_tree
 from lictor.domain.controls import call_tools
@@ -405,17 +406,28 @@ def scratch_roots(project_root: Path) -> tuple[str, ...]:
 
 
 @contextlib.contextmanager
-def agent_workspace(vcs: Vcs, project_root: Path, rev: str = "HEAD") -> Iterator[Path]:
+def agent_workspace(
+    vcs: Vcs, project_root: Path, rev: str = "HEAD", local: Sequence[LocalFile] = ()
+) -> Iterator[Path]:
     """Yield a copy of `rev` for the agent, with no repository, no state and no project around it.
 
     Named after the project, as the prompt calls it. It is gone afterwards: its result is what
     `Vcs.capture` reads from it, over HEAD. Every call starts from HEAD but the driver's retry,
     which starts from a commit of its rejected attempt's tree (0.33.0): nothing of an
-    implementer's attempt reaches the next one.
+    implementer's attempt reaches the next one. The person's `local` files of the harness are
+    written over the copy at their paths, which HEAD doesn't hold (0.37.0, P3).
     """
     with scratch_dir(project_root, "work-") as tmp:
         workspace = tmp / project_root.name
         vcs.export_copy(rev, workspace)
+        inside = workspace.resolve()
+        for found in local:
+            target = workspace / found.path
+            # A link of HEAD on its way would take the write out of the copy: it stays out.
+            if not target.parent.resolve().is_relative_to(inside) or target.is_symlink():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(found.data)
         yield workspace
 
 

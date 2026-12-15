@@ -31,6 +31,7 @@ from lictor.domain.harness import (
     harness_digest,
     records_declaration,
 )
+from lictor.domain.harness_paths import HarnessPaths, harness_paths_from_record, harness_paths_lines
 from lictor.domain.model import (
     AgentResult,
     HarnessDeclaration,
@@ -410,6 +411,7 @@ class HarnessReport:
     changes: list[str] = field(default_factory=list)
     context_at_start: int = 0
     ignored_allow: dict[str, int] = field(default_factory=dict)
+    paths: HarnessPaths | None = None  # what only a person changes, and the local files (P3)
     _roles: dict[str, _RoleHarness] = field(default_factory=dict)
     _denied: dict[str, int] = field(default_factory=dict)
     _rewritten: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -418,7 +420,8 @@ class HarnessReport:
 
     def run_started(self, data: Mapping[str, Any]) -> None:
         """What the run's start says: the `allow` rules of the project's settings that don't
-        apply (D6)."""
+        apply (D6), and the harness's paths and local files (P3)."""
+        self.paths = harness_paths_from_record(data.get("harness_paths"), data.get("local_harness"))
         found = data.get("ignored_allow")
         if isinstance(found, dict):
             self.ignored_allow = {
@@ -473,6 +476,7 @@ class HarnessReport:
     def lines(self) -> list[str]:
         """The section's lines, under its title."""
         lines = [NOT_VERIFIED, "", f"- {UNSEEN}"]
+        lines.extend(harness_paths_lines(self.paths) if self.paths is not None else [])
         lines.extend(f"- ⚠ {ignored_allow_text(path, n)}" for path, n in self.ignored_allow.items())
         if self.first is None:
             return [*lines, "- *Ninguna llamada declaró su arnés.*"]

@@ -23,6 +23,7 @@ from lictor.domain.rules import (
     SUSPICIOUS_DRIVER,
     SYNTHETIC_MODEL,
     CheckpointNames,
+    HarnessRoutes,
     HeadCommit,
     RedOracle,
     ScenarioClass,
@@ -2013,11 +2014,21 @@ def test_routes_rejected_lists_the_paths_and_says_what_to_do() -> None:
     )
 
 
+def test_routes_rejected_on_a_generated_file_says_only_new_ones_are_added() -> None:
+    message = routes_rejected(["gen/a.py", "gen/b.py"], generated=["gen/a.py", "gen/b.py"])
+
+    assert message.startswith(
+        "Archivos modificados fuera de las rutas permitidas: gen/a.py, gen/b.py. gen/a.py, "
+        "gen/b.py los escribió un generador y ya existían: en esas rutas solo se añaden "
+        "ficheros nuevos. Esos cambios"
+    )
+
+
 _ROOTS = (".claude", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json")
 
 
 def test_routes_rejected_on_the_harness_says_only_a_person_configures_the_agent() -> None:
-    message = routes_rejected([".claude/settings.json", "uv.lock"], harness=_ROOTS)
+    message = routes_rejected([".claude/settings.json", "uv.lock"], harness=HarnessRoutes(_ROOTS))
 
     assert message == (
         "Archivos modificados fuera de las rutas permitidas: .claude/settings.json, uv.lock. "
@@ -2040,12 +2051,59 @@ def test_routes_rejected_on_the_harness_says_only_a_person_configures_the_agent(
     ],
 )
 def test_routes_rejected_names_each_path_of_the_harness(paths: list[str], named: str) -> None:
-    assert f"solo una persona ({named})." in routes_rejected(paths, harness=_ROOTS)
+    assert f"solo una persona ({named})." in routes_rejected(paths, harness=HarnessRoutes(_ROOTS))
 
 
 @pytest.mark.parametrize("path", ["src/claude.py", "docs/MCP.json", "src/CLAUDE.mdx"])
 def test_routes_rejected_outside_the_harness_says_nothing_of_it(path: str) -> None:
-    assert "configuración del agente" not in routes_rejected([path], harness=_ROOTS)
+    assert "configuración del agente" not in routes_rejected([path], harness=HarnessRoutes(_ROOTS))
+
+
+def test_routes_rejected_names_a_path_the_harness_names() -> None:
+    """An imported file or a hook's script is the harness's too, exactly: not its folder."""
+    harness = HarnessRoutes(_ROOTS, ("docs/reglas.md", "scripts/revisa.sh"))
+
+    message = routes_rejected(
+        ["docs/reglas.md", "docs/otra.md", "scripts/revisa.sh"], (), (), harness
+    )
+
+    assert "solo una persona (docs/reglas.md, scripts/revisa.sh)." in message
+    assert "configuración del agente" not in routes_rejected(["docs/otra.md"], harness=harness)
+
+
+def test_harness_routes_name_a_named_folder_whole() -> None:
+    harness = HarnessRoutes((), ("plugins/mio",))
+
+    assert harness.configures(["plugins/mio/x.md", "plugins/otro.md", "plugins/mio"]) == [
+        "plugins/mio/x.md",
+        "plugins/mio",
+    ]
+
+
+def test_person_only_reason_on_the_harness_gives_the_remedy() -> None:
+    """C7: what a tool of the harness leaves stops the run too; the `.gitignore` is the remedy."""
+    reason = person_only_reason(
+        "ROM-007", [".claude/agent-memory/x.md", "uv.lock"], HarnessRoutes(_ROOTS)
+    )
+
+    assert reason == (
+        "ROM-007 necesita cambiar .claude/agent-memory/x.md, uv.lock, que solo puede tocar una "
+        "persona. Haz tú el cambio, confírmalo y vuelve a lanzar `lictor run`; si el escenario no "
+        "debería necesitarlo, revisa el escenario. Las instrucciones y la configuración del "
+        "agente las cambia solo una persona (.claude/agent-memory/x.md). Si lo deja una "
+        "herramienta de tu arnés y no el agente, ignóralo en el `.gitignore` del proyecto."
+    )
+    assert "gitignore" not in person_only_reason("ROM-007", ["uv.lock"], HarnessRoutes(_ROOTS))
+
+
+def test_person_stop_reason_tells_the_harness_apart() -> None:
+    harness = HarnessRoutes((), ("docs/reglas.md",))
+
+    reason = person_stop_reason("B-002", ["docs/reglas.md"], [], None, harness)
+
+    assert reason == person_only_reason("B-002", ["docs/reglas.md"], harness)
+    assert reason is not None
+    assert "gitignore" in reason
 
 
 def test_insisting_on_a_harness_root_is_a_persons_change() -> None:

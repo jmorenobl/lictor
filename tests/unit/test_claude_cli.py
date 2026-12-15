@@ -21,6 +21,7 @@ import pytest
 
 from lictor.adapters.agents.claude_cli import _OUTLIVES_THE_CALL, ClaudeCLI, context_tokens
 from lictor.adapters.agents.claude_harness import split_init
+from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
@@ -105,6 +106,16 @@ class TestClaudeCLIHealth:
             "AGENTS.md",
             ".mcp.json",
         )
+        assert runner.calls == []
+
+    def test_declares_what_its_files_name_and_its_local_files(self) -> None:
+        """0.37.0, P3: the closure and the local files are the backend's to read, by its files."""
+        cli, runner = _cli()
+        files = {"CLAUDE.md": "@docs/reglas.md"}
+
+        assert cli.harness_named({"CLAUDE.md"}, files.get).imports == ("docs/reglas.md",)
+        assert cli.harness_local() == LOCAL_PATTERNS
+        assert ".claude/settings.local.json" in cli.harness_local()
         assert runner.calls == []
 
     def test_health_success(self) -> None:

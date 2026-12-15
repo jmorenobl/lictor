@@ -19,6 +19,7 @@ from lictor import __version__
 from lictor.application.anchor import observe_anchor
 from lictor.application.api_baseline import resolve_base
 from lictor.application.events import new_event
+from lictor.application.harness import HarnessClosure, harness_named
 from lictor.application.ports import (
     Clock,
     EventLog,
@@ -178,6 +179,7 @@ from lictor.domain.excluded import (
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.harness import HarnessRefusal, harness_digest
+from lictor.domain.harness_paths import HarnessPaths
 from lictor.domain.harness_record import (
     declaration_from_record,
     declaration_record,
@@ -277,6 +279,7 @@ from lictor.domain.routing import (
     route_verify_refactor,
 )
 from lictor.domain.rules import (
+    HarnessRoutes,
     Impostors,
     MapLink,
     RedOracle,
@@ -491,6 +494,7 @@ class _WriteRules(TypedDict):
     forbidden_paths: Sequence[str]
     banned_patterns: Sequence[str]
     harness_roots: Sequence[str]
+    harness_named: Sequence[str]
 
 
 class _AgentLimits(TypedDict):
@@ -597,6 +601,8 @@ class GraphContext:
     budget: Budget = field(default_factory=Budget)
     invocation: Invocation = field(default_factory=Invocation)
     generated: Generated = NO_GENERATED  # new files only, and their generators (ADR-0024)
+    # The harness's paths, computed from HEAD when the run's preconditions are checked (P3).
+    harness: HarnessClosure | None = None
 
     @property
     def refactor(self) -> bool:
@@ -905,7 +911,7 @@ class _GraphNodes:
             self.ctx.code_paths,
             ScratchArea(
                 tuple(self.ctx.paths_writable),
-                tuple(self.ctx.paths_protected),
+                (*self.ctx.paths_protected, *self._harness_named()),
                 tuple(self.ctx.generated.paths),
                 tuple(self.ctx.forbidden_paths),
             ),
@@ -975,6 +981,8 @@ class _GraphNodes:
                 "person_waits": waits_record(report.person_waits),
                 # The `allow` rules of HEAD's settings a run doesn't apply, by file (D6).
                 "ignored_allow": dict(report.ignored_allow),
+                # What only a person changes of the agent's harness, and the local files (P3).
+                **_harness_paths_record(report.harness_paths),
             },
         )
         self.ctx.event_log.append(event)
@@ -1154,7 +1162,15 @@ class _GraphNodes:
             forbidden_paths=self.ctx.forbidden_paths,
             banned_patterns=self.ctx.banned_patterns,
             harness_roots=self.ctx.executor.harness_roots(),
+            harness_named=self._harness_named(),
         )
+
+    def _harness_named(self) -> Sequence[str]:
+        """The exact paths the agent's harness names, which no role may write (P3)."""
+        return harness_named(self.ctx.harness)
+
+    def _harness_routes(self) -> HarnessRoutes:
+        return HarnessRoutes(self.ctx.executor.harness_roots(), self._harness_named())
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:
         # Checked before each call of the driver too, not only between scenarios (aip §9.1).
@@ -1203,6 +1219,7 @@ class _GraphNodes:
             agent_failures=state.get("agent_failures", 0),
             forbidden_paths=self.ctx.forbidden_paths,
             driver_exempt_paths=self.ctx.driver_exempt_paths,
+            harness_named=self._harness_named(),
             max_driver_attempts=self.ctx.max_driver_attempts,
             # Its commit passes the blocking controls before the seal (G3): it hears the fixes
             # as the implementer does, after its checks.
@@ -1606,7 +1623,9 @@ class _GraphNodes:
         ambiguous = with_mapping(
             state.get("ambiguous_scenarios", []), res.ambiguous, mapped=bool(res.scenario_results)
         )
-        reason = person_stop_reason(current_id, needed, ambiguous, res.ambiguous)
+        reason = person_stop_reason(
+            current_id, needed, ambiguous, res.ambiguous, self._harness_routes()
+        )
         stop = self._finish(state, int(ExitCode.PRECONDITION), reason) if reason else {}
         return {
             **stop,
@@ -1700,6 +1719,7 @@ class _GraphNodes:
                     **self._refactor_call(state),
                     code_paths=self.ctx.code_paths,
                     baseline=_baseline(state),
+                    harness_named=self._harness_named(),
                 )
             )
         except SealTamperedError as exc:
@@ -3087,6 +3107,13 @@ def create_graph(
     builder.add_edge("report", END)
 
     return builder.compile(checkpointer=checkpointer)
+
+
+def _harness_paths_record(paths: HarnessPaths | None) -> dict[str, object]:
+    """`run.started`'s `harness_paths` and `local_harness`, when the backend has a harness."""
+    if paths is None:
+        return {}
+    return {"harness_paths": paths.record(), "local_harness": paths.local_record()}
 
 
 def _api_start(compared: ApiComparison | None) -> dict[str, object] | None:

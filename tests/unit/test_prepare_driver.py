@@ -181,7 +181,10 @@ def test_prepare_driver_reverts_unauthorized_paths(tmp_path: Path) -> None:
     result = use_case.execute(req)
 
     workspace = executor.run.call_args.args[0].cwd
-    assert vcs.capture.call_args_list == [call(workspace), call(workspace, skip=["pyproject.toml"])]
+    assert vcs.capture.call_args_list == [
+        call(workspace, skip=[]),
+        call(workspace, skip=["pyproject.toml"]),
+    ]
     assert result.reverted_files == ("pyproject.toml",)
     assert event_log.append.call_args_list[1].args[0].data["reverted_files"] == ["pyproject.toml"]
 
@@ -457,6 +460,56 @@ def test_prepare_driver_reverts_forbidden_paths_in_project_code(tmp_path: Path) 
         "src/evil.pth",
         "tests/acceptance/CLAUDE.md",
         "tests/acceptance/.claude/conftest.py",
+    )
+
+
+def test_prepare_driver_discards_a_path_the_harness_names_whatever_exempts_it(
+    tmp_path: Path,
+) -> None:
+    """0.37.0, P3: an imported `conftest.py` is the harness's: no exemption, no own path."""
+    (tmp_path / "features").mkdir()
+    vcs = MagicMock(spec=Vcs)
+    vcs.changes.return_value = [
+        _changed("tests/acceptance/conftest.py"),
+        _changed("tests/acceptance/guia.md"),
+        _changed("tests/acceptance/test_a.py"),
+        _changed("src/reglas.md"),
+    ]
+    executor = MagicMock(spec=Executor)
+    executor.run.return_value = AgentResult(status="ok")
+    use_case = PrepareDriver(
+        vcs=vcs, executor=executor, event_log=MagicMock(spec=EventLog), clock=MagicMock(spec=Clock)
+    )
+
+    result = use_case.execute(
+        PrepareDriverRequest(
+            project_root=tmp_path,
+            run_id="R",
+            model="m",
+            allowed_tools=[],
+            max_turns=1,
+            timeout_s=1,
+            paths_writable=["src/"],
+            paths_driver=["tests/acceptance/"],
+            paths_protected=[],
+            driver_hints="",
+            hints="",
+            green_ids=[],
+            driver_attempts=0,
+            forbidden_paths=["conftest.py"],
+            driver_exempt_paths=["conftest.py"],
+            harness_named=[
+                "tests/acceptance/conftest.py",
+                "tests/acceptance/guia.md",
+                "src/reglas.md",
+            ],
+        )
+    )
+
+    assert result.reverted_files == (
+        "tests/acceptance/conftest.py",
+        "tests/acceptance/guia.md",
+        "src/reglas.md",
     )
 
 

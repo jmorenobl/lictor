@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lictor.application.harness import LocalHarness
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
 from lictor.application.run_files import (
     DRIVER_OWNER,
@@ -23,6 +24,7 @@ from lictor.application.usecases.agent_task import agent_task
 from lictor.application.usecases.agent_turn import (
     AgentCopy,
     call_signal,
+    local_data,
     record_finished,
 )
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
@@ -53,6 +55,7 @@ from lictor.domain.prompt_lists import (
     suppressions_rule,
 )
 from lictor.domain.rules import (
+    HarnessRoutes,
     agent_may_write,
     count_agent_failures,
     error_for_agent,
@@ -97,6 +100,8 @@ class PrepareDriverRequest:
     agent_failures: int = 0
     forbidden_paths: Sequence[str] = ()
     driver_exempt_paths: Sequence[str] = ()
+    # The exact paths the agent's harness names (0.37.0, P3): never the driver's, nor exempt.
+    harness_named: Sequence[str] = ()
     max_driver_attempts: int = 0  # only to tell whoever watches; the graph decides
     suppressions: Sequence[str] = ()
     # The regexes `L0-supresiones` also judges a fresh driver by: with them alone it still rejects.
@@ -246,19 +251,19 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     In its own paths the driver may keep what the profile exempts, as the test configuration it
     needs (`driver_exempt_paths`); nothing else that `forbidden_paths` names, since it is sealed
     and committed with the rest: instructions or settings for the next tool that opens the project
-    would be as much a plant there as anywhere. Nor a generated file HEAD had (ADR-0024).
+    would be as much a plant there as anywhere. Nor a generated file HEAD had (ADR-0024), nor a
+    path the agent's harness names, which no exemption reaches (0.37.0, P3).
     """
     changed = [change.path for change in changes]
     forbidden = set(forbidden_paths(changed, request.forbidden_paths))
     forbidden.update(changed_generated(changes, request.generated.paths))
     exempt = set(request.driver_exempt_paths)
-    not_exempt = set(
-        forbidden_paths(changed, [p for p in request.forbidden_paths if p not in exempt])
-    )
+    never = set(forbidden_paths(changed, [p for p in request.forbidden_paths if p not in exempt]))
+    never.update(HarnessRoutes(named=request.harness_named).configures(changed))
     discarded: list[str] = []
     for change in changes:
         in_driver = path_within(change.path, request.paths_driver)
-        rejected = change.path in not_exempt or (change.path in forbidden and not in_driver)
+        rejected = change.path in never or (change.path in forbidden and not in_driver)
         if change.is_link or rejected or not _drivers(change.path, request):
             discarded.append(change.path)
     return discarded
@@ -287,11 +292,13 @@ class PrepareDriver:
         executor: Executor,
         event_log: EventLog,
         clock: Clock,
+        local: LocalHarness | None = None,
     ) -> None:
         self.vcs = vcs
         self.executor = executor
         self.event_log = event_log
         self.clock = clock
+        self.local = local  # the person's local files of the harness (0.37.0, P3)
 
     def execute(self, request: PrepareDriverRequest) -> PrepareDriverResult:
         """Run the agent on a copy of HEAD, or of the attempt it repairs, with an integrity
@@ -353,7 +360,12 @@ class PrepareDriver:
             self.clock,
             call,
             agent_result,
-            extra={"reverted_files": reverted, **harness.data, **conflict_data(conflict)},
+            extra={
+                "reverted_files": reverted,
+                **harness.data,
+                **local_data(outcome),
+                **conflict_data(conflict),
+            },
         )
         record_finished(self.event_log, event, outcome)
 
@@ -454,7 +466,7 @@ class PrepareDriver:
     ) -> AgentCopyOutcome:
         """Run the call in a copy of `rev`; what it may not write is measured against HEAD, never
         against its base."""
-        return AgentCopy(self.vcs, self.executor).run(
+        return AgentCopy(self.vcs, self.executor, self.local).run(
             task,
             request.project_root,
             rev=rev,

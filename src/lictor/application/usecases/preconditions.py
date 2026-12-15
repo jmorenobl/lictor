@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
+from lictor.application.harness import HarnessClosure, LocalHarnessFiles
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
@@ -49,6 +50,15 @@ from lictor.domain.controls import (
 )
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import NO_GENERATED, Generated
+from lictor.domain.harness_paths import (
+    HARNESS_PATHS_CHECK,
+    HarnessPaths,
+    exempt_named_message,
+    harness_paths_detail,
+    in_reach_warning,
+    named_in_reach,
+    uncommitted_warning,
+)
 from lictor.domain.head_controls import (
     blocking_on_head,
     head_api_broken,
@@ -88,6 +98,7 @@ from lictor.domain.rules import (
     CHECK_STAGE_ONLY,
     NO_COMMITS,
     control_label,
+    forbidden_paths,
     guidance_conflicts,
     missing_executables,
     path_within,
@@ -203,6 +214,8 @@ class PreconditionsReport:
     proof: ProofLevel | None = None
     # The `allow` rules of HEAD's settings a run doesn't apply, by file (D6, 0.37.0).
     ignored_allow: Mapping[str, int] = field(default_factory=dict)
+    # The harness's paths, from HEAD and the local files, which only a person changes (P3).
+    harness_paths: HarnessPaths | None = None
 
     @property
     def problems(self) -> list[PreconditionProblem]:
@@ -300,14 +313,19 @@ class CheckPreconditions:
     # What HEAD holds of the person's harness, read by the backend's adapter from a reader of
     # HEAD's files (0.37.0). None: the backend has nothing to say of it.
     project_harness: Callable[[HeadReader], ProjectHarness] | None = None
+    # The harness's paths and the person's local files of it (0.37.0, P3), with what an agent
+    # writes: a path the harness names there is protected, and the driver's exemption can't
+    # reach one.
+    harness_closure: HarnessClosure | None = None
+    paths_writable: Sequence[str] = ()
+    paths_driver: Sequence[str] = ()
+    driver_exempt_paths: Sequence[str] = ()
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
         has_commits = repository and self.vcs.has_commits()
         checks = self._project_checks(req, has_commits, repository=repository)
-        harness = self._head_harness() if has_commits else None
-        if harness is not None:
-            checks.append(self._harness(harness))
+        harness, paths = self._harness_checks(req, checks) if has_commits else (None, None)
         checks.append(self._identity())
         executor, cli_version = self._executor()
         checks.append(executor)
@@ -322,7 +340,10 @@ class CheckPreconditions:
             checks.append(PreconditionCheck("Entorno de verificación", skipped=UNCONFIGURED))
             checks.extend(self._unchecked(req, UNCONFIGURED))
             return PreconditionsReport(
-                tuple(checks), cli_version, ignored_allow=_ignored_allow(harness)
+                tuple(checks),
+                cli_version,
+                ignored_allow=_ignored_allow(harness),
+                harness_paths=paths,
             )
         checks.append(
             self._commands(req, lambda program: self._found(environment, program, has_commits))
@@ -332,19 +353,65 @@ class CheckPreconditions:
         )
         checks.extend(built)
         return PreconditionsReport(
-            tuple(checks), cli_version, spots, api_start, proof, _ignored_allow(harness)
+            tuple(checks), cli_version, spots, api_start, proof, _ignored_allow(harness), paths
         )
 
-    def _head_harness(self) -> ProjectHarness | None:
-        """What HEAD holds of the harness, read without checking anything out."""
+    def _harness_checks(
+        self, req: PreconditionsRequest, checks: list[PreconditionCheck]
+    ) -> tuple[ProjectHarness | None, HarnessPaths | None]:
+        """What HEAD and the local files hold of the agent's harness, and its paths, each told
+        by a check of its own (0.37.0)."""
+        local = self.harness_closure.local_files() if self.harness_closure is not None else None
+        paths = self._harness_paths(local) if local is not None else None
+        if paths is not None:
+            checks.append(self._harness_paths_check(paths, req))
+        harness = self._head_harness(local)
+        if harness is not None:
+            checks.append(self._harness(harness))
+        return harness, paths
+
+    def _head_harness(self, local: LocalHarnessFiles | None) -> ProjectHarness | None:
+        """What HEAD holds of the harness, read without checking anything out, with the local
+        files that reach the copy over it: their settings and instructions count (D6, P3)."""
         if self.project_harness is None:
             return None
+        if self.harness_closure is not None and local is not None:
+            _, read = self.harness_closure.reader(local)
+            return self.project_harness(read)
         held = {entry.path for entry in self.vcs.tree_entries("HEAD")}
 
-        def read(path: str) -> str | None:
+        def read_head(path: str) -> str | None:
             return self.vcs.read_file("HEAD", path) if path in held else None
 
-        return self.project_harness(read)
+        return self.project_harness(read_head)
+
+    def _harness_paths(self, local: LocalHarnessFiles) -> HarnessPaths | None:
+        """The harness's paths from HEAD and the local files now, kept for the run (P3)."""
+        return self.harness_closure.refresh(local) if self.harness_closure is not None else None
+
+    def _harness_paths_check(
+        self, paths: HarnessPaths, req: PreconditionsRequest
+    ) -> PreconditionCheck:
+        """«Rutas del arnés»: what only a person changes, what of it lies where an agent writes,
+        what stays out of the run uncommitted, and what the driver's exemption would reach."""
+        in_reach = named_in_reach(paths.named, self.paths_writable, self.paths_driver)
+        warnings = [in_reach_warning(path) for path in in_reach]
+        if req.clean_tree and (left := self._uncommitted_harness(paths)):
+            warnings.append(uncommitted_warning(left))
+        exempt = exempt_named_message(self.driver_exempt_paths, paths.named)
+        problems = (PreconditionProblem("config", exempt),) if exempt is not None else ()
+        return PreconditionCheck(
+            HARNESS_PATHS_CHECK,
+            problems,
+            warnings=tuple(warnings),
+            detail=harness_paths_detail(paths),
+        )
+
+    def _uncommitted_harness(self, paths: HarnessPaths) -> list[str]:
+        """The files of the harness the checkout changed and git doesn't ignore: out of a run."""
+        changed = self.vcs.status()
+        under = set(forbidden_paths(changed, paths.roots))
+        return [path for path in changed if path in under or path_within(path, paths.named)]
 
     def _harness(self, harness: ProjectHarness) -> PreconditionCheck:
         """What runs with the agent, and what of it HEAD gets wrong or the run won't apply; and

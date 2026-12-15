@@ -33,6 +33,7 @@ from lictor.domain.refactor import refactor_subject
 from lictor.domain.refactor_scope import (
     CodePaths,
     RefactorNeed,
+    RefactorScope,
     out_of_scope,
     out_of_scope_reason,
     refactor_scope,
@@ -379,3 +380,42 @@ def test_a_consolidation_out_of_its_scope_is_told_of_the_work() -> None:
     assert reason.startswith(
         "La consolidación cambia ficheros de código sin ningún hallazgo del trabajo: src/x.py."
     )
+
+
+def test_the_rule_names_every_file_by_its_kind_in_order() -> None:
+    scope = RefactorScope(
+        files=frozenset({"src/b.py", "src/a.py"}),
+        clone_files=frozenset({"src/d.py", "src/c.py"}),
+        modules=(DeadModule("src/f.py", "shadowed"), DeadModule("src/e.py", "shadowed")),
+    )
+
+    assert consolidation_rule(scope) == (
+        "- Esta consolidación cierra lo que el trabajo dejó abierto. De código solo puedes "
+        "modificar los ficheros con un hallazgo de los que se nombran abajo (src/a.py, src/b.py), "
+        "y los que comparten con ellos un clon de los que se nombran abajo (src/c.py, src/d.py). "
+        "Los módulos tapados que se nombran abajo (src/e.py, src/f.py) solo puedes borrarlos, no "
+        "editarlos. Puedes crear ficheros nuevos para lo que saques de ellos, y los tests "
+        "unitarios pueden seguir al código que muevas. Modificar, mover o borrar cualquier otro "
+        "fichero de código que ya exista descarta la consolidación. Si un cambio te obligaría a "
+        "tocar otro fichero de código, por ejemplo a quien importa lo que mueves, no hagas ese "
+        "cambio."
+    )
+    assert consolidation_rule(RefactorScope(frozenset(), frozenset())).startswith(
+        "- Esta consolidación cierra lo que el trabajo dejó abierto. De código solo puedes "
+        "modificar los ficheros con un hallazgo de los que se nombran abajo (ninguno). Puedes "
+    )
+
+
+def test_the_next_attempt_hears_the_whole_reason() -> None:
+    assert previous_failure_text({"failed_at": "L1", "error": "x"}) == (
+        "El intento anterior se descartó en L1:\nx\nEmpiezas de nuevo desde HEAD: no repitas lo "
+        "que lo hizo fallar."
+    )
+
+
+def test_the_record_keeps_each_field_by_its_name() -> None:
+    data = ConsolidationRecord(3, "discarded", failed_at="L0-alcance", commit="c").data()
+
+    assert (data["attempt"], data["failed_at"], data["commit"]) == (3, "L0-alcance", "c")
+    assert "open_error" not in data
+    assert ConsolidationRecord(1, "applied", open_error="e").data()["open_error"] == "e"

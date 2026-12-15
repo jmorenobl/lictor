@@ -265,6 +265,46 @@ def test_l0_routes_refuses_a_harness_root_with_a_line_of_its_own(tmp_path: Path,
     )
 
 
+@pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
+def test_l0_routes_refuses_a_path_the_harness_names_inside_writable(
+    tmp_path: Path, role: str
+) -> None:
+    """0.37.0, P3: what the instructions import is the harness's, exactly: its folder isn't, and
+    the oracle's paths don't make it the driver's."""
+    project_root, run_id = _setup_project(tmp_path)
+    vcs = FakeVcs(changed_files=["src/code.py", "src/reglas.md", "tests/acceptance/guia.md"])
+    verifier = VerifyAttempt(
+        vcs=vcs,
+        environment=PlainEnvironment(FakeRunner()),
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        role=role,
+        paths_writable=("src/", "tests/"),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+        harness_roots=("CLAUDE.md",),
+        harness_named=("src/reglas.md", "tests/acceptance/guia.md"),
+        target=_green("c" * 40) if role == "refactor" else None,
+    )
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("src/reglas.md", "tests/acceptance/guia.md")
+    assert result.condensed_error is not None
+    assert (
+        "Las instrucciones y la configuración del agente las cambia solo una persona "
+        "(src/reglas.md, tests/acceptance/guia.md)." in result.condensed_error
+    )
+    assert "`.gitignore` del proyecto" in result.condensed_error
+
+
 def test_l0_routes_says_nothing_of_the_harness_for_a_path_outside_it(tmp_path: Path) -> None:
     project_root, run_id = _setup_project(tmp_path)
     vcs = FakeVcs(changed_files=["src/conftest.py"])

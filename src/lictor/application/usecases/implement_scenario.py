@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lictor.application.harness import LocalHarness
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.run_files import (
     LictorTools,
@@ -145,22 +146,16 @@ class ImplementScenarioResult:
     blocked: HarnessRefusal | None = None
 
 
+@dataclass
 class ImplementScenario:
     """Use case to execute an implementation attempt on a single scenario."""
 
-    def __init__(
-        self,
-        vcs: Vcs,
-        executor: Executor,
-        spec_source: SpecSource,
-        event_log: EventLog,
-        clock: Clock,
-    ) -> None:
-        self.vcs = vcs
-        self.executor = executor
-        self.spec_source = spec_source
-        self.event_log = event_log
-        self.clock = clock
+    vcs: Vcs
+    executor: Executor
+    spec_source: SpecSource
+    event_log: EventLog
+    clock: Clock
+    local: LocalHarness | None = None  # the person's local files of the harness (0.37.0, P3)
 
     def execute(self, request: ImplementScenarioRequest) -> ImplementScenarioResult:
         """Verify seal, invoke agent on a copy of HEAD with integrity snapshot, read its result."""
@@ -209,7 +204,12 @@ class ImplementScenario:
                 request, task, request.scenario.id.value, request.attempt + 1, prompt_file
             )
             turn = AgentTurns(
-                self.vcs, self.executor, self.event_log, self.clock, request.paths_driver
+                self.vcs,
+                self.executor,
+                self.event_log,
+                self.clock,
+                request.paths_driver,
+                self.local,
             ).take(
                 task,
                 started,
