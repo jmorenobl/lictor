@@ -1,13 +1,13 @@
 """0.13.0 (ADR-0013, F60): the refactor sees the complexity its green left, and can't raise it.
 
 With the real profile and `uv`: the `complexity` control measures every verification without
-blocking; the refactor's prompt names the functions its green left above the limit, wherever they
-are, with a command to measure them; and a refactor that leaves more above the limit than its
-green is discarded at `L0-regresión`, with the green kept.
+blocking, and a refactor that leaves more above the limit than its green is discarded at
+`L0-regresión`, with the green kept. That the refactor's prompt names the functions its green left
+above the limit, with a command to measure them, is `test_refactor_scenario.py` and
+`test_complexity.py`; that the command, run from the copy of the profile's files, measures with
+the profile's module is `F60-complexity` in `tests/unit/test_measures_python_uv.py`.
 """
 
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -48,12 +48,6 @@ def _clasifica(a: bool, b: bool, c: bool, d: bool) -> int:
         return 7
     return 5 if d else 6
 '''
-SIMPLE = '''
-
-def _clasifica(a: bool, b: bool, c: bool, d: bool) -> int:
-    """La misma función, sin ramas que nadie usa."""
-    return 1 if a else 2
-'''
 
 
 def _outcomes(root: Path) -> dict[str, tuple[str, str | None]]:
@@ -65,64 +59,6 @@ def _outcomes(root: Path) -> dict[str, tuple[str, str | None]]:
 
 def _with(task: AgentTask, scenario_id: str, extra: str) -> None:
     write(task.cwd, MODULE_PATH, GOOD_BY_SCENARIO[scenario_id] + extra)
-
-
-def _measure_command(prompt: str) -> str:
-    """The command the prompt gives to measure complexity, as the agent would read it."""
-    line = next(line for line in prompt.splitlines() if line.startswith("Mídela tú"))
-    return line.split("`")[1]
-
-
-@with_refactor
-@pytest.mark.mechanism("refactor/complexity-guard")
-def test_the_refactor_hears_what_its_green_left_and_lowering_it_is_applied(
-    make_project: ProjectFactory,
-) -> None:
-    measured: list[str] = []
-
-    def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        _with(task, scenario_id, COMPLEX if scenario_id == "IVA-001" else "")
-
-    def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        if scenario_id != "IVA-001":
-            return
-        # The command the prompt names measures the copy with the profile's own module.
-        script = _measure_command(task.prompt).split()[-2]
-        done = subprocess.run(
-            [sys.executable, "-I", "-B", script, "src"],
-            cwd=task.cwd,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        measured.append(done.stdout)
-        _with(task, scenario_id, SIMPLE)
-
-    root = make_project()
-    agent = Agent(impl=impl, refactor=refactor)
-
-    assert run_lictor(root, agent) == Outcome(0)
-
-    assert green_ids(root) == ALL
-    [first] = agent.prompts["refactor:IVA-001"]
-    assert "- C1 src/iva/__init__.py:" in first
-    assert "`_clasifica`: 12" in first
-    assert "es tu objetivo" in first
-    assert "{lictor_files}" not in first
-    assert any(
-        "_clasifica" in line and line.lstrip().startswith("12") for line in measured[0].splitlines()
-    )
-    assert _outcomes(root)["IVA-001"] == ("applied", None)
-    # Nothing above the limit on IVA-002's lines, nor a clone: no call (amendment of 0.31.0).
-    assert agent.prompts["refactor:IVA-002"] == []
-    assert _outcomes(root)["IVA-002"] == ("skipped", None)
-    [skipped] = [e for e in events_of(root, "scenario.refactored") if e["scenarioid"] == "IVA-002"]
-    # IVA-001's refactor brought `_clasifica` under the limit: nothing is left outside either.
-    assert (skipped["data"]["skipped"], skipped["data"]["outside"]) == (
-        "no_findings",
-        {"functions": 0, "clones": 0},
-    )
-    assert false_greens(root) == []
 
 
 @with_refactor

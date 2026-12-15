@@ -259,7 +259,6 @@
   "tests/integration/repro/test_v0_12_0_stub_impostors.py::test_a_test_whose_stub_is_an_order_in_a_given_goes_to_the_interface": 14.975,
   "tests/integration/repro/test_v0_13_0_complexity.py::test_a_refactor_that_leaves_more_complexity_is_discarded_and_the_green_stays": 18.247,
   "tests/integration/repro/test_v0_13_0_complexity.py::test_every_verification_measures_complexity_without_blocking": 15.48,
-  "tests/integration/repro/test_v0_13_0_complexity.py::test_the_refactor_hears_what_its_green_left_and_lowering_it_is_applied": 17.559,
   "tests/integration/repro/test_v0_14_0_duplication.py::test_a_refactor_that_leaves_more_repeated_code_is_discarded_and_the_green_stays": 17.954,
   "tests/integration/repro/test_v0_14_0_duplication.py::test_every_verification_measures_duplication_without_blocking": 16.651,
   "tests/integration/repro/test_v0_14_0_duplication.py::test_the_refactor_hears_the_clones_its_green_left_and_removing_one_is_applied": 17.682,
