@@ -25,6 +25,18 @@ en su significado se anota en «Cambiado».
   casos que la PR ya no corre bajen de nivel.
 - **`.test_durations` al día**, del artefacto de la suite completa de la release de la v0.36.0.
 
+### Añadido
+
+- **La marca de un test que espera, comprobada con `gotestsum` y `node --test`.**
+  `tests/integration/test_person_marks_reporters.py` (marca `toolchain`) corre un test de regla de
+  Go y otro de Node con los reporteros de `generic` y lee su JUnit con el lector de Lictor: sin
+  el escenario en `LICTOR_DUE` el caso salta y se lee `espera a PED-001`; con él debido, o sin la
+  variable, pasa sobre el código que cumple la regla y falla sin marca sobre el que la rompe, y
+  la regla llega a lo que el reintento lee. `gotestsum` 1.13.0 pone `message="Failed"` y la regla
+  en el texto del fallo; un test de Node fuera de un `describe` se llama `test`, y dentro de
+  `describe('<ruta>')`, por su ruta. A nivel de informe, sin run de punta a punta. Sin las
+  herramientas salta, y falla con `LICTOR_REQUIRE_TOOLCHAINS=1`.
+
 ## [0.36.0] - 2026-12-15
 
 ### Añadido
