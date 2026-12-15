@@ -466,7 +466,10 @@ def test_retire_refuses_a_run_that_can_still_go_on(
 
 
 def test_retire_removes_a_run_that_never_started(project: Path, run_uno: RunEntry) -> None:
-    """G8 of 0.23.2: refusing it asked for a `lictor run` that would have started it, and spent."""
+    """G8 of 0.23.2: refusing it asked for a `lictor run` that would have started it, and spent.
+
+    It replaces the repro case `test_a_run_that_never_started_is_retired`
+    (`test_v0_23_2_retire.py`), which did the same on a real worktree."""
     result = _retire(project, "uno")
 
     assert result.exit_code == 0, result.output

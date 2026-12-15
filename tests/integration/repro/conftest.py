@@ -3,7 +3,9 @@
 import json
 import os
 import shutil
+import tempfile
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +13,13 @@ import pytest
 from typer.testing import CliRunner
 
 from lictor.adapters.config import loader
+from lictor.application.run_index import add_to_run_index, read_run_index
+from lictor.application.run_index import run_worktree as new_worktree_path
 from lictor.cli import app
 from tests.conftest import VERIFICATION_VARIABLES
 from tests.integration.repro.harness import (
+    Agent,
+    Outcome,
     copy_project,
     git,
     isolated_env,
@@ -21,6 +27,7 @@ from tests.integration.repro.harness import (
     keeps_refactor,
     light_config,
     require,
+    run_from_checkout,
     shell,
     uses_all_controls,
     uv_sync,
@@ -163,14 +170,6 @@ def make_project(
     shape either way.
     """
     marks = {mark.name for mark in request.node.iter_markers()}
-    light = not uses_all_controls(marks)
-    refactor = keeps_refactor(marks)
-    consolidation = keeps_consolidation(marks)
-
-    def shaped(config: dict[str, Any]) -> dict[str, Any]:
-        config = light_config(config) if light else config
-        config = config if refactor else without_refactor(config)
-        return config if consolidation else without_consolidation(config)
 
     def factory(
         *,
@@ -181,17 +180,14 @@ def make_project(
         downloads: bool = False,
     ) -> Path:
         root = tmp_path / "demo-iva"
-        copy_project(template, root)
         profiles = _case_profiles(allowed_paths, tmp_path / "perfiles", downloads=downloads)
         monkeypatch.setattr(loader, "DEFAULT_PROFILES_DIR", profiles)
-        if light or not consolidation:
-            _write_config(root, shaped(_read_config(root)))
-            git(root, "commit", "-q", "-a", "--amend", "--no-edit")
+        _shaped_copy(template, root, marks)
         if extra_controls or config_changes:
             config = _read_config(root)
             config.setdefault("controls", []).extend(extra_controls or [])
             config.update(config_changes or {})
-            _write_config(root, shaped(config))
+            _write_config(root, _shaped(config, marks))
             git(root, "add", "-A")
             git(root, "commit", "-q", "--allow-empty", "-m", "chore: controles del caso")
         if sync:
@@ -200,3 +196,107 @@ def make_project(
         return root
 
     return factory
+
+
+def _shaped(config: dict[str, Any], marks: set[str]) -> dict[str, Any]:
+    """`config` as `make_project` gives it to a case with these marks."""
+    config = config if uses_all_controls(marks) else light_config(config)
+    config = config if keeps_refactor(marks) else without_refactor(config)
+    return config if keeps_consolidation(marks) else without_consolidation(config)
+
+
+def _shaped_copy(template: Path, root: Path, marks: set[str]) -> None:
+    """Copy the template to `root`, rewriting its only commit with `lictor.json` shaped."""
+    copy_project(template, root)
+    if not uses_all_controls(marks) or not keeps_consolidation(marks):
+        _write_config(root, _shaped(_read_config(root), marks))
+        git(root, "commit", "-q", "-a", "--amend", "--no-edit")
+
+
+@dataclass(frozen=True)
+class FinishedRun:
+    """A checkout whose run `lictor/iva` ended in green, its worktree and the profiles it used."""
+
+    root: Path
+    worktree: Path
+    profiles: Path
+
+
+@pytest.fixture(scope="session")
+def finished_template(tmp_path_factory: pytest.TempPathFactory, template: Path) -> FinishedRun:
+    """Run `lictor/iva` to green once per worker, in a project shaped as an unmarked case's.
+
+    Many cases (`retire`, `status`) need a finished run only as their starting point: each gets a
+    copy (`finished_run`) instead of paying the whole run again. The run has a home and a
+    temporary directory of its own, as `_lictor_home_outside_the_users` gives every case.
+    """
+    base = tmp_path_factory.mktemp("repro-finished")
+    root = base / "demo-iva"
+    with pytest.MonkeyPatch.context() as patch:
+        for name, value in isolated_env().items():
+            patch.setenv(name, value)
+        for name in (*VERIFICATION_VARIABLES, "VIRTUAL_ENV"):
+            patch.delenv(name, raising=False)
+        (base / "tmp").mkdir()
+        patch.setenv("TMPDIR", str(base / "tmp"))
+        patch.setattr(tempfile, "tempdir", None)
+        patch.setenv("LICTOR_HOME", str(base / "home"))
+        profiles = _case_profiles((), base / "perfiles", downloads=False)
+        patch.setattr(loader, "DEFAULT_PROFILES_DIR", profiles)
+        _shaped_copy(template, root, set())
+        uv_sync(root)
+        outcome = run_from_checkout(root, Agent(), branch="iva")
+        require(outcome == Outcome(0), f"el run de la plantilla debía acabar: {outcome}")
+    (run,) = read_run_index(root)
+    return FinishedRun(root, Path(run.worktree), profiles)
+
+
+@pytest.fixture
+def finished_run(
+    finished_template: FinishedRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """A copy of `finished_template` for this case: (checkout, worktree).
+
+    The worktree goes where a run from this checkout would have created it, under this case's
+    home, and the copy is linked as `git worktree add` links it: the worktree's `.git` file, git's
+    entry for it and the run index name each other's new place, and the evidence names it too.
+    Only the checkpoint keeps the template's paths, in state no command reads them from (what is
+    read of it is whether `exit_code` is set). The verification environment is hard-linked: a
+    case may add to it or remove it, never rewrite its files.
+    """
+    monkeypatch.setattr(loader, "DEFAULT_PROFILES_DIR", finished_template.profiles)
+    root = tmp_path / "demo-iva"
+    copy_project(finished_template.root, root)
+    (run,) = read_run_index(root)
+    worktree = new_worktree_path(root, run.branch)
+    source = finished_template.worktree
+    shutil.copytree(source, worktree, symlinks=True, ignore=shutil.ignore_patterns("verify-env"))
+    environment = Path(".lictor") / "verify-env"
+    shutil.copytree(source / environment, worktree / environment, copy_function=os.link)
+    entry = Path((source / ".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip())
+    admin = root / ".git" / "worktrees" / entry.name
+    (worktree / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    (admin / "gitdir").write_text(f"{worktree / '.git'}\n", encoding="utf-8")
+    add_to_run_index(root, replace(run, worktree=str(worktree)))
+    moves = {str(source): str(worktree), str(finished_template.root): str(root)}
+    for tree in (worktree / ".lictor", root / ".lictor" / "retired"):
+        _repoint_evidence(tree, moves)
+    listed = git(root, "worktree", "list", "--porcelain")
+    require(f"worktree {worktree}\n" in listed and "prunable" not in listed, listed)
+    require(not git(worktree, "status", "--short"), "la copia del worktree no está limpia")
+    return root, worktree
+
+
+def _repoint_evidence(tree: Path, moves: dict[str, str]) -> None:
+    """Rewrite the paths the template's evidence names, but the checkpoint's and the env's."""
+    for path in tree.rglob("*"):
+        if not path.is_file() or path.is_symlink() or "verify-env" in path.parts:
+            continue
+        if path.name.startswith("checkpoints.sqlite"):
+            continue
+        content = path.read_bytes()
+        changed = content
+        for old, new in moves.items():
+            changed = changed.replace(old.encode(), new.encode())
+        if changed != content:
+            path.write_bytes(changed)

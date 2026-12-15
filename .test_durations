@@ -288,7 +288,6 @@
   "tests/integration/repro/test_v0_23_2_retire.py::test_a_run_paused_under_another_id_is_not_retired": 16.152,
   "tests/integration/repro/test_v0_23_2_retire.py::test_a_run_s_evidence_reaches_the_checkout_when_it_ends": 15.422,
   "tests/integration/repro/test_v0_23_2_retire.py::test_a_run_that_cant_go_on_is_never_resumed": 16.274,
-  "tests/integration/repro/test_v0_23_2_retire.py::test_a_run_that_never_started_is_retired": 0.12,
   "tests/integration/repro/test_v0_23_2_retire.py::test_a_worktree_deleted_by_hand_leaves_git_nothing_holding_its_branch": 15.825,
   "tests/integration/repro/test_v0_23_2_retire.py::test_a_worktree_git_refuses_to_remove_stays_marked_and_retire_finishes_it_later": 16.047,
   "tests/integration/repro/test_v0_23_2_retire.py::test_retire_keeps_what_came_after_the_run_s_last_exit": 14.793,
