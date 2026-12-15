@@ -27,6 +27,16 @@ en su significado se anota en «Cambiado».
 
 ### Añadido
 
+- **Cómo escribir las reglas del proyecto: `docs/writing-rules.md`.** Dónde va cada regla, por
+  cinco preguntas en orden (un escenario, la configuración de un control, un test de la persona,
+  el `CLAUDE.md` del proyecto o `hints`/`scoped_hints`), y nueve reglas de escritura (G1–G9:
+  un solo sitio, imperativo, una por línea, comprobable, alternativa a la prohibición, qué se
+  retira, alcance, los tests aparte, nada opcional ni de flujo), cada una con su prueba de sí o no
+  y un antes y un después de proyectos reales; y cómo reescribir unas reglas que ya existen. La
+  skill sustituye la viñeta de las reglas del proyecto por las preguntas y las nueve reglas con
+  su prueba, y remite a la página por su URL; el README la enlaza desde «Qué va en `hints`».
+  `test_writing_rules.py` exige que la skill lleve literales el título y la prueba de cada regla,
+  y que las secciones 1, 2 y 4 sigan dando el hash con el que se congelaron.
 - **Una regla de estructura, como test de la persona: la receta en la skill.** La skill dice qué
   regla es de estructura (la decide un programa leyendo el código o lo que construye), cuándo vale
   desde ya y cuándo espera, y a qué escenario: el primero pendiente que no puede estar bien sin

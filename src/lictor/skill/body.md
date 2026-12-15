@@ -242,19 +242,75 @@ ejecutar, y el run lo salta.
      el común y las entradas de su `.feature`; el driver, las de los ficheros que escribe; si
      chocan, gana la entrada. `lictor doctor` dice en «Indicaciones» cuánto ocupa cada texto y
      avisa de una ruta que no contiene ningún `.feature`.
-   - **Reglas del proyecto** (`conventions.text`), que duran. Al adoptar, o cuando `lictor doctor`
-     avisa en «Reglas del proyecto», lee con la persona cada fichero que nombra (`AGENTS.md`,
-     `CLAUDE.md`, `CONTRIBUTING.md`…) y propón solo las reglas de código: el idioma de
-     identificadores, mensajes y docstrings; las bibliotecas y patrones que el código usa
-     (excepciones propias, validación, cómo se obtiene una dependencia); lo que una capa no
-     importa; lo que es contrato público. Deja fuera el flujo (git, ramas, revisiones, Spec Kit,
-     «sin flujos autónomos»), el entorno (qué comandos lanzar y con qué opciones) y la descripción
-     del proyecto: el agente de Lictor no debe seguirlos. Si dos ficheros se contradicen o uno
-     está desfasado, pregunta cuál vale. Hasta 4000 caracteres; llegan a los tres agentes y Lictor
-     no comprueba que se sigan: lo que importa de verdad, como escenario o control. Con el texto
-     aprobado, `lictor conventions --reviewed` guarda el hash de cada fichero como está en HEAD y
-     el aviso calla hasta que cambie; revisado y sin nada que cambiar, la misma orden.
-     `lictor conventions` enseña el texto y el estado de cada fichero.
+   - **Reglas del proyecto** (todo lo que quieres del código y no dice un escenario). La guía
+     entera, con un antes y un después de proyectos reales para cada regla, está en
+     <https://github.com/jmorenobl/lictor/blob/master/docs/writing-rules.md>; aquí van el sitio de
+     cada regla y las nueve reglas con su prueba, que aplicas con la persona. Al adoptar, lee con
+     ella las reglas que ya tiene (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, unas normas en
+     `docs/`) y pásalas por las dos listas.
+
+     **Dónde va cada regla.** Hazte las preguntas en orden; la primera que contesta «sí» decide:
+
+     1. ¿Se ve desde fuera (una salida, un código de salida, un mensaje, un diagnóstico, lo que se
+        guarda)? **Un escenario** de `features/`.
+     2. ¿Ya la comprueba un control del perfil (tipos, lint, formato, complejidad, duplicación,
+        nombres de fichero de sonda, patrones prohibidos)? **En la configuración del control**, no
+        en texto; si no cubre lo que quieres, cambia el control en `lictor.json`.
+     3. ¿La puede comprobar un programa leyendo el código (qué importa cada módulo, la forma del
+        modelo, que un símbolo no exista)? **Un test de la persona** en `paths.protected`, atado al
+        escenario que trae la pieza («Una regla de estructura, como test», en la sección 2).
+     4. ¿Vale para todo el proyecto y dura más que esta tanda (idioma, bibliotecas, capas, estilo de
+        los tests)? **El `CLAUDE.md` del proyecto**, o un fichero que importa.
+     5. ¿Vale solo para esta tanda, unos escenarios o un papel? **`hints`** si vale para todo el run
+        y los tres papeles; **`scoped_hints`** si es de unas rutas de `features/` o de un papel
+        (`roles`).
+
+     Las filas 1 a 3 comprueban la regla; las 4 y 5 se la dicen al agente, y una regla de la fila 3
+     suele llevar también su línea de texto. El agente lee el `CLAUDE.md` versionado tal como está
+     en el commit del que parte el run, y no puede cambiarlo ni lo que importa. Lo que se deja «a
+     criterio» y las instrucciones de flujo (commit, PR, preguntar) no son reglas del código: en
+     `CLAUDE.md`, en un bloque de flujo aparte; en `hints`, nunca.
+
+     **Las reglas de una pista**, para `hints`, `scoped_hints` y las reglas de código de
+     `CLAUDE.md`. Los datos (dónde vive el código, la firma de la CLI) pueden describir, en su
+     propio bloque; las reglas pasan las nueve pruebas:
+
+     - **G1 · Cada regla vive en un solo sitio.** Se cumple si: buscas la regla por su palabra clave
+       en `CLAUDE.md`, en lo que importa, en `hints` y en `scoped_hints`, y su texto aparece una
+       sola vez. El test o el control que la comprueba no cuenta como copia.
+     - **G2 · En imperativo, dirigida al agente.** Se cumple si: el verbo principal de la línea es
+       un imperativo dirigido al agente. Delante solo puede llevar el sitio o la condición («En
+       `tasks.py`, llama…», «Cuando escribas por segunda vez…, extrae…») o un «No».
+     - **G3 · Una regla por línea, y cada bloque con su título.** Se cumple si: en ninguna línea que
+       empieza por `- ` se puede cumplir una parte e incumplir otra que pediría un arreglo distinto.
+       Los campos de una misma estructura y el par «haz X; no hagas Y» cuentan como una sola cosa.
+     - **G4 · Comprobable: nombra el sitio, el símbolo y la forma.** Se cumple si: puedes escribir
+       el hallazgo que la incumple como «`<fichero>:<línea>` incumple «`<regla>`» porque `<hecho>`»,
+       y `<hecho>` se comprueba mirando el código, sin opinar. Si `<hecho>` necesita «demasiado»,
+       «poco claro» o «creo», la regla no es comprobable.
+     - **G5 · Si prohíbes, di qué se hace en su lugar.** Se cumple si: toda línea de regla con «no»,
+       «nunca», «sin» o «ningún» tiene en la misma línea una acción en positivo. Las frases de datos
+       («la traza de texto no cambia») no cuentan. La acción en positivo dice qué se usa, o dónde se
+       hace, en su lugar. «Hazlo fuera», «hazlo sin» o «que funcione igual» solo dan la vuelta a la
+       prohibición y no cuentan. Si no sabes la alternativa, deja la prohibición sola y dilo (en una
+       reescritura, en la última columna).
+     - **G6 · Si cambia algo que ya existe, nombra lo que se retira.** Se cumple si: si el código ya
+       hace de otra manera lo que la regla pide, la regla nombra lo que se retira; y cada símbolo
+       que manda retirar existe hoy en el código, con ese nombre.
+     - **G7 · Con alcance: solo la oye quien la necesita.** Se cumple si: `hints` no menciona ningún
+       hito, `.feature` ni papel concreto; ninguna entrada de `scoped_hints` se dirige a un papel en
+       su texto («DRIVER:…») en vez de con `roles`; y `lictor doctor` no avisa de ninguna ruta sin
+       `.feature`.
+     - **G8 · Las reglas de los tests, aparte.** Se cumple si: cada línea de regla está bajo un
+       título que dice si es del código o de los tests, con su carpeta; ninguna queda suelta ni bajo
+       un título que valga para los dos. Las de orientación (G4) van bajo su título de orientación,
+       con su carpeta.
+     - **G9 · Nada opcional, nada a criterio, nada de flujo.** Se cumple si: ninguna línea de regla
+       lleva un verbo modal de permiso; ninguna línea de `hints` ni de las reglas del código de
+       `CLAUDE.md` da una instrucción sobre git, PR o preguntas.
+
+     Lictor no comprueba ninguna de estas reglas en el run: lo que tiene que cumplirse siempre es un
+     escenario, un test o un control.
    - **La rama a la que se integra** (`api.base`). Pregunta adónde va el trabajo (`origin/main`, de
      ordinario) y escríbelo: `"api": {"base": "origin/main"}`. Cada run compara la API pública con
      el punto en que el trabajo salió de esa rama, no con su propio arranque, así que la segunda
