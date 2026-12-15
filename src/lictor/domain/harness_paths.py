@@ -42,8 +42,8 @@ class HarnessNames:
 
     `imports` are what its instructions import, whether they exist or not: an attempt that wrote
     one would add instructions. `commands` are what its hooks and servers run: a path a word
-    names, whether HEAD holds it or not, and a bare word only as a file of HEAD; never a folder of
-    HEAD. `plugins` are the folders it loads plugins from, whole.
+    names, whether HEAD holds it or not, and a bare word only as a file of HEAD; never a folder
+    (of HEAD, or a word ending in `/`). `plugins` are the folders it loads plugins from, whole.
     """
 
     imports: tuple[str, ...] = ()

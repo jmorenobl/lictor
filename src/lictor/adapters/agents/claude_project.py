@@ -208,7 +208,8 @@ def _command_files(command: str, files: Collection[str]) -> Iterator[str]:
     `/`, is named whether HEAD holds it or not, as an import is: a script the attempt wrote there
     would run with the harness. A bare word counts only as a file of `files`: `bash` or `run` name
     nothing. Quotes don't separate (a script inside `bash -c '…'` counts). A name built from
-    another variable, an option, a URL and a path outside the project aren't resolved.
+    another variable, an option, a URL, a scoped package, a folder (ending in `/`) and a path
+    outside the project aren't resolved.
     """
     for word in _WORDS.split(command.translate(_QUOTES)):
         path = _in_project(word)
@@ -221,8 +222,15 @@ def _command_files(command: str, files: Collection[str]) -> Iterator[str]:
 
 
 def _named_path(word: str) -> str | None:
-    """The project's path a command's word names, or None if it names none it can resolve."""
-    if not word or word.startswith("-") or any(mark in word for mark in "$:="):
+    """The project's path a command's word names, or None if it names none it can resolve.
+
+    A word ending in `/` names a folder, never named even when HEAD has nothing under it yet (a
+    hook over `$CLAUDE_PROJECT_DIR/tests/acceptance/` would close a folder the agent must write).
+    One starting with `@` is a scoped package (`npx @playwright/mcp@latest`), not a path.
+    """
+    if not word or word.endswith("/") or word.startswith(("-", "@")):
+        return None
+    if any(mark in word for mark in "$:="):
         return None
     return _resolved("", word)
 

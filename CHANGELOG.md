@@ -122,8 +122,10 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
 - **Lo que nombra el arnés también lo cambia solo una persona.** Además de las raíces, los
   ficheros que importan las instrucciones con `@` (hasta cinco saltos, existan o no), lo que
   ejecutan hooks, `statusLine`, `apiKeyHelper` y servidores MCP (una ruta con `/` o con
-  `$CLAUDE_PROJECT_DIR/` o `./` delante, exista o no; una palabra suelta, solo si HEAD la tiene),
-  y las carpetas de las que se cargan plugins, calculados de HEAD y de los ficheros locales al arrancar. `L0-rutas` rechaza
+  `$CLAUDE_PROJECT_DIR/` o `./` delante, exista o no; una palabra suelta, solo si HEAD la tiene;
+  nunca una carpeta, de HEAD o acabada en `/`, ni un paquete con ámbito como `@playwright/mcp`),
+  y las carpetas de las que se cargan plugins, calculados de HEAD y de los ficheros locales al
+  arrancar. `L0-rutas` rechaza
   cambiarlos en cualquier papel, y dos intentos seguidos que insisten paran el run con 10. Lo que
   el arnés deja en la copia sin que el agente lo pida (la memoria de proyecto de un subagente, la
   caché de una herramienta) se rechaza igual, y el mensaje da el remedio: ignorarlo en el

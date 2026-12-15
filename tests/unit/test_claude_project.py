@@ -215,6 +215,30 @@ def test_a_path_a_hook_names_is_named_whether_head_holds_it_or_not() -> None:
     )
 
 
+def test_a_folder_a_hook_names_is_never_named_even_on_a_fresh_project() -> None:
+    """A trailing `/` names a folder: closing it would close what the agent must create."""
+    command = "pytest $CLAUDE_PROJECT_DIR/tests/acceptance/ ./docs/ tools/x/ && ./tools/x"
+    settings = {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}}
+
+    found = _names({".claude/settings.json": json.dumps(settings)})
+
+    assert found.commands == ("tools/x",)
+
+
+def test_a_scoped_package_a_server_runs_is_no_path() -> None:
+    mcp = {
+        "mcpServers": {
+            "web": {"command": "npx", "args": ["@playwright/mcp@latest"]},
+            "fs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem"]},
+            "mio": {"command": "node", "args": ["servers/fs.js"]},
+        }
+    }
+
+    found = _names({".mcp.json": json.dumps(mcp)})
+
+    assert found.commands == ("servers/fs.js",)
+
+
 def test_a_bare_word_names_a_file_only_if_head_holds_it() -> None:
     settings = {"hooks": {"Stop": [{"hooks": [{"command": "revisa.sh && uv run x"}]}]}}
     files = {".claude/settings.json": json.dumps(settings)}

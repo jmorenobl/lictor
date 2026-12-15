@@ -167,7 +167,8 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
      `@imports` of instruction files (whether they exist or not, up to 5 hops), what hook, status
      line, API key helper and MCP commands run (a word that is a path, with a `/` or with
      `$CLAUDE_PROJECT_DIR/` or `./` in front, whether HEAD holds it or not; a bare word only as a
-     file of HEAD), and directory marketplaces. Only the project's and the local settings and
+     file of HEAD; never a folder, of HEAD or ending in `/`, nor a scoped package such as
+     `@playwright/mcp`), and directory marketplaces. Only the project's and the local settings and
      `.mcp.json` are read (see Consequences).
    - `L0-rutas` rejects a change to any of them for every role. Two consecutive attempts insisting
      on one stop the run with exit 10, as any path only a person may change. A named path inside a
