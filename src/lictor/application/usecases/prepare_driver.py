@@ -13,7 +13,6 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.agent_events import (
     agent_finished_event,
     agent_started_event,
@@ -21,6 +20,7 @@ from lictor.application.usecases.agent_events import (
     started_call,
     tamper_event,
 )
+from lictor.application.usecases.agent_task import agent_task
 from lictor.application.usecases.agent_turn import AgentCopy
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.controls import AgentFix, agent_command_lines, call_tools
@@ -295,20 +295,13 @@ class PrepareDriver:
             prefix.with_name(f"{prefix.name}-driver.json"), request.agent_failures
         )
 
-        task = AgentTask(
-            role="driver",
-            prompt=prompt,
-            prompt_sha=prompt_sha,
-            cwd=request.project_root,
-            model=request.model,
-            effort=request.effort,
+        task = agent_task(
+            request,
+            "driver",
+            (prompt, prompt_sha),
             # The driver measures nothing: a rule for the profile's files would allow nothing.
-            allowed_tools=call_tools(request.allowed_tools, None),
-            max_turns=request.max_turns,
-            timeout_s=request.timeout_s,
-            raw_path=raw_path,
-            due=request.due,
-            excluded_skills=LICTOR_SKILLS,
+            call_tools(request.allowed_tools, None),
+            raw_path,
         )
         prompt_file = save_prompt(raw_path, prompt, request.project_root)
         started = started_call(request, task, None, request.driver_attempts + 1, prompt_file)

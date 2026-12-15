@@ -15,8 +15,8 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.agent_events import started_call
+from lictor.application.usecases.agent_task import agent_task
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.complexity import implementer_complexity_text
@@ -42,7 +42,6 @@ from lictor.domain.model import (
     AgentResult,
     AgentSignal,
     AgentStatus,
-    AgentTask,
     Effort,
     Scenario,
 )
@@ -192,19 +191,12 @@ class ImplementScenario:
                 prefix.with_name(f"{prefix.name}-implement.json"), request.agent_failures
             )
 
-            task = AgentTask(
-                role="implement",
-                prompt=prompt,
-                prompt_sha=prompt_sha,
-                cwd=request.project_root,
-                model=request.model,
-                effort=request.effort,
-                allowed_tools=tools.call_rules(request.allowed_tools, files),
-                max_turns=request.max_turns,
-                timeout_s=request.timeout_s,
-                raw_path=raw_path,
-                due=request.due,
-                excluded_skills=LICTOR_SKILLS,
+            task = agent_task(
+                request,
+                "implement",
+                (prompt, prompt_sha),
+                tools.call_rules(request.allowed_tools, files),
+                raw_path,
             )
             prompt_file = save_prompt(raw_path, prompt, request.project_root)
             started = started_call(

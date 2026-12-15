@@ -24,8 +24,8 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.agent_events import CallRequest, started_call
+from lictor.application.usecases.agent_task import agent_task
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import REFACTOR_API
 from lictor.domain.code_measures import GREEN_SUBJECT, Subject, outside_text
@@ -51,7 +51,6 @@ from lictor.domain.model import (
     AgentResult,
     AgentRole,
     AgentSignal,
-    AgentTask,
     Effort,
     Scenario,
 )
@@ -236,19 +235,14 @@ def refactor_turn(
     turns: AgentTurns, request: RefactorCallRequest, call: RefactorCall
 ) -> RefactorScenarioResult:
     """Make a refactor's call in a fresh copy of HEAD, and read what it left."""
-    task = AgentTask(
-        role=ROLE,
-        prompt=call.prompt,
-        prompt_sha=call.prompt_sha,
-        cwd=request.project_root,
-        model=request.model,
-        effort=request.effort,
-        allowed_tools=call.tools.call_rules(request.allowed_tools, call.files),
-        max_turns=request.max_turns,
-        timeout_s=request.timeout_s,
-        raw_path=call.raw_path,
-        due=request.due,
-        excluded_skills=LICTOR_SKILLS,
+    task = replace(
+        agent_task(
+            request,
+            ROLE,
+            (call.prompt, call.prompt_sha),
+            call.tools.call_rules(request.allowed_tools, call.files),
+            call.raw_path,
+        ),
         phase=call.phase,
     )
     saved = save_prompt(call.raw_path, call.prompt, request.project_root)

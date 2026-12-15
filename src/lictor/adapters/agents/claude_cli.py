@@ -4,7 +4,7 @@ import errno
 import json
 import os
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -57,6 +57,23 @@ _NO_BACKGROUND_TASKS = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 _KEPT_CLAUDE_VARIABLES = frozenset({"CLAUDE_CONFIG_DIR"})
 # What the caller's virtual environment says, which is Lictor's and not the project's.
 _CALLER_VENV_VARIABLES = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT")
+
+
+def _parsed_events(stdout: str) -> Iterator[dict[str, Any]]:
+    """Each line of the stream that is a JSON object, in order."""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _reported_duration(results: Sequence[Mapping[str, Any]], measured: int) -> int:
+    """The cycles' durations as the backend reported them, added up, or what was measured."""
+    reported = [int(r["duration_ms"]) for r in results if r.get("duration_ms") is not None]
+    return sum(reported) if reported else measured
 
 
 def _tokens(result: Mapping[str, Any]) -> Tokens:
@@ -416,22 +433,14 @@ class ClaudeCLI:
     @staticmethod
     def _read_stream(stdout: str) -> _Stream:
         """Read the events of the stream, skipping what isn't one."""
-        events: list[dict[str, Any]] = []
+        events = tuple(_parsed_events(stdout))
         rate_limit_status: str | None = None
-        for line in stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            events.append(event)
-            if event.get("type") == "rate_limit_event":
-                info = event.get("rate_limit_info")
-                if isinstance(info, dict) and isinstance(info.get("status"), str):
-                    rate_limit_status = info["status"]
+        for event in events:
+            info = event.get("rate_limit_info") if event.get("type") == "rate_limit_event" else None
+            if isinstance(info, dict) and isinstance(info.get("status"), str):
+                rate_limit_status = info["status"]
         return _Stream(
-            tuple(events),
+            events,
             tuple(e for e in events if e.get("type") == "result"),
             tuple(e for e in events if e.get("type") == "system" and e.get("subtype") == "init"),
             rate_limit_status,
@@ -458,8 +467,7 @@ class ClaudeCLI:
         # Each cycle's `usage` is its own main loop's; `total_cost_usd` is already the total.
         tokens = sum((_tokens(result) for result in stream.results), Tokens())
         cost_usd = float(data["total_cost_usd"]) if data.get("total_cost_usd") is not None else None
-        reported = [r["duration_ms"] for r in stream.results if r.get("duration_ms") is not None]
-        effective_duration = sum(int(ms) for ms in reported) if reported else duration_ms
+        effective_duration = _reported_duration(stream.results, duration_ms)
 
         session_id = data.get("session_id")
         return AgentResult(

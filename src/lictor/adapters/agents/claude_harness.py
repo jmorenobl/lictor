@@ -15,7 +15,7 @@ Lictor never reads the person's hooks or settings files.
 """
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, Final
@@ -219,27 +219,23 @@ def _dicts(value: Any) -> list[Mapping[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+def _fields(item: Mapping[str, Any], *keys: str) -> tuple[str, ...]:
+    return tuple(str(item.get(key, "")) for key in keys)
+
+
 def _plugins(init: Mapping[str, Any]) -> list[HarnessPlugin]:
     """The plugins `init` declares, without their path: it holds the person's home."""
-    return [
-        HarnessPlugin(
-            name=str(plugin.get("name", "")),
-            source=str(plugin.get("source", "")),
-            version=str(plugin.get("version", "")),
-        )
-        for plugin in _dicts(init.get("plugins"))
-    ]
+    listed = _dicts(init.get("plugins"))
+    return [HarnessPlugin(*_fields(p, "name", "source", "version")) for p in listed]
 
 
 def _servers(init: Mapping[str, Any]) -> list[McpServer]:
-    return [
-        McpServer(
-            name=str(server.get("name", "")),
-            source=str(server.get("source", "")),
-            status=str(server.get("status", "")),
-        )
-        for server in _dicts(init.get("mcp_servers"))
-    ]
+    listed = _dicts(init.get("mcp_servers"))
+    return [McpServer(*_fields(s, "name", "source", "status")) for s in listed]
+
+
+def _text(init: Mapping[str, Any], key: str) -> str:
+    return str(init.get(key) or "")
 
 
 def _server_plugin(server: McpServer) -> str:
@@ -268,32 +264,50 @@ class _Split:
     account_skills: tuple[str, ...]
 
 
+def _partition[T](items: Iterable[T], hashed: Callable[[T], bool]) -> tuple[list[T], list[T]]:
+    """`items` split into those `hashed` keeps and the rest, each in its order."""
+    kept: list[T] = []
+    rest: list[T] = []
+    for item in items:
+        (kept if hashed(item) else rest).append(item)
+    return kept, rest
+
+
 def split_init(init: Mapping[str, Any]) -> _Split:
     """What one `system/init` declares, split by D2's list of known origins."""
-    plugins = _plugins(init)
-    hashed_plugins = [p for p in plugins if not p.source.endswith(_SYNCED_SUFFIX)]
-    names = {plugin.name for plugin in hashed_plugins}
-    servers = _servers(init)
-    skills = _strings(init.get("skills"))
-    hashed = HarnessDeclaration(
-        cli_version=str(init.get("claude_code_version") or ""),
-        model=str(init.get("model") or ""),
-        permission_mode=str(init.get("permissionMode") or ""),
-        skills=tuple(sorted(s for s in skills if _hashed_skill(s, names))),
-        agents=tuple(sorted(_strings(init.get("agents")))),
-        plugins=tuple(hashed_plugins),
-        mcp_servers=tuple(s for s in servers if _hashed_server(s, names)),
-        memory="memory_paths" in init,
-        api_key_source=str(init.get("apiKeySource") or ""),
-        additional_directories=_strings(init.get("additional_directories")),
-        sandbox="enabled" if init.get("sandbox_enabled") is True else "",
-        output_style=str(init.get("output_style") or ""),
+    plugins, account_plugins = _partition(
+        _plugins(init), lambda p: not p.source.endswith(_SYNCED_SUFFIX)
+    )
+    names = {plugin.name for plugin in plugins}
+    servers, account_servers = _partition(_servers(init), lambda s: _hashed_server(s, names))
+    skills, account_skills = _partition(
+        _strings(init.get("skills")), lambda s: _hashed_skill(s, names)
     )
     return _Split(
-        hashed=hashed,
-        account_plugins=tuple(p for p in plugins if p.name not in names),
-        account_mcp_servers=tuple(s for s in servers if not _hashed_server(s, names)),
-        account_skills=tuple(s for s in skills if not _hashed_skill(s, names)),
+        hashed=replace(
+            _scalars(init),
+            skills=tuple(sorted(skills)),
+            agents=tuple(sorted(_strings(init.get("agents")))),
+            plugins=tuple(plugins),
+            mcp_servers=tuple(servers),
+        ),
+        account_plugins=tuple(account_plugins),
+        account_mcp_servers=tuple(account_servers),
+        account_skills=tuple(account_skills),
+    )
+
+
+def _scalars(init: Mapping[str, Any]) -> HarnessDeclaration:
+    """What one `init` declares that isn't a list of the harness's pieces."""
+    return HarnessDeclaration(
+        cli_version=_text(init, "claude_code_version"),
+        model=_text(init, "model"),
+        permission_mode=_text(init, "permissionMode"),
+        memory="memory_paths" in init,
+        api_key_source=_text(init, "apiKeySource"),
+        additional_directories=_strings(init.get("additional_directories")),
+        sandbox="enabled" if init.get("sandbox_enabled") is True else "",
+        output_style=_text(init, "output_style"),
     )
 
 
@@ -349,16 +363,20 @@ def model_usage(
     if not isinstance(listed, dict) or not (len(listed) > 1 or subagent_turns):
         return ()
     return tuple(
-        ModelUsage(
-            model=str(model),
-            cost_usd=float(usage.get("costUSD") or 0.0),
-            tokens=Tokens(
-                input=int(usage.get("inputTokens") or 0),
-                output=int(usage.get("outputTokens") or 0),
-                cache_read=int(usage.get("cacheReadInputTokens") or 0),
-                cache_write=int(usage.get("cacheCreationInputTokens") or 0),
-            ),
-        )
+        _usage(str(model), usage)
         for model, usage in sorted(listed.items())
         if isinstance(usage, dict)
     )
+
+
+def _usage(model: str, usage: Mapping[str, Any]) -> ModelUsage:
+    def count(key: str) -> int:
+        return int(usage.get(key) or 0)
+
+    tokens = Tokens(
+        input=count("inputTokens"),
+        output=count("outputTokens"),
+        cache_read=count("cacheReadInputTokens"),
+        cache_write=count("cacheCreationInputTokens"),
+    )
+    return ModelUsage(model=model, cost_usd=float(usage.get("costUSD") or 0.0), tokens=tokens)
