@@ -35,6 +35,7 @@ from lictor.adapters.readers.complexity import ComplexityReader
 from lictor.adapters.readers.coverage import CoverageReader
 from lictor.adapters.readers.duplication import DuplicationReader
 from lictor.adapters.readers.junit import JUnitReader
+from lictor.adapters.readers.lizard import LizardReader
 from lictor.adapters.readers.mutation import MutationReader
 from lictor.adapters.readers.survey import SurveyReader
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
@@ -443,6 +444,7 @@ def bootstrap_runtime(
             coverage=CoverageReader(),
             mutation=MutationReader(),
             complexity=ComplexityReader(),
+            lizard=LizardReader(),
             duplication=DuplicationReader(),
             api=ApiReader(),
         ),

@@ -30,6 +30,13 @@ en su significado se anota en «Cambiado».
   "measure"}`, y para quitarlo, `{"id": "suite", "enabled": false}`. Corre en el entorno vacío de
   la verificación: si recoge tests que necesitan un servicio, acota su `run` o quítalo. El perfil
   sigue siendo `python-uv@0.4`.
+- **Complejidad con lizard en `generic` (enmienda de 0.36.0 del ADR-0010).** Un control con
+  `report: "lizard"` lee el CSV de `lizard --csv` como un informe de complejidad, con su `limit`:
+  mide, bloquea y alimenta el refactor como el de `python-uv`, en cualquier lenguaje que lizard
+  lea. La skill de `generic` trae la receta (lizard 1.25.0 en el `PATH`, la orden del agente, sus
+  límites y dos `banned_patterns`: `# lizard forgive`, que saca una función del informe, y
+  `GENERATED CODE`, que hace que lizard deje de leer el fichero). Un método conserva su clase
+  (`A::m`), como lo escribe la orden del agente.
 
 ### Cambiado
 

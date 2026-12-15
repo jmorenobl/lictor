@@ -220,6 +220,7 @@
             "mutation",
             "coverage",
             "complexity",
+            "lizard",
             "duplication",
             "api"
           ],
@@ -342,7 +343,7 @@
             }
           ],
           "default": null,
-          "description": "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con report='complexity' (ADR-0013).",
+          "description": "La complejidad ciclomática que ninguna función puede superar; solo, y siempre, con report='complexity' o 'lizard' (ADR-0013).",
           "title": "Limit"
         },
         "max_skipped": {

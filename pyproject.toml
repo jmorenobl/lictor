@@ -213,6 +213,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_controls.py",
     "tests/unit/test_results.py",
     "tests/unit/test_complexity.py",
+    "tests/unit/test_lizard.py",
     "tests/unit/test_duplication.py",
     "tests/unit/test_refactor_scope.py",
     "tests/unit/test_api.py",

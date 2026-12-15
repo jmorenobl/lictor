@@ -397,6 +397,7 @@ class ReportReaders:
     coverage: ReportReader[CoverageReport]
     mutation: ReportReader[MutationReport]
     complexity: ReportReader[ComplexityReport]
+    lizard: ReportReader[ComplexityReport]  # the same kind, as lizard writes it (0.36.0)
     duplication: ReportReader[DuplicationReport]
     api: ReportReader[ApiReport]
 
