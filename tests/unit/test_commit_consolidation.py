@@ -51,7 +51,7 @@ def test_it_moves_the_branch_and_records_the_attempt_with_no_scenario() -> None:
     result = use_case.execute(_request(declared={"C2": "motivo"}))
 
     vcs.advance_head.assert_called_once_with("c1", expected="head")
-    assert (result.commit_sha, result.closed) == ("c1", True)
+    assert (result.commit_sha, result.stopped) == ("c1", None)
     (event,) = _events(event_log)
     assert (event.type, event.scenarioid) == ("lictor.run.consolidated.v1", None)
     assert event.data["outcome"] == "applied"
@@ -68,23 +68,23 @@ def test_an_attempt_that_closed_nothing_says_it_is_the_last() -> None:
 
     result = use_case.execute(_request(open=(_F, _G)))
 
-    assert result.closed is False
+    assert result.stopped == "closed_none"
     (event,) = _events(event_log)
     assert event.data["stopped"] == "closed_none"
 
 
 def test_what_couldnt_be_read_is_told_unmeasured_with_its_cause_and_it_is_the_last() -> None:
     """M3: reading git failed before the branch moved; the attempt is still committed, told as
-    unmeasured with why, and closed nothing it can prove."""
+    unmeasured with why, and is the last without claiming it closed nothing."""
     use_case, vcs, event_log = _use_case()
 
     result = use_case.execute(_request(asked=(), open=None, open_error="CalledProcessError: git"))
 
     vcs.advance_head.assert_called_once()
-    assert result.closed is False
+    assert result.stopped == "closed_unmeasured"
     (event,) = _events(event_log)
     assert (event.data["open"], event.data["open_error"]) == (None, "CalledProcessError: git")
-    assert event.data["stopped"] == "closed_none"
+    assert event.data["stopped"] == "closed_unmeasured"
 
 
 def test_the_public_names_it_adds_are_told() -> None:

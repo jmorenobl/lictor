@@ -10,7 +10,7 @@ applied that closed nothing is the last. It never changes an exit code: what sta
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
 from lictor.domain.open_findings import OpenFinding, findings_of
 from lictor.domain.refactor import (
@@ -34,14 +34,20 @@ DEFAULT_ATTEMPTS: Final[int] = 2
 # it, or the agent changed nothing.
 AttemptOutcome = Literal["applied", "discarded", "unchanged"]
 # Why the consolidation stopped: nothing of the work is open; nothing measures the code, or a
-# control of it didn't measure HEAD; its attempts are spent; the last one applied closed nothing;
-# the agent changed nothing; or the invocation went past its budget.
+# control of it didn't measure HEAD; its attempts are spent; the last one applied closed nothing,
+# or what it closed couldn't be measured; the agent changed nothing; or the invocation went past
+# its budget.
 ConsolidationStop = Literal[
-    "nothing", "no_measures", "unmeasured", "spent", "closed_none", "unchanged", "budget"
+    "nothing",
+    "no_measures",
+    "unmeasured",
+    "spent",
+    "closed_none",
+    "closed_unmeasured",
+    "unchanged",
+    "budget",
 ]
-STOPS: Final[frozenset[str]] = frozenset(
-    {"nothing", "no_measures", "unmeasured", "spent", "closed_none", "unchanged", "budget"}
-)
+STOPS: Final[frozenset[str]] = frozenset(get_args(ConsolidationStop))
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,17 @@ def closed_any(asked: Sequence[OpenFinding], left: Sequence[OpenFinding]) -> boo
     return any(finding.key not in keys for finding in asked)
 
 
+def applied_stop(
+    asked: Sequence[OpenFinding], left: Sequence[OpenFinding] | None
+) -> ConsolidationStop | None:
+    """Why an applied attempt is the last, or None if the consolidation goes on: it closed
+    nothing it was asked, or what stays open after it couldn't be measured (`left` None), which
+    claims nothing of what it closed."""
+    if left is None:
+        return "closed_unmeasured"
+    return None if closed_any(asked, left) else "closed_none"
+
+
 def is_stop(outcome: object) -> bool:
     """Whether the consolidation's state says it stopped: then it makes no further call."""
     return isinstance(outcome, str) and outcome in STOPS
@@ -164,6 +181,7 @@ _STOP_WORDS: Final[Mapping[str, str]] = {
     "unmeasured": "un control del código no midió HEAD",
     "spent": "intentos agotados",
     "closed_none": "el último intento aplicado no cerró ningún hallazgo",
+    "closed_unmeasured": "no se pudo medir lo que cerró el último intento aplicado",
     "unchanged": "el agente no cambió nada",
     "budget": "detenida por presupuesto",
 }
@@ -290,6 +308,13 @@ def _still_text(data: Mapping[str, object]) -> str:
     return f"{closed_text(asked, left)}{why}"
 
 
+# Why an applied attempt was the last, after what it closed (`applied_stop`).
+_LAST_WORDS: Final[Mapping[str, str]] = {
+    "closed_none": "; no cerró ninguno, y fue el último",
+    "closed_unmeasured": "; fue el último, porque no se pudo medir lo que cerró",
+}
+
+
 def consolidation_lines(data: Mapping[str, object]) -> list[str]:
     """What `report.md` says of an attempt of the consolidation, or of why it stopped, from
     its event."""
@@ -302,7 +327,7 @@ def consolidation_lines(data: Mapping[str, object]) -> list[str]:
         return [f"{head} ({failed_at})." if failed_at else f"{head}."]
     commit = data.get("commit")
     where = f" en `{commit[:12]}`" if isinstance(commit, str) and commit else ""
-    last = "; no cerró ninguno, y fue el último" if data.get("stopped") else ""
+    last = _LAST_WORDS.get(str(data.get("stopped")), "")
     return [
         f"{head}{where}; {_still_text(data)}{last}.",
         *Rewritten.of(data.get("rewritten")).report_lines(),

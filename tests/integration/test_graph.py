@@ -1010,10 +1010,12 @@ def test_a_declared_reason_changes_nothing_but_its_own_text(tmp_path: Path) -> N
 class _UnreadableOpenVcs(GitCli):
     """Git that fails to diff only while `commit_refactor` reads what the refactor left open."""
 
+    reader = "_left_open_told"
+
     def changed_lines(self, base: str, head: str) -> dict[str, tuple[LineSpan, ...]]:
         frame: FrameType | None = sys._getframe(1)
         while frame is not None:
-            if frame.f_code.co_name == "_left_open_told":
+            if frame.f_code.co_name == self.reader:
                 raise subprocess.CalledProcessError(128, ["git", "diff"])
             frame = frame.f_back
         return super().changed_lines(base, head)
@@ -1040,6 +1042,37 @@ def test_a_refactor_whose_open_list_cant_be_read_is_still_committed_saying_why(
     assert refactored["data"]["open"] is None
     assert refactored["data"]["open_error"].startswith("CalledProcessError: Command")
     assert context.vcs.get_head_sha() == refactored["data"]["commit"]
+
+
+class _UnreadableConsolidationVcs(_UnreadableOpenVcs):
+    """The same, while `commit_consolidation` reads what it asked and what stays open."""
+
+    reader = "_asked_and_left"
+
+
+def test_a_consolidation_whose_open_list_cant_be_read_is_committed_and_the_last(
+    tmp_path: Path,
+) -> None:
+    """M3 for the consolidation (Fable's review of P3b): reading what stays open never keeps a
+    verified attempt out, and the attempt stops as unmeasured, never as one that closed none."""
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    context = replace(_consolidating(tmp_path, executor), vcs=_UnreadableConsolidationVcs(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-110000-0010")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls.count("consolidation") == 1
+    assert final["consolidation_outcome"] == "closed_unmeasured"
+    [applied] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["stopped"]) == ("applied", "closed_unmeasured")
+    assert (applied["asked"], applied["open"]) == ([], None)
+    assert applied["open_error"].startswith("CalledProcessError: Command")
+    assert context.vcs.get_head_sha() == applied["commit"]
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "fue el último, porque no se pudo medir lo que cerró" in report
+    assert "no cerró ninguno" not in report
 
 
 def test_report_finishing_again_tells_the_design_and_the_check_note_once(tmp_path: Path) -> None:

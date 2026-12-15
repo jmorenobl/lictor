@@ -480,6 +480,9 @@ def test_route_consolidate() -> None:
     # A backend error with a tree no one finished never reaches verification (0.36.0).
     failed = {"attempt_tree": "t", "agent_signal": "error", "agent_failures": 1}
     assert route_consolidate(failed) == "consolidate"
+    # The second error in a row spends the attempt: its tree is verified (Fable's review of P3b).
+    again = {"attempt_tree": "t", "agent_signal": "error", "agent_failures": 0}
+    assert route_consolidate(again) == "verify_consolidation"
 
 
 def test_route_verify_consolidation() -> None:

@@ -8,6 +8,7 @@ from lictor.domain.consolidation import (
     BUDGET_STOP_TEXT,
     CONSOLIDATION_SUBJECT,
     ConsolidationRecord,
+    applied_stop,
     closed_any,
     closed_text,
     consolidation_lines,
@@ -178,8 +179,20 @@ def test_an_attempt_closed_something_only_if_a_key_it_was_asked_is_gone() -> Non
     assert not closed_any((), ())
 
 
+def test_an_applied_attempt_is_the_last_if_it_closed_nothing_or_nothing_measured_it() -> None:
+    asked = (_finding("a::f"), _finding("a::g"))
+
+    assert applied_stop(asked, (_finding("a::g"),)) is None
+    assert applied_stop(asked, asked) == "closed_none"
+    assert applied_stop((), ()) == "closed_none"
+    # What stays open couldn't be read: nothing claims it closed none (Fable's review of P3b).
+    assert applied_stop(asked, None) == "closed_unmeasured"
+    assert applied_stop((), None) == "closed_unmeasured"
+
+
 def test_a_stop_is_one_of_the_reasons_and_an_attempt_outcome_is_not() -> None:
-    for stop in ("nothing", "spent", "closed_none", "unchanged", "budget", "unmeasured"):
+    stops = ("nothing", "spent", "closed_none", "closed_unmeasured", "unchanged", "budget")
+    for stop in (*stops, "unmeasured", "no_measures"):
         assert is_stop(stop)
     for going_on in (None, "applied", "discarded", 3):
         assert not is_stop(going_on)
@@ -201,6 +214,9 @@ def test_the_last_line_says_only_that_the_budget_stopped_it() -> None:
 
 def test_stops_and_outcomes_have_words() -> None:
     assert stop_text("closed_none") == "el último intento aplicado no cerró ningún hallazgo"
+    assert stop_text("closed_unmeasured") == (
+        "no se pudo medir lo que cerró el último intento aplicado"
+    )
     assert stop_text("otro") == "otro"
     assert outcome_text("applied") == "aplicado"
     assert outcome_text("discarded") == "descartado"
@@ -314,6 +330,17 @@ def _data(**fields: object) -> dict[str, object]:
         (
             _data(outcome="applied", asked=[], open=None, open_error="OSError: git"),
             "- Intento 1: aplicado; lo que queda, sin medir (OSError: git).",
+        ),
+        (
+            _data(
+                outcome="applied",
+                stopped="closed_unmeasured",
+                asked=[],
+                open=None,
+                open_error="OSError: git",
+            ),
+            "- Intento 1: aplicado; lo que queda, sin medir (OSError: git); fue el último, "
+            "porque no se pudo medir lo que cerró.",
         ),
         (
             _data(outcome="discarded", failed_at="L0-alcance"),

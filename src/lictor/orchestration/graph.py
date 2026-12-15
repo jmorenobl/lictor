@@ -2093,7 +2093,7 @@ class _GraphNodes:
             return _blocked(exc, "commit_consolidation")
         return {
             **self._advanced(collateral, last_verify),
-            "consolidation_outcome": "applied" if committed.closed else "closed_none",
+            "consolidation_outcome": committed.stopped or "applied",
             "consolidation_failure": None,
         }
 

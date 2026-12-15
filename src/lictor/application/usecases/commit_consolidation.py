@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.usecases.commit_refactor import BranchAdvance
-from lictor.domain.consolidation import CONSOLIDATED, ConsolidationRecord, closed_any
+from lictor.domain.consolidation import (
+    CONSOLIDATED,
+    ConsolidationRecord,
+    ConsolidationStop,
+    applied_stop,
+)
 from lictor.domain.green_origin import consolidated_by
 from lictor.domain.model import Candidate, Event
 from lictor.domain.open_findings import OpenFinding
@@ -50,10 +55,10 @@ class CommitConsolidationRequest:
 
 @dataclass(frozen=True)
 class CommitConsolidationResult:
-    """The attempt's own commit, and whether it closed any finding it was asked."""
+    """The attempt's own commit, and why it is the last (`applied_stop`), if it is."""
 
     commit_sha: str
-    closed: bool
+    stopped: ConsolidationStop | None
 
 
 def consolidated_event(clock: Clock, run_id: str, record: ConsolidationRecord) -> Event:
@@ -69,8 +74,7 @@ class CommitConsolidation(BranchAdvance):
         missing = "No hay consolidación verificada: lanza una ejecución nueva con --new."
         candidate = self._advance(request.candidate, missing)
         own = self._own(candidate, bool(request.collateral))
-        left = request.open if request.open is not None else request.asked
-        closed = closed_any(request.asked, left)
+        stopped = applied_stop(request.asked, request.open)
         self.event_log.append(
             consolidated_event(
                 self.clock,
@@ -78,7 +82,7 @@ class CommitConsolidation(BranchAdvance):
                 ConsolidationRecord(
                     request.attempt,
                     "applied",
-                    stopped=None if closed else "closed_none",
+                    stopped=stopped,
                     commit=own,
                     asked=request.asked,
                     open=request.open,
@@ -94,7 +98,7 @@ class CommitConsolidation(BranchAdvance):
         self._collaterals(
             request, candidate, {"after_consolidation": request.attempt, "origin": origin}
         )
-        return CommitConsolidationResult(commit_sha=own, closed=closed)
+        return CommitConsolidationResult(commit_sha=own, stopped=stopped)
 
     def _rewritten(self, request: CommitConsolidationRequest, parent: str, own: str) -> Rewritten:
         """What the attempt rewrote, told apart by the run's base (S88): it wrote none of the
