@@ -246,14 +246,28 @@ FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 # What a call means for the run, once its status and what it left in the copy are read.
 AgentSignal = Literal["ok", "spec_conflict", "rate_limited", "unavailable", "error", "rejected"]
 CostKind = Literal["notional_subscription", "estimated"]
+# Why the backend refused a tool call, reduced by its adapter from what the backend says: one of
+# Lictor's own denials, the permission mode (a granted command reaching outside the copy), a rule
+# of the person's, a hook of the person's, or a reason the adapter doesn't know (0.37.0, C3).
+DenialCause = Literal["lictor", "mode", "person_rule", "hook", "unknown"]
+DENIAL_CAUSES: Final[tuple[DenialCause, ...]] = get_args(DenialCause)
 
 
 @dataclass(frozen=True)
 class PermissionDenial:
-    """A tool call the agent attempted and the backend refused."""
+    """A tool call the agent attempted and the backend refused.
+
+    `target` is what was refused (for Bash, the command as the backend judged it, after any hook);
+    `asked` is the command the model asked for in that call, joined by `tool_use_id`, empty when
+    the stream doesn't hold it.
+    """
 
     tool: str
     target: str = ""
+    tool_use_id: str = ""
+    asked: str = ""
+    by_subagent: bool = False
+    cause: DenialCause = "unknown"
 
 
 @dataclass(frozen=True)

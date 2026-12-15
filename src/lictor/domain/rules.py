@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, TypedDict, Unpack
 
 from lictor.domain.errors import (
     AmbiguousMappingError,
@@ -1315,57 +1315,78 @@ PauseReason = Literal[
     "budget",
     "sealed_conflict",
     "awaiting_assertion",
+    "harness_blocked",
 ]
 
 
-def pause_reason(signal: str | None, status: AgentStatus | None) -> PauseReason:
+# The pauses a signal of its own names, whatever the call's status.
+_SIGNAL_PAUSES: Final[Mapping[str | None, PauseReason]] = {
+    "sealed_conflict": "sealed_conflict",
+    "awaiting_assertion": "awaiting_assertion",
+    "rate_limited": "rate_limited",
+    "blocked": "branch_blocked",
+    "budget": "budget",
+}
+
+
+def pause_reason(
+    signal: str | None, status: AgentStatus | None, *, harness_blocked: bool = False
+) -> PauseReason:
     """Why a run pauses, from the last call's signal and status: what its exit will say.
 
     `sealed_conflict` is the red check's: the driver was sealed with a conflict a person decides
     (0.32.0). `awaiting_assertion` is the end's: tests Lictor couldn't prove, which a person
-    asserts (0.33.0).
+    asserts (0.33.0). `harness_blocked` is a fact of the last call, given by its caller and never
+    read from any text: a hook of the person's harness rewrote a command Lictor grants into one
+    the backend denied, in the main loop or in a subagent alike (`harness_blocks`, 0.37.0). It
+    only explains a call the backend couldn't do, so a pause of its own signal keeps its reason.
     """
-    if signal == "sealed_conflict":
-        return "sealed_conflict"
-    if signal == "awaiting_assertion":
-        return "awaiting_assertion"
-    if signal == "rate_limited":
-        return "rate_limited"
-    if signal == "blocked":
-        return "branch_blocked"
-    if signal == "budget":
-        return "budget"
+    named = _SIGNAL_PAUSES.get(signal)
+    if named is not None:
+        return named
+    if harness_blocked:
+        return "harness_blocked"
     return "agent_not_started" if status == "not_started" else "agent_unavailable"
 
 
-def classify_agent(
-    status: AgentStatus,
-    failures: int,
-    *,
-    spec_conflict: bool = False,
-    tampered: bool = False,
-    unreadable: bool = False,
-) -> AgentSignal:
+class CallFacts(TypedDict, total=False):
+    """What a call left besides its status, as `classify_agent` weighs it; each one False if
+    not given."""
+
+    spec_conflict: bool  # the agent declared a conflict with the scenario
+    tampered: bool  # it wrote where only Lictor writes
+    unreadable: bool  # its copy can't be read
+    harness_blocked: bool  # the person's harness rewrote a granted command into a denied one
+
+
+def classify_agent(status: AgentStatus, failures: int, **facts: Unpack[CallFacts]) -> AgentSignal:
     """Decide what a call means: tampering first, then the backend, then what the agent left.
 
     `failures` already counts this call. A copy that can't be read only matters when the agent
-    finished its turn: a declared conflict or a backend at fault says more.
+    finished its turn: a declared conflict or a backend at fault says more. A call the person's
+    harness blocked (`harness_blocks`, 0.37.0) is `unavailable` whatever its status: the same
+    cause repeats at every call, and no scenario is at fault.
     """
-    if tampered:
+    if facts.get("tampered"):
         return "rejected"
-    if status == "rate_limited":
+    blocked = facts.get("harness_blocked")
+    if status == "rate_limited" and not blocked:
         return "rate_limited"
-    if is_agent_unavailable(status, failures):
+    if blocked or is_agent_unavailable(status, failures):
         return "unavailable"
-    if spec_conflict:
+    if facts.get("spec_conflict"):
         return "spec_conflict"
-    if unreadable:
+    if facts.get("unreadable"):
         return "rejected"
     return "ok" if status in FINISHED_TURN else "error"
 
 
 def keeps_attempt(signal: AgentSignal, failures: int) -> bool:
-    """Tell whether a call leaves the attempt unspent: the backend failed, not the work."""
+    """Tell whether a call leaves the attempt unspent: the backend failed, not the work.
+
+    `unavailable` covers a call the person's harness blocked: the run pauses with its tree
+    discarded, and the call is repeated when the run resumes.
+    """
     if signal in ("rate_limited", "unavailable"):
         return True
     return signal == "error" and failures > 0

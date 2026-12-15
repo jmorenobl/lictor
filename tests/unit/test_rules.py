@@ -1599,6 +1599,14 @@ def test_run_outcome_suspicion_message_is_exact() -> None:
         ("rate_limited", 0, {"spec_conflict": True}, "rate_limited"),
         ("auth", 0, {"spec_conflict": True}, "unavailable"),
         ("ok", 0, {"spec_conflict": True, "unreadable": True}, "spec_conflict"),
+        ("ok", 0, {"harness_blocked": True}, "unavailable"),
+        ("max_turns", 0, {"harness_blocked": True}, "unavailable"),
+        ("rate_limited", 0, {"harness_blocked": True}, "unavailable"),
+        ("ok", 0, {"harness_blocked": True, "spec_conflict": True}, "unavailable"),
+        ("ok", 0, {"harness_blocked": True, "unreadable": True}, "unavailable"),
+        ("ok", 0, {"harness_blocked": True, "tampered": True}, "rejected"),
+        ("ok", 0, {"harness_blocked": False}, "ok"),
+        ("rate_limited", 0, {"harness_blocked": False}, "rate_limited"),
     ],
 )
 def test_classify_agent_puts_tampering_first_then_the_backend(
@@ -2387,6 +2395,35 @@ def test_a_pause_is_named_by_the_signal_and_a_process_that_never_started(
     signal: str | None, status: AgentStatus | None, reason: str
 ) -> None:
     assert pause_reason(signal, status) == reason
+
+
+@pytest.mark.parametrize(
+    ("signal", "status", "reason"),
+    [
+        ("unavailable", "ok", "harness_blocked"),
+        ("unavailable", "not_started", "harness_blocked"),
+        (None, None, "harness_blocked"),
+        ("rate_limited", "rate_limited", "rate_limited"),
+        ("blocked", None, "branch_blocked"),
+        ("budget", None, "budget"),
+        ("sealed_conflict", None, "sealed_conflict"),
+        ("awaiting_assertion", None, "awaiting_assertion"),
+    ],
+)
+def test_a_call_the_harness_blocked_pauses_with_its_reason_unless_its_signal_names_one(
+    signal: str | None, status: AgentStatus | None, reason: str
+) -> None:
+    """C14: the fact is a parameter, given by the caller, never read from a text."""
+    assert pause_reason(signal, status, harness_blocked=True) == reason
+
+
+def test_a_call_the_harness_blocked_doesn_t_spend_the_attempt() -> None:
+    """A rewritten granted command pauses the run with 40, and the call repeats on resume."""
+    signal = classify_agent("ok", count_agent_failures("ok", 0), harness_blocked=True)
+
+    assert signal == "unavailable"
+    assert keeps_attempt(signal, 0)
+    assert pause_reason(signal, "ok", harness_blocked=True) == "harness_blocked"
 
 
 def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
