@@ -99,7 +99,6 @@ en su significado se anota en «Cambiado».
 - **Los tests del driver se reconocen por su ruta, no por el proceso:** cada orden recibe
   `paths.driver` en `LICTOR_DRIVER`, y lo que la próxima versión mayor de pytest quitará deja de
   fallar en ellos fuera de la aceptación, como en ella.
-- **Un run a medias de la 0.35.0 no se reanuda:** la huella de la configuración cambia.
 - **Cada verde colateral dice qué commit lo puso en verde.** Un colateral se contaba sin su
   origen, y quien revisaba el run no distinguía el trabajo de otro escenario de un escenario
   débil. Ahora `scenario.green` lleva `origin`: el commit propio de la implementación o del
@@ -134,8 +133,9 @@ en su significado se anota en «Cambiado».
   escribirlo. Un caso de `repro` tarda entre un 34 y un 37 % menos, medido. A cambio, `prepare`
   tarda más (0,18 → 0,37 s en el proyecto de los casos, con la caché caliente) y el entorno ocupa
   más (170 → 220 MB).
-- **Un run empezado con la 0.35.x no se reanuda con esta versión**: el `prepare` y el entorno del
-  perfil cambian la huella de la configuración. Integra la rama del run y lanza `lictor run --new`.
+- **Un run empezado con la 0.35.x no se reanuda con esta versión**: la huella de la configuración
+  cambia (el perfil pasa a `python-uv@0.5`, con otro `prepare` y otro entorno, y el modelo y el
+  esfuerzo de cada papel entran en ella). Integra la rama del run y lanza `lictor run --new`.
 - **El rechazo del driver nombra todos los escenarios sin test, no el primero.** Con escenarios
   pendientes en varios ficheros, cada rechazo nombraba uno y el reintento arreglaba solo ese: dos
   runs seguidos acababan con 10 sin implementar nada. Ahora el mapeo junta en un solo mensaje cada
