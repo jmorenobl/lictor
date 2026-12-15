@@ -20,6 +20,7 @@ from typing import Final, Literal
 from lictor.domain.blind_spots import BlindSpots, StartRules, accepted_paths
 from lictor.domain.rules import path_within
 from lictor.domain.spec_rules import FEATURES_DIR
+from lictor.domain.stages import spoken_list
 from lictor.domain.survey import SurveyedCommand, SurveyedTests, SurveyReport
 
 # How `report.md` and `check` title the facts.
@@ -101,12 +102,14 @@ class _Facts:
     unknown: bool
 
     def kind(self, path: str) -> UnexecutedKind | None:
+        test = self.tests.get(path)
         spot = self.by_spot.get(path)
+        # A test a command of this verification names is judged by what it ran, before the spot:
+        # `check` running `suite` ran what a run leaves to `check` (`solo_check`).
+        if test is not None and (spot is None or any(c in self.ran for c in test.run_by)):
+            return self._test_kind(test)
         if spot is not None:
             return _as_kind(spot)
-        test = self.tests.get(path)
-        if test is not None:
-            return None if self.unknown or self._executed(test) else "sin_ejecutar"
         if path_within(path, self.oracle):
             return None  # the scenarios and the driver: the acceptance runs them
         # Only one profile has a survey, so only Python is code here. A profile with a survey of
@@ -116,6 +119,20 @@ class _Facts:
         if path_within(path, self.code_dirs) or path in self.read:
             return None
         return "sin_leer"
+
+    def _test_kind(self, test: SurveyedTests) -> UnexecutedKind | None:
+        return None if self.unknown or self._executed(test) else "sin_ejecutar"
+
+    def unran(self, files: Sequence[Unexecuted]) -> list[str]:
+        """The commands that name a test told `sin_ejecutar` and didn't run in this verification,
+        in the order the tests name them: why such a test may have no case in any report."""
+        names: list[str] = []
+        for found in files:
+            test = self.tests.get(found.path)
+            if found.kind != "sin_ejecutar" or test is None:
+                continue
+            names += [c for c in test.run_by if c not in self.ran and c not in names]
+        return names
 
     def _executed(self, test: SurveyedTests) -> bool:
         """Whether a command that names the file, and that this verification ran, ran any case
@@ -159,7 +176,7 @@ def unexecuted_changes(
     files = tuple(
         Unexecuted(path, kind) for path in judged if (kind := facts.kind(path)) is not None
     )
-    return UnexecutedChanges(files, deleted, len(accepted), _notes(judged, facts))
+    return UnexecutedChanges(files, deleted, len(accepted), _notes(judged, facts, files))
 
 
 def _split_accepted(paths: Sequence[str], rules: StartRules) -> tuple[list[str], list[str]]:
@@ -201,13 +218,23 @@ def _read(
     return loaded | users | {path for c in commands for path in c.covers}
 
 
-def _notes(judged: Sequence[str], facts: _Facts) -> tuple[str, ...]:
+def _notes(judged: Sequence[str], facts: _Facts, files: Sequence[Unexecuted]) -> tuple[str, ...]:
     notes = [CODE_NOTE] if any(path_within(p, facts.code_dirs) for p in judged) else []
     if facts.unknown:
         notes.append(
             "Hay comandos que no se sabe qué ejecutan: los tests que nombran no se juzgan aquí."
         )
+    if unran := facts.unran(files):
+        notes.append(unran_note(unran))
     return tuple(notes)
+
+
+def unran_note(commands: Sequence[str]) -> str:
+    """Why a test named by a command that didn't run is told as not executed."""
+    return (
+        f"Esta verificación no ejecutó {spoken_list(commands)}, así que sus tests salen como no "
+        "ejecutados si ningún otro control los ejecutó."
+    )
 
 
 def _as_kind(spot: str) -> UnexecutedKind:

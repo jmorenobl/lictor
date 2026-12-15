@@ -111,3 +111,27 @@ def test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptanc
     assert acceptance[0] == 0, acceptance[1]
     assert suite[0] == 0, suite[1]
     assert "✓ suite (solo en check)" in suite[1]
+
+
+@all_controls
+def test_check_base_tells_what_it_ran_and_names_what_it_didnt(make_project: ProjectFactory) -> None:
+    """A whole `check --base` ran `suite`: what a run leaves to `check` isn't a blind spot of
+    `check`; narrowed to `lint`, it says which test commands it left out."""
+    root = make_project()
+    write(root, MODULE_PATH, GOOD_3)
+    write(root, DRIVER_PATH, DRIVER)
+    _commit(root, "feat: hecho a mano")
+    base = git(root, "rev-parse", "HEAD").strip()
+    write(root, "tests/integration/test_integra.py", INTEGRATION)
+    write(root, "tests/unit/test_ok2.py", "def test_ok2() -> None:\n    assert True\n")
+    _commit(root, "test: integracion")
+
+    whole = _cli(root, "check", "--base", base)
+    narrowed = _cli(root, "check", "--base", base, "--control", "lint")
+
+    assert whole[0] == 0, whole[1]
+    assert "✓ suite (solo en check)" in whole[1]
+    assert "test_integra.py" not in whole[1]
+    assert "test_ok2.py" not in whole[1]
+    assert narrowed[0] == 0, narrowed[1]
+    assert "Esta verificación no ejecutó unit y suite" in narrowed[1]

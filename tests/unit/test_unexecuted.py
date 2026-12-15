@@ -183,6 +183,45 @@ def test_a_command_that_didnt_run_vouches_for_nothing(path: str, kind: str) -> N
     assert found.files == (Unexecuted(path, kind),)
 
 
+def test_a_test_check_ran_is_no_blind_spot_of_check() -> None:
+    """`check --base` with `suite`: it ran what a run leaves to `check`, so it isn't told."""
+    spots = BlindSpots(spots=(BlindSpot("solo_check", ("tests/otros/test_e.py",), "m"),))
+    report = SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=_WITH_SUITE.commands,
+        tests=(
+            SurveyedTests("tests/otros/test_e.py", 1, run_by=("suite",)),
+            SurveyedTests("tests/otros/test_f.py", 1, run_by=("suite",)),
+        ),
+    )
+    tree = FinalTree(report, spots, _PRESENT | {"tests/otros/test_e.py", "tests/otros/test_f.py"})
+    changed = ["tests/otros/test_e.py", "tests/otros/test_f.py"]
+
+    ran_it = unexecuted_changes(
+        changed, tree, _RULES, {**_RAN, "suite": frozenset({"tests/otros/test_e.py"})}
+    )
+    left_it = unexecuted_changes(changed, tree, _RULES, _RAN)
+
+    assert ran_it.files == (Unexecuted("tests/otros/test_f.py", "sin_ejecutar"),)
+    assert left_it.files[0] == Unexecuted("tests/otros/test_e.py", "solo_check")
+
+
+def test_the_commands_that_didnt_run_are_named_once_beside_their_tests() -> None:
+    found = unexecuted_changes(
+        ["tests/integration/test_marcado.py", "tests/unit/test_a.py"],
+        FinalTree(_WITH_SUITE, BlindSpots(), _PRESENT),
+        _RULES,
+        {},
+    )
+
+    assert [f.kind for f in found.files] == ["sin_ejecutar", "sin_ejecutar"]
+    assert found.notes[-1] == (
+        "Esta verificación no ejecutó unit y suite, así que sus tests salen como no ejecutados "
+        "si ningún otro control los ejecutó."
+    )
+
+
 def test_where_it_ran_without_a_junit_it_is_trusted() -> None:
     tree = FinalTree(_WITH_SUITE, BlindSpots(), _PRESENT | {"tests/support/ayuda.py"})
     changed = ["tests/integration/test_marcado.py", "tests/support/ayuda.py", "examples/uso.py"]

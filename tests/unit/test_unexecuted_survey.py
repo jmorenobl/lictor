@@ -98,5 +98,11 @@ def test_a_junit_command_that_didnt_run_reads_no_report_and_vouches_for_nothing(
 
     found = _run(finder, executed=("acceptance",))
 
-    assert found == UnexecutedChanges(files=(Unexecuted("tests/unit/test_a.py", "sin_ejecutar"),))
+    assert found == UnexecutedChanges(
+        files=(Unexecuted("tests/unit/test_a.py", "sin_ejecutar"),),
+        notes=(
+            "Esta verificación no ejecutó unit, así que sus tests salen como no ejecutados si "
+            "ningún otro control los ejecutó.",
+        ),
+    )
     assert [call.args[0].name for call in junit.read.call_args_list] == ["acceptance.xml"]

@@ -77,6 +77,7 @@ ALL_CONTROLS = {
         "test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new",
         "test_a_run_tells_a_test_its_controls_named_and_never_ran",
         "test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance",
+        "test_check_base_tells_what_it_ran_and_names_what_it_didnt",
     ),
     "test_v0_22_0_metadata": (
         "test_unit_sees_the_projects_version_and_entry_points_without_installing_it",
