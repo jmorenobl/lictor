@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Literal
 
-from lictor.domain.code_measures import GREEN_SUBJECT, outside_text
+from lictor.domain.code_measures import GREEN_SUBJECT, Subject, outside_text
 from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CommandControl
 from lictor.domain.duplication import Duplication, clone_line
@@ -247,15 +247,18 @@ def out_of_scope(scope: RefactorScope, changes: Sequence[TreeChange], code: Code
     )
 
 
-def out_of_scope_reason(outside: Sequence[str], scope: RefactorScope) -> str:
-    """Why a refactor that left its scope is discarded: which files, and which it may change."""
+def out_of_scope_reason(
+    outside: Sequence[str], scope: RefactorScope, subject: Subject = GREEN_SUBJECT
+) -> str:
+    """Why a refactor that left its scope is discarded: which files, and which it may change;
+    the consolidation's says it of the work (0.36.0)."""
     allowed = ", ".join(sorted(scope.allowed)) or "ninguno"
     deletable = (
         f"; borrar sin editarlos: {', '.join(sorted(scope.deletable))}" if scope.deletable else ""
     )
     return (
-        "El refactor cambia ficheros de código que este escenario no cambió: "
-        f"{', '.join(outside)}. De código solo puede cambiar los que ya existen entre estos: "
+        f"{subject.left}: {', '.join(outside)}. De código solo puede cambiar los que ya existen "
+        "entre estos: "
         f"{allowed}{deletable}; y crear ficheros nuevos."
     )
 

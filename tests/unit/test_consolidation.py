@@ -9,6 +9,8 @@ from lictor.domain.consolidation import (
     CONSOLIDATION_SUBJECT,
     ConsolidationRecord,
     closed_any,
+    closed_text,
+    consolidation_lines,
     consolidation_rule,
     consolidation_scope,
     consolidation_stop,
@@ -27,8 +29,15 @@ from lictor.domain.line_span import LineSpan
 from lictor.domain.model import TreeChange
 from lictor.domain.open_findings import OpenFinding
 from lictor.domain.refactor import refactor_subject
-from lictor.domain.refactor_scope import CodePaths, RefactorNeed, out_of_scope, refactor_scope
+from lictor.domain.refactor_scope import (
+    CodePaths,
+    RefactorNeed,
+    out_of_scope,
+    out_of_scope_reason,
+    refactor_scope,
+)
 from lictor.domain.reports import Clone, CloneOccurrence, DeadModule, FunctionComplexity
+from lictor.domain.rewritten import Rewritten
 from lictor.domain.structure import Structure
 
 _CODE = CodePaths(("src/",))
@@ -261,3 +270,81 @@ def test_the_next_attempt_hears_why_the_previous_was_discarded() -> None:
     assert text.startswith("El intento anterior se descartó en L0-alcance:\nfuera del alcance")
     assert "desde HEAD" in text
     assert "en la verificación." in previous_failure_text({"error": ""})
+
+
+# What `report.md` says of each attempt (`consolidation_lines`).
+
+_REWRITTEN = Rewritten(prior={"src/a.py": (LineSpan(1, 2),)}, base="b" * 40).record()
+
+
+def _data(**fields: object) -> dict[str, object]:
+    return {"attempt": 1, **fields}
+
+
+@pytest.mark.parametrize(
+    ("data", "first"),
+    [
+        (
+            _data(
+                outcome="applied",
+                commit="c" * 40,
+                asked=[_finding("a").record(), _finding("b").record()],
+                open=[_finding("b").record()],
+            ),
+            "- Intento 1: aplicado en `cccccccccccc`; cerró 1 de 2; 1 queda abierto.",
+        ),
+        (
+            _data(outcome="applied", asked=[_finding("a").record()], open=[]),
+            "- Intento 1: aplicado; cerró 1 de 1; 0 quedan abiertos.",
+        ),
+        (
+            _data(outcome="applied", commit="c" * 40, asked=[_finding("a").record()], open=None),
+            "- Intento 1: aplicado en `cccccccccccc`; lo que queda, sin medir.",
+        ),
+        (
+            _data(
+                outcome="applied",
+                stopped="closed_none",
+                asked=[_finding("a").record()],
+                open=[_finding("a").record()],
+            ),
+            "- Intento 1: aplicado; cerró 0 de 1; 1 queda abierto; no cerró ninguno, y fue el "
+            "último.",
+        ),
+        (
+            _data(outcome="discarded", failed_at="L0-alcance"),
+            "- Intento 1: descartado (L0-alcance).",
+        ),
+        (_data(outcome="discarded"), "- Intento 1: descartado."),
+        (_data(outcome="unchanged"), "- Intento 1: sin cambios."),
+        (_data(outcome="stopped", stopped="spent"), "- Terminada: intentos agotados."),
+    ],
+)
+def test_the_report_tells_each_attempt_and_why_it_stopped(
+    data: dict[str, object], first: str
+) -> None:
+    assert consolidation_lines(data)[0] == first
+
+
+def test_an_applied_attempt_names_what_it_rewrote_of_earlier_code() -> None:
+    lines = consolidation_lines(_data(outcome="applied", asked=[], open=[], rewritten=_REWRITTEN))
+
+    assert len(lines) > 1
+    assert any("src/a.py" in line for line in lines[1:])
+
+
+def test_what_stays_open_is_never_counted_against_what_was_asked() -> None:
+    """New findings may appear: «quedan» counts them apart, never «N de M» with N > M."""
+    left = [_finding("b"), _finding("c"), _finding("d")]
+
+    assert closed_text([_finding("a")], left) == "cerró 1 de 1; 3 quedan abiertos"
+
+
+def test_a_consolidation_out_of_its_scope_is_told_of_the_work() -> None:
+    scope = consolidation_scope(refactor_scope({}, _CODE, []), _CODE)
+
+    reason = out_of_scope_reason(["src/x.py"], scope, WORK_SUBJECT)
+
+    assert reason.startswith(
+        "La consolidación cambia ficheros de código sin ningún hallazgo del trabajo: src/x.py."
+    )

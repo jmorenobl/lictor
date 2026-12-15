@@ -1097,6 +1097,37 @@ def test_a_consolidation_that_changes_nothing_stops_and_one_discarded_tries_agai
     assert "El intento anterior se descartó en L0-alcance" in prompt
 
 
+def test_a_backend_error_repeats_the_consolidations_call_and_never_verifies_its_tree(
+    tmp_path: Path,
+) -> None:
+    """A call the backend cut short with a partial change is made again from HEAD: its tree is
+    never verified nor committed, and the attempt it kept is the one counted (0.36.0)."""
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role != "refactor" or sid is not None:
+            return None
+        if count == 1:
+            (task.cwd / "src" / "a_medias.py").write_text("X = 1\n", encoding="utf-8")
+            return "error"
+        (task.cwd / "src" / "vacio.py").unlink()
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0006")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls.count("consolidation") == 2
+    applied, stopped = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["attempt"]) == ("applied", 1)
+    assert stopped["stopped"] == "nothing"
+    assert not (tmp_path / "src" / "a_medias.py").exists()
+    assert not (tmp_path / "src" / "vacio.py").exists()
+    verified = [d for d in _journal_data(tmp_path, VERIFY_FINISHED) if d.get("phase")]
+    assert len(verified) == 1
+
+
 def test_past_its_budget_the_consolidation_stops_and_the_run_ends_normally(
     tmp_path: Path,
 ) -> None:

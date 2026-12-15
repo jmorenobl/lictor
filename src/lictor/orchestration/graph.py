@@ -1841,7 +1841,9 @@ class _GraphNodes:
             return self._finish(state, int(ExitCode.PRECONDITION), str(exc))
         update = _refactor_update(res, "consolidate")
         if res.keeps:
-            return update  # the backend failed, not the work: the attempt isn't counted
+            # The backend failed, not the work: the attempt isn't counted, and its tree, which
+            # no one finished, is never verified.
+            return {**update, "attempt_tree": None}
         update["consolidation_attempt"] = number
         return {**update, **self._settled_consolidation(state, res, number, found)}
 

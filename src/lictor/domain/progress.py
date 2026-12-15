@@ -27,7 +27,13 @@ from lictor.domain.conflict_pause import (
     decided_line,
     paused_line,
 )
-from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, outcome_text, stop_text
+from lictor.domain.consolidation import (
+    CONSOLIDATED,
+    CONSOLIDATION,
+    closed_text,
+    outcome_text,
+    stop_text,
+)
 from lictor.domain.declared_conflict import (
     conflict_from_record,
     conflict_subject,
@@ -36,6 +42,7 @@ from lictor.domain.declared_conflict import (
 )
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.model import Event
+from lictor.domain.open_findings import findings_of
 from lictor.domain.person_tests import person_tests_line, person_tests_status
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
@@ -108,10 +115,6 @@ def _owner_name(event: Event) -> str:
     if event.data.get("phase") == CONSOLIDATION:
         return CONSOLIDATION_OWNER
     return event.scenarioid or DRIVER_OWNER
-
-
-def _count(value: object) -> int:
-    return len(value) if isinstance(value, list) else 0
 
 
 def status_text(status: str) -> str:
@@ -281,7 +284,7 @@ def fix_line(event: Event) -> list[str]:
     if not isinstance(fixed, dict):
         return []
     named = ", ".join(_strings(fixed.get("controls")))
-    who = f"{event.scenarioid}: intento {event.data.get('attempt')}"
+    who = f"{_owner_name(event)}: intento {event.data.get('attempt')}"
     discarded = fixed.get("discarded")
     if isinstance(discarded, str):
         return [f"{who}: Lictor no aplicó el arreglo de {named} ({discarded})."]
@@ -663,9 +666,10 @@ class RunProgress:
         took = f"{duration_text(spend.agent_ms + spend.verify_ms)}, {cost_text(spend.cost_usd)}"
         line = f"{CONSOLIDATION_OWNER}: intento {attempt} {outcome_text(outcome)}"
         if outcome == "applied":
-            asked, left = _count(event.data.get("asked")), _count(event.data.get("open"))
+            asked = findings_of(event.data.get("asked")) or ()
+            closed = closed_text(asked, findings_of(event.data.get("open")))
             warning = Rewritten.of(event.data.get("rewritten")).warning()
-            lines = [f"{line}, quedan {left} de {asked} abiertos; llevaba {took}."]
+            lines = [f"{line}, {closed}; llevaba {took}."]
             return [*lines, f"⚠ {CONSOLIDATION_OWNER}: {warning}."] if warning else lines
         failed_at = event.data.get("failed_at")
         where = f" (falló en {failed_at})" if failed_at else ""

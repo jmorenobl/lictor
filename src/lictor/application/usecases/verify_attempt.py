@@ -46,6 +46,7 @@ from lictor.application.run_files import (
 from lictor.application.seal import collect_monitored_files
 from lictor.application.waited_run import WaitedRun
 from lictor.domain.api import ApiBase
+from lictor.domain.code_measures import GREEN_SUBJECT, WORK_SUBJECT
 from lictor.domain.consolidation import RefactorTarget
 from lictor.domain.controls import (
     AgentFix,
@@ -693,7 +694,9 @@ class VerifyAttempt:
         if outside:
             failure = _Failure(
                 REFACTOR_SCOPE,
-                out_of_scope_reason(outside, scope),
+                out_of_scope_reason(
+                    outside, scope, WORK_SUBJECT if target.whole_run else GREEN_SUBJECT
+                ),
                 reverted_files=tuple(outside),
             )
             return self._fail(req, failure)

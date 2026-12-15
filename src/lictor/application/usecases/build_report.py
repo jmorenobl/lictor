@@ -1662,19 +1662,6 @@ class BuildReport:
         info["design_open"] = design_of(ev.data.get("design_open"), ev.data.get("design_gap"))
 
     @staticmethod
-    def _consolidation_verified(ev: Event, info: dict[str, Any]) -> None:
-        """A verification of the consolidation: its time, and its row among the attempts."""
-        controls = recorded_controls(ev.data.get("controls"))
-        acceptance = acceptance_from_record(ev.data.get("acceptance"))
-        info["consolidation"]["verify_ms"] += recorded_duration(controls, acceptance)
-        _note_durations(info["durations"], controls, acceptance)
-        outcome = "verde" if ev.data.get("ok") else str(ev.data.get("failed_at") or "falló")
-        error_path = ev.data.get("error_path")
-        error_cell = f"`{error_path}`" if error_path else "-"
-        attempt = f"{ev.data.get('attempt')} (consolidación)"
-        info["attempts"].append(f"| {CONSOLIDATION_OWNER} | {attempt} | {outcome} | {error_cell} |")
-
-    @staticmethod
     def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
         """An attempt of the consolidation, or why it stopped (0.36.0)."""
         info["consolidation"]["lines"].extend(consolidation_lines(ev.data))
@@ -1739,22 +1726,23 @@ class BuildReport:
             _add_call(scen, ev.data, count_attempt=role != REFACTOR_ROLE)
 
     def _process_verify_finished(self, ev: Event, info: dict[str, Any]) -> None:
-        if ev.data.get("phase") == CONSOLIDATION:
-            self._consolidation_verified(ev, info)
-        else:
-            self._scenario_verified(ev, info)
-
-    def _scenario_verified(self, ev: Event, info: dict[str, Any]) -> None:
-        """A verification of a scenario's attempt or of its refactor."""
+        """A verification of a scenario's attempt, of its refactor or of the consolidation
+        (0.36.0): one body for all, so nothing they measured drops by omission."""
         sid = ev.scenarioid
+        consolidating = ev.data.get("phase") == CONSOLIDATION
+        name = CONSOLIDATION_OWNER if consolidating else str(sid)
         controls = recorded_controls(ev.data.get("controls"))
         acceptance = acceptance_from_record(ev.data.get("acceptance"))
         refactor = ev.data.get("role") == REFACTOR_ROLE
         attempt = ev.data.get("attempt")
         if ev.data.get("ok") and isinstance(attempt, int):
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
-        info["held"].verified(str(sid), ev.data)
-        owner = _verified_owner(info, sid, refactor=refactor)
+        info["held"].verified(name, ev.data)
+        owner = (
+            info["consolidation"]
+            if consolidating
+            else _verified_owner(info, sid, refactor=refactor)
+        )
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info["durations"], controls, acceptance)
@@ -1764,16 +1752,17 @@ class BuildReport:
         if not ev.data.get("ok") and not refactor and failed_at:
             info["failed_by_level"][str(failed_at)] += 1
 
-        attempt = f"{ev.data.get('attempt')} (refactor)" if refactor else ev.data.get("attempt")
+        label = CONSOLIDATION_OWNER if consolidating else "refactor"
+        attempt = f"{attempt} ({label})" if refactor else attempt
         outcome = "verde" if ev.data.get("ok") else str(ev.data.get("failed_at") or "falló")
-        outcome += _note_fix(info, str(sid), attempt, ev.data)
+        outcome += _note_fix(info, name, attempt, ev.data)
         error_path = ev.data.get("error_path")
         error_cell = f"`{error_path}`" if error_path else "-"
-        info["attempts"].append(f"| {sid} | {attempt} | {outcome} | {error_cell} |")
-        info["person_tests"].second_run(f"de {sid}, intento {attempt}", ev.data.get("waited"))
+        info["attempts"].append(f"| {name} | {attempt} | {outcome} | {error_cell} |")
+        info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 
         for control_id, recorded in controls.items():
-            where = f"**{control_id}** ({sid}, intento {attempt})"
+            where = f"**{control_id}** ({name}, intento {attempt})"
             self._process_control(info, where, recorded, controls)
             _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
         if ev.data.get("ok"):

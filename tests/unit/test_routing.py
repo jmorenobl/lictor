@@ -420,6 +420,9 @@ def test_route_consolidate() -> None:
     # Discarded before verifying, or a backend error that keeps the attempt: called again.
     assert route_consolidate({"attempt_tree": None, "agent_signal": "error"}) == "consolidate"
     assert route_consolidate({"consolidation_outcome": "discarded"}) == "consolidate"
+    # A backend error with a tree no one finished never reaches verification (0.36.0).
+    failed = {"attempt_tree": "t", "agent_signal": "error", "agent_failures": 1}
+    assert route_consolidate(failed) == "consolidate"
 
 
 def test_route_verify_consolidation() -> None:

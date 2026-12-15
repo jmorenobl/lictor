@@ -187,6 +187,9 @@ def route_consolidate(state: Mapping[str, Any]) -> str:
         return "pause"
     if is_stop(state.get("consolidation_outcome")):
         return route_after_scenarios(state)
+    # A backend that failed leaves a tree no one finished: the call is made again (0.36.0).
+    if signal == "error" and keeps_attempt(signal, state.get("agent_failures", 0)):
+        return "consolidate"
     if state.get("attempt_tree"):
         return "verify_consolidation"
     return "consolidate"

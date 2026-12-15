@@ -31,6 +31,7 @@ class Subject:
     measured: str  # the verification that measured them
     added: str  # who added the files with a scratch name
     not_ours: str  # what is found outside, in a few words
+    left: str  # what `L0-alcance` says of a change that left its scope
 
 
 GREEN_SUBJECT: Final[Subject] = Subject(
@@ -38,12 +39,14 @@ GREEN_SUBJECT: Final[Subject] = Subject(
     "la verificación del verde",
     "añadió este escenario",
     "no son de este refactor",
+    "El refactor cambia ficheros de código que este escenario no cambió",
 )
 WORK_SUBJECT: Final[Subject] = Subject(
     "lo que escribió el trabajo",
     "la verificación de HEAD",
     "añadió el trabajo",
     "no son de esta tarea",
+    "La consolidación cambia ficheros de código sin ningún hallazgo del trabajo",
 )
 
 

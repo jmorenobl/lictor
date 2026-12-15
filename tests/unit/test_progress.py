@@ -16,6 +16,7 @@ from lictor.domain.progress import (
     cost_text,
     describe_status,
     duration_text,
+    fix_line,
     id_ranges,
     node_text,
     status_text,
@@ -420,6 +421,19 @@ def test_a_discarded_fix_says_why() -> None:
     assert RunProgress().observe(event) == [
         "A-001: intento 1: Lictor no aplicó el arreglo de format (no cambió nada).",
         "A-001: el intento 1 falló en format.",
+    ]
+
+
+def test_lictors_fix_of_the_consolidation_names_it() -> None:
+    fixed = {"controls": ["format"], "commands": ["fmt"], "files": ["src/a.py"], "discarded": None}
+    event = replace(
+        _verified("A-001", 1, ok=True),
+        scenarioid=None,
+        data={"attempt": 1, "ok": True, "fixed": fixed, "phase": "consolidation"},
+    )
+
+    assert fix_line(event) == [
+        "consolidación: intento 1: Lictor aplicó `fmt` (format, 1 fichero) y verificó de nuevo."
     ]
 
 
@@ -1441,6 +1455,10 @@ def _consolidation_call(kind: str, **data: Any) -> Event:
     return _event(kind, None, role="refactor", phase="consolidation", attempt=1, **data)
 
 
+def _finding(path: str) -> dict[str, object]:
+    return {"kind": "empty", "path": path, "subject": path, "key": path}
+
+
 def test_the_consolidations_calls_are_its_own_and_count_as_the_refactors() -> None:
     progress = RunProgress()
 
@@ -1451,8 +1469,8 @@ def test_the_consolidations_calls_are_its_own_and_count_as_the_refactors() -> No
             "run.consolidated",
             attempt=1,
             outcome="applied",
-            asked=[{}, {}],
-            open=[{}],
+            asked=[_finding("a.py"), _finding("b.py")],
+            open=[_finding("b.py"), _finding("c.py")],
             rewritten=None,
         )
     )
@@ -1462,7 +1480,7 @@ def test_the_consolidations_calls_are_its_own_and_count_as_the_refactors() -> No
 
     assert started == ["consolidación: consolidando el diseño del trabajo, intento 1…"]
     assert applied == [
-        "consolidación: intento 1 aplicado, quedan 1 de 2 abiertos; llevaba 1 s, 0,20 $."
+        "consolidación: intento 1 aplicado, cerró 1 de 2; 2 quedan abiertos; llevaba 1 s, 0,20 $."
     ]
     assert stopped == ["consolidación: terminada, nada del trabajo sigue abierto."]
     assert progress.refactor_spend().calls == 1
