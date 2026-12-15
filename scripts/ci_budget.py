@@ -3,7 +3,7 @@
 Its uses:
 
     ci_budget.py slow-tests <junit.xml>        tests outside `repro` slower than SLOW_TEST_S,
-                                               failing from SLOW_TEST_LIMIT_S
+                                               failing from the limit of the runner's OS
     ci_budget.py jobs <jobs.json>              each job, and the critical path, against its budget
     ci_budget.py api-jobs <endpoint>           the same, asking GitHub's API for the jobs
     ci_budget.py apart-jobs <endpoint>         each job that runs apart, with no critical path
@@ -17,9 +17,11 @@ Each finding is a GitHub annotation (`::warning::`), and the job commands also a
 `$GITHUB_STEP_SUMMARY`. They exit 0 whatever they find: a budget is an alarm, not a gate, and a
 timeout (the cut against a hung job) is set apart and much looser. A runner can be up to 1.8 times
 slower than another, so a gate set at the budget would fail work that didn't grow. The one
-exception is a test outside `repro` from SLOW_TEST_LIMIT_S on: three times the warning, and five
-times the slowest such test on a Linux runner, it is a `repro` case without its mark, or a test at
-the wrong level, and `slow-tests` fails (exit 1) with an `::error::`. What a pull request's repro
+exception is a test outside `repro` from its OS's limit on (SLOW_TEST_LIMITS_S, by `RUNNER_OS`):
+30 s on Linux, about 2.6 times the slowest such test there (11.6 s), and 60 s on macOS, which runs
+them up to 4 times slower and where one already took 18.8 s. Past it a test is a `repro` case
+without its mark, or a test at the wrong level, and `slow-tests` fails (exit 1) with an
+`::error::`. What a pull request's repro
 runs is held by count instead, in test_repro_layers.py (one cell per mechanism class).
 
 The nightly's `Presupuesto` will fail when the median of its last five runs passes a job's budget,
@@ -47,7 +49,9 @@ from pathlib import Path
 from defusedxml import ElementTree
 
 SLOW_TEST_S = 10.0
+# Seconds from which a test outside `repro` fails, by GitHub's `RUNNER_OS`; any other, Linux's.
 SLOW_TEST_LIMIT_S = 30.0
+SLOW_TEST_LIMITS_S = {"macOS": 60.0}
 REPRO_CLASSNAME = "tests.integration.repro"
 # Minutes each job may take on its runner, by the start of its name, and the critical path of a
 # pull request without the queue. Keep them with the budget table of docs/internals/testing.md.
@@ -113,6 +117,11 @@ def slow_tests(
         for seconds, name in _outside_repro(junit)
         if threshold_s < seconds < limit_s
     ]
+
+
+def slow_test_limit(runner_os: str) -> float:
+    """The seconds from which a test outside `repro` fails on this OS."""
+    return SLOW_TEST_LIMITS_S.get(runner_os, SLOW_TEST_LIMIT_S)
 
 
 def too_slow_tests(junit: str, limit_s: float = SLOW_TEST_LIMIT_S) -> list[str]:
@@ -289,8 +298,9 @@ def main(argv: Sequence[str]) -> int:
     errors: list[str] = []
     if command == "slow-tests":
         junit = Path(argument).read_text(encoding="utf-8")
-        warnings = slow_tests(junit)
-        errors = too_slow_tests(junit)
+        limit_s = slow_test_limit(os.environ.get("RUNNER_OS", ""))
+        warnings = slow_tests(junit, limit_s=limit_s)
+        errors = too_slow_tests(junit, limit_s=limit_s)
     elif command == "jobs":
         warnings = _budget_warnings(json.loads(Path(argument).read_text(encoding="utf-8")))
     else:

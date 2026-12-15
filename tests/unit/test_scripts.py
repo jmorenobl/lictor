@@ -476,8 +476,9 @@ def test_jobs_warns_writes_the_summary_and_still_passes(
 
 
 def test_slow_tests_warns_and_fails_only_from_the_limit(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("RUNNER_OS", raising=False)  # macOS's runner has its own limit
     junit = tmp_path / "junit.xml"
     junit.write_text(JUNIT, encoding="utf-8")
 
@@ -488,6 +489,23 @@ def test_slow_tests_warns_and_fails_only_from_the_limit(
     junit.write_text(JUNIT.replace('time="30"', 'time="29.9"'), encoding="utf-8")
     assert _load("ci_budget").main(["slow-tests", str(junit)]) == 0
     assert capsys.readouterr().out.count("::warning::") == 2
+
+
+def test_macos_fails_a_slow_test_only_from_its_own_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS runs the same steps up to 4 times slower: 30 s there is no wrong level."""
+    junit = tmp_path / "junit.xml"
+    junit.write_text(JUNIT.replace('time="30"', 'time="59.9"'), encoding="utf-8")
+    monkeypatch.setenv("RUNNER_OS", "macOS")
+
+    assert _load("ci_budget").main(["slow-tests", str(junit)]) == 0
+    assert capsys.readouterr().out.count("::warning::") == 2
+
+    junit.write_text(JUNIT.replace('time="30"', 'time="60"'), encoding="utf-8")
+    assert _load("ci_budget").main(["slow-tests", str(junit)]) == 1
+    assert capsys.readouterr().out.count("::error::") == 1
+    assert _load("ci_budget").slow_test_limit("Linux") == 30.0
 
 
 def test_ci_budget_needs_a_known_command_and_a_path() -> None:

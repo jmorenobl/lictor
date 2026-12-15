@@ -87,7 +87,8 @@ jobs:
       # Coverage, with its thresholds, is enforced once by the self-verification (the `coverage`
       # and `coverage-domain` controls of lictor.json); measuring it here too doubled the cost.
       - run: uv run pytest tests -n auto -q -m "not repro" --junitxml "$RUNNER_TEMP/gates.xml"
-      # A test outside `repro` slower than 10 s is a warning; from 30 s on it fails (ci_budget.py).
+      # A test outside `repro` slower than 10 s is a warning; it fails from 30 s on Linux and 60 s on
+      # macOS, which runs these steps up to 4 times slower (ci_budget.py, by RUNNER_OS).
       - if: always()
         run: uv run python scripts/ci_budget.py slow-tests "$RUNNER_TEMP/gates.xml"
 

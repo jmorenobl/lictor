@@ -20,8 +20,8 @@ en su significado se anota en «Cambiado».
   PR, o un `.test_durations` al que le falte más de un caso de cada diez.
 - **El test de un hallazgo va al nivel más bajo que lo prueba**; de punta a punta, solo un
   mecanismo nuevo, con su clase (`docs/internals/repro.md`, `CONTRIBUTING.md`).
-- **Un test fuera de `repro` falla desde 30 s** (`ci_budget.py slow-tests`); desde 10 s sigue
-  siendo un aviso. El presupuesto de la nocturna sigue avisando: fallará por tendencia cuando los
+- **Un test fuera de `repro` falla desde 30 s en Linux y 60 s en macOS** (`ci_budget.py
+  slow-tests`); desde 10 s sigue siendo un aviso. El presupuesto de la nocturna sigue avisando: fallará por tendencia cuando los
   casos que la PR ya no corre bajen de nivel.
 - **`.test_durations` al día**, del artefacto de la suite completa de la release de la v0.36.0.
 
