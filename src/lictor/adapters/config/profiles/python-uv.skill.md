@@ -113,7 +113,11 @@ mínimo, que lo añada antes del run con `uv add --dev pytest-cov`. Y `suite` (`
 falla (bloquea) si un test solo falla al correr con los demás, por estado que deja una suite a
 otra. Para solo verlo, `{"id": "suite", "mode": "measure"}`; si la CI ya corre `pytest` entero,
 `{"id": "suite", "enabled": false}`. Su `timeout_s` (1800) cubre `unit` y la aceptación, 600 cada
-uno: si la persona sube el de `unit`, sube también el de `suite`.
+uno: si la persona sube el de `unit`, sube también el de `suite`. En `suite`, los tests del driver
+corren con los filtros de aviso del proyecto, como en la aceptación; un aviso de lo que quitará la
+próxima versión de pytest que salte al importar un fichero del driver, al recogerlo, sí falla
+`suite`: arréglalo en el driver (con `--new`) o, si la persona lo decide, ignóralo en
+`filterwarnings` del proyecto (`ignore::pytest.PytestRemovedIn<N>Warning`).
 
 **El agente comprueba su escenario mientras trabaja.** El perfil acota la aceptación con
 `acceptance.agent_select` (`-k test_{scenario_name}`), que va detrás de la orden de aceptación que

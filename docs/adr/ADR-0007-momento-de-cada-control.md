@@ -164,7 +164,9 @@ both passed: no control of the profile runs everything together, and a run can't
 8. **The profile stays `python-uv@0.4`.** What a run verifies doesn't change: its attempts, HEAD
    before it and the driver's commit run the same controls. ADR-0008's point 1 versions what a
    change makes a run verify differently; `suite` only adds to what `lictor check` verifies, and
-   only fails what the person's `pytest` already fails. The configuration's fingerprint changes,
+   only fails what the person's `pytest` already fails. One edge does change: a person's `attempt`
+   control that collects `paths.driver` (as `unit` changed to a bare `pytest`) no longer fails on
+   what the next pytest removes in the driver's tests, which are now told by path everywhere. The configuration's fingerprint changes,
    so a run half done with 0.35.0 doesn't resume.
 
 **Consequences.** `lictor check` goes from 0 to 10 for every `python-uv` project whose bare
