@@ -43,6 +43,7 @@ class CommitRefactorRequest:
     # What it left open, measured on its tree, and the reasons it declared (0.36.0).
     open: tuple[OpenFinding, ...] | None = ()
     declared: Mapping[str, str] = field(default_factory=dict)
+    open_error: str | None = None  # why reading what it left open failed, if it did (M3)
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class CommitRefactor:
                     added=request.added,
                     open=request.open,
                     declared=request.declared,
+                    open_error=request.open_error,
                 ),
             )
         )

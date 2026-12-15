@@ -4,13 +4,14 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import FrameType, SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -61,6 +62,7 @@ from lictor.domain.driver_repair import (
 )
 from lictor.domain.errors import ExitCode
 from lictor.domain.hints import ScopedHint
+from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
@@ -898,6 +900,71 @@ def test_a_declared_reason_changes_nothing_but_its_own_text(tmp_path: Path) -> N
     assert [f["reason"] for f in said["data"]["open"]] == ["lo carga un plugin por su ruta"]
     [_, silent] = _journal(plain_root, "lictor.scenario.refactored.v1")
     assert [f["reason"] for f in silent["data"]["open"]] == [None]
+
+
+class _UnreadableOpenVcs(GitCli):
+    """Git that fails to diff only while `commit_refactor` reads what the refactor left open."""
+
+    def changed_lines(self, base: str, head: str) -> dict[str, tuple[LineSpan, ...]]:
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == "_left_open_told":
+                raise subprocess.CalledProcessError(128, ["git", "diff"])
+            frame = frame.f_back
+        return super().changed_lines(base, head)
+
+
+def test_a_refactor_whose_open_list_cant_be_read_is_still_committed_saying_why(
+    tmp_path: Path,
+) -> None:
+    """M3: what stayed open only tells; reading it never keeps a verified refactor out."""
+    executor = FakeExecutor(
+        files_to_write={
+            **_DEAD_AT_IVA_002,
+            "refactor:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n# ordenado\n"},
+        }
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    context = replace(context, vcs=_UnreadableOpenVcs(tmp_path))
+
+    final = _run_to_the_end(context, "20261215-100000-0008")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [_, refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert refactored["data"]["outcome"] == "applied"
+    assert refactored["data"]["open"] is None
+    assert refactored["data"]["open_error"].startswith("CalledProcessError: Command")
+    assert context.vcs.get_head_sha() == refactored["data"]["commit"]
+
+
+def test_report_finishing_again_tells_the_design_and_the_check_note_once(tmp_path: Path) -> None:
+    """`report` finishes again with the reason of a node that already finished."""
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    context = replace(_setup_test_environment(tmp_path, executor), check_controls=CHECK_CONTROLS)
+    final = _run_to_the_end(context, "20261215-100000-0009")
+
+    again = _GraphNodes(context).report(cast(GraphState, final))
+
+    reason = again["exit_reason"]
+    assert reason == final["exit_reason"]
+    assert reason.count("Diseño: ningún control mide el código.") == 1
+    assert reason.count("Quedan sin comprobar mutation y audit") == 1
+
+
+def test_a_refactor_skipped_for_no_measures_keeps_null_open(tmp_path: Path) -> None:
+    """`generic` measures no code: «nothing open» would be a guess (0.36.0)."""
+    context = _with_refactor(
+        _setup_test_environment(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    )
+
+    final = _run_to_the_end(context, "20261215-100000-0010")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    refactored = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert [(e["data"]["skipped"], e["data"]["open"]) for e in refactored] == [
+        ("no_measures", None),
+        ("no_measures", None),
+    ]
 
 
 def _lines(root: Path) -> list[str]:

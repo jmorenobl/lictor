@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 from typing import Final
 
 from lictor.domain.generated import is_generated
-from lictor.domain.rules import agent_may_write
+from lictor.domain.rules import agent_may_write, forbidden_paths
 
 # The words that mark a working file, matched as whole tokens of its stem.
 SCRATCH_TOKENS: Final[frozenset[str]] = frozenset({"tmp", "probe", "scratch", "debug"})
@@ -35,7 +35,8 @@ def is_scratch(path: str) -> bool:
 
 @dataclass(frozen=True)
 class ScratchArea:
-    """Where a scratch name is a finding: what an agent may write, never a generated file.
+    """Where a scratch name is a finding: what an agent may write, never a generated or a
+    forbidden file.
 
     A change since the run's base also holds the driver's files, the features and documents a
     person added: no agent may rename them, so naming them would leave open what nobody can close.
@@ -44,11 +45,15 @@ class ScratchArea:
     writable: tuple[str, ...]
     protected: tuple[str, ...] = ()
     generated: tuple[str, ...] = ()
+    forbidden: tuple[str, ...] = ()  # `forbidden_paths`: no agent may write them, as `L0-rutas`
 
     def holds(self, path: str) -> bool:
-        """Whether an agent may rename `path`: under `writable`, in no carve-out, not generated."""
-        return agent_may_write(path, self.writable, self.protected) and not is_generated(
-            path, self.generated
+        """Whether an agent may rename `path`: under `writable`, in no carve-out, neither
+        generated nor forbidden."""
+        return (
+            agent_may_write(path, self.writable, self.protected)
+            and not is_generated(path, self.generated)
+            and not forbidden_paths([path], self.forbidden)
         )
 
 

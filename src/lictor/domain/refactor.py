@@ -151,6 +151,8 @@ class RefactorRecord:
     open: tuple[OpenFinding, ...] | None = ()
     # The reasons it declared on `LICTOR: OPEN`, by the id it was shown: only a person reads them.
     declared: Mapping[str, str] | None = None
+    # Why reading what it left open failed, when it did: told, never swallowed (M3).
+    open_error: str | None = None
 
     def data(self) -> dict[str, object]:
         """The event's data: every field but the scenario, which the event carries apart.
@@ -172,6 +174,7 @@ class RefactorRecord:
             "added": self.added.record(),
             "open": None if self.open is None else [f.record() for f in self.open],
             "declared": dict(self.declared or {}),
+            **({"open_error": self.open_error} if self.open_error else {}),
             **skipped,
         }
 

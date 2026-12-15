@@ -391,6 +391,9 @@ def test_a_record_with_nothing_measured_keeps_null_open() -> None:
     record = RefactorRecord("A-001", "skipped", 1, skipped="no_measures", open=None)
 
     assert record.data()["open"] is None
+    assert "open_error" not in record.data()
+    failed = RefactorRecord("A-001", "applied", 1, open=None, open_error="OSError: x")
+    assert failed.data()["open_error"] == "OSError: x"
 
 
 def test_a_skipped_record_says_why_and_what_was_outside() -> None:

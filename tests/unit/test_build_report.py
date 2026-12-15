@@ -2245,3 +2245,37 @@ def test_the_design_section_says_when_nothing_was_measured_or_nothing_stays(
     design = _report(tmp_path, run).split("## Diseño")[1].split("##")[0]
 
     assert line in design
+
+
+@pytest.mark.parametrize(
+    ("data", "line"),
+    [
+        ({"open": None}, "  - Abierto: sin medir"),
+        (
+            {"open": None, "open_error": "CalledProcessError: git"},
+            "  - Abierto: sin medir (CalledProcessError: git)",
+        ),
+    ],
+)
+def test_a_refactor_whose_open_list_nothing_measured_says_so(
+    tmp_path: Path, data: dict[str, object], line: str
+) -> None:
+    """0.36.0: «sin medir» is not «nothing open»; a skipped refactor was never asked anything."""
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    run[-2] = replace(refactored, data={**refactored.data, **data})
+
+    refactors = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert line in refactors.splitlines()
+
+
+def test_a_skipped_refactor_says_nothing_of_what_stays_open(tmp_path: Path) -> None:
+    run = _refactor_run("skipped")
+    refactored = run[-2]
+    data = {**refactored.data, "open": None, "skipped": "no_measures"}
+    run[-2] = replace(refactored, data=data)
+
+    refactors = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
+
+    assert "Abierto" not in refactors

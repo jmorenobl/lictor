@@ -738,6 +738,7 @@ class _GraphNodes:
                 tuple(self.ctx.paths_writable),
                 tuple(self.ctx.paths_protected),
                 tuple(self.ctx.generated.paths),
+                tuple(self.ctx.forbidden_paths),
             ),
             code_controls(self.ctx.controls),
         )
@@ -1563,8 +1564,12 @@ class _GraphNodes:
                 verified.get("sha") if isinstance(verified, Mapping) else None,
                 measures_from_record(last_verify.get("measures") or {}),
             )
-        except Exception:  # told as unmeasured with the refactor, never swallowed silently
-            return {"open": None, "declared": dict(declared)}
+        except Exception as error:  # told with the refactor as unmeasured, and why (M3)
+            return {
+                "open": None,
+                "declared": dict(declared),
+                "open_error": f"{type(error).__name__}: {error}",
+            }
 
     def _skipped_refactor(
         self, state: GraphState, scenario: Scenario, skipped: RefactorSkipped
@@ -1677,6 +1682,7 @@ class _GraphNodes:
                     base_ref=self.ctx.api_base_ref,
                     open=left["open"],
                     declared=left["declared"],
+                    open_error=left.get("open_error"),
                 )
             )
         except CandidateError as exc:

@@ -1033,3 +1033,17 @@ def test_the_driver_hears_the_scoped_hints_of_the_files_it_writes_for(tmp_path: 
     )
     assert "Fase 1, integrada." not in prompt
     assert "Solo del implementador." not in prompt
+
+
+def test_the_driver_never_gets_lictors_delete_command(tmp_path: Path) -> None:
+    """0.36.0: only the implementer and the refactor may delete; the driver's retry starts from
+    its attempt, so a stray file there persists (a known limit of ADR-0010's amendment)."""
+    _, executor, _ = _execute_driver(
+        tmp_path, AgentResult(status="ok"), allowed_tools=["Bash(make:*)"]
+    )
+
+    task = executor.run.call_args.args[0]
+    assert task.allowed_tools == ("Bash(make:*)",)
+    assert "lictor_remove" not in task.prompt
+    assert "Para borrar un fichero" not in task.prompt
+    assert "Bash solo admite órdenes que empiecen por: `make`." in task.prompt

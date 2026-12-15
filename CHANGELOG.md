@@ -28,8 +28,8 @@ en su significado se anota en «Cambiado».
   verde no lo cambiara, y solo borrarlo.
 - **Nombres provisionales**: un fichero que añade un escenario con `tmp`, `probe`, `scratch` o
   `debug` como palabra de su nombre (`test_tmp_probe.py`) se pide renombrar al refactor, en
-  cualquier perfil, si está en `paths.writable` y no es generado. Un fichero de tests se renombra,
-  nunca se borra.
+  cualquier perfil, si está en `paths.writable`, no es generado ni prohibido. Un fichero de tests
+  se renombra, nunca se borra.
 - **El agente puede borrar ficheros.** El implementador y el refactor reciben una orden de Lictor,
   `lictor_remove.py`, que borra solo dentro de su copia (ni directorios, ni `.git`, ni `.lictor`;
   todo o nada), y el prompt la nombra también entre lo que Bash admite. Mover un fichero es crearlo con Write y borrar el viejo.

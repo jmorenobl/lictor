@@ -134,7 +134,10 @@ class RefactorScenarioRequest:
     def area(self) -> ScratchArea:
         """Where a scratch name is the refactor's to close: what it may write, not generated."""
         return ScratchArea(
-            tuple(self.paths_writable), tuple(self.paths_protected), tuple(self.generated.paths)
+            tuple(self.paths_writable),
+            tuple(self.paths_protected),
+            tuple(self.generated.paths),
+            tuple(self.forbidden_paths),
         )
 
     @property

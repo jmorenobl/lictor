@@ -44,7 +44,13 @@ from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.model import Event, JournalDamage
-from lictor.domain.open_findings import Design, design_of, findings_of, with_reasons
+from lictor.domain.open_findings import (
+    Design,
+    OpenFinding,
+    design_of,
+    findings_of,
+    with_reasons,
+)
 from lictor.domain.progress import (
     DRIVER_OWNER,
     REFACTOR_ROLE,
@@ -419,6 +425,7 @@ def _refactor_of(info: dict[str, Any], sid: str) -> dict[str, Any]:
         "rewritten": NOTHING_REWRITTEN,
         "added": NOTHING_ADDED,
         "open": (),
+        "open_error": "",
     }
     return refactors.setdefault(sid, {**_new_owner(), **blank})
 
@@ -447,8 +454,20 @@ def _refactor_lines(info: Mapping[str, Any]) -> list[str]:
         if outside.text():
             lines.append(f"  - Fuera de lo que cambió su escenario: {outside.text()}")
         lines.extend([*refactor["added"].report_lines(), *refactor["rewritten"].report_lines()])
-        lines.extend(f"  - Abierto: {finding.text()}" for finding in refactor["open"])
+        lines.extend(_open_lines(refactor))
     return lines or ["- *Ningún refactor.*"]
+
+
+def _open_lines(refactor: Mapping[str, Any]) -> list[str]:
+    """What a refactor left open; one that was called but whose open list nothing measured says
+    so, never «nothing open» (0.36.0)."""
+    found: tuple[OpenFinding, ...] | None = refactor["open"]
+    if found is not None:
+        return [f"  - Abierto: {finding.text()}" for finding in found]
+    if refactor["status"] == "skipped":
+        return []
+    why = f" ({refactor['open_error']})" if refactor["open_error"] else ""
+    return [f"  - Abierto: sin medir{why}"]
 
 
 def _design_section(info: Mapping[str, Any]) -> list[str]:
@@ -472,7 +491,7 @@ def _design_lines(info: Mapping[str, Any]) -> list[str]:
     reasons = {
         f.key: f.reason
         for refactor in info["refactors"].values()
-        for f in refactor["open"]
+        for f in refactor["open"] or ()
         if f.reason
     }
     return [f"- {with_reasons([f], reasons)[0].text()}" for f in found]
@@ -1615,7 +1634,8 @@ class BuildReport:
             refactor["added"] = Added.of(ev.data.get("added"))
             refactor["skipped"] = skip_reason_of(ev.data.get("skipped"))
             refactor["outside"] = Outside.of(ev.data.get("outside"))
-            refactor["open"] = findings_of(ev.data.get("open")) or ()
+            refactor["open"] = findings_of(ev.data.get("open"))
+            refactor["open_error"] = str(ev.data.get("open_error") or "")
 
     def _process_agent_finished(self, ev: Event, info: dict[str, Any]) -> None:
         role = str(ev.data.get("role", "") or "")

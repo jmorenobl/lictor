@@ -79,7 +79,10 @@ def test_a_scratch_name_counts_only_where_an_agent_may_rename_it() -> None:
     """A change since the base holds the driver's files, features and documents: no agent may
     rename them, so naming them would leave open what nobody can close (0.36.0)."""
     area = ScratchArea(
-        ("src/", "tests/"), protected=("tests/acceptance/",), generated=("src/gen/*",)
+        ("src/", "tests/"),
+        protected=("tests/acceptance/",),
+        generated=("src/gen/*",),
+        forbidden=("debug_hook.py",),
     )
     paths = [
         "features/debug_mode.feature",
@@ -88,12 +91,14 @@ def test_a_scratch_name_counts_only_where_an_agent_may_rename_it() -> None:
         "src/gen/tmp_table.py",
         "tests/unit/test_tmp_probe.py",
         "src/app/scratch.py",
+        "src/app/debug_hook.py",
     ]
 
     assert scratch_paths(paths, area) == ("src/app/scratch.py", "tests/unit/test_tmp_probe.py")
     assert not area.holds("tests/acceptance/x.py")
     assert not area.holds("src/gen/x.py")
     assert area.holds("src/gen.py")
+    assert not area.holds("src/DEBUG_HOOK.py")
 
 
 # The report.
