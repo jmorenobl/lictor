@@ -547,9 +547,13 @@ class RunProgress:
         fixed = fix_line(event)
         if event.data.get("ok") or event.data.get("role") == REFACTOR_ROLE:
             return fixed
+        attempt = f"{event.scenarioid}: el intento {event.data.get('attempt')}"
+        if event.data.get("idle"):
+            # Changed nothing and declared nothing (0.36.0): no failure of the code, a stop to be.
+            return [*fixed, f"{attempt} terminó sin cambios y sin declarar un conflicto."]
         failed_at = event.data.get("failed_at")
         where = f" en {failed_at}" if failed_at else ""
-        return [*fixed, f"{event.scenarioid}: el intento {event.data.get('attempt')} falló{where}."]
+        return [*fixed, f"{attempt} falló{where}."]
 
     def _driver_rejected(self, event: Event) -> list[str]:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")

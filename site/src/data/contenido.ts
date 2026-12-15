@@ -293,9 +293,15 @@ export const codigosSalida: CodigoSalida[] = [
   {
     codigo: 11,
     constante: 'SPEC_CONFLICT',
-    significado: 'El agente declaró una contradicción en la especificación.',
+    significado:
+      'El agente declaró una contradicción o un hueco de la especificación que decide una persona.',
   },
-  { codigo: 30, constante: 'QUARANTINED', significado: 'Algún escenario agotó sus intentos.' },
+  {
+    codigo: 30,
+    constante: 'QUARANTINED',
+    significado:
+      'Algún escenario sigue en cuarentena: agotó sus intentos o terminó dos sin cambios.',
+  },
   {
     codigo: 40,
     constante: 'ENVIRONMENT_UNAVAILABLE',

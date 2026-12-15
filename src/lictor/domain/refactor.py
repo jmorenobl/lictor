@@ -18,7 +18,7 @@ from lictor.domain.api import break_line, break_record, breaks_from_record
 from lictor.domain.complexity import OverLimit, over_limit
 from lictor.domain.controls import CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication, duplication_of
-from lictor.domain.model import AgentSignal, AgentStatus, CoverageScore, Score
+from lictor.domain.model import FINISHED_TURN, AgentSignal, AgentStatus, CoverageScore, Score
 from lictor.domain.reports import (
     ApiBreak,
     ApiComparison,
@@ -40,7 +40,6 @@ REFACTOR_REGRESSION: Final[str] = "L0-regresión"
 REFACTORED: Final[str] = "lictor.scenario.refactored.v1"
 # A call cut short that left nothing: there is no tree to judge, and nothing says it was done.
 CUT_SHORT: Final[str] = "La llamada de refactor se cortó sin dejar cambios"
-_FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 
 
 @dataclass(frozen=True)
@@ -604,7 +603,7 @@ def settled_without_verifying(
         return "discarded"
     if changed:
         return None
-    return "unchanged" if status in _FINISHED_TURN else "discarded"
+    return "unchanged" if status in FINISHED_TURN else "discarded"
 
 
 def refactor_additions(baseline: Mapping[str, Measure], now: Mapping[str, Measure]) -> Added:

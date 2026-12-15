@@ -2263,3 +2263,56 @@ def test_report_tells_the_second_run_of_a_green_registered_at_the_end_once(tmp_p
 
     line = "- Segunda pasada al final de la ejecución: probó IVA-001, IVA-002; `a/1`."
     assert section.count(line) == 1
+
+
+def test_an_answer_with_its_own_fences_stays_inside_its_block(tmp_path: Path) -> None:
+    answer = "Mira:\n```python\nx = 1\n```\nY esto: `````"
+    stopped = _event(
+        "lictor.scenario.quarantined.v1",
+        {"reason": "sin_cambios", "details": "x", "idle_attempts": 2, "answer": answer},
+        "A-001",
+    )
+
+    section = _section(_report(tmp_path, [stopped]), "Cuarentenas")
+
+    fence = "  " + "`" * 6
+    assert f"{fence}\n  Mira:\n  ```python\n  x = 1\n  ```\n  Y esto: `````\n{fence}" in section
+
+
+def test_a_quarantine_whose_last_attempt_was_idle_shows_the_agents_answer(tmp_path: Path) -> None:
+    """0.36.0: whatever its class; the count comes from the quarantine's event."""
+    loaded = _event(
+        "lictor.spec.loaded.v1",
+        {"scenarios": [{"id": "A-001", "name": "A"}, {"id": "A-002", "name": "B"}]},
+    )
+    stopped = _event(
+        "lictor.scenario.quarantined.v1",
+        {
+            "reason": "sin_cambios",
+            "details": "el agente terminó 2 intentos seguidos",
+            "idle_attempts": 2,
+            "answer": "No he cambiado nada.\nDime A o B.",
+        },
+        "A-001",
+    )
+    one_attempt = _event(
+        "lictor.scenario.quarantined.v1",
+        {"reason": "intentos agotados", "details": "x", "idle_attempts": 1, "answer": "¿A?"},
+        "A-002",
+    )
+
+    section = _section(_report(tmp_path, [loaded, stopped, one_attempt]), "Cuarentenas")
+
+    assert section.splitlines()[:8] == [
+        "- **A-001**: sin_cambios (2 intentos sin cambios ni declaración al final)",
+        "  ```",
+        "  el agente terminó 2 intentos seguidos",
+        "  ```",
+        "  Lo que respondió el agente, sin que Lictor lo lea:",
+        "  ````",
+        "  No he cambiado nada.",
+        "  Dime A o B.",
+    ]
+    one = "- **A-002**: intentos agotados (1 intento sin cambios ni declaración al final)"
+    assert one in section
+    assert "  ¿A?" in section

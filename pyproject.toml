@@ -154,6 +154,7 @@ pytest_add_cli_args = [
 pytest_add_cli_args_test_selection = [
     "tests/unit/test_rules.py",
     "tests/unit/test_green_origin.py",
+    "tests/unit/test_idle.py",
     "tests/unit/test_interface_proof.py",
     "tests/unit/test_gherkin_proof.py",
     "tests/unit/test_given_effect.py",

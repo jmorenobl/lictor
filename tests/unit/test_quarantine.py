@@ -61,3 +61,21 @@ def test_the_quarantine_event_records_whether_the_then_never_moved_from_the_red(
     [same, moved] = [call.args[0] for call in event_log.append.call_args_list]
     assert same.data["same_as_red"] is True
     assert moved.data["same_as_red"] is False
+
+
+def test_the_quarantine_event_keeps_the_idle_attempts_and_the_agents_answer() -> None:
+    """0.36.0: the count and the answer go in the event; the report never reads `runs/`."""
+    event_log = MagicMock(spec=EventLog)
+    clock = MagicMock(spec=Clock)
+    clock.now_iso.return_value = "2026-12-15T10:00:00Z"
+    use_case = Quarantine(event_log=event_log, clock=clock)
+
+    use_case.execute(
+        QuarantineRequest("A-1", "R", "sin_cambios", "x", idle_attempts=2, answer="¿A o B?")
+    )
+    use_case.execute(QuarantineRequest("A-2", "R", "intentos agotados", "x"))
+
+    [idle, plain] = [call.args[0] for call in event_log.append.call_args_list]
+    assert (idle.data["idle_attempts"], idle.data["answer"]) == (2, "¿A o B?")
+    assert "idle_attempts" not in plain.data
+    assert "answer" not in plain.data

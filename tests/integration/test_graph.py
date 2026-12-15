@@ -19,7 +19,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from lictor.adapters.agents.fake import FakeExecutor, FakeMode
+from lictor.adapters.agents.fake import IDLE_ANSWER, FakeExecutor, FakeMode
 from lictor.adapters.config.models import CommandControlConfig
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.adapters.runner.fake import FakeRunner
@@ -59,9 +59,10 @@ from lictor.domain.driver_repair import (
     HeadReason,
     RepairBase,
 )
-from lictor.domain.errors import ExitCode
+from lictor.domain.errors import CandidateError, ExitCode
 from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.hints import ScopedHint
+from lictor.domain.idle import IDLE_RETRY
 from lictor.domain.model import (
     AgentResult,
     AgentSignal,
@@ -623,7 +624,8 @@ def test_graph_mode_fail(tmp_path: Path) -> None:
             "driver": {
                 "tests/acceptance/test_iva.py": DRIVER_TEST_CODE,
             },
-            "fail": {
+            # Only the implementer's: the driver's commit holding it left every attempt idle.
+            "fail:implement": {
                 "src/iva.py": "# Unfinished implementation\n",
             },
         },
@@ -2942,6 +2944,34 @@ def test_a_held_collateral_its_implementer_cant_change_is_quarantined_saying_why
     assert executor.calls.count("IVA-002") == context.max_attempts
 
 
+def test_a_held_collateral_whose_implementer_changes_nothing_stops_as_sin_cambios(
+    tmp_path: Path,
+) -> None:
+    """ADR-0026 and 0.36.0: a held scenario whose implementer answers without changing anything
+    stops at the second attempt, and its text keeps the person's notes before the idle one."""
+    context, executor, _ = _people_run(
+        tmp_path,
+        {"driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE}, "IVA-001": _BOTH},
+    )
+    executor.scenario_modes["IVA-002"] = "idle"
+
+    final = _run_to_the_end(context, _PEOPLE_RUN)
+
+    assert final["exit_code"] == ExitCode.QUARANTINED
+    assert final["reasons"]["IVA-002"] == "sin_cambios"
+    assert executor.calls.count("IVA-002") == 2
+    told = _quarantined_event(context, "IVA-002")["details"]
+    marks = [
+        "El árbol ya cumplía la aceptación de IVA-002, pero la segunda pasada",
+        "tests.people.test_iva esperaban a IVA-002",
+        "el agente terminó 2 intentos seguidos sin cambiar nada",
+        "Falló L0-sin-cambios",
+    ]
+    where = [told.find(mark) for mark in marks]
+    assert -1 not in where, told
+    assert where == sorted(where), told
+
+
 def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with(
     tmp_path: Path,
 ) -> None:
@@ -2974,3 +3004,209 @@ def test_a_sealed_drivers_red_check_holds_a_collateral_a_persons_test_fails_with
     assert checked["waited"]["candidates"] == ["IVA-002"]
     assert checked["waited"]["held"] == {"IVA-002": "falla"}
     assert second["person_held"] == {"IVA-002": "falla"}
+
+
+# Amendment of ADR-0004 (0.36.0): an attempt that changes nothing stops its scenario.
+_IDLE_FILES = {
+    "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+    "good:IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+    "good:IVA-002": {"src/iva.py": "# IVA-002: OK\n"},  # doesn't meet IVA-001
+}
+
+
+def _idle_run(
+    tmp_path: Path,
+    effect: Callable[[AgentTask, str | None, int], AgentStatus | None] | None = None,
+    max_attempts: int = 3,
+    mode: FakeMode = "idle",
+) -> tuple[GraphContext, FakeExecutor, dict[str, Any]]:
+    """IVA-001 answers in prose and changes nothing; IVA-002 is implemented."""
+    executor = FakeExecutor(
+        mode="good", scenario_modes={"IVA-001": mode}, files_to_write=_IDLE_FILES, effect=effect
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=max_attempts)
+    return context, executor, _run_to_the_end(context, "20261215-120000-0036")
+
+
+def _quarantined_event(context: GraphContext, sid: str) -> dict[str, Any]:
+    [found] = [
+        e.data
+        for e in context.event_log.events()
+        if e.type == "lictor.scenario.quarantined.v1" and e.scenarioid == sid
+    ]
+    return found
+
+
+def test_two_idle_attempts_in_a_row_stop_the_scenario_as_sin_cambios(tmp_path: Path) -> None:
+    context, executor, final = _idle_run(tmp_path, max_attempts=5)
+
+    assert final["status"] == {"IVA-001": "quarantined", "IVA-002": "green"}
+    assert final["reasons"]["IVA-001"] == "sin_cambios"
+    assert executor.calls.count("IVA-001") == 2, "the three attempts left are not spent"
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert quarantined["idle_attempts"] == 2
+    assert quarantined["answer"] == IDLE_ANSWER
+    assert quarantined["details"].startswith("el agente terminó 2 intentos seguidos")
+    verified = [
+        e.data
+        for e in context.event_log.events()
+        if e.type == VERIFY_FINISHED and e.data.get("idle")
+    ]
+    assert [v["idle"] for v in verified] == [1, 2]
+
+
+def test_the_retry_after_an_idle_attempt_hears_how_to_stop_and_only_then(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, scenario_id: str | None, _calls: int) -> None:
+        if task.role == "implement" and scenario_id == "IVA-001":
+            prompts.append(task.prompt)
+
+    _idle_run(tmp_path, effect=keep)
+
+    assert IDLE_RETRY not in prompts[0]
+    assert IDLE_RETRY in prompts[1]
+
+
+def test_an_idle_attempt_then_a_declaration_stops_as_a_conflict(tmp_path: Path) -> None:
+    executor: FakeExecutor
+
+    def declare_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "conflict"
+
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-001": "idle"},
+        files_to_write=_IDLE_FILES,
+        effect=declare_next,
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    final = _run_to_the_end(context, "20261215-120000-0037")
+
+    assert final["reasons"]["IVA-001"] == "spec_conflict"
+    assert executor.calls.count("IVA-001") == 2
+    assert "answer" not in _quarantined_event(context, "IVA-001"), "the last one declared"
+
+
+def test_a_declaration_with_no_tree_after_an_idle_attempt_carries_no_idle_count(
+    tmp_path: Path,
+) -> None:
+    """A declared conflict whose copy can't be read goes to quarantine without `verify`: it must
+    not carry the count, nor the answer, of the idle attempt before it."""
+    executor: FakeExecutor
+    real_capture = GitCli.capture
+    declared = False
+
+    def declare_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        nonlocal declared
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "conflict"
+        declared = scenario_id == "IVA-001" and calls == 2  # this call's copy can't be read
+
+    def unreadable_once(self: GitCli, *args: Any, **kwargs: Any) -> str:
+        nonlocal declared
+        if declared:
+            declared = False
+            raise CandidateError("copia ilegible")
+        return real_capture(self, *args, **kwargs)
+
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-001": "idle"},
+        files_to_write=_IDLE_FILES,
+        effect=declare_next,
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    with patch.object(GitCli, "capture", unreadable_once):
+        final = _run_to_the_end(context, "20261215-120000-0041")
+
+    assert final["reasons"]["IVA-001"] == "spec_conflict"
+    assert executor.calls.count("IVA-001") == 2
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert quarantined["reason"] == "spec_conflict"
+    assert "idle_attempts" not in quarantined
+    assert "answer" not in quarantined
+
+
+def test_an_idle_attempt_then_an_implementation_is_green(tmp_path: Path) -> None:
+    executor: FakeExecutor
+
+    def implement_next(_task: AgentTask, scenario_id: str | None, calls: int) -> None:
+        if scenario_id == "IVA-001" and calls == 1:
+            executor.scenario_modes["IVA-001"] = "good"
+
+    both = {**_IDLE_FILES, "good:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"}}
+    executor = FakeExecutor(
+        mode="good", scenario_modes={"IVA-001": "idle"}, files_to_write=both, effect=implement_next
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+    final = _run_to_the_end(context, "20261215-120000-0038")
+
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["exit_code"] == 0
+
+
+def test_calls_cut_short_that_changed_nothing_are_never_idle(tmp_path: Path) -> None:
+    """`max_turns`: nothing says the agent gave up; its attempts run out as before."""
+    context, executor, final = _idle_run(
+        tmp_path, effect=lambda _t, sid, _c: "max_turns" if sid == "IVA-001" else None
+    )
+
+    assert final["reasons"]["IVA-001"] == "intentos agotados"
+    assert executor.calls.count("IVA-001") == 3
+    assert "idle_attempts" not in _quarantined_event(context, "IVA-001")
+
+
+def test_an_empty_declaration_that_changed_nothing_is_idle(tmp_path: Path) -> None:
+    """N2: «nothing to declare» is `ok`, so it is idle like an answer in prose."""
+    _, executor, final = _idle_run(tmp_path, mode="conflict_empty")
+
+    assert final["reasons"]["IVA-001"] == "sin_cambios"
+    assert executor.calls.count("IVA-001") == 2
+
+
+def test_one_attempt_only_ends_exhausted_and_still_shows_the_answer(tmp_path: Path) -> None:
+    """With `max_attempts` 1 no `sin_cambios` happens; the answer must not depend on the class."""
+    context, _, final = _idle_run(tmp_path, max_attempts=1)
+
+    assert final["reasons"]["IVA-001"] == "intentos agotados"
+    quarantined = _quarantined_event(context, "IVA-001")
+    assert (quarantined["idle_attempts"], quarantined["answer"]) == (1, IDLE_ANSWER)
+
+
+def test_a_sin_cambios_a_later_green_meets_leaves_it_and_the_run_exits_0(tmp_path: Path) -> None:
+    """S70: a quarantine is not final within the run, whatever its class."""
+    files = {**_IDLE_FILES, "good:IVA-002": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"}}
+    executor = FakeExecutor(mode="good", scenario_modes={"IVA-001": "idle"}, files_to_write=files)
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=3)
+
+    final = _run_to_the_end(context, "20261215-120000-0039")
+
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert final["exit_code"] == 0
+    assert executor.calls.count("IVA-001") == 2, "it went to quarantine before IVA-002"
+    assert _quarantined_event(context, "IVA-001")["reason"] == "sin_cambios"
+
+
+def test_a_cut_after_the_first_idle_verification_resumes_with_the_same_count(
+    tmp_path: Path,
+) -> None:
+    executor = FakeExecutor(
+        mode="good", scenario_modes={"IVA-001": "idle"}, files_to_write=_IDLE_FILES
+    )
+    context = replace(_setup_test_environment(tmp_path, executor), max_attempts=5)
+    run_id = "20261215-120000-0040"
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    saver = tmp_path / ".lictor" / "c.sqlite"
+    state = {"run_id": run_id, "config_hash": "h", "driver_attempts": 0, "status": {}}
+
+    first = create_graph(context, checkpointer=get_sqlite_saver(saver))
+    first.invoke(state, config=config, durability=DURABILITY, interrupt_after=["verify"])
+    assert first.get_state(config).values["idle_attempts"] == 1
+
+    again = create_graph(context, checkpointer=get_sqlite_saver(saver))
+    final = cast(dict[str, Any], again.invoke(None, config=config, durability=DURABILITY))
+
+    assert final["reasons"]["IVA-001"] == "sin_cambios"
+    assert executor.calls.count("IVA-001") == 2

@@ -44,3 +44,7 @@ impiden; deja vacío lo que no aplique. Si es imposible por sí mismo, basta con
 Escribe esa línea solo para declarar un conflicto; si no lo hay, no la escribas: una línea con la
 marca y algo en sus campos o en `reason` es un conflicto. Lictor verifica tu intento igualmente:
 si pasa, el escenario queda en verde.
+Si no puedes cumplir el escenario sin que una persona decida algo que la especificación no fija,
+no lo preguntes en tu respuesta: Lictor no la lee, y un intento sin cambios y sin la marca cuenta
+como fallido. Decláralo con la marca, con `scenarios`, `rules` y `driver` vacíos y en `reason` qué
+falta decidir, las opciones y la evidencia.

@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from typing import Any, Final
 
+from lictor.domain.idle import stops_idle
 from lictor.domain.rules import keeps_attempt
 
 END: Final[str] = "__end__"
@@ -113,6 +114,8 @@ def _retry_or_quarantine(state: Mapping[str, Any], max_attempts: int | None) -> 
     else:
         limit = 3
 
+    if stops_idle(int(state.get("idle_attempts") or 0)):
+        return "quarantine"  # idle attempts in a row: a stop, not a failure to retry (0.36.0)
     attempt = int(state.get("attempt") or 0)
     if attempt < limit:
         return "implement"
