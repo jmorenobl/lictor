@@ -45,6 +45,46 @@ en su significado se anota en «Cambiado».
   con un mensaje propio. Lictor no registra qué instrucciones carga el agente. Todas las huellas
   cambian: un run a medias de una versión anterior empieza de nuevo.
 
+### Añadido
+
+- **Cómo escribir las reglas del proyecto: `docs/writing-rules.md`.** Dónde va cada regla, por
+  cinco preguntas en orden (un escenario, la configuración de un control, un test de la persona,
+  el `CLAUDE.md` del proyecto o `hints`/`scoped_hints`), y nueve reglas de escritura (G1–G9:
+  un solo sitio, imperativo, una por línea, comprobable, alternativa a la prohibición, qué se
+  retira, alcance, los tests aparte, nada opcional ni de flujo), cada una con su prueba de sí o no
+  y un antes y un después de proyectos reales; y cómo reescribir unas reglas que ya existen. La
+  skill sustituye la viñeta de las reglas del proyecto por las preguntas y las nueve reglas con
+  su prueba, y remite a la página por su URL; el README la enlaza desde «Qué va en `hints`».
+  `test_writing_rules.py` exige que la skill lleve literales el título y la prueba de cada regla,
+  y que las secciones 1, 2 y 4 sigan dando el hash con el que se congelaron.
+- **Una regla de estructura, como test de la persona: la receta en la skill.** La skill dice qué
+  regla es de estructura (la decide un programa leyendo el código o lo que construye), cuándo vale
+  desde ya y cuándo espera, y a qué escenario: el primero pendiente que no puede estar bien sin
+  ella, en el orden del run. Cómo escribirla sin depender de nombres que la regla no dice (lo que
+  produce el código, después la introspección, por último los nombres; existencia y no unicidad;
+  una prohibición nombra solo lo que existe en HEAD), y un mensaje que cabe en los 300 caracteres
+  que Lictor guarda: la regla y qué retirar primero, las listas detrás. La parte de `python-uv`
+  trae el control `architecture` y cuatro módulos, uno por forma (lo que produce el parser,
+  introspección del modelo, capas con import-linter dentro de pytest con `cache_dir=None`, lugar y
+  nombres con `ast`); la de `generic`, un test de Go y otro de Node que esperan, con la
+  herramienta de cada ecosistema para lo que ya se cumple.
+- **`examples/structure-rules/`**, la copia comprobada de esos cuatro módulos: un proyecto
+  pequeño con una tanda hecha y otra pendiente. `test_example_structure_rules.py` hace fallar cada
+  regla una vez sobre el código que la rompe, sola, con un mensaje que llega entero al reintento, y
+  pasar al deshacerlo; comprueba que el control deja `git status` limpio y que el ejemplo pasa
+  `lint`, `format` y `types`. `test_skill_examples.py` exige que cada bloque de la skill sea byte a
+  byte su copia, y un presupuesto: 5000 caracteres los bloques de la sección y 40 líneas cada
+  módulo.
+- **La marca de un test que espera, comprobada con `gotestsum` y `node --test`.**
+  `tests/integration/test_person_marks_reporters.py` (marca `toolchain`) corre un test de regla de
+  Go y otro de Node con los reporteros de `generic` y lee su JUnit con el lector de Lictor: sin
+  el escenario en `LICTOR_DUE` el caso salta y se lee `espera a PED-001`; con él debido, o sin la
+  variable, pasa sobre el código que cumple la regla y falla sin marca sobre el que la rompe, y
+  la regla llega a lo que el reintento lee. `gotestsum` 1.13.0 pone `message="Failed"` y la regla
+  en el texto del fallo; un test de Node fuera de un `describe` se llama `test`, y dentro de
+  `describe('<ruta>')`, por su ruta. A nivel de informe, sin run de punta a punta. Sin las
+  herramientas salta, y falla con `LICTOR_REQUIRE_TOOLCHAINS=1`.
+
 ## [0.36.0] - 2026-12-15
 
 ### Añadido

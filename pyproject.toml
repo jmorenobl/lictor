@@ -118,7 +118,7 @@ markers = [
     "all_controls: repro cases whose defence needs the controls a light project drops",
     "with_refactor: repro cases about the refactor, which keep it on (ADR-0010)",
     "with_consolidation: repro cases about the consolidation at the end of the run, which keep it on (0.36.0)",
-    "toolchain: repro cases on Go and Node with the generic profile; the CI job of their own runs them",
+    "toolchain: cases that need a toolchain of the generic profile (Go, Node, lizard): repro cases and the contract of its reporters; the CI job of their own runs them, and elsewhere they skip without the tool",
 ]
 filterwarnings = [
     "ignore:cannot collect test class 'TestCaseResult'.*:pytest.PytestCollectionWarning",

@@ -4,7 +4,7 @@
 ├── pyproject.toml              # Build config, tools (ruff, mypy, pytest, mutmut)
 ├── lictor.json                 # Quality gate profiles and control configurations
 ├── .importlinter               # Architectural contract definitions
-├── examples/                   # demo-iva, and prestamos-biblioteca (adopting a project with code)
+├── examples/                   # demo-iva, prestamos-biblioteca (adopting a project with code), structure-rules (structure rules as a person's tests)
 ├── src/lictor/
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
 │   │                           # driver_verdict.py: the fresh driver judged test by test

@@ -278,6 +278,8 @@ Doctor: todas las comprobaciones pasaron.
 
 No sirve para reglas de **comportamiento**. Nada comprueba `hints`: si una regla importa, escríbela como escenario. En la pasada de prueba, `hints` decía que `main` nunca termina el proceso, ningún escenario lo cubría, y `--help` lo terminaba igual.
 
+Desde la 0.37.0, `hints` y `scoped_hints` también llevan las reglas del código de una tanda; las que duran van en el `CLAUDE.md` del proyecto. Dónde va cada regla (un escenario, un control, un test tuyo, `CLAUDE.md` o `hints`) y cómo escribirla para que el agente la siga y se pueda comprobar si la siguió está en [Cómo escribir las reglas del proyecto](docs/writing-rules.md): nueve reglas, cada una con su prueba de sí o no y un antes y un después de proyectos reales. La skill de Lictor las aplica contigo.
+
 Las instrucciones de cómo escribir el driver (`acceptance.driver_hints`) son del perfil `python-uv` y se leen de él en cada carga, así que sus mejoras llegan a todos los proyectos. Un `lictor.json` no puede declararlas sobre un perfil que las declara: Lictor lo rechaza al cargar. Lo propio del proyecto va en `hints`. Con `generic`, que no las declara, las escribe el proyecto.
 
 ### 💻 Probar una CLI

@@ -195,10 +195,92 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
 
 **Tests de la persona que esperan a un escenario** (el patrón de la skill de Lictor): valen si el
 JUnit de la orden de la persona conserva el motivo del salto (`lictor: espera a <ID>`) en el
-`message` o el texto de su `<skipped>`. No está comprobado con los reporteros de este perfil
-(`gotestsum`, `node --test`): antes de ofrecerlo, que la persona corra uno con `LICTOR_DUE=""` y
-mire que el informe lleva el motivo. Si no lo lleva, ese test se lee como un salto cualquiera, y
-lo único que lo vigila es `max_skipped` en `lictor check`.
+`message` o el texto de su `<skipped>`. Comprobado a nivel de informe, sin un run de punta a
+punta, con `gotestsum` 1.13.0 (lo deja en el `message`, tras el prefijo de `go test`) y con
+`node --test` (limpio). Con otro reportero, que la persona corra uno con `LICTOR_DUE=""` y mire
+que el informe lleva el motivo: si no, ese test se lee como un salto cualquiera, y lo único que lo
+vigila es `max_skipped` en `lictor check`.
+
+**Una regla de estructura, como test** (la receta de la skill):
+
+- Si ya se cumple, va como control de código de salida con la herramienta de su ecosistema:
+  `depguard` de golangci-lint o un `go vet` propio; `dependency-cruiser` o `eslint-plugin-import`
+  con `no-restricted-paths`; ArchUnit en la JVM. No puede esperar.
+- Si espera, es un test del ejecutor que lee el código, en una ruta protegida con su control
+  JUnit en cada intento (`"mode": "block"`, `"stage": "attempt"`). En Go no importa la pieza a la
+  que espera: el paquete no compilaría y el test fallaría en vez de saltar. `gotestsum` deja
+  `message="Failed"` y la regla en el texto del fallo, así que la regla va en la primera línea de
+  `t.Errorf`, que es lo que Lictor conserva del detalle. La orden lleva `-count=1`:
+  `gotestsum --junitfile {out} -- -count=1 ./reglas/...`.
+
+<!-- ejemplo: reglas/capas_test.go -->
+```go
+package reglas
+
+import (
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func espera(t *testing.T, escenario string) {
+	due, ok := os.LookupEnv("LICTOR_DUE")
+	if ok && !slices.Contains(strings.Fields(due), escenario) {
+		t.Skip("lictor: espera a " + escenario + ": el dominio no importa los adaptadores")
+	}
+}
+
+func TestElDominioNoImportaLosAdaptadores(t *testing.T) {
+	espera(t, "PED-001")
+	ficheros, _ := filepath.Glob("../dominio/*.go")
+	for _, f := range ficheros {
+		leido, err := parser.ParseFile(token.NewFileSet(), f, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, imp := range leido.Imports {
+			ruta, _ := strconv.Unquote(imp.Path.Value)
+			if strings.Contains(ruta, "/adaptadores") {
+				t.Errorf("Regla: el dominio no importa los adaptadores; recibe un puerto. "+
+					"%s importa %s", f, ruta)
+			}
+		}
+	}
+}
+```
+
+- En Node, el test va dentro de `describe('<ruta del fichero>')`: fuera de uno, su `classname` es
+  `test`, el implementador oye «test (1 caso)», y dos ficheros con un caso del mismo nombre son el
+  mismo caso para Lictor.
+
+<!-- ejemplo: reglas/capas.test.mjs -->
+```js
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+
+function espera(t, escenario) {
+  const due = process.env.LICTOR_DUE;
+  if (due === undefined || due.split(' ').includes(escenario)) return false;
+  t.skip(`lictor: espera a ${escenario}: el dominio no importa los adaptadores`);
+  return true;
+}
+
+describe('reglas/capas.test.mjs', () => {
+  test('el dominio no importa los adaptadores', (t) => {
+    if (espera(t, 'PED-001')) return;
+    const rotos = readdirSync('dominio').filter((f) =>
+      /from\s+['"][^'"]*\/adaptadores/.test(readFileSync(`dominio/${f}`, 'utf8')));
+    const regla = 'Regla: el dominio no importa los adaptadores; recibe un puerto.';
+    assert.deepEqual(rotos, [], `${regla} Lo importan: ${rotos.join(', ')}`);
+  });
+});
+```
 
 **Lo que este perfil aún no hace:** probar un escenario que el código ya cumple, saber qué ve cada
 control y comprobar que un test compara con el valor del escenario (no solo que mira el

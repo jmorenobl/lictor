@@ -175,12 +175,6 @@ instalado, así que se lanza con el lanzador del perfil, que pone `src` al final
 `"agent_run": "uv run python -I -B {lictor_files}/lictor_with_src.py lint-imports --config
 pyproject.toml"`. No uses `uv run --directory src`: mete `src` delante de las dependencias.
 
-**Tests que vigilan al agente** (reglas de arquitectura como tests): en una ruta de la persona,
-`"paths": {"protected": ["tests/architecture/"]}` (se suma a las rutas protegidas del perfil; no
-hace falta copiar `writable` ni `driver`), con su control en cada intento (`"stage": "attempt"`,
-`"mode": "block"`), y el aviso de «Lo que los controles no ven» aceptado en
-`blind_spots.accepted`: el agente no puede relajarlos.
-
 **Un test de la persona que espera a un escenario** (el patrón de la skill de Lictor): en
 `tests/personas/`, protegida (`"paths": {"protected": ["tests/personas/"]}`), con su control en
 cada intento: `{"id": "personas", "level": "L2", "run": "uv run pytest tests/personas -q
@@ -234,6 +228,199 @@ escenario esperado por test o por módulo.
 Nunca `xfail` con la marca (es un fallo esperado, no un salto, y su control falla), ni
 `os.environ["LICTOR_DUE"]` sin mirar si existe: fuera de Lictor la variable no está y el test
 tiene que correr.
+
+**Una regla de estructura, como test** (la receta de la skill): cada regla en un módulo de
+`tests/architecture/`, una ruta de la persona (se suma a las protegidas del perfil), con su
+control en cada intento y el aviso de «Lo que los controles no ven» aceptado, así el agente no
+puede relajarla:
+
+```json
+"paths": {"protected": ["tests/architecture/"]},
+"controls": [{"id": "architecture", "level": "L2",
+  "run": "uv run pytest tests/architecture -q --junitxml {out}",
+  "report": "junit", "mode": "block", "stage": "attempt", "empty_exit_codes": [5]}],
+"blind_spots": {"accepted": ["tests/architecture/"]}
+```
+
+Con `"max_skipped": 0` en el control, `lictor check` no admite al cerrar el hito un salto sin
+marca. Cuatro formas, por este orden de preferencia; las que esperan usan `espera`, el de arriba,
+tal cual. Son los módulos de `examples/structure-rules/` en el repositorio de Lictor, donde un
+test los hace fallar una vez cada uno. Las reglas del ejemplo: un grupo es un nodo `Group` del
+modelo, no un alias de su primer paso; `Group` y `Check` guardan su condición (campo, operador,
+valor) en el mismo registro inmutable; solo `pipeline.adapters` lanza procesos; las excepciones
+viven en `pipeline/errors.py` y acaban en `Error`. Las dos primeras esperan a `GRP-001`, el
+escenario que trae los grupos.
+
+- **Lo que el código produce**: llama a la interfaz pública y mira el resultado.
+
+<!-- ejemplo: tests/architecture/test_shape_by_result.py -->
+```python
+"""Regla: un grupo es un nodo Group del modelo, no un alias de su primer paso."""
+
+import importlib
+import os
+from types import ModuleType
+
+import pytest
+
+PIPELINE = "step fetch -> clean\ngroup clean: dedupe trim\nstep dedupe -> trim\n"
+
+
+def espera(escenario: str) -> None:
+    due = os.environ.get("LICTOR_DUE")
+    if due is not None and escenario not in due.split():
+        pytest.skip(f"lictor: espera a {escenario}")
+
+
+@pytest.fixture(scope="module")
+def parser() -> ModuleType:
+    espera("GRP-001")
+    return importlib.import_module("pipeline.parser")
+
+
+def test_a_reference_to_a_group_keeps_naming_it(parser: ModuleType) -> None:
+    fetch = next(s for s in parser.parse_pipeline(PIPELINE).steps if s.name == "fetch")
+    assert fetch.next_step == "clean", (
+        "Regla: un grupo no es un alias de su primer paso; quita la sustitución del nombre del "
+        f"grupo por su primer paso. `fetch -> clean` quedó en {fetch.next_step!r}."
+    )
+```
+
+- **Introspección del modelo**: encuentra la condición compartida sin saber cómo se llama, bajando
+  por todos los argumentos de cada tipo (`X | None`, `tuple[X, ...]`). Prohíbe los campos sueltos
+  que existen en HEAD (`Check.field`); `Group`, que aún no existe, lo nombra la regla.
+
+<!-- ejemplo: tests/architecture/test_shape_by_introspection.py -->
+```python
+"""Regla: la condición de un grupo y la de un check son el mismo registro inmutable."""
+
+import dataclasses
+import os
+import typing
+
+import pytest
+
+FIELDS = {"field", "operator", "value"}
+
+
+def espera(escenario: str) -> None:
+    due = os.environ.get("LICTOR_DUE")
+    if due is not None and escenario not in due.split():
+        pytest.skip(f"lictor: espera a {escenario}")
+
+
+def _records(hint: object) -> set[type]:
+    found = {hint} if isinstance(hint, type) and dataclasses.is_dataclass(hint) else set()
+    return found.union(*map(_records, typing.get_args(hint)))  # X | None, tuple[X, ...]
+
+
+def _conditions(cls: type) -> set[type]:
+    held = set().union(*map(_records, typing.get_type_hints(cls).values()))
+    return {r for r in held if FIELDS <= {f.name for f in dataclasses.fields(r)}}
+
+
+def test_a_group_and_a_check_share_their_condition() -> None:
+    espera("GRP-001")
+    from pipeline import model
+
+    loose = [f"Check.{f.name}" for f in dataclasses.fields(model.Check) if f.name in FIELDS]
+    assert not loose, f"Regla: la condición va en su registro inmutable; retira {', '.join(loose)}."
+    shared = _conditions(getattr(model, "Group", object)) & _conditions(model.Check)
+    assert any(r.__dataclass_params__.frozen for r in shared), (
+        "Regla: Group y Check guardan su condición (campo, operador, valor) en el mismo registro "
+        "inmutable; añade pipeline.model.Group y compártelo."
+    )
+```
+
+- **Importaciones**: un contrato de import-linter dentro de pytest, que informa a JUnit y puede
+  esperar. Con `cache_dir=None`: sin él deja `.import_linter_cache/` en la copia del agente. El
+  mensaje lleva la regla y solo las líneas de la cadena rota. Para lo que ya se cumple,
+  `banned-api` de ruff en `pyproject.toml` es lo más barato, y `lint-imports` con
+  `lictor_with_src` (arriba) también vale.
+
+<!-- ejemplo: tests/architecture/importlinter.ini -->
+```ini
+[importlinter]
+root_package = pipeline
+include_external_packages = True
+
+[importlinter:contract:only-adapters-start-processes]
+name = Solo pipeline.adapters lanza procesos
+type = forbidden
+source_modules =
+    pipeline.model
+    pipeline.parser
+    pipeline.errors
+forbidden_modules =
+    pipeline.adapters
+    subprocess
+```
+
+<!-- ejemplo: tests/architecture/test_layers.py -->
+```python
+"""Regla: solo pipeline.adapters lanza procesos; el modelo y el parser no lo importan."""
+
+from pathlib import Path
+
+import pytest
+from importlinter import configuration
+from importlinter.application.use_cases import lint_imports
+
+configuration.configure()
+
+
+def test_only_the_adapters_start_processes(capsys: pytest.CaptureFixture[str]) -> None:
+    config = str(Path(__file__).with_name("importlinter.ini"))
+    kept = lint_imports(config_filename=config, cache_dir=None, no_logo=True)
+    chains = [line.strip(" -") for line in capsys.readouterr().out.splitlines() if " -> " in line]
+    assert kept, (
+        "Regla: solo pipeline.adapters lanza procesos; corta la importación de subprocess o de "
+        f"los adaptadores en: {'; '.join(chains)}"
+    )
+```
+
+- **Lugar y nombres**: `ast` sobre el código.
+
+<!-- ejemplo: tests/architecture/test_place_and_names.py -->
+```python
+"""Regla: las excepciones viven en pipeline/errors.py y su nombre acaba en Error."""
+
+import ast
+from pathlib import Path
+
+SOURCE = Path(__file__).parents[2] / "src" / "pipeline"
+
+
+def _exceptions() -> list[str]:
+    """Every class whose base is named like an exception, as `file:Class`."""
+    return [
+        f"{path.name}:{node.name}"
+        for path in sorted(SOURCE.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef)
+        and any(ast.unparse(base).endswith(("Error", "Exception")) for base in node.bases)
+    ]
+
+
+def test_exceptions_live_in_errors_and_end_in_error() -> None:
+    wrong = [
+        found
+        for found in _exceptions()
+        if not found.startswith("errors.py:") or not found.endswith("Error")
+    ]
+    assert not wrong, (
+        "Regla: las excepciones viven en pipeline/errors.py y su nombre acaba en Error; "
+        f"muévelas o renómbralas: {', '.join(wrong)}"
+    )
+```
+
+- Los tests de la persona pasan también `lint` y `format`, que miran todo el árbol en HEAD.
+- Mutación: `--ignore=tests/architecture` en la configuración de mutmut; un test que lee el
+  código fuente lee también los mutantes.
+- El control sin `"driver": false`: una regla siempre vigente juzga también los stubs del driver
+  (un stub que importa `subprocess` en el núcleo). El aviso de `doctor` de que el control corre
+  sobre el commit del driver es por eso, y se queda.
+- Dos carpetas de tests con módulos del mismo nombre: nombres únicos o `--import-mode=importlib`.
 
 **Un workspace de uv (varios paquetes en un repositorio):**
 
