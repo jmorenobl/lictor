@@ -8,7 +8,7 @@ from running what Lictor grants it.
 - `HarnessDeclaration` is what the backend declared, filled by its adapter (and `local_files` by
   the application). `harness_digest` hashes what makes it the same harness: not the model, which
   is each role's (C2), nor the MCP servers' status at start, which depends on the moment, nor a
-  plugin's path, which holds the person's home.
+  plugin's path, which holds the person's home, nor what came with the account's session (D2).
 - `harness_diff` says what changed, field by field, and `harness_changed` whether the harness
   changed since the call before.
 - `harness_refusals` reads the denials: a granted, simple command a hook rewrote into one the
@@ -57,7 +57,11 @@ class HarnessDeclaration:
     """What the backend declared about the person's harness when the call started.
 
     `local_files` are the paths the run brought to the copy from the person's checkout, with the
-    sha256 of each, as `(path, sha)` pairs.
+    sha256 of each, as `(path, sha)` pairs. The `account_*` fields are what came with the
+    account's session rather than from a file (synced plugins with their skills and servers, the
+    account's connectors, an origin the adapter doesn't know): they come and go between calls,
+    so they are recorded and never hashed (D2). The adapter splits them, knowing the backend's
+    vocabulary.
     """
 
     cli_version: str = ""
@@ -73,6 +77,9 @@ class HarnessDeclaration:
     sandbox: str = ""
     output_style: str = ""
     local_files: tuple[tuple[str, str], ...] = ()
+    account_plugins: tuple[HarnessPlugin, ...] = ()
+    account_mcp_servers: tuple[McpServer, ...] = ()
+    account_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -127,7 +134,8 @@ def _items(decl: HarnessDeclaration) -> dict[str, tuple[str, ...]]:
 
 
 def harness_digest(decl: HarnessDeclaration) -> str:
-    """The sha256 of the declaration's canonical JSON, without the model or the MCP status."""
+    """The sha256 of the declaration's canonical JSON, without the model, the MCP status or the
+    account's part."""
     canonical = json.dumps(_items(decl), sort_keys=True)
     return hashlib.sha256(canonical.encode()).hexdigest()
 

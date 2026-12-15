@@ -134,6 +134,37 @@ def test_the_digest_leaves_out_the_role_s_model_and_the_mcp_status(
     assert harness_diff(DECLARATION, changed) == ()
 
 
+ACCOUNT = replace(
+    DECLARATION,
+    account_plugins=(HarnessPlugin("design", "design@synced", "0.4"),),
+    account_mcp_servers=(McpServer("claude.ai Gmail", "claudeai", "pending"),),
+    account_skills=("design:sync", "anthropic-skills:pdf"),
+)
+
+
+def test_the_account_s_part_is_recorded_and_never_hashed() -> None:
+    """D2: what comes with the account's session flaps between calls."""
+    assert ACCOUNT.account_skills == ("design:sync", "anthropic-skills:pdf")
+    assert harness_digest(ACCOUNT) == harness_digest(DECLARATION)
+    assert harness_diff(DECLARATION, ACCOUNT) == ()
+    assert harness_diff(ACCOUNT, replace(ACCOUNT, account_skills=())) == ()
+    assert not harness_changed(harness_digest(DECLARATION), harness_digest(ACCOUNT))
+
+
+def test_an_empty_declaration_has_no_account_part() -> None:
+    empty = HarnessDeclaration()
+
+    assert (empty.account_plugins, empty.account_mcp_servers, empty.account_skills) == ((), (), ())
+
+
+def test_a_rewritten_command_pauses_even_when_the_backend_says_mode() -> None:
+    """D1: the rewrite never depends on the cause; in the capture it is `mode`."""
+    refusals = harness_refusals([_bash("ls", "rtk ls", cause="mode")], RULES)
+
+    assert refusals == (HarnessRefusal("rewritten", "ls", "rtk ls"),)
+    assert harness_blocks(refusals)
+
+
 @pytest.mark.parametrize(
     ("changed", "expected"),
     [
