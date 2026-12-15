@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from lictor.domain.driver_head import judges_head_first, named_in
+from lictor.domain.driver_head import judges_head_first, may_judge_head_first, named_in
 from lictor.domain.rules import ScenarioClass
 
 _PENDING: dict[str, ScenarioClass] = {"IVA-001": "green", "IVA-002": "new", "IVA-003": "new"}
@@ -61,3 +61,12 @@ def test_otherwise_the_agent_writes_the_driver_first(
     classes: dict[str, ScenarioClass], retired: tuple[str, ...], named: set[str]
 ) -> None:
     assert judges_head_first(classes, retired, named) is False
+
+
+def test_heads_driver_may_be_judged_first_only_with_no_green_reopened_or_retired() -> None:
+    """Checked before reading HEAD's driver files: nothing to search for otherwise."""
+    pending: dict[str, ScenarioClass] = {"A": "green", "B": "new"}
+
+    assert may_judge_head_first(pending, ())
+    assert not may_judge_head_first(pending, ("C",))
+    assert not may_judge_head_first({**pending, "C": "reopened"}, ())

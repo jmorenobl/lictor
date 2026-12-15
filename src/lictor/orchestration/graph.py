@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
@@ -113,8 +114,9 @@ from lictor.domain.declared_conflict import (
     rejection_note,
     state_record,
 )
-from lictor.domain.driver_head import judges_head_first, named_in
+from lictor.domain.driver_head import judges_head_first, may_judge_head_first, named_in
 from lictor.domain.driver_rejections import (
+    HEAD_ATTEMPT,
     DriverRejection,
     driver_conflict_reason,
     driver_exhausted_reason,
@@ -220,6 +222,7 @@ from lictor.domain.rules import (
     guarded_quarantine_note,
     integrated_files,
     nothing_pending_reason,
+    path_within,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
@@ -267,8 +270,13 @@ def reduce_totals(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
 
 
 def _from_head(state: Mapping[str, Any]) -> bool:
-    """Whether the red check judges HEAD's driver with no agent call before it (attempt 0)."""
-    return bool(state.get("head_first")) and state.get("driver_attempts") == 0
+    """Whether the red check judges HEAD's driver with no agent call before it (attempt 0): only
+    a fresh driver's first red, never a sealed one's nor a later attempt's."""
+    return (
+        bool(state.get("head_first"))
+        and bool(state.get("driver_fresh", True))
+        and state.get("driver_attempts") == HEAD_ATTEMPT
+    )
 
 
 class GraphState(TypedDict, total=False):
@@ -814,7 +822,7 @@ class _GraphNodes:
         """Whether a fresh driver is judged as HEAD holds it before any agent writes one
         (attempt 0, 0.36.0): what HEAD's driver files name is only a hint for that choice."""
         pending = [sid for sid, cls in classes.items() if cls != "green"]
-        eligible = not retired and "reopened" not in classes.values()
+        eligible = may_judge_head_first(classes, retired)
         named = named_in(self._driver_texts(), pending) if eligible else frozenset()
         head_first = judges_head_first(classes, retired, named)
         self.ctx.event_log.append(
@@ -830,15 +838,22 @@ class _GraphNodes:
             )
         )
         # The red check's node counts from 1 without it: attempt 0 is outside the limit.
-        return {"head_first": True, "driver_attempts": 0} if head_first else {}
+        return {"head_first": True, "driver_attempts": HEAD_ATTEMPT} if head_first else {}
 
     def _driver_texts(self) -> Iterator[str]:
-        """The text of each file under the driver's paths at HEAD, but the `.feature` files."""
+        """The text of each regular file under the driver's paths at HEAD, but the `.feature`
+        files. A submodule or a link has no text of its own, and a file that can't be read names
+        nothing: the hint never stops a run."""
         vcs = self.ctx.vcs
-        for root in self.ctx.paths_driver:
-            for path in vcs.list_files("HEAD", root):
-                if not path.endswith(".feature"):
+        for entry in vcs.tree_entries("HEAD"):
+            path = entry.path
+            if entry.is_file and path_within(path, self.ctx.paths_driver):
+                if path.endswith(".feature"):
+                    continue
+                try:
                     yield vcs.read_bytes("HEAD", path).decode("utf-8", errors="replace")
+                except (subprocess.CalledProcessError, OSError):
+                    continue
 
     def _scenario_event(self, state: GraphState, kind: str, sid: str, commit: str) -> None:
         self.ctx.event_log.append(

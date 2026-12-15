@@ -552,7 +552,7 @@ def test_the_report_names_attempt_0_as_heads_driver_and_its_seal_without_a_commi
         {
             "attempt": 0,
             "commit": "a" * 40,
-            "from_head": True,
+            "no_driver_commit": True,
             "public_names": None,
             "driver_changed": ["tests/acceptance/test_iva.py"],
             **timed,
@@ -574,10 +574,49 @@ def test_the_report_names_attempt_0_as_heads_driver_and_its_seal_without_a_commi
     ]
 
 
+def test_an_attempt_that_changed_nothing_is_never_told_as_heads_driver(tmp_path: Path) -> None:
+    """Fable's review (M1): an agent was called, so no «sin llamar a ningún agente»."""
+    sealed = _event(
+        "lictor.driver.sealed.v1",
+        {
+            "attempt": 1,
+            "commit": "a" * 40,
+            "no_driver_commit": True,
+            "public_names": None,
+            "driver_changed": None,
+        },
+    )
+
+    section = _report(tmp_path, [sealed]).split("## Interfaz que creó el driver")[1]
+
+    assert section.split("##")[0].strip().splitlines() == [
+        f"- El intento 1 no cambió nada; se selló el driver de HEAD (`{'a' * 12}`): no tiene "
+        "commit propio, y ninguna interfaz se le atribuye."
+    ]
+
+
+def test_the_measures_of_attempt_0_are_headed_as_heads_driver(tmp_path: Path) -> None:
+    """Fable's review (B2): attempt 0 is never «Intento 0»."""
+    events = [
+        _measured(0, ".lictor/runs/run-1/driver/000-red", _MEASURES),
+        _measured(1, ".lictor/runs/run-1/driver/001-red", DriverMeasures(red={})),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "### Driver de HEAD (sin agente) (`.lictor/runs/run-1/driver/000-red`)" in report
+    assert "### Intento 0" not in report
+
+
 def test_a_seal_from_head_with_no_run_before_names_no_changed_file(tmp_path: Path) -> None:
     sealed = _event(
         "lictor.driver.sealed.v1",
-        {"commit": "a" * 40, "from_head": True, "public_names": None, "driver_changed": None},
+        {
+            "commit": "a" * 40,
+            "no_driver_commit": True,
+            "public_names": None,
+            "driver_changed": None,
+        },
     )
 
     section = _report(tmp_path, [sealed]).split("## Interfaz que creó el driver")[1]

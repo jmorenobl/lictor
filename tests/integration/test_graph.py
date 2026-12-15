@@ -1383,7 +1383,7 @@ def test_a_driver_head_already_holds_is_judged_before_any_agent_writes_one(
     [planned] = _journal(tmp_path, run_id, "driver.planned")
     assert planned == {"head_first": True, "pending": ["IVA-003"], "named": ["IVA-003"]}
     [sealed] = _journal(tmp_path, run_id, "driver.sealed")
-    assert (sealed["attempt"], sealed["commit"], sealed["from_head"]) == (0, head, True)
+    assert (sealed["attempt"], sealed["commit"], sealed["no_driver_commit"]) == (0, head, True)
     assert sealed["public_names"] is None
     assert sealed["driver_changed"] == ["tests/acceptance/test_iva.py"]
     assert context.vcs.parent_of(context.vcs.get_head_sha()) == head, "only IVA-003's commit"
@@ -1441,8 +1441,8 @@ def test_attempt_0_rejected_reaches_the_drivers_call_as_the_attempt_to_repair(
     assert (rejected["attempt"], rejected["reason"]) == (0, "mapeo")
     [prompt] = prompts
     assert "Tu copia tiene el driver del proyecto, que Lictor ya juzgó" in prompt
-    assert "El intento anterior falló:" in prompt
-    assert "IVA-003" in prompt.split("El intento anterior falló:")[1]
+    assert "El driver del proyecto falló:" in prompt
+    assert "IVA-003" in prompt.split("El driver del proyecto falló:")[1]
     [sealed] = _journal(tmp_path, run_id, "driver.sealed")
     assert sealed["attempt"] == 1
     assert final["driver_attempts"] == 1
@@ -1466,6 +1466,85 @@ def test_with_one_driver_attempt_attempt_0_still_leaves_the_agent_its_call(
     assert "Driver rechazado tras 1 intento y el driver de HEAD:" in final["exit_reason"]
     assert "- Driver de HEAD (sin agente): un test no se pudo asociar" in final["exit_reason"]
     assert "- Intento 1: " in final["exit_reason"]
+
+
+def test_attempt_0_is_only_the_first_red_and_a_later_rejection_is_repaired_from_its_attempt(
+    tmp_path: Path,
+) -> None:
+    """Fable's review (M2): attempt 0 rejected, attempt 1 rejected too; the second call repairs
+    attempt 1's tree, never HEAD's driver again, and nothing is told as a green broken on HEAD."""
+    context = _head_driver_without_iva_003(tmp_path)
+    executor = cast(FakeExecutor, context.executor)
+    attempt_1 = DRIVER_TEST_CODE + "# IVA-003: todavía sin test\n"
+
+    calls: list[str] = []
+
+    def first_call_without_the_test(task: Any, _sid: str | None, _n: int) -> None:
+        calls.append(task.role)
+        if task.role == "driver" and calls.count("driver") == 1:
+            (task.cwd / "tests" / "acceptance" / "test_iva.py").write_text(attempt_1, "utf-8")
+
+    executor.effect = first_call_without_the_test
+    run_id = "20261215-120000-0006"
+
+    final = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert [r["attempt"] for r in _journal(tmp_path, run_id, "driver.rejected")] == [0, 1]
+    started = [d for d in _journal(tmp_path, run_id, "agent.started") if d["role"] == "driver"]
+    assert [d["attempt"] for d in started] == [1, 2]
+    assert started[0]["from"] == "HEAD", "the copy of HEAD is the judged driver"
+    assert started[1]["from"] not in ("HEAD", context.vcs.get_tree("HEAD"))
+    assert "no pasa en HEAD" not in str(final.get("exit_reason"))
+    [sealed] = _journal(tmp_path, run_id, "driver.sealed")
+    assert sealed["attempt"] == 2
+
+
+def test_a_sealed_driver_never_judges_heads_driver_first(tmp_path: Path) -> None:
+    """Fable's review (M2): a sealed worktree with a pending scenario its driver names is no
+    attempt 0: nothing is planned, and its red check is a sealed driver's."""
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-002": "fail"},
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "fail": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    first = create_graph(context).invoke(_fresh_state("20261215-120000-0007"))
+    assert first["status"]["IVA-002"] != "green", first.get("exit_reason")
+    run_id = "20261215-120000-0008"
+
+    again = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert again["seal_ok"] is True
+    assert _journal(tmp_path, run_id, "driver.planned") == []
+    assert not again.get("head_first")
+
+
+def test_the_hint_reads_only_regular_driver_files_and_never_a_feature(tmp_path: Path) -> None:
+    """Fable's review (B3): a submodule under `paths.driver` has no text to read, and a `.feature`
+    there names its scenarios without being a test of them."""
+    context, executor = _all_green_once(tmp_path)
+    executor.files_to_write["driver"] = {"tests/acceptance/test_iva.py": _DRIVER_OF_THREE}
+    executor.files_to_write["IVA-003"] = {"src/iva.py": _ALL_THREE}
+    (tmp_path / "tests" / "acceptance" / "iva.feature").write_text(_IVA_003, encoding="utf-8")
+    head = context.vcs.get_head_sha()
+    subprocess.run(
+        ["git", "update-index", "--add", "--cacheinfo", f"160000,{head},tests/acceptance/sub"],
+        cwd=tmp_path,
+        check=True,
+    )
+    _a_person_adds_iva_003(tmp_path, DRIVER_TEST_CODE)
+    run_id = "20261215-120000-0009"
+
+    final = create_graph(context).invoke(_fresh_state(run_id))
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    [planned] = _journal(tmp_path, run_id, "driver.planned")
+    assert planned == {"head_first": False, "pending": ["IVA-003"], "named": []}
 
 
 @pytest.mark.parametrize("hint", ["falso-positivo", "falso-negativo"])

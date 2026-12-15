@@ -8,6 +8,7 @@ on `"driver": false` comes with any control, whichever attempt it rejected.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Final
 
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_text
 from lictor.domain.driver_verdict import SCENARIOS_KIND, kind_text
@@ -48,11 +49,19 @@ _KIND_TEXT: Mapping[str, str] = {
 HEAD_ATTEMPT = 0
 
 
-def attempt_name(attempt: int) -> str:
-    """How an attempt is named in a sentence: attempt 0 is HEAD's driver, judged with no agent."""
-    if attempt == HEAD_ATTEMPT:
-        return "el driver de HEAD (sin agente)"
-    return f"el intento {attempt}"
+HEAD_DRIVER: Final = "driver de HEAD (sin agente)"
+
+
+def attempt_label(attempt: object, *, capital: bool = False) -> str:
+    """An attempt as a list names it, without an article: attempt 0 is HEAD's driver, judged
+    with no agent; `capital` for one that opens a line."""
+    label = HEAD_DRIVER if attempt == HEAD_ATTEMPT else f"intento {attempt}"
+    return label[0].upper() + label[1:] if capital else label
+
+
+def attempt_name(attempt: object) -> str:
+    """How an attempt is named in a sentence: «el driver de HEAD (sin agente)», «el intento 2»."""
+    return f"el {attempt_label(attempt)}"
 
 
 def _line(rejection: DriverRejection) -> str:
@@ -65,12 +74,7 @@ def _line(rejection: DriverRejection) -> str:
     declared = f" ({rejection.declared})" if rejection.declared else ""
     tests = "; ".join(f"{sid}: {kind_text(kind)}" for sid, kind in rejection.tests)
     each = f"\n  {tests}." if tests else ""
-    which = (
-        "Driver de HEAD (sin agente)"
-        if rejection.attempt == HEAD_ATTEMPT
-        else f"Intento {rejection.attempt}"
-    )
-    return f"- {which}: {cause}{declared}.{each}"
+    return f"- {attempt_label(rejection.attempt, capital=True)}: {cause}{declared}.{each}"
 
 
 def driver_exhausted_reason(

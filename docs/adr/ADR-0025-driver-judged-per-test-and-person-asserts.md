@@ -119,7 +119,7 @@ whether `--conflict amend` returns.
 
 ## Amendment for 0.36.0 (2026-12-15): HEAD's driver is judged before any agent writes one
 
-**Amendment for 0.36.0.** A fresh driver is one not sealed in this worktree, whoever wrote it.
+A fresh driver is one not sealed in this worktree, whoever wrote it.
 When no green is reopened, nothing is retired and HEAD's driver files name every pending
 scenario (a hint that only picks the cheaper path and decides no verdict), the first judgement
 is of HEAD's driver, with no agent call (attempt 0, outside `max_driver_attempts`). It is a

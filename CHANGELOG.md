@@ -32,7 +32,7 @@ en su significado se anota en «Cambiado».
   Si ningún verde se reabre, nada se retira y los ficheros del driver de HEAD nombran cada
   escenario pendiente, el rojo juzga ese driver tal como está, sin llamada: el intento 0, fuera
   de `max_driver_attempts`. Es el juicio de un driver nuevo, entero y desde cero. Si lo sella, no
-  hay commit de driver: `driver.sealed` dice `from_head: true`, no atribuye ninguna interfaz a
+  hay commit de driver: `driver.sealed` dice `no_driver_commit: true`, no atribuye ninguna interfaz a
   HEAD y nombra los ficheros del driver cambiados desde el último commit de un run, y el informe
   también. Si lo rechaza, la llamada del driver lo repara con ese rechazo: su copia es el driver
   juzgado, y no cambia los tests que decide una persona. Un verde que no pasa en el intento 0

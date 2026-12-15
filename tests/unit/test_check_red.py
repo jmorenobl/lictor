@@ -263,7 +263,7 @@ def test_heads_driver_judged_with_no_agent_seals_without_a_driver_commit(tmp_pat
     spec_source.write_seal.assert_called_once()
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
     assert (sealed.data["attempt"], sealed.data["commit"]) == (0, "head_sha")
-    assert (sealed.data["from_head"], sealed.data["public_names"]) == (True, None)
+    assert (sealed.data["no_driver_commit"], sealed.data["public_names"]) == (True, None)
     assert sealed.data["driver_changed"] == ["tests/acceptance/test_iva.py"]
     vcs.trailer_commits.assert_called_once_with("Lictor-Run")
     vcs.changed_paths.assert_any_call("run_sha", "HEAD")
@@ -296,8 +296,39 @@ def test_a_resume_that_finds_this_runs_driver_commit_at_head_still_names_it_the_
 
     vcs.commit_tree.assert_not_called()
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
-    assert "from_head" not in sealed.data
+    assert "no_driver_commit" not in sealed.data
     assert "driver_changed" not in sealed.data
+
+
+def test_attempt_0_has_no_driver_commit_even_when_head_is_this_runs_registration(
+    tmp_path: Path,
+) -> None:
+    """Fable's review (B1): after a cut, HEAD may carry this run's `Lictor-Run` on a green's
+    registration; attempt 0 still puts no interface down to it."""
+    use_case, req, vcs, _, event_log = _sealing_check(
+        tmp_path, tree=None, driver_attempts=0, from_head=True
+    )
+    vcs.get_trailers.return_value = ["20261030-140000-abcd"]
+
+    assert use_case.execute(req).ok is True
+
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["no_driver_commit"], sealed.data["public_names"]) == (True, None)
+
+
+def test_an_attempt_that_changed_nothing_has_no_driver_commit_and_keeps_its_number(
+    tmp_path: Path,
+) -> None:
+    """Fable's review (M1): a call that left HEAD's tree is sealed as HEAD holds it, but it is
+    attempt 1, not HEAD's driver judged with no agent."""
+    use_case, req, vcs, _, event_log = _sealing_check(tmp_path, tree="head-tree")
+    vcs.get_trailers.return_value = []
+
+    assert use_case.execute(req).ok is True
+
+    vcs.commit_tree.assert_not_called()
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    assert (sealed.data["attempt"], sealed.data["no_driver_commit"]) == (1, True)
 
 
 def test_a_green_that_fails_on_heads_driver_stops_as_with_a_sealed_one(tmp_path: Path) -> None:
@@ -341,7 +372,7 @@ def test_a_pending_test_heads_driver_holds_and_the_interface_proves_registers_on
     assert registration.kwargs["message"] == "test(IVA-002): ya se cumplía"
     assert registration.kwargs["parent"] == "head"
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
-    assert (sealed.data["commit"], sealed.data["from_head"]) == ("head", True)
+    assert (sealed.data["commit"], sealed.data["no_driver_commit"]) == ("head", True)
     assert sealed.data["already_met"] == ["IVA-002"]
 
 

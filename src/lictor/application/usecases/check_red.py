@@ -1750,14 +1750,17 @@ class CheckRed:
         A driver commit made the public names it measures (S64), also one of this run a resume
         finds at HEAD. Without one, HEAD's driver was sealed as it is (attempt 0, or an attempt
         that changed nothing): HEAD may be a person's commit or a merge, so no name is put down to
-        the driver (`public_names` None), and the driver files changed since the newest commit of
-        a run are told instead.
+        the driver (`public_names` None, `no_driver_commit`), and the driver files changed since
+        the newest commit of a run are told instead. Attempt 0 never has a commit of its own,
+        whatever HEAD carries: after a cut HEAD may be this run's registration of a green.
         """
-        if candidate is not None or request.run_id in self.vcs.get_trailers("Lictor-Run", commit):
+        if not request.from_head and (
+            candidate is not None or request.run_id in self.vcs.get_trailers("Lictor-Run", commit)
+        ):
             return {"public_names": self._created_names(request, commit, step_dir)}
         return {
             "public_names": None,
-            "from_head": True,
+            "no_driver_commit": True,
             "driver_changed": self._driver_changed(request),
         }
 

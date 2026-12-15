@@ -88,7 +88,7 @@ def test_the_repair_after_attempt_0_repairs_the_judged_driver() -> None:
         "driver entero."
     )
     assert parts[1].startswith("En el driver de HEAD (sin agente) el rojo aceptó los tests de A.")
-    assert parts[2] == "El intento anterior falló:\nFalta el test de B"
+    assert parts[2] == "El driver del proyecto falló:\nFalta el test de B"
     assert parts[3] == "No cambies los tests de C: los decide una persona."
     assert block.endswith("rehaz un fichero entero en vez de repararlo, sin cambiar esos tests.")
 

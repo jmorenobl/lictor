@@ -31,6 +31,12 @@ def named_in(texts: Iterable[str], ids: Sequence[str]) -> frozenset[str]:
     return frozenset(found)
 
 
+def may_judge_head_first(classes: Mapping[str, ScenarioClass], retired: Collection[str]) -> bool:
+    """Whether HEAD's driver may be judged first at all, before reading what it names: never
+    with a green reopened or retired (see `judges_head_first`)."""
+    return not retired and all(cls != "reopened" for cls in classes.values())
+
+
 def judges_head_first(
     classes: Mapping[str, ScenarioClass], retired: Collection[str], named: Collection[str]
 ) -> bool:
@@ -42,7 +48,7 @@ def judges_head_first(
     red check commits nothing for a driver taken from HEAD as it is, and the `Lictor-Retired`
     trailer that says those scenarios left goes on that commit only.
     """
-    if retired or any(cls == "reopened" for cls in classes.values()):
+    if not may_judge_head_first(classes, retired):
         return False
     pending = [sid for sid, cls in classes.items() if cls != "green"]
     return bool(pending) and all(sid in named for sid in pending)

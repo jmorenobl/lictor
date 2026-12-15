@@ -19,7 +19,7 @@ from typing import Final, Literal
 from lictor.domain.driver_rejections import DriverRejection, attempt_name, last_judged
 from lictor.domain.driver_verdict import DriverJudgement, regressions, verdict_of
 
-HeadReason = Literal["manipulacion", "entorno", "sin_cambios", "ilegible", "ausente", "juzgado"]
+HeadReason = Literal["manipulacion", "entorno", "sin_cambios", "ilegible", "ausente", "judged"]
 
 TAMPERED: Final = "manipulacion"
 ENVIRONMENT: Final = "entorno"
@@ -28,7 +28,7 @@ UNREADABLE: Final = "ilegible"
 GONE: Final = "ausente"
 # HEAD's driver as it is, judged with no agent call (attempt 0, 0.36.0): the copy of HEAD is the
 # attempt it repairs, though git keeps no tree of its own for it.
-JUDGED: Final = "juzgado"
+JUDGED: Final = "judged"
 _REASONS: Final[tuple[HeadReason, ...]] = (
     TAMPERED,
     ENVIRONMENT,
@@ -215,6 +215,13 @@ def _whole_line(base: RepairBase, last: DriverRejection, kept: bool) -> str:
     )
 
 
+def _failed_line(base: RepairBase) -> str:
+    """Whose error follows: HEAD's driver, judged with no agent, or the agent's last attempt."""
+    return (
+        "El driver del proyecto falló:" if base.reason == JUDGED else "El intento anterior falló:"
+    )
+
+
 def repair_block(base: RepairBase, rejections: Sequence[DriverRejection], error: str) -> str:
     """What the next call hears of the attempt it repairs, or of why it starts from HEAD.
 
@@ -229,7 +236,7 @@ def repair_block(base: RepairBase, rejections: Sequence[DriverRejection], error:
     lines = [
         _from_line(base),
         _accepted_line(judged) if judged is not None else "",
-        f"El intento anterior falló:\n{error}" if error.strip() else "",
+        f"{_failed_line(base)}\n{error}" if error.strip() else "",
         _to_assert_line(base, to_assert),
         _whole_line(base, last, bool(to_assert)) if last is not None else "",
     ]

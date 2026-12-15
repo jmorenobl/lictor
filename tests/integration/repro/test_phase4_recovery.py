@@ -66,8 +66,8 @@ EXPECTED = {
     "reparar": (0, ALL_GREEN, []),
     # HEAD's driver judged with no agent call first (attempt 0, 0.36.0): sealed, or rejected
     # for a test it lacks and repaired by the driver's one call.
-    "cabeza": (0, ALL_GREEN, []),
-    "cabeza_rechazo": (0, ALL_GREEN, []),
+    "head": (0, ALL_GREEN, []),
+    "head_rejected": (0, ALL_GREEN, []),
 }
 # A run that pauses for its driver's conflict (0.32.0), by point: the decision of the launch that
 # gets killed and of the relaunch, as `LICTOR_KILL_CONFLICT` gives them. Killed short of the
@@ -102,13 +102,13 @@ REPAIR_POINTS = ("build_driver:reparando",)
 # Attempt 0 (0.36.0), by point, with the mode whose HEAD holds the driver it judges: during it,
 # after its seal, and after its rejection, none in the checkpoint yet.
 HEAD_POINTS: dict[str, str] = {
-    "red_check:cabeza_durante": "cabeza",
-    "red_check:cabeza_sellado": "cabeza",
-    "red_check:cabeza_rechazado": "cabeza_rechazo",
+    "red_check:head_durante": "head",
+    "red_check:head_sellado": "head",
+    "red_check:head_rejected": "head_rejected",
 }
 # The driver calls each of those modes makes, whatever the kill: none for HEAD's sealed driver,
 # and the one repair of a rejected one; never the call a fresh worktree made before 0.36.0.
-HEAD_DRIVER_CALLS = {"cabeza": 0, "cabeza_rechazo": 1}
+HEAD_DRIVER_CALLS = {"head": 0, "head_rejected": 1}
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
 NOT_A_MOMENT = {"pick_next:durante", "pause:despues"}
 NODES = (
@@ -210,13 +210,13 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     "segunda pasada a medias": ("assert_scenarios:segunda_pasada",),
     # Attempt 0 runs in a clean clone that outlives Lictor: the clone goes, and attempt 0
     # repeats with no agent call (0.36.0).
-    "intento 0 a medias": ("red_check:cabeza_durante",),
+    "intento 0 a medias": ("red_check:head_durante",),
     # Attempt 0 sealed HEAD's driver with no commit, and the checkpoint doesn't know: it is
     # judged again, and sealed over HEAD again.
-    "sello del intento 0 sin registrar": ("red_check:cabeza_sellado",),
+    "sello del intento 0 sin registrar": ("red_check:head_sellado",),
     # Attempt 0 rejected, and the checkpoint doesn't know: it is judged again, and its rejection
     # reaches the driver's one call.
-    "rechazo del intento 0 sin registrar": ("red_check:cabeza_rechazado",),
+    "rechazo del intento 0 sin registrar": ("red_check:head_rejected",),
     "informe": ("report:durante", "report:antes", "report:despues"),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
@@ -466,7 +466,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
         _waiting_for_iva_001(root)
         _reopened_by_hand(root)
     if mode in HEAD_DRIVER_CALLS:
-        _a_person_wrote_the_driver(root, complete=mode == "cabeza")
+        _a_person_wrote_the_driver(root, complete=mode == "head")
     head = git(root, "rev-parse", "HEAD")
 
     exit_code, relaunches, left_by_the_kill = _kill_and_relaunch(

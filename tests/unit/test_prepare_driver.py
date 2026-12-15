@@ -993,7 +993,7 @@ def test_the_call_after_attempt_0_repairs_heads_driver_and_hears_its_rejection(
 
     prompt = _prompt(executor)
     assert "Tu copia tiene el driver del proyecto, que Lictor ya juzgó" in prompt
-    assert "El intento anterior falló:" in prompt
+    assert "El driver del proyecto falló:" in prompt
     assert "IVA-002: su test no falla por un rojo válido." in prompt
     assert "No cambies los tests de IVA-003: los decide una persona." in prompt
     assert vcs.export_copy.call_args.args[0] == "HEAD"

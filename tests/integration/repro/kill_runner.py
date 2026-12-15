@@ -29,12 +29,12 @@ a command of it has run in its clean clone, which is still there. In the mode `r
 the driver's first attempt adds a suppression, which L0 rejects, and its retry, finding that
 attempt in its copy, takes it out: the point `build_driver:reparando` is inside that retry. Its
 resume repeats the call from the same attempt; one from HEAD would add the suppression again and
-run out of attempts. In the modes `cabeza` and `cabeza_rechazo` (0.36.0) HEAD already holds a
+run out of attempts. In the modes `head` and `head_rejected` (0.36.0) HEAD already holds a
 driver that names every pending scenario, so the red check judges it with no agent call first
-(attempt 0): in `cabeza` it seals, and in `cabeza_rechazo` it has no test of IVA-003 and the
-mapping rejects it, so the driver's call repairs it. Their points: `red_check:cabeza_durante`, a
-command of attempt 0 has run in its clean clone; `red_check:cabeza_sellado`, attempt 0 sealed and
-not in the checkpoint; `red_check:cabeza_rechazado`, attempt 0 rejected and not in it.
+(attempt 0): in `head` it seals, and in `head_rejected` it has no test of IVA-003 and the
+mapping rejects it, so the driver's call repairs it. Their points: `red_check:head_durante`, a
+command of attempt 0 has run in its clean clone; `red_check:head_sellado`, attempt 0 sealed and
+not in the checkpoint; `red_check:head_rejected`, attempt 0 rejected and not in it.
 """
 
 import os
@@ -126,13 +126,13 @@ class _Stall:
     def inside_head(self) -> None:
         """A command of attempt 0 ran in its clean clone, which is still there."""
         if self.node == "red_check" and self.head:
-            self.at("red_check:cabeza_durante")
+            self.at("red_check:head_durante")
 
     def judged_head(self, sealed: bool) -> None:
         """Attempt 0 is judged, sealed or rejected, and the checkpoint doesn't know."""
         if self.head:
             self.head = False
-            self.at("red_check:cabeza_sellado" if sealed else "red_check:cabeza_rechazado")
+            self.at("red_check:head_sellado" if sealed else "red_check:head_rejected")
 
     def inside(self, node: str) -> None:
         """Stop at `<node>:durante` only while that node runs: the same call happens elsewhere."""
