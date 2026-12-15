@@ -53,18 +53,18 @@ MODE_BY_NODE = {
     "quarantine": "cuarentena",
     "pause": "pausa",
     **dict.fromkeys(REFACTOR_NODES, "refactor"),
-    **dict.fromkeys(CONSOLIDATION_NODES, "consolidar"),
+    **dict.fromkeys(CONSOLIDATION_NODES, "consolidate"),
 }
 # The configuration each mode's project changes: a case runs without the refactor (ADR-0010)
 # and without the consolidation unless its point is in one.
 CONFIG_BY_MODE: dict[str, dict[str, Any]] = {
     "refactor": {"refactor": {"enabled": True}},
-    "consolidar": {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}},
+    "consolidate": {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}},
 }
 EXPECTED = {
     "verde": (0, ALL_GREEN, []),
     "refactor": (0, ALL_GREEN, []),
-    "consolidar": (0, ALL_GREEN, []),
+    "consolidate": (0, ALL_GREEN, []),
     "pausa": (0, ALL_GREEN, []),
     "cuarentena": (30, ALL_GREEN[:2], ["IVA-003"]),
     "conflicto": (0, ALL_GREEN, []),
@@ -486,7 +486,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert sorted(set(quarantined(worktree))) == expected_quarantine
     expected_refactors = expected_greens if mode == "refactor" else []
     assert _refactored(worktree) == expected_refactors, "un refactor por verde, ni doble ni perdido"
-    consolidated = 1 if mode == "consolidar" else 0
+    consolidated = 1 if mode == "consolidate" else 0
     assert _consolidations(worktree) == consolidated, "una consolidación, ni doble ni perdida"
     assert not git(worktree, "status", "--short"), "no debe quedar nada a medias en el árbol"
     assert (worktree / ".lictor" / "report.md").is_file()

@@ -1940,6 +1940,28 @@ def test_turning_the_refactor_off_changes_the_fingerprint(tmp_path: Path) -> Non
     assert _fingerprint(_project(tmp_path, refactor={"enabled": False})) != before
 
 
+def test_the_consolidation_takes_two_attempts_unless_the_project_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    """The amendment of 0.36.0: on by default, with up to two more calls; 0 turns it off."""
+    assert load_config(_project(tmp_path)).refactor.consolidation.attempts == 2
+    off = _project(tmp_path, refactor={"consolidation": {"attempts": 0}})
+    assert load_config(off).refactor.consolidation.attempts == 0
+
+
+def test_a_negative_number_of_consolidation_attempts_is_refused(tmp_path: Path) -> None:
+    path = _project(tmp_path, refactor={"consolidation": {"attempts": -1}})
+
+    with pytest.raises(ConfigError, match="attempts"):
+        load_config(path)
+
+
+def test_changing_the_consolidation_attempts_changes_the_fingerprint(tmp_path: Path) -> None:
+    before = _fingerprint(_project(tmp_path))
+
+    assert _fingerprint(_project(tmp_path, refactor={"consolidation": {"attempts": 1}})) != before
+
+
 def test_the_refactor_hints_are_the_profiles_and_in_the_fingerprint(tmp_path: Path) -> None:
     config = load_config(_project(tmp_path))
     defences = resolve_defences(config)

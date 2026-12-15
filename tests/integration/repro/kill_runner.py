@@ -29,7 +29,7 @@ a command of it has run in its clean clone, which is still there. In the mode `r
 the driver's first attempt adds a suppression, which L0 rejects, and its retry, finding that
 attempt in its copy, takes it out: the point `build_driver:reparando` is inside that retry. Its
 resume repeats the call from the same attempt; one from HEAD would add the suppression again and
-run out of attempts. In the mode `consolidar` (0.36.0) each green plants a finding its refactor
+run out of attempts. In the mode `consolidate` (0.36.0) each green plants a finding its refactor
 leaves, and the consolidation at the end of the run removes them all in one attempt: its points
 are `consolidate:*`, `verify_consolidation:*` and `commit_consolidation:*`.
 """
@@ -219,7 +219,7 @@ def _agent(mode: str, flags: Path, stall: _Stall) -> Agent:
         if mode == "pausa" and scenario_id == "IVA-002" and not flag.exists():
             flag.touch()
             return "rate_limited"
-        if mode in ("refactor", "consolidar"):
+        if mode in ("refactor", "consolidate"):
             # A finding on each green's lines, or its refactor isn't called (0.31.0).
             planted_impl(task, scenario_id, attempt)
         elif mode != "cuarentena" or scenario_id != "IVA-003":

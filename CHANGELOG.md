@@ -51,6 +51,10 @@ en su significado se anota en «Cambiado».
 - **`python-uv@0.4` ya no existe: usa `python-uv@0.5`**, que añade el control `structure`.
 - **El control `api` de `python-uv` no cuenta un módulo tapado por un paquete**: el import llega
   al paquete, así que borrar el módulo no rompe ningún nombre público.
+- **La consolidación del final está encendida por defecto**: un run que guardó algún verde y
+  dejó algo abierto hace hasta dos llamadas más al agente de refactor antes de terminar. Se apaga
+  con `{"refactor": {"consolidation": {"attempts": 0}}}`. `refactor.consolidation` entra en
+  la huella: cambiarlo impide reanudar un run empezado con el otro valor.
 
 ## [0.35.0] - 2026-12-11
 

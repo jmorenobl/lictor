@@ -108,6 +108,7 @@ flowchart TD
     pick_next -->|Sin pendientes, con refactor| consolidate["♻️ consolidate<br/>Agente cierra lo que el trabajo dejó abierto"]:::agent
     consolidate -->|Cambios listos| verify_consolidation["🛡️ verify_consolidation<br/>Las mismas puertas que un refactor"]:::gate
     consolidate -->|Nada abierto, intentos o presupuesto agotados| report
+    consolidate -->|Quedan tests por afirmar| assert_scenarios
     consolidate -->|Cuota agotada| pause
     verify_consolidation -->|Falla: se descarta| consolidate
     verify_consolidation -->|Todo en verde| commit_consolidation["✅ commit_consolidation<br/>commit de la consolidación"]:::green
@@ -518,7 +519,13 @@ Un control `check` solo protege lo que integras si tu CI ejecuta `lictor check`.
 {"refactor": {"enabled": false}}
 ```
 
-Cambiarlo impide reanudar un run empezado con el otro valor. Los objetivos son solo del perfil: un `lictor.json` con `refactor_hints` no carga.
+Cuando no queda nada por implementar, el run **consolida el diseño de todo su trabajo** (enmienda de la 0.36.0): hasta dos llamadas más del agente de refactor cierran lo que el trabajo dejó abierto entre todos sus verdes (un clon que plantaron tres escenarios, un módulo que quedó muerto), con las mismas puertas que un refactor, y `report.md` dice lo que cerró y lo que queda. Se apaga, o se cambia el número de intentos, con:
+
+```json
+{"refactor": {"consolidation": {"attempts": 0}}}
+```
+
+Cambiar `refactor`, también `consolidation.attempts`, impide reanudar un run empezado con el otro valor. Los objetivos son solo del perfil: un `lictor.json` con `refactor_hints` no carga.
 
 **Qué manda cada lado** ([ADR-0020](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0020-perfil-generico-y-nivel-de-prueba.md)). El proyecto escribe lo que el perfil no declara, y solo añade a lo que declara. Lo que el perfil declara se lee de él en cada carga, así que un `lictor.json` no puede dejarlo obsoleto.
 
