@@ -339,6 +339,9 @@ def test_the_shards_split_every_module_once_by_weight() -> None:
     assert split == [["a", "d", "f"], ["b", "c", "e"]]
     assert sorted(m for shard in split for m in shard) == sorted(weights)
     assert script.shards(weights, 1) == [sorted(weights)]
+    split = script.shards(weights, 3)
+    assert split == [["a"], ["b", "e"], ["c", "d", "f"]]
+    assert sorted(m for shard in split for m in shard) == sorted(weights)
 
 
 def test_the_weight_of_a_module_is_the_nodes_of_its_functions(tmp_path: Path) -> None:

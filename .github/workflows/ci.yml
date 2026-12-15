@@ -220,13 +220,15 @@ jobs:
           path: .lictor/check/
           retention-days: 30
 
-  # The mutation is linear in mutants (about 38 ms each on this runner, with 4 children), and grows
-  # with the domain: 16 680 on 2026-12-08, cut at 900 s whole. Each shard is its own control of
-  # lictor.json (`mutation-<n>`, `scripts/mutation_score.py --shard <n>/2`), with the same
-  # `min_score` over its own mutants; `test_the_ci_runs_each_mutation_shard_once` holds them with
-  # this matrix. Its budget warns long before its cut; add a shard at about 13 000 per shard.
+  # The mutation is linear in mutants, and both their number and their cost grow with the domain
+  # and its tests: 16 680 on 2026-12-08, cut at 900 s whole; two shards took 464 and 475 s on
+  # 2026-12-15, and a change of the 0.36.0 took one to 807 s and cut the other. Each shard is its
+  # own control of lictor.json (`mutation-<n>`, `scripts/mutation_score.py --shard <n>/3`), with
+  # the same `min_score` over its own mutants; `test_the_ci_runs_each_mutation_shard_once` holds
+  # them with this matrix. Each shard must stay well under its 900 s `timeout_s`: add a shard when
+  # one passes about 600 s, rather than raising the cut.
   mutation:
-    name: Mutación (parte ${{ matrix.shard }} de 2)
+    name: Mutación (parte ${{ matrix.shard }} de 3)
     needs: changes
     if: needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
@@ -234,7 +236,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       # The whole history, like the self-verification: `check` has never run on a shallow clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -27,6 +27,10 @@ en su significado se anota en «Cambiado».
 - **`backend.model` ya no es un texto para todos los papeles**: un `lictor.json` que lo escribe
   así no carga, y el mensaje da la forma por papel. `lictor init` escribe el modelo elegido en
   cada papel, y `--model` lo da para los tres.
+- **La mutación de Lictor va en tres partes.** Con dos, cada una tardaba unos 470 s en la CI, y un
+  cambio que hacía los tests más lentos llevó una a 807 s y cortó la otra en sus 900 s. La tercera
+  parte (`mutation-3`, «Mutación (parte 3 de 3)») las deja holgadas sin subir el corte, con el
+  mismo 95 % sobre los mutantes de cada una; se añade otra cuando una pase de unos 600 s.
 
 ## [0.35.0] - 2026-12-11
 
