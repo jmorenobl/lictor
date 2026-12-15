@@ -432,8 +432,23 @@ _JOINED = (
 def test_moving_or_joining_suppressions_that_were_there_passes_l0(
     tmp_path: Path, role: RoleKind
 ) -> None:
-    """F72: three equal `noqa` joined into one, as a refactor of the adoption pass did."""
+    """F72: three equal `noqa` joined into one, as a refactor of the adoption pass did. Was
+    `test_a_refactor_that_joins_three_suppressions_into_one_is_applied` in
+    `test_v0_15_0_refactor_guards.py`, a whole run."""
     assert _suppressions_of(tmp_path, role, *_JOINED) != "L0-supresiones"
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor"])
+def test_moving_suppressed_functions_to_a_new_module_passes_l0(
+    tmp_path: Path, role: RoleKind
+) -> None:
+    """F72: a module per responsibility takes its three `noqa` with it; the deleted module's lines
+    are what the change removes (`test_removed_lines_are_what_the_tree_removes_or_moves_away`, in
+    `test_git_cli.py`). Was `test_a_refactor_that_moves_a_suppressed_function_to_a_new_module_is_
+    applied` in `test_v0_15_0_refactor_guards.py`, a whole run."""
+    moved = ["        from json import dumps  # noqa: PLC0415"] * 3
+
+    assert _suppressions_of(tmp_path, role, moved, moved) != "L0-supresiones"
 
 
 @pytest.mark.parametrize("role", ["implement", "refactor"])
@@ -2056,6 +2071,8 @@ def test_a_refactor_that_turns_a_pending_green_chains_a_collateral(tmp_path: Pat
 def test_a_refactor_that_passes_fewer_unit_tests_than_its_green_is_a_regression(
     tmp_path: Path,
 ) -> None:
+    """0.7.0 (ADR-0010): was `test_a_refactor_that_passes_fewer_unit_tests_is_discarded_and_the_
+    green_stays` in `test_v0_7_0_refactor.py`, a whole run to reach this gate."""
     runner = ReportingRunner()
     one_case = '<testsuite><testcase name="test_a"/></testsuite>'
     runner.set_report("unittests", CommandOutput(returncode=0, stdout="", stderr=""), one_case)

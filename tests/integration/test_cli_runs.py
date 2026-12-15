@@ -372,6 +372,8 @@ def run_uno(project: Path, started: list[tuple[Path, str | None]]) -> RunEntry:
 def test_branch_commands_refuse_a_run_this_checkout_didnt_start(
     project: Path, run_uno: RunEntry, command: str
 ) -> None:
+    """It replaces the repro case `test_retire_names_the_runs_it_knows_when_the_name_is_wrong`
+    (0.3.0, `test_v0_3_0_retire.py`): the name is looked up before any run is read."""
     args = [command, "otra"] if command == "retire" else [command, "--branch", "otra"]
 
     result = runner.invoke(app, [*args, "--cwd", str(project)])
@@ -382,6 +384,8 @@ def test_branch_commands_refuse_a_run_this_checkout_didnt_start(
 
 @pytest.mark.parametrize("command", ["status", "report", "retire"])
 def test_branch_commands_refuse_inside_a_linked_worktree(project: Path, command: str) -> None:
+    """It replaces the repro case `test_retire_is_for_the_persons_checkout` (0.3.0,
+    `test_v0_3_0_retire.py`), which passed without this refusal: a worktree has no index."""
     worktree = _linked_worktree(project)
     args = [command, "uno"] if command == "retire" else [command, "--branch", "uno"]
 
@@ -466,7 +470,10 @@ def test_retire_refuses_a_run_that_can_still_go_on(
 
 
 def test_retire_removes_a_run_that_never_started(project: Path, run_uno: RunEntry) -> None:
-    """G8 of 0.23.2: refusing it asked for a `lictor run` that would have started it, and spent."""
+    """G8 of 0.23.2: refusing it asked for a `lictor run` that would have started it, and spent.
+
+    It replaces the repro case `test_a_run_that_never_started_is_retired`
+    (`test_v0_23_2_retire.py`), which did the same on a real worktree."""
     result = _retire(project, "uno")
 
     assert result.exit_code == 0, result.output

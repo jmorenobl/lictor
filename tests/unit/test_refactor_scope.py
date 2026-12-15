@@ -159,6 +159,8 @@ def test_a_code_file_the_green_didnt_change_is_out_of_scope() -> None:
 
 
 def test_new_files_and_what_isnt_code_are_never_out_of_scope() -> None:
+    """F84: was `test_a_refactor_of_its_scenarios_file_and_a_new_one_is_applied` in
+    `test_v0_21_0_refactor_scope.py`, a whole run; its scenario's own file is the case above."""
     scope = _scope({"src/a.py": (LineSpan(1, 1),)})
 
     changes = [_changed("src/nuevo.py", old="000000"), _changed("tests/unit/test_otro.py")]

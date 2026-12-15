@@ -444,6 +444,15 @@ def aserta(xml, v):
     assert v == "otro"  # DIRECTA
 
 
+def _comprueba(xml, v):
+    ElementTree.fromstring(xml)  # SUELTA
+    assert v in ("S", "T")  # OTRA
+
+
+def ayudante_debil(xml, v):
+    _comprueba(xml, v)  # AYUDANTE
+
+
 def envuelve(func):
     @functools.wraps(func)
     def envoltorio(*args, **kwargs):
@@ -510,6 +519,10 @@ def test_aserta(request):
     ejecuta(request, aserta, xml="<r/>", v="S")
 
 
+def test_ayudante_debil(request):
+    ejecuta(request, ayudante_debil, xml=BAD, v="S")
+
+
 def test_decorado(request):
     ejecuta(request, decorado, xml=BAD, v="S")
 
@@ -565,6 +578,9 @@ def _element(mark: str, *fed: str) -> str:
         # A name bound again stops it.
         ("test_reasignado", [_element("CORTA")]),
         ("test_aserta", [_element("DIRECTA")]),
+        # A helper that parses on a line of its own, feeding nothing, and compares on another
+        # (`test_v0_21_0_unreadable`): the chain never reaches where the value is read.
+        ("test_ayudante_debil", [_element("AYUDANTE"), _element("SUELTA")]),
         # A decorator's frame comes before the step's, which is where the chain starts.
         ("test_decorado", [_element("DECORADO"), _element("PARSEA", "DEVUELVE")]),
         # Without `functools.wraps` the step is the wrapper: it starts there.

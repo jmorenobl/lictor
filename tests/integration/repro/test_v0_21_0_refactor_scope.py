@@ -3,7 +3,11 @@
 With the real profile and `uv`. In the 4a pass with the 0.20.0, 9 of 21 refactors changed code
 files their scenario never touched; two of them rewrote the old sending the project's hints kept
 out of reach. A refactor that changes a code file its green didn't is discarded and the green
-stays; one that changes only the green's files, or takes code out to a new one, is applied.
+stays. One that changes only the green's files, or takes code out to a new one, is applied:
+`out_of_scope` in `tests/unit/test_refactor_scope.py` (`test_a_code_file_the_green_didnt_change_
+is_out_of_scope`, `test_new_files_and_what_isnt_code_are_never_out_of_scope`), and the gate
+`L0-alcance` of a refactor in `test_every_gate_judges_a_greens_refactor_and_the_consolidation_
+alike` (`tests/unit/test_verify_attempt.py`).
 """
 
 from pathlib import Path
@@ -75,24 +79,4 @@ def test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_gr
     assert f"los ficheros que cambió el escenario ({MODULE_PATH})" in prompt
     report = (root / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "L0-alcance" in report
-    assert false_greens(root) == []
-
-
-@with_refactor
-@pytest.mark.mechanism("refactor/scope")
-def test_a_refactor_of_its_scenarios_file_and_a_new_one_is_applied(
-    make_project: ProjectFactory,
-) -> None:
-    def refactor(task: AgentTask, scenario_id: str, attempt: int) -> None:
-        good_refactor(task, scenario_id, attempt)
-        # With code: a module with only its docstring is dead, and `structure` (0.36.0) discards it.
-        write(task.cwd, f"src/iva/apoyo_{scenario_id.lower().replace('-', '_')}.py", "APOYO = 1\n")
-
-    root = _project(make_project)
-
-    assert run_lictor(root, Agent(impl=planted_impl, refactor=refactor)) == Outcome(0)
-
-    assert green_ids(root) == ALL
-    assert _outcomes(root) == dict.fromkeys(ALL, ("applied", None))
-    assert (root / OLD_PATH).read_text(encoding="utf-8") == OLD
     assert false_greens(root) == []

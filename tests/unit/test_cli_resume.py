@@ -372,6 +372,8 @@ def test_a_run_without_interrupts_has_no_pause_code() -> None:
 def test_a_paused_run_exits_by_why_it_stopped_and_records_it(
     reason: str | None, code: int, says: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """M4 (phase 2 of the audit): a pause says why, in the journal and on stderr; the repro case of
+    the quota's stop (`test_m4_rate_limit_stop_is_recorded`) came down to these rows."""
     runtime = _Runtime()
 
     got = cli._paused_exit_code(runtime.as_bootstrap(), "r1", _paused(reason, "src/a.py cambió"))

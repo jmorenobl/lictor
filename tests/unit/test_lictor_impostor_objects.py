@@ -201,6 +201,16 @@ class Pedido:
     total: int
 
 
+@dataclass(frozen=True)
+class Total:
+    valor: float
+    moneda: str = "EUR"
+
+
+def total():
+    return Total(121.0)
+
+
 PEDIDOS = {1000: 12}
 
 
@@ -221,7 +231,7 @@ def buscar(n):
 """
 
 DRIVER = """
-from pedidos import Pedido, buscar, crear, facturar, nuevo_id
+from pedidos import Pedido, Total, buscar, crear, facturar, nuevo_id, total
 
 
 def test_fuerte():
@@ -238,6 +248,10 @@ def test_id_que_vuelve():
 
 def test_factura():
     assert facturar(crear()) == "F-1000-12"
+
+
+def test_total_congelado():
+    assert total() == Total(121.0)
 """
 
 EXPECTED = {
@@ -248,6 +262,8 @@ EXPECTED = {
     # An integer Python shares can't go back real: buscar raises only for the altered one.
     "test_id_que_vuelve": "provocada",
     "test_factura": "probado",
+    # A frozen dataclass with a field by default: `sin_alterar` before 0.18.0, and a person.
+    "test_total_congelado": "probado",
 }
 
 
@@ -280,6 +296,18 @@ def test_what_the_rule_makes_of_objects_that_go_back(
     )
 
     assert proofs[name].outcome == outcome
+
+
+def test_a_frozen_object_of_value_fails_the_then_s_assertion_in_both_modes(
+    runs: dict[str, dict[str, TestCaseResult]],
+) -> None:
+    """What `test_v0_18_0_objects_of_value` proved with a whole run: every field of a copy of the
+    class altered, the Then's own assertion fails in both modes, and nothing was provoked."""
+    for mode in (MORE, LESS):
+        case = runs[mode]["test_total_congelado"]
+        assert (case.failed_step, case.failure_kind) == ("then", "assertion"), mode
+        assert case.interface_altered == 1
+        assert case.interface_swallowed_at == ()
 
 
 def test_the_control_numbers_the_calls_and_says_which_raised(

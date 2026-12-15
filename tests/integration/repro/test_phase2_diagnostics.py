@@ -1,4 +1,9 @@
-"""Phase 2 (A5, M4, M1): the reason for a failure reaches the agent and the user."""
+"""Phase 2 (A5, M4, M1): the reason for a failure reaches the agent and the user.
+
+Lowered: e12 (what `condense_error` keeps) is a table in `tests/unit/test_rules.py`; the M4 pause
+for the quota is `test_a_paused_run_exits_by_why_it_stopped_and_records_it` in
+`tests/unit/test_cli_resume.py`, and the graph's interrupt `test_graph_mode_rate_limit_and_resume`.
+"""
 
 import json
 import sys
@@ -14,8 +19,7 @@ from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.usecases.verify_attempt import VerifyAttempt, VerifyAttemptRequest
 from lictor.cli import app
-from lictor.domain.model import AgentTask, TestCaseResult
-from lictor.domain.rules import condense_error
+from lictor.domain.model import AgentTask
 from tests.environments import PlainEnvironment
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -90,44 +94,6 @@ def test_e11_red_rule_names_the_offender_and_only_it(make_project: ProjectFactor
     # 0.33.0: judged test by test, the rejection names the test to fix and nothing else.
     assert rejected["data"]["reason"] == "escenarios"
     assert rejected["data"]["scenarios"]["IVA-003"]["verdict"] == "to_fix"
-
-
-@pytest.mark.mechanism("agent/prompt-content", pr=True)
-def test_e12_current_scenario_survives_many_pending() -> None:
-    long_trace = "\n".join(f"traza {line}" for line in range(40))
-    cases = [
-        TestCaseResult(
-            f"test_iva_{index:03d}",
-            status="failure",
-            message="NotImplementedError",
-            details=long_trace,
-        )
-        for index in range(1, 30)
-    ]
-    cases.append(
-        TestCaseResult("test_iva_030", status="failure", message="assert 3 == 4 CLAVE", details="x")
-    )
-
-    condensed = condense_error("acceptance", "Escenario IVA-030 no pasó", cases)
-
-    assert "no pasó" in condensed
-    assert "CLAVE" in condensed
-
-
-@pytest.mark.mechanism("agent/prompt-content")
-def test_e12_regression_reason_is_kept() -> None:
-    cases = [TestCaseResult("test_iva_001", status="failure", message="m")]
-    condensed = condense_error(
-        "acceptance", "Regresión detectada en escenario verde previo: IVA-001", cases
-    )
-    assert "Regresión" in condensed
-
-
-@pytest.mark.mechanism("agent/prompt-content")
-def test_e12_assertion_line_survives_long_details() -> None:
-    details = "\n".join(f"    línea {line}" for line in range(30)) + "\nE   assert 110.1 == 110"
-    cases = [TestCaseResult("t", status="error", details=details)]
-    assert "E   assert" in condense_error("x", "", cases)
 
 
 @pytest.mark.mechanism("controls/crashed-suite", pr=True)
@@ -352,21 +318,6 @@ def test_m4_green_run_says_so(
 
     require(outcome == Outcome(0), f"se esperaba exit 0: {outcome}")
     assert "3 escenarios en verde" in capsys.readouterr().out
-
-
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
-def test_m4_rate_limit_stop_is_recorded(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_project()
-
-    outcome = run_lictor(root, Agent(impl=lambda _t, _s, _a: "rate_limited"))
-
-    require(outcome == Outcome(50), f"se esperaba exit 50: {outcome}")
-    data = _stop_reason(root, "run.stopped")
-    assert data["exit_code"] == 50
-    assert "cuota" in data["reason"]
-    assert "lictor run" in capsys.readouterr().err
 
 
 @pytest.mark.mechanism("lifecycle/exits-explain-themselves")
