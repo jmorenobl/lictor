@@ -30,8 +30,9 @@ from lictor.adapters.config.profiles.python_uv.lictor_impostor import (
     alter,
 )
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.domain.interface_proof import ALTERED_STEPS, interface_proofs
-from lictor.domain.model import StepCounts, TestCaseResult
+from lictor.domain.gherkin_proof import GherkinFacts
+from lictor.domain.interface_proof import ALTERED_STEPS, interface_proofs, weighed_proof
+from lictor.domain.model import Statement, StepCounts, TestCaseResult
 from lictor.domain.reports import JUnitReport
 
 CODE = """
@@ -99,6 +100,23 @@ def raro():
     return Raro(3)
 
 
+class Linea:
+    def __init__(self, valor):
+        self.valor = valor
+
+
+def solo_total():
+    return [Linea(4)]
+
+
+def total_y_base():
+    return [Linea(4), Linea(2)]
+
+
+def uno():
+    return [6]
+
+
 class Calculadora:
     def suma(self, a, b):
         return a + b
@@ -134,7 +152,10 @@ from calc import (
     nada,
     nombre,
     resultado,
+    solo_total,
     sustituido,
+    total_y_base,
+    uno,
     vence,
 )
 
@@ -241,6 +262,18 @@ def test_fecha():
 
 def test_stub_sustituido():
     assert sustituido() == 5
+
+
+def test_cada_linea():
+    assert [linea.valor for linea in solo_total()] == [4]
+
+
+def test_primera_linea():
+    assert total_y_base()[0].valor == 4
+
+
+def test_uno_por_indice():
+    assert uno()[0] == 6
 """
 
 # What pytest-bdd does around a step, for each test of test_calc.py: one Then, the whole test.
@@ -342,6 +375,11 @@ EXPECTED = {
     "test_sin_llamar": "no_llama",
     "test_fecha": "probado",
     "test_stub_sustituido": "probado",
+    # A list of objects grows and shrinks at its start with one of its own (c11, 0.11.0).
+    "test_cada_linea": "probado",
+    "test_primera_linea": "probado",
+    # One less, its index fails before its assertion: F85 weighs where (`_ONE_NUMBER`, below).
+    "test_uno_por_indice": "no_aserta",
 }
 
 
@@ -550,6 +588,34 @@ def test_the_impostor_s_error_is_classified_by_its_class(
     assert runs[LESS]["test_raises"].failure_kind == "impostor"
     assert runs[MORE]["test_raises"].failure_kind == "assertion"
     assert runs[MORE]["test_raises"].frame == "tests/acceptance/test_calc.py"
+
+
+@pytest.mark.parametrize(
+    ("read_on", "outcome"), [(0, "probado"), (1, "solo_el_valor")], ids=["c11-f85", "otra-linea"]
+)
+def test_the_first_of_a_list_of_one_number_is_proved_where_its_statement_reads_the_value(
+    runs: dict[str | None, dict[str, TestCaseResult]], read_on: int, outcome: str
+) -> None:
+    """The first of a list of one number: with one less, its index fails before its assertion.
+
+    It was the known limit of the amendment for collections (`test_v0_11_0_collections`, c11),
+    sent to the person. Since 0.21.0 the `IndexError` is raised in the statement that compares
+    the scenario's value, which the Gherkin says the test reads there: proved (F85). Read on
+    another line, the same failures prove only that it reads the value.
+    """
+    line = DRIVER.splitlines().index("    assert uno()[0] == 6") + 1
+    name = "test_uno_por_indice"
+    for mode, kind in ((MORE, "assertion"), (LESS, "error")):
+        case = runs[mode][name]
+        assert (case.failed_step, case.failure_kind) == ("then", kind)
+        assert case.statements == (Statement("tests/acceptance/test_calc.py", line, frozenset()),)
+    proof = interface_proofs(
+        [name], runs["control"], {MORE: runs[MORE], LESS: runs[LESS]}, ["tests/acceptance/"]
+    )[name]
+    read = (Statement("tests/acceptance/test_calc.py", line + read_on, frozenset()),)
+    facts = GherkinFacts(1, read=(0,), read_at=(read,))
+
+    assert weighed_proof(proof, facts, runs["control"][name]).outcome == outcome
 
 
 @pytest.mark.parametrize(
