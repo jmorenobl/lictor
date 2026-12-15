@@ -7,6 +7,19 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **Cada verde colateral dice qué commit lo puso en verde.** Un colateral se contaba sin su
+  origen, y quien revisaba el run no distinguía el trabajo de otro escenario de un escenario
+  débil. Ahora `scenario.green` lleva `origin`: el commit propio de la implementación o del
+  refactor que lo hizo pasar, con su escenario («TRA-006: verde colateral por db4787d, de
+  RUN-018»), o que el código ya lo cumplía antes del run, cuando lo registra la comprobación del
+  rojo con un driver sellado («ya se cumplía antes del run: su test, del driver sellado, ya
+  pasaba»), que ya no cuenta como colateral sino con los que ya se cumplían. Lo dicen el
+  terminal, una línea por commit; `status` («colateral por db4787d, de RUN-018»); `status --json`,
+  en `greens.origins`; y `report.md`, en «Verdes colaterales», «Salieron de cuarentena» y «Ya se
+  cumplían». El evento deja de llevar `with` y `after_refactor`, que `origin` sustituye.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

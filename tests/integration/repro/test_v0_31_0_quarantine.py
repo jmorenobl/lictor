@@ -93,7 +93,8 @@ def test_a_quarantine_a_later_refactors_code_meets_leaves_it_as_a_collateral(
     assert sorted(green_ids(root)) == ["IVA-001", "IVA-002", "IVA-003"]
     (released,) = [e for e in events_of(root, "scenario.green") if e["scenarioid"] == "IVA-001"]
     assert released["data"]["quarantined"] == "intentos agotados"
-    assert released["data"]["after_refactor"] == "IVA-002"
+    origin = released["data"]["origin"]
+    assert (origin["kind"], origin["scenario"]) == ("refactor", "IVA-002")
     report = (root / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "**Escenarios en cuarentena**: 0" in report
     assert false_greens(root) == []

@@ -637,7 +637,12 @@ def test_a_quarantine_a_later_greens_tree_makes_pass_leaves_it_and_the_run_exits
             "attempt": 0,
             "collateral": True,
             "quarantined": "intentos agotados",
-            "with": "IVA-002",
+            # IVA-002's own commit, under the empty one that registers IVA-001 (0.36.0).
+            "origin": {
+                "kind": "implementation",
+                "commit": context.vcs.parent_of(context.vcs.get_head_sha()),
+                "scenario": "IVA-002",
+            },
         }
     ]
 

@@ -81,7 +81,8 @@ def test_the_collaterals_of_a_refactor_are_green_and_say_where_they_came_from() 
     assert green.scenarioid == "IVA-002"
     assert green.data["commit"] == "r0"
     assert green.data["collateral"] is True
-    assert green.data["after_refactor"] == "IVA-001"
+    # The refactor's own commit turned it green, named with its scenario (0.36.0).
+    assert green.data["origin"] == {"kind": "refactor", "commit": "propio", "scenario": "IVA-001"}
     assert "quarantined" not in green.data
 
 
@@ -96,7 +97,7 @@ def test_a_collateral_that_was_quarantined_says_why_it_was() -> None:
     _, plain, released = _events(event_log)
     assert "quarantined" not in plain.data
     assert released.data["quarantined"] == "spec_conflict"
-    assert released.data["after_refactor"] == "IVA-001"
+    assert released.data["origin"]["scenario"] == "IVA-001"
 
 
 def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
@@ -186,7 +187,7 @@ def test_each_event_belongs_to_the_run_and_a_collateral_says_exactly_what_it_is(
         "tree": "t1",
         "attempt": 0,
         "collateral": True,
-        "after_refactor": "IVA-001",
+        "origin": {"kind": "refactor", "commit": "propio", "scenario": "IVA-001"},
     }
 
 

@@ -736,17 +736,40 @@ def test_report_says_when_nothing_was_reopened_or_reregistered(tmp_path: Path) -
 
 
 def test_report_lists_collateral_greens(tmp_path: Path) -> None:
-    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "IVA-002", "name": "R"}]})
+    """0.36.0: each names the commit that turned it green and its scenario, or its refactor."""
+    ids = ["IVA-001", "IVA-002", "IVA-003"]
+    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": i, "name": "R"} for i in ids]})
     green = _event(
         "lictor.scenario.green.v1",
-        {"commit": "c" * 40, "attempt": 0, "collateral": True},
+        {
+            "commit": "c" * 40,
+            "attempt": 0,
+            "collateral": True,
+            "origin": {"kind": "implementation", "commit": "db4787d" + "0" * 33, "scenario": "X-1"},
+        },
         "IVA-002",
     )
+    after_refactor = _event(
+        "lictor.scenario.green.v1",
+        {
+            "commit": "e" * 40,
+            "collateral": True,
+            "origin": {"kind": "refactor", "commit": "f" * 40, "scenario": "X-1"},
+        },
+        "IVA-003",
+    )
 
-    report = _report(tmp_path, [loaded, green])
+    report = _report(tmp_path, [loaded, green, after_refactor])
 
     section = report.split("## Verdes colaterales")[1].split("##")[0]
-    assert f"- **IVA-002**: pasó sin llamar al agente en `{'c' * 12}`" in section
+    assert (
+        f"- **IVA-002**: en verde por db4787d, de X-1, sin llamar al agente; registrado en "
+        f"`{'c' * 12}`"
+    ) in section
+    assert (
+        f"- **IVA-003**: en verde por fffffff, del refactor de X-1, sin llamar al agente; "
+        f"registrado en `{'e' * 12}`"
+    ) in section
     assert f"| IVA-002 | R | verde (colateral) | - | - | - | - | - | - | - | {'c' * 12} |" in report
     assert "*Ningún verde colateral.*" in _report(tmp_path, [])
 
@@ -764,6 +787,29 @@ def test_collateral_greens_are_listed_by_id_not_by_commit(tmp_path: Path) -> Non
 
     listed = [line.split("**")[1] for line in section.splitlines() if line.startswith("- **")]
     assert listed == ["DNI-005", "DNI-014", "DNI-024"]
+
+
+def test_a_green_the_code_met_before_the_run_is_no_collateral(tmp_path: Path) -> None:
+    """0.36.0: a sealed driver's test passing at the red check is no sibling's work."""
+    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "IVA-002", "name": "R"}]})
+    green = _event(
+        "lictor.scenario.green.v1",
+        {
+            "commit": "c" * 40,
+            "collateral": True,
+            "origin": {"kind": "before_run", "commit": "a" * 40},
+        },
+        "IVA-002",
+    )
+
+    report = _report(tmp_path, [loaded, green])
+
+    assert "*Ningún verde colateral.*" in _section(report, "Verdes colaterales")
+    assert _section(report, "Ya se cumplían") == (
+        "- **IVA-002**: el código ya lo cumplía antes del run: el test del driver sellado ya "
+        f"pasaba en `aaaaaaa`, y se registró sin llamar al agente en `{'c' * 12}`"
+    )
+    assert "| IVA-002 | R | verde (ya se cumplía) |" in report
 
 
 def _verification(path: str, ok: bool, failed_at: str | None = None) -> Event:
@@ -1861,7 +1907,7 @@ def _quarantined_then_released(reason: str, details: str) -> list[Event]:
             "attempt": 0,
             "collateral": True,
             "quarantined": reason,
-            "with": "RED-002",
+            "origin": {"kind": "implementation", "commit": "b" * 40, "scenario": "RED-002"},
         },
         "RED-001",
     )
@@ -1877,8 +1923,8 @@ def test_a_released_quarantine_leaves_the_count_and_is_told_apart(tmp_path: Path
     assert "**Salieron de cuarentena**: 1" in report
     assert "*Ningún escenario en cuarentena.*" in _section(report, "Cuarentenas")
     assert _section(report, "Salieron de cuarentena") == (
-        "- **RED-001**: estaba en cuarentena (intentos agotados); pasa con el código de RED-002 "
-        f"en `{'c' * 12}`"
+        "- **RED-001**: estaba en cuarentena (intentos agotados); en verde por bbbbbbb, de "
+        f"RED-002, registrado en `{'c' * 12}`"
     )
     assert "RED-001" not in _section(report, "Verdes colaterales")
 
@@ -1887,8 +1933,8 @@ def test_a_released_conflict_says_the_tree_refuted_it(tmp_path: Path) -> None:
     report = _report(tmp_path, _quarantined_then_released("spec_conflict", "El driver no guarda"))
 
     assert _section(report, "Salieron de cuarentena") == (
-        "- **RED-001**: estaba en cuarentena (spec_conflict); pasa con el código de RED-002 en "
-        f"`{'c' * 12}`. El conflicto que declaró quedó refutado por ese árbol:\n"
+        "- **RED-001**: estaba en cuarentena (spec_conflict); en verde por bbbbbbb, de RED-002, "
+        f"registrado en `{'c' * 12}`. El conflicto que declaró quedó refutado por ese árbol:\n"
         "  ```\n  El driver no guarda\n  ```"
     )
 

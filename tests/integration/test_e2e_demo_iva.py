@@ -519,7 +519,16 @@ def test_a_pending_scenario_a_refactor_turns_green_is_a_collateral(tmp_path: Pat
     assert res.exit_code == 0, res.output
     assert _refactors(repo)["IVA-001"] == "applied"
     report = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
-    assert "- **IVA-002**: pasó tras el refactor de IVA-001 en `" in report
+    assert ", del refactor de IVA-001, sin llamar al agente; registrado en `" in report
+    # The terminal, the report and `status --json` name the refactor's own commit (0.36.0).
+    payload = json.loads(runner.invoke(app, ["status", "--json", "--cwd", str(repo)]).stdout)
+    origin = payload["greens"]["origins"]["IVA-002"]
+    assert (origin["kind"], origin["scenario"]) == ("refactor", "IVA-001")
+    assert f"- **IVA-002**: en verde por {origin['commit'][:7]}, del refactor de IVA-001" in report
+    assert (
+        f"IVA-002: verde colateral por {origin['commit'][:7]}, del refactor de IVA-001, sin "
+        "llamar al agente."
+    ) in res.stderr.splitlines()
     # IVA-002 was never implemented: one call fewer than three scenarios and three refactors.
     assert "IVA-002: implementando" not in res.stderr
     assert "IVA-002" not in _refactors(repo)

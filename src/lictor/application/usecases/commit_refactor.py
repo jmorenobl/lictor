@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.domain.errors import CandidateError
+from lictor.domain.green_origin import refactored_by
 from lictor.domain.model import Candidate, Event
 from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added, RefactorRecord
 from lictor.domain.rewritten import (
@@ -98,7 +99,8 @@ class CommitRefactor:
                 "tree": candidate.tree,
                 "attempt": 0,
                 "collateral": True,
-                "after_refactor": request.scenario_id,
+                # The refactor's own commit turned it green, not its scenario's green (0.36.0).
+                "origin": refactored_by(own, request.scenario_id).record(),
             }
             if sid in request.released:
                 data["quarantined"] = request.released[sid]
