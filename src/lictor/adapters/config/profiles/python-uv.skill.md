@@ -112,7 +112,8 @@ mínimo, que lo añada antes del run con `uv add --dev pytest-cov`. Y `suite` (`
 `pytest` sin ruta, todo junto, como lo lanza la persona; un run no lo ejecuta, y `lictor check`
 falla (bloquea) si un test solo falla al correr con los demás, por estado que deja una suite a
 otra. Para solo verlo, `{"id": "suite", "mode": "measure"}`; si la CI ya corre `pytest` entero,
-`{"id": "suite", "enabled": false}`.
+`{"id": "suite", "enabled": false}`. Su `timeout_s` (1800) cubre `unit` y la aceptación, 600 cada
+uno: si la persona sube el de `unit`, sube también el de `suite`.
 
 **El agente comprueba su escenario mientras trabaja.** El perfil acota la aceptación con
 `acceptance.agent_select` (`-k test_{scenario_name}`), que va detrás de la orden de aceptación que
@@ -297,12 +298,16 @@ de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque e
 `format`, `types`, `unit` y los tests de arquitectura de la persona; todo lo que corre ahí se
 multiplica por los intentos del hito (`report.md` da la duración de cada verificación). En
 `lictor check`, lo lento o lo que el agente no puede cambiar: mutación, auditoría de dependencias,
-`max_skipped` de los tests de la persona. Fuera de Lictor, en la CI: otros motores de base de datos y
-servicios (`doctor` los cuenta en «Tests de la CI»). Las versiones de las dependencias se actualizan
+`max_skipped` de los tests de la persona, y `suite` (todos los tests juntos), que el perfil ya trae.
+Fuera de Lictor, en la CI: otros motores de base de datos y servicios (`doctor` los cuenta en «Tests
+de la CI»); `suite` también los recoge, en el entorno vacío de la verificación, así que al adoptar
+ejecuta `lictor check --control suite`: si falla porque falta un servicio, acota su `run` (por
+ejemplo, `{"id": "suite", "run": "uv run pytest -q -m 'not servicio' --junitxml {out}"}`) o
+desactívalo, y explícale a la persona por qué. Las versiones de las dependencias se actualizan
 entre hitos, en un commit de la persona, nunca durante un run.
 
 **Cuándo corre cada control:** los del perfil (`lint`, `format`, `types`, `unit` y `coverage`) van
-en cada intento. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice
+en cada intento, y `suite`, solo en `lictor check`. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice
 «Los controles pasan en HEAD» con ✗, es del proyecto (un proyecto sin formatear se formatea en un
 commit de la persona, o se desactiva `format`). Si la persona añade una mutación (por ejemplo, con `mutmut`) o una auditoría de
 dependencias (`pip-audit`), propón `"stage": "check"`: la mutación es demasiado lenta para cada

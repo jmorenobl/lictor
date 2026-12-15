@@ -72,6 +72,12 @@ ALL_CONTROLS = {
         "test_without_pytest_cov_unit_runs_as_it_is_and_coverage_is_skipped",
         "test_coverage_only_in_check_measures_there_and_never_in_the_run",
     ),
+    # `suite` is on only with the whole configuration (0.36.0).
+    "test_v0_36_0_suite": (
+        "test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new",
+        "test_a_run_tells_a_test_its_controls_named_and_never_ran",
+        "test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance",
+    ),
     "test_v0_22_0_metadata": (
         "test_unit_sees_the_projects_version_and_entry_points_without_installing_it",
     ),
