@@ -422,14 +422,22 @@ class InterfaceCheck:
 
     def _count_alone(self, setup: AcceptanceSetup, out_file: Path, env: Mapping[str, str]) -> None:
         """Note a run told to judge some tests alone whose report had more: a fact of its
-        report, never of the plugin's word."""
+        report, never of the plugin's word.
+
+        Tests, not cases: pytest writes two cases for a test that fails in its call and errors
+        in its teardown. A case whose identity is a target's is that target's; the targets told
+        by their bare ID (no identity) leave room for as many other tests.
+        """
         told = env.get(setup.targets_variable) if setup.targets_variable else None
         if told is None:
             return
-        wanted = len(json.loads(told))
-        ran = len(report_cases(self.reader.read(out_file)))
-        if ran > wanted:
-            self.crowded.append(Crowded(out_file.parent.name, wanted, ran))
+        targets = json.loads(told)
+        known = {
+            (t["classname"], t["name"]) for t in targets if isinstance(t, dict) and "name" in t
+        }
+        ran = {(case.classname, case.name) for case in report_cases(self.reader.read(out_file))}
+        if len(ran - known) > len(targets) - len(known):
+            self.crowded.append(Crowded(out_file.parent.name, len(targets), len(ran)))
 
 
 def targets_env(setup: AcceptanceSetup, targets: Sequence[str] | None) -> dict[str, str]:

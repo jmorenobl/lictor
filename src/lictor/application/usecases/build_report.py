@@ -34,9 +34,12 @@ from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
+    PROBE_CROWDED,
+    Crowded,
     DriverMeasures,
     InterfaceMeasure,
     StubMeasure,
+    crowded_from_record,
     crowded_text,
     lone_catches,
     measures_from_record,
@@ -768,7 +771,7 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Tests que prueba un solo valor",
         *_lone_catch_lines(info["driver_measures"]),
-        *_crowded_lines(info["driver_measures"]),
+        *_crowded_lines(info["driver_measures"], info["probe_crowded"]),
         "",
         "## Datos de un Dado que no llegan al código",
         *_unused_given_lines(info["driver_measures"]),
@@ -838,14 +841,20 @@ def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[st
     ]
 
 
-def _crowded_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
-    """The runs of the last red check that should have judged tests alone and ran more (0.36.0):
-    told under the section of what the constants proved, which those runs measured."""
-    if not entries:
-        return []
-    last = max(entries, key=lambda entry: entry[:2])[2]
-    told = crowded_text(last.crowded)
-    return ["", f"*{told}*"] if told else []
+def _crowded_lines(
+    entries: list[tuple[int, str, DriverMeasures]], probe: Sequence[Crowded] = ()
+) -> list[str]:
+    """The runs that should have judged tests alone and ran more (0.36.0), of the last red check
+    and of the probe at the end: told under the section of what the constants proved, which
+    those runs measured."""
+    last = max(entries, key=lambda entry: entry[:2])[2].crowded if entries else ()
+    told = (crowded_text(last), _probe_crowded_text(probe))
+    return [line for text in told if text for line in ("", f"*{text}*")]
+
+
+def _probe_crowded_text(probe: Sequence[Crowded]) -> str | None:
+    told = crowded_text(probe)
+    return f"En la prueba del final: {told[0].lower()}{told[1:]}" if told else None
 
 
 def _retired_lines(info: Mapping[str, Any]) -> list[str]:
@@ -1304,6 +1313,7 @@ class BuildReport:
             "skipped_cases": {},
             "rejected_drivers": [],
             "driver_measures": [],
+            "probe_crowded": (),
             "red_checks": [],
             "reopened": [],
             "reregistered": [],
@@ -1357,6 +1367,7 @@ class BuildReport:
             "lictor.driver.sealed.v1": self._on_driver_sealed,
             "lictor.driver.checked.v1": self._on_driver_checked,
             "lictor.driver.measured.v1": self._on_driver_measured,
+            PROBE_CROWDED: self._on_probe_crowded,
             "lictor.scenario.reopened.v1": self._on_scenario_reopened,
             "lictor.scenario.reregistered.v1": self._on_scenario_reregistered,
             REFACTORED: self._on_scenario_refactored,
@@ -1519,6 +1530,10 @@ class BuildReport:
         _note_lists(info, ev.data, ("to_assert",))
         info["driver_seen"] = True
         info["driver"]["status"] = "comprobado"
+
+    @staticmethod
+    def _on_probe_crowded(ev: Event, info: dict[str, Any]) -> None:
+        info["probe_crowded"] = crowded_from_record(ev.data.get("crowded")) or ()
 
     def _on_driver_measured(self, ev: Event, info: dict[str, Any]) -> None:
         measures = measures_from_record(ev.data)

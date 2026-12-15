@@ -16,7 +16,7 @@ the facts the person read, in its body and in its events.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -52,6 +52,7 @@ from lictor.domain.assertion import (
     why_text,
 )
 from lictor.domain.controls import Control
+from lictor.domain.driver_measures import PROBE_CROWDED, Crowded, crowded_record
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, TestCaseResult
 from lictor.domain.person_tests import (
@@ -131,6 +132,8 @@ class AssertionProbe:
     tests: Mapping[str, ProbedTest] = field(default_factory=dict)
     error: ProbeError | None = None
     waited: WaitedProof | None = None  # the second run, if one ran (ADR-0026)
+    # The interface's runs told to judge the new tests alone that ran more (0.36.0).
+    crowded: tuple[Crowded, ...] = ()
 
     def having(self, *outcomes: str) -> list[ProbedTest]:
         return [test for test in self.tests.values() if test.outcome in outcomes]
@@ -189,17 +192,28 @@ class AssertScenarios:
             return AssertionProbe(rev, error=ProbeError("L0-entorno", env_problem, True))
         setup = self._setup(request)
         step_dir = new_step_dir(self.project_root / ".lictor" / "runs" / request.run_id / "assert")
+        self.interface.crowded = []
         found = self._acceptance(setup, request, step_dir, rev)
         if isinstance(found, ProbeError):
             return AssertionProbe(rev, error=found)
         proofs = self._proofs(setup, request, step_dir, rev, found)
+        self._tell_crowded(request.run_id)
         if isinstance(proofs, ProbeError):
             return AssertionProbe(rev, error=proofs)
         tests = {
             sid: probed(sid, request.classes[sid], found[sid], proofs.get(sid))
             for sid in request.classes
         }
-        return self._waited(request, step_dir, rev, tests)
+        return replace(
+            self._waited(request, step_dir, rev, tests), crowded=tuple(self.interface.crowded)
+        )
+
+    def _tell_crowded(self, run_id: str) -> None:
+        """The journal hears of the interface's runs that weren't alone, if any (0.36.0)."""
+        if self.interface.crowded:
+            data: dict[str, object] = {"crowded": crowded_record(self.interface.crowded)}
+            event = new_event(self.audit.clock, PROBE_CROWDED, run_id, data=data)
+            self.audit.event_log.append(event)
 
     def _waited(
         self, request: ProbeRequest, step_dir: Path, rev: str, tests: Mapping[str, ProbedTest]
@@ -282,7 +296,14 @@ class AssertScenarios:
         ]
         if impostor is None or not to_prove:
             return {}
-        proving = Proving(setup, to_prove, step_dir, rev, impostor, ToProve(to_prove))
+        # Each test by the identity the probe's report gave it, as the red check does (0.36.0).
+        identities = {
+            sid: (test.classname, test.name)
+            for sid in to_prove
+            if isinstance(test := found[sid], TestCaseResult)
+        }
+        alone = replace(setup, identities=identities)
+        proving = Proving(alone, to_prove, step_dir, rev, impostor, ToProve(to_prove))
         ran = self.interface.prove(proving)
         if isinstance(ran, RunBroken):
             return ProbeError(ran.kind, ran.reason)

@@ -12,6 +12,7 @@ from lictor.application.usecases.build_report import (
 )
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.driver_measures import (
+    Crowded,
     DriverMeasures,
     InterfaceMeasure,
     RedMeasure,
@@ -1460,6 +1461,29 @@ def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> N
     assert "POS-001" not in section
     assert "VIE-001" not in section
     assert "- *Ninguno.*" in _report(tmp_path, []).split("## Tests que prueba un solo valor")[1]
+
+
+def test_report_says_which_runs_told_to_be_alone_ran_more(tmp_path: Path) -> None:
+    """0.36.0: of the last red check, and of the probe at the end, each in its paragraph."""
+    earlier = DriverMeasures(red={}, crowded=(Crowded("impostor-1-solos", 1, 9),))
+    last = DriverMeasures(red={}, crowded=(Crowded("impostor-1-solos", 2, 17),))
+    probe = _event(
+        "lictor.assertion.crowded.v1",
+        {"crowded": [{"run": "interfaz-mas", "told": 1, "ran": 17}]},
+    )
+
+    report = _report(tmp_path, [_measured(1, "", earlier), _measured(2, "", last), probe])
+
+    section = report.split("## Tests que prueba un solo valor")[1].split("\n## ")[0]
+    assert section.endswith(
+        "\n\n*Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: "
+        "`impostor-1-solos` corrió 17 tests de 2.*\n\n*En la prueba del final: ejecuciones que "
+        "debían juzgar solos los tests nuevos y corrieron más: `interfaz-mas` corrió 17 tests "
+        "de 1.*\n"
+    )
+    assert "9 tests" not in section
+    alone = _report(tmp_path, [_measured(1, "", DriverMeasures(red={}))])
+    assert "corrieron más" not in alone
 
 
 def test_report_names_the_given_values_no_code_received(tmp_path: Path) -> None:

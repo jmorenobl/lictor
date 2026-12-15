@@ -171,6 +171,8 @@ from lictor.domain.waited_proof import WaitedRequest
 PROOF_TRAILER = "Lictor-Proof"
 INTERFACE_PROOF = "interfaz"  # the trailer's value: the impostor of the interface proved it
 
+# The first constant's run over the new tests alone, which the others compare with (0.29.0).
+_WITNESS_RUN = "impostor-1-solos"
 _OWN_GATES = ("L0-estado", "L0-supresiones")  # rejections the agent reads by their gate
 
 RejectionKind = Literal[
@@ -1406,7 +1408,7 @@ class CheckRed:
             return None, None
         ran = self._constant_run(
             request,
-            step_dir / "impostor-1-solos",
+            step_dir / _WITNESS_RUN,
             rev,
             (impostors, impostors.replacements[0]),
             tuple(new_pending),
@@ -1416,6 +1418,8 @@ class CheckRed:
         alone, problem, _ = ran
         if problem is not None:
             return None, None  # the witness told nothing: the rest run whole, nothing compared
+        if any(c.run == _WITNESS_RUN for c in self.interface.crowded):
+            return None, None  # it wasn't alone: nothing was compared, and the rest run whole
         apart = apart_from_the_suite(whole, alone, new_pending, request.oracle.driver)
         return (None if apart else tuple(new_pending)), apart
 

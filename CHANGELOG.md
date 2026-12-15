@@ -13,9 +13,10 @@ en su significado se anota en «Cambiado».
   sin marcas de pytest-bdd.** `lictor_targets` elegía los tests por las marcas, y un proyecto
   cuyo `pytest_bdd_apply_tag` devuelve `True` (para `--strict-markers`) no deja ninguna: cada
   ejecución «sola» corría la aceptación entera. Ahora Lictor le pasa la identidad de cada test tal
-  como la dio el informe del rojo (`classname` y `name`), y las marcas quedan de respaldo.
-  `driver.measured` anota en `crowded` cada ejecución que debía ir sola y corrió más tests, y el
-  informe lo dice.
+  como la dio el informe del rojo (`classname` y `name`), y las marcas quedan de respaldo; la
+  prueba del final del run hace lo mismo con su informe. `driver.measured` anota en `crowded`
+  cada ejecución que debía ir sola y corrió más tests (la prueba del final, en
+  `lictor.assertion.crowded.v1`), y el terminal y el informe lo dicen.
 
 ## [0.35.0] - 2026-12-11
 

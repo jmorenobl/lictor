@@ -1447,7 +1447,7 @@ def test_a_run_alone_that_ran_more_tests_is_measured_as_crowded(tmp_path: Path) 
         _case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002"), _case_xml("test_otro")
     )
     reports = {**_caught_by_a_constant_each(), "return None solos": (crowded, 1)}
-    use_case, request, event_log, _, _ = _impostor_check(
+    use_case, request, event_log, _, runner = _impostor_check(
         tmp_path, reports, targets_variable="LICTOR_TARGETS"
     )
 
@@ -1455,6 +1455,29 @@ def test_a_run_alone_that_ran_more_tests_is_measured_as_crowded(tmp_path: Path) 
 
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert measured.data["crowded"] == [{"run": "impostor-1-solos", "told": 2, "ran": 3}]
+    # Fable's review of #119: a witness that wasn't alone compared nothing, and the rest run
+    # whole, as with one that told nothing.
+    assert measured.data["apart"] is None
+    assert runner.targets[3] is None
+
+
+def test_a_test_reported_twice_in_a_run_alone_is_still_one_test(tmp_path: Path) -> None:
+    """Fable's review of #119: pytest writes two cases for a test that fails in its call and
+    errors in its teardown; that run was alone all the same."""
+    twice = _suite(
+        _case_xml("test_iva_001", "assertion"),
+        _case_xml("test_iva_002"),
+        _case_xml("test_iva_002", "assertion"),
+    )
+    reports = {**_caught_by_a_constant_each(), "return None solos": (twice, 1)}
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, reports, targets_variable="LICTOR_TARGETS"
+    )
+
+    use_case.execute(request)
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["crowded"] == []
 
 
 def test_a_first_constant_that_told_nothing_has_no_witness_and_the_rest_run_whole(

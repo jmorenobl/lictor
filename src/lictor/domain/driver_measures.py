@@ -261,7 +261,7 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "given": _section(measures.given, _given_record),
         "apart": None if measures.apart is None else list(measures.apart),
         "same_as_red": None if measures.same_as_red is None else list(measures.same_as_red),
-        "crowded": [{"run": c.run, "told": c.told, "ran": c.ran} for c in measures.crowded],
+        "crowded": crowded_record(measures.crowded),
     }
 
 
@@ -361,17 +361,29 @@ def _crowded_from(raw: object) -> tuple[Crowded, ...]:
 
 
 _CROWDED: Final = ("run", "told", "ran")
+# The probe at the end of a run that ran more than the tests it was told to (0.36.0).
+PROBE_CROWDED: Final = "lictor.assertion.crowded.v1"
+
+
+def crowded_record(crowded: Sequence[Crowded]) -> list[dict[str, object]]:
+    """The runs that weren't alone, as the journal keeps them."""
+    return [{"run": c.run, "told": c.told, "ran": c.ran} for c in crowded]
+
+
+def crowded_from_record(raw: object) -> tuple[Crowded, ...] | None:
+    """Read back what `crowded_record` wrote; None if it doesn't follow its schema."""
+    try:
+        return _crowded_from(raw)
+    except _UnreadableSectionError:
+        return None
 
 
 def crowded_text(crowded: Sequence[Crowded]) -> str | None:
     """What the report and the terminal say of the runs that weren't alone, if any (0.36.0)."""
     if not crowded:
         return None
-    runs = ", ".join(f"`{c.run}` ({c.ran} tests de {c.told})" for c in crowded)
-    return (
-        f"Las ejecuciones que debían juzgar solos los tests nuevos corrieron más: {runs}. El "
-        "plugin del perfil no supo apartarlos, y cada una duró como la aceptación entera."
-    )
+    runs = ", ".join(f"`{c.run}` corrió {c.ran} tests de {c.told}" for c in crowded)
+    return f"Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: {runs}."
 
 
 class _UnreadableSectionError(Exception):

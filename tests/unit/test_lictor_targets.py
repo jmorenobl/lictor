@@ -1,9 +1,13 @@
 """The plugin that runs only the tests of the scenarios a run of the red check judges."""
 
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from defusedxml import ElementTree
 
 from lictor.adapters.config.profiles.python_uv import lictor_targets
 
@@ -43,6 +47,46 @@ def test_the_identity_is_what_pytests_junit_report_writes(
     nodeid: str, prefix: str | None, identity: tuple[str, str]
 ) -> None:
     assert lictor_targets.junit_identity(nodeid, prefix) == identity
+
+
+_PROJECT = {
+    "tests/a/test_b.py": (
+        "import pytest\n\n"
+        "class TestC:\n"
+        "    @pytest.mark.parametrize('v', ['x-1', 2])\n"
+        "    def test_d(self, v):\n"
+        "        pass\n\n"
+        "    class TestE:\n"
+        "        def test_f(self):\n"
+        "            pass\n\n"
+        "def test_g():\n"
+        "    assert False\n"
+    ),
+    "pytest.ini": "[pytest]\n",
+    "conftest.py": (
+        "def pytest_collection_modifyitems(items):\n"
+        "    with open('nodeids.txt', 'w') as out:\n"
+        "        out.writelines(item.nodeid + '\\n' for item in items)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("prefix", [None, "pre"])
+def test_the_identity_is_what_a_real_pytest_run_writes(tmp_path: Path, prefix: str | None) -> None:
+    for name, text in _PROJECT.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", "pytest.ini"]
+    command += ["--rootdir", str(tmp_path), "--junitxml", "report.xml"]
+    command += [f"--junit-prefix={prefix}"] if prefix else []
+    ran = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60, check=False)
+
+    assert ran.returncode == 1, ran.stdout
+    nodeids = (tmp_path / "nodeids.txt").read_text(encoding="utf-8").split()
+    cases = ElementTree.parse(tmp_path / "report.xml").iter("testcase")
+    written = sorted((case.get("classname", ""), case.get("name", "")) for case in cases)
+    assert len(nodeids) == 4
+    assert sorted(lictor_targets.junit_identity(n, prefix) for n in nodeids) == written
 
 
 def test_it_keeps_each_test_by_the_identity_the_red_reported_without_any_mark(
