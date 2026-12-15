@@ -1764,6 +1764,14 @@ def project_unstarted(*, specified: bool, any_green: bool, shallow: bool) -> boo
 # controls' runs of the same runner (S10 of 0.25.0). `LICTOR_*` is reserved to Lictor.
 ACCEPTANCE_VARIABLE = "LICTOR_ACCEPTANCE"
 ACCEPTANCE_ENV = {ACCEPTANCE_VARIABLE: "1"}
+# `paths.driver`, joined by `:`, in every command: a run that collects the driver's tests besides
+# the acceptance (`suite`) tells them by path, never by process.
+DRIVER_VARIABLE = "LICTOR_DRIVER"
+
+
+def driver_value(paths: Sequence[str]) -> str:
+    """`LICTOR_DRIVER`: the driver's paths as `paths.driver` writes them, joined by `:`."""
+    return ":".join(paths)
 
 
 # The trailer of the driver's commit that took out the tests of scenarios no longer specified (S23).

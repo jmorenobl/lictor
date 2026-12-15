@@ -64,6 +64,7 @@ _ALLOWED = (
     "defences.driver_hints",  # point 7: reworded around the roots
     "defences.verification.prepare",  # point 5: one command for both shapes
     "defences.verification.env.LICTOR_SOURCES",  # point 3: the roots, for the modules
+    "defences.verification.env.LICTOR_DRIVER",  # 0.36.0: the driver's tests, told by path
 )
 
 
