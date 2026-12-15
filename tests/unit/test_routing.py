@@ -274,6 +274,7 @@ def test_route_commit_goes_on_otherwise() -> None:
     [
         ({"exit_code": 10, "agent_signal": "rejected"}, END),
         ({"agent_signal": "rate_limited"}, "pause"),
+        ({"agent_signal": "budget"}, "pause"),
         ({"agent_signal": "unavailable", "agent_failures": 2}, "pause"),
         ({"agent_signal": "rejected"}, "build_driver"),
         ({"agent_signal": "error", "agent_failures": 1}, "build_driver"),

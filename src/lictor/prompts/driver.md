@@ -3,7 +3,7 @@ Eres el agente que escribe el driver de aceptación de Lictor. Trabajas en {repo
 Objetivo: que cada escenario de la spec tenga un test ejecutable que compruebe lo que pide.
 Si la funcionalidad todavía no existe, el test falla. {ya_cumplido}
 
-{features}
+{pendientes}{features}
 
 Reglas:
 - Escribe los pasos solo en: {driver_paths}.

@@ -62,6 +62,7 @@ from lictor.domain.rules import (
     missing_plugin,
     model_responded,
     mutation_score,
+    nothing_pending_reason,
     path_within,
     paths_only_a_person_can_change,
     pause_reason,
@@ -884,10 +885,12 @@ def test_map_by_scenario_links_no_scenario_whose_file_it_does_not_know(
     cases = [_linked("test_a", "IVA-001"), _linked("test_b", "IVA-002")]
     with pytest.raises(DriverError) as raised:
         map_test_cases_to_scenarios(cases, IDS, link="scenario", files=files)
-    assert str(raised.value) == (
+    told = str(raised.value).splitlines()
+    assert told[0] == (
         "El test test_a ejecuta IVA-001 desde features/iva.feature, "
         "no desde el fichero de su escenario"
     )
+    assert len(told) == (2 if files is None else 1)
 
 
 def test_map_by_name_ignores_the_files() -> None:
@@ -1446,6 +1449,8 @@ def test_map_by_scenario_says_exactly_what_is_missing() -> None:
     with pytest.raises(DriverError) as unlinked:
         map_test_cases_to_scenarios([_linked("test_iva_001")], IDS, link="scenario", files=FILES)
     assert str(unlinked.value) == (
+        "Ningún test ejecuta el escenario 'IVA-002': cada escenario necesita un test enlazado con "
+        "su escenario del Gherkin\n"
         "El test test_iva_001 lleva el ID de IVA-001 en el nombre, pero no ejecuta "
         "ningún escenario del Gherkin: enlázalo con su escenario"
     )
@@ -2508,3 +2513,78 @@ def test_released_note_says_both_a_refuted_conflict_and_a_refuted_blame_of_the_d
         " El conflicto declarado en A quedó refutado por ese código. El driver sellado no le "
         "impedía cumplir B, C, como decía el agente: ese código lo cumple."
     )
+
+
+def test_map_by_scenario_names_every_scenario_without_a_test() -> None:
+    """aip §7.1 (0.36.0): a rejection that named one scenario cost a whole run per scenario."""
+    ids = ["IVA-001", "IVA-002", "IVA-003"]
+    files = dict.fromkeys(ids, "features/iva.feature")
+    with pytest.raises(DriverError) as raised:
+        map_test_cases_to_scenarios([_linked("a", "IVA-002")], ids, link="scenario", files=files)
+    assert not isinstance(raised.value, AmbiguousMappingError)
+    assert str(raised.value) == (
+        "Ningún test ejecuta 2 escenarios: 'IVA-001', 'IVA-003': cada escenario necesita un test "
+        "enlazado con su escenario del Gherkin"
+    )
+
+
+def test_map_by_name_names_every_scenario_without_a_test() -> None:
+    cases = [TestCaseResult(name="test_iva_002")]
+    with pytest.raises(DriverError) as raised:
+        map_test_cases_to_scenarios(cases, ["IVA-001", "IVA-002", "IVA-003"])
+    assert str(raised.value) == (
+        "No se encontró caso de test para 2 escenarios: 'IVA-001', 'IVA-003'. El nombre de cada "
+        "test debe contener el ID de su escenario: 'iva_001', 'iva_003'"
+    )
+
+
+def test_a_scenario_with_several_cases_keeps_its_type_and_carries_the_rest() -> None:
+    """With the driver sealed it's for a person (G1); the message still names every problem."""
+    ids = ["IVA-001", "IVA-002", "IVA-003", "IVA-004"]
+    files = dict.fromkeys(ids, "features/iva.feature")
+    cases = [
+        _linked("a", "IVA-002"),
+        _linked("b", "IVA-002"),
+        _linked("c", "IVA-003"),
+        _linked("d", "IVA-003"),
+    ]
+    with pytest.raises(AmbiguousMappingError) as raised:
+        map_test_cases_to_scenarios(cases, ids, link="scenario", files=files)
+    assert (raised.value.scenario, raised.value.cases) == ("IVA-002", ("a", "b"))
+    lines = str(raised.value).splitlines()
+    assert lines[0].startswith("El escenario 'IVA-002' sale en 2 casos")
+    assert lines[1].startswith("El escenario 'IVA-003' sale en 2 casos")
+    assert lines[2].startswith("Ningún test ejecuta 2 escenarios: 'IVA-001', 'IVA-004'")
+    by_name = [TestCaseResult(name="test_iva_002_a"), TestCaseResult(name="test_iva_002_b")]
+    with pytest.raises(AmbiguousMappingError, match=r"(?s)'IVA-002' sale en 2.*'IVA-001'"):
+        map_test_cases_to_scenarios(by_name, ["IVA-001", "IVA-002"])
+
+
+def test_map_by_name_tells_a_case_shared_by_two_scenarios_and_keeps_going() -> None:
+    cases = [TestCaseResult(name="test_iva_001_iva_002")]
+    with pytest.raises(DriverError) as raised:
+        map_test_cases_to_scenarios(cases, ["IVA-001", "IVA-002", "IVA-003"])
+    assert str(raised.value).splitlines() == [
+        "No se encontró caso de test para el escenario 'IVA-003': el nombre del test debe "
+        "contener 'iva_003'",
+        "El caso de test 'test_iva_001_iva_002' coincide con múltiples escenarios",
+    ]
+
+
+def test_a_run_has_nothing_pending_only_with_every_scenario_green_and_none_retired() -> None:
+    """aip §9.1 (0.36.0): then no agent is called."""
+    greens: dict[str, ScenarioClass] = {"A-1": "green", "A-2": "green"}
+    assert nothing_pending_reason(greens, ()) == (
+        "Nada pendiente: sus 2 escenarios están en verde para su texto de ahora y ninguno se ha "
+        "retirado. No se ha llamado a ningún agente."
+    )
+    assert nothing_pending_reason({"A-1": "green"}, ()) == (
+        "Nada pendiente: su escenario está en verde para su texto de ahora y ninguno se ha "
+        "retirado. No se ha llamado a ningún agente."
+    )
+    assert nothing_pending_reason({}, ()) == (
+        "Nada pendiente: features/ no tiene escenarios. No se ha llamado a ningún agente."
+    )
+    assert nothing_pending_reason(greens, ["A-0"]) is None
+    assert nothing_pending_reason({**greens, "A-3": "new"}, ()) is None
+    assert nothing_pending_reason({**greens, "A-3": "reopened"}, ()) is None

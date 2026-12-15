@@ -1033,3 +1033,20 @@ def test_the_driver_hears_the_scoped_hints_of_the_files_it_writes_for(tmp_path: 
     )
     assert "Fase 1, integrada." not in prompt
     assert "Solo del implementador." not in prompt
+
+
+def test_the_driver_prompt_opens_with_the_pending_scenarios_before_the_features(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "features").mkdir()
+    (tmp_path / "features" / "iva.feature").write_text("Feature: IVA\n", encoding="utf-8")
+    request = replace(
+        _driver_request(tmp_path),
+        pending_scenarios=[("features/iva.feature", "IVA-001", "Importe negativo")],
+    )
+
+    prompt = PrepareDriver.prompt(request)
+
+    listed = prompt.index("features/iva.feature\n- IVA-001: Importe negativo")
+    assert listed < prompt.index("Feature: IVA") < prompt.index("Reglas:")
+    assert "{pendientes}" not in PrepareDriver.prompt(_driver_request(tmp_path))

@@ -216,6 +216,7 @@ from lictor.domain.rules import (
     collateral_candidates,
     guarded_quarantine_note,
     integrated_files,
+    nothing_pending_reason,
     paths_only_a_person_can_change,
     pause_reason,
     person_stop_reason,
@@ -770,17 +771,8 @@ class _GraphNodes:
         )
         self.ctx.event_log.append(event)
 
-        return {
-            "scenarios": [
-                {
-                    "id": s.id.value,
-                    "name": s.name,
-                    "file": s.file,
-                    "line": s.line,
-                    "spec_hash": s.spec_hash,
-                }
-                for s in scenarios
-            ],
+        loaded: dict[str, Any] = {
+            "scenarios": _scenario_records(scenarios),
             "status": {
                 sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()
             },
@@ -790,6 +782,11 @@ class _GraphNodes:
             "seal_ok": seal_ok,
             "driver_fresh": not seal_ok,
         }
+        # Nothing for any agent to write: the run ends before the driver (aip §9.1, 0.36.0).
+        idle = nothing_pending_reason(classes, retired)
+        if idle is not None:
+            return {**loaded, **self._finish(state, int(ExitCode.OK), idle)}
+        return loaded
 
     def _scenario_event(self, state: GraphState, kind: str, sid: str, commit: str) -> None:
         self.ctx.event_log.append(
@@ -851,6 +848,9 @@ class _GraphNodes:
         )
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:
+        # Checked before each call of the driver too, not only between scenarios (aip §9.1).
+        if (over := self._over_budget(state)) is not None:
+            return {"agent_signal": "budget", "agent_detail": over, "resume_to": "build_driver"}
         res = self.ctx.prepare_driver.execute(self.driver_request(state))
         return self._driver_outcome(state, res)
 
@@ -883,6 +883,7 @@ class _GraphNodes:
                 for s in state.get("scenarios", [])
                 if state.get("status", {}).get(s["id"]) != "green"
             ],
+            pending_scenarios=_pending_scenarios(state),
             retired_ids=state.get("retired", []),
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
@@ -2021,6 +2022,24 @@ def _pending_files(state: GraphState) -> list[str]:
     )
 
 
+def _scenario_records(scenarios: Sequence[Scenario]) -> list[dict[str, Any]]:
+    """What the state keeps of each scenario of the specification."""
+    return [
+        {"id": s.id.value, "name": s.name, "file": s.file, "line": s.line, "spec_hash": s.spec_hash}
+        for s in scenarios
+    ]
+
+
+def _pending_scenarios(state: GraphState) -> list[tuple[str, str, str]]:
+    """(file, ID, name) of each scenario not green, in the specification's order (0.36.0)."""
+    status = state.get("status", {})
+    return [
+        (s["file"], s["id"], s.get("name", ""))
+        for s in state.get("scenarios", [])
+        if status.get(s["id"]) != "green"
+    ]
+
+
 def _scenario_files(state: GraphState) -> dict[str, str]:
     """Each scenario's feature file: the one its test must execute it from."""
     return {s["id"]: s["file"] for s in state.get("scenarios", [])}
@@ -2169,7 +2188,7 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     )
     state = GraphState(
         run_id="doctor",
-        scenarios=[{"id": s.id.value, "file": s.file} for s in scenarios],
+        scenarios=[{"id": s.id.value, "file": s.file, "name": s.name} for s in scenarios],
         status={sid: "green" if cls == "green" else "pending" for sid, cls in classes.items()},
         reopened=[sid for sid, cls in classes.items() if cls == "reopened"],
         driver_attempts=1,

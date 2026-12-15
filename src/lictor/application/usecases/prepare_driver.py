@@ -32,6 +32,7 @@ from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import AgentResult, AgentSignal, AgentTask, TreeChange
 from lictor.domain.prompt_lists import (
     driver_greens_rule,
+    driver_pending_list,
     driver_person_tests_rule,
     filled,
     forbidden_rule,
@@ -74,6 +75,8 @@ class PrepareDriverRequest:
     reopened_ids: Sequence[str] = ()
     # The scenarios not green, new and reopened: the IDs a conflict it declares may name (N1).
     pending_ids: Sequence[str] = ()
+    # (file, ID, name) of each of them, in the specification's order: the prompt opens with them.
+    pending_scenarios: Sequence[tuple[str, str, str]] = ()
     # Green in git and no longer in the specification: their tests go (S23).
     retired_ids: Sequence[str] = ()
     last_error: str | None = None
@@ -401,6 +404,7 @@ class PrepareDriver:
         replacements = {
             "{repo}": request.project_root.name,
             "{ya_cumplido}": already_met_line(request.interface_impostor),
+            "{pendientes}": driver_pending_list(request.pending_scenarios),
             "{features}": all_features,
             "{driver_paths}": ", ".join(request.paths_driver),
             "{writable}": ", ".join(request.paths_writable),

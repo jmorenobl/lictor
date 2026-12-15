@@ -130,6 +130,30 @@ def driver_greens_rule(listed: Sequence[str], integrated: int) -> str:
     )
 
 
+def driver_pending_list(pending: Sequence[tuple[str, str, str]]) -> str:
+    """Every scenario the driver must cover, grouped by its feature file (aip §7.1, 0.36.0).
+
+    `pending` holds (file, ID, name) of each scenario not green, in the specification's order.
+    The features come whole further down, among the greens: without this list at the start the
+    driver found its scenarios as it read, and a rejection named the one it missed, one a run.
+    """
+    if not pending:
+        return ""
+    by_file: dict[str, list[str]] = {}
+    for file, sid, name in pending:
+        by_file.setdefault(file, []).append(f"- {sid}: {name}" if name else f"- {sid}")
+    count = len(pending)
+    files = len(by_file)
+    head = (
+        "Escenario pendiente, que necesita su test:"
+        if count == 1
+        else f"Escenarios pendientes, cada uno necesita su test ({count} en "
+        f"{'1 fichero' if files == 1 else f'{files} ficheros'}):"
+    )
+    groups = "\n".join(f"{file}\n" + "\n".join(lines) for file, lines in by_file.items())
+    return f"{head}\n{groups}\n\n"
+
+
 def loop_rule(scenario_check: str | None, after_acceptance: bool) -> str:
     """What the implementer runs while it works: its scenario's test, not the whole acceptance.
 

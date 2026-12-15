@@ -44,11 +44,12 @@ def route_build_driver(state: Mapping[str, Any]) -> str:
     A call that failed without spending the attempt is tried again before anything judges it: its
     copy is gone, and the next call starts from what this one did (the tree of the attempt it
     repairs, or HEAD). A call rejected before any red check spent its attempt and starts from HEAD.
+    A budget already spent pauses before the call (aip §9.1, 0.36.0).
     """
     if state.get("exit_code") is not None:
         return END
     signal = state.get("agent_signal")
-    if signal in ("rate_limited", "unavailable"):
+    if signal in ("rate_limited", "unavailable", "budget"):
         return "pause"
     if signal == "rejected":
         return "build_driver"

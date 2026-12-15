@@ -7,6 +7,23 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **El rechazo del driver nombra todos los escenarios sin test, no el primero.** Con escenarios
+  pendientes en varios ficheros, cada rechazo nombraba uno y el reintento arreglaba solo ese: dos
+  runs seguidos acababan con 10 sin implementar nada. Ahora el mapeo junta en un solo mensaje cada
+  escenario sin test, cada test con un problema propio y cada escenario con varios casos, y el
+  reintento lo lee entero.
+- **El prompt del driver empieza por la lista de escenarios pendientes, por fichero**, con su ID y
+  su nombre, antes de los `.feature` enteros. `doctor` la mide con el resto del prompt.
+- **Un run sin nada pendiente no llama a ningún agente.** Con todos los escenarios en verde para
+  su texto de ahora y ninguno retirado, el run acaba con 0 justo después de leer la
+  especificación y lo dice: «Nada pendiente: … No se ha llamado a ningún agente.». Antes, en un
+  worktree nuevo, sin sello, escribía y sellaba un driver para nada.
+- **El presupuesto se comprueba también antes de cada llamada del driver** (enmienda de
+  ADR-0023): si la invocación ya lo gastó, el run se pausa antes del driver con salida 60, y el
+  mensaje dice que se detuvo antes de llamarlo.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

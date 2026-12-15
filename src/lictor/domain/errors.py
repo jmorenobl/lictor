@@ -63,12 +63,16 @@ class AmbiguousMappingError(DriverError):
     Con el driver fresco es un rechazo que su reintento arregla; con el driver sellado, casi
     siempre algo que solo una persona puede cambiar (un subtest de Go aparece cuando el código ya
     llega a él), y por eso lleva el escenario y los casos.
+
+    `also` holds the other mapping problems found in the same report, so that one rejection
+    names them all; `scenario` and `cases` are the first scenario with several cases.
     """
 
-    def __init__(self, scenario: str, cases: Sequence[str]) -> None:
+    def __init__(self, scenario: str, cases: Sequence[str], also: Sequence[str] = ()) -> None:
         self.scenario = scenario
         self.cases = tuple(cases)
-        super().__init__(ambiguous_mapping_message(scenario, self.cases))
+        message = ambiguous_mapping_message(scenario, self.cases)
+        super().__init__("\n".join((message, *also)))
 
 
 def ambiguous_mapping_message(scenario: str, cases: Sequence[str]) -> str:

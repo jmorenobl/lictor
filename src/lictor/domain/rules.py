@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Final, Literal
 
-from lictor.domain.errors import AmbiguousMappingError, DriverError, ExitCode
+from lictor.domain.errors import (
+    AmbiguousMappingError,
+    DriverError,
+    ExitCode,
+    ambiguous_mapping_message,
+)
 from lictor.domain.excluded import excluded_for, to_assert_left, to_assert_outcome
 from lictor.domain.model import (
     AgentSignal,
@@ -76,44 +81,99 @@ def map_test_cases_to_scenarios(
     and classname. By `scenario`, a test belongs to the scenario its runner says it executed, read
     from the scenario's own file in `files` (relative to the project); a scenario with no file
     there can't be linked. Raises DriverError if any scenario has zero or multiple matching test
-    cases, or if a test case matches multiple scenarios.
+    cases, or if a test case matches multiple scenarios; one error names every problem found, not
+    the first (AmbiguousMappingError when some scenario has several cases).
     """
     if link != "name":
         return _map_by_scenario(test_cases, [str(sid) for sid in scenario_ids], files or {})
-    mapped: dict[str, TestCaseResult] = {}
-    matched_tc_indices: set[int] = set()
+    ids = [str(sid.value if isinstance(sid, ScenarioId) else sid).strip() for sid in scenario_ids]
+    found = {sid: [case for case in test_cases if _is_named(case, sid)] for sid in ids}
+    norms = {sid: _normalize(sid).strip("_") for sid in ids}
+    return _settled(
+        found,
+        _shared_cases(found),
+        set(),
+        lambda missing: _missing_by_name([(sid, norms[sid]) for sid in missing]),
+    )
 
-    for sid in scenario_ids:
-        sid_str = str(sid.value if isinstance(sid, ScenarioId) else sid).strip()
-        norm_id = re.sub(r"[^a-z0-9]+", "_", sid_str.lower()).strip("_")
-        pattern = re.compile(rf"(^|_){re.escape(norm_id)}(_|$)")
 
-        matches: list[tuple[int, TestCaseResult]] = []
-        for idx, tc in enumerate(test_cases):
-            norm_name = re.sub(r"[^a-z0-9]+", "_", tc.name.lower())
-            norm_classname = re.sub(r"[^a-z0-9]+", "_", tc.classname.lower())
-            if pattern.search(norm_name) or pattern.search(norm_classname):
-                matches.append((idx, tc))
+def _is_named(case: TestCaseResult, sid: str) -> bool:
+    """Whether the test's name or class carries the scenario's ID, between boundaries."""
+    pattern = re.compile(rf"(^|_){re.escape(_normalize(sid).strip('_'))}(_|$)")
+    return any(pattern.search(_normalize(text)) for text in (case.name, case.classname))
 
-        if not matches:
-            msg = (
-                f"No se encontró caso de test para el escenario '{sid_str}': "
-                f"el nombre del test debe contener '{norm_id}'"
-            )
-            raise DriverError(msg)
 
-        if len(matches) > 1:
-            raise AmbiguousMappingError(sid_str, [m[1].name for m in matches])
+def _shared_cases(found: Mapping[str, Sequence[TestCaseResult]]) -> list[str]:
+    """The cases that are the only one of two scenarios, each told once it is taken."""
+    taken: set[int] = set()
+    problems: list[str] = []
+    for cases in found.values():
+        if len(cases) != 1:
+            continue
+        if id(cases[0]) in taken:
+            problems.append(f"El caso de test '{cases[0].name}' coincide con múltiples escenarios")
+        taken.add(id(cases[0]))
+    return problems
 
-        match_idx, matched_tc = matches[0]
-        if match_idx in matched_tc_indices:
-            msg = f"El caso de test '{matched_tc.name}' coincide con múltiples escenarios"
-            raise DriverError(msg)
 
-        matched_tc_indices.add(match_idx)
-        mapped[sid_str] = matched_tc
+def _settled(
+    found: Mapping[str, Sequence[TestCaseResult]],
+    problems: Sequence[str],
+    told: Collection[str],
+    missing_text: Callable[[Sequence[str]], str],
+) -> dict[str, TestCaseResult]:
+    """Each scenario's one case, or one error naming every problem: the scenarios without a
+    case first (but those a test's own problem already names), then the rest."""
+    missing = [sid for sid, cases in found.items() if not cases and sid not in told]
+    head = [missing_text(missing)] if missing else []
+    ambiguous = [(sid, [c.name for c in cases]) for sid, cases in found.items() if len(cases) > 1]
+    _raise_mapping_problems([*head, *problems], ambiguous)
+    return {sid: cases[0] for sid, cases in found.items()}
 
-    return mapped
+
+def _missing_by_name(missing: Sequence[tuple[str, str]]) -> str:
+    """Name every scenario no test is named after, not only the first (aip §7.1, 0.36.0)."""
+    if len(missing) == 1:
+        sid, norm = missing[0]
+        return (
+            f"No se encontró caso de test para el escenario '{sid}': "
+            f"el nombre del test debe contener '{norm}'"
+        )
+    ids = ", ".join(f"'{sid}'" for sid, _ in missing)
+    norms = ", ".join(f"'{norm}'" for _, norm in missing)
+    return (
+        f"No se encontró caso de test para {len(missing)} escenarios: {ids}. El nombre de cada "
+        f"test debe contener el ID de su escenario: {norms}"
+    )
+
+
+def _missing_by_scenario(missing: Sequence[str]) -> str:
+    """Name every scenario no test executes, not only the first (aip §7.1, 0.36.0)."""
+    if len(missing) == 1:
+        told = f"el escenario '{missing[0]}'"
+    else:
+        told = f"{len(missing)} escenarios: " + ", ".join(f"'{sid}'" for sid in missing)
+    return (
+        f"Ningún test ejecuta {told}: cada escenario necesita un test enlazado con su "
+        "escenario del Gherkin"
+    )
+
+
+def _raise_mapping_problems(
+    problems: Sequence[str], ambiguous: Sequence[tuple[str, Sequence[str]]]
+) -> None:
+    """Raise one error that names every mapping problem of the report, if there is any.
+
+    A scenario with several cases keeps its type even beside other problems: with the driver
+    sealed it is what only a person can change, and an impostor's variant that reaches a subtest
+    must never pass for one that tells nothing (G1). Its message carries the rest.
+    """
+    if ambiguous:
+        (sid, cases), *others = ambiguous
+        also = [*(ambiguous_mapping_message(o_sid, o_cases) for o_sid, o_cases in others)]
+        raise AmbiguousMappingError(sid, cases, (*also, *problems))
+    if problems:
+        raise DriverError("\n".join(problems))
 
 
 def named_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
@@ -163,21 +223,24 @@ def _map_by_scenario(
 ) -> dict[str, TestCaseResult]:
     """Map each scenario to the one test that executed it, not to a test that is named after it."""
     found: dict[str, list[TestCaseResult]] = {sid: [] for sid in scenario_ids}
+    problems: list[str] = []
+    told: set[str] = set()  # the scenarios a test's own problem already names
     for case in test_cases:
-        sid = _linked_id(case, scenario_ids, files)
+        try:
+            sid = _linked_id(case, scenario_ids, files)
+        except DriverError as exc:
+            problems.append(str(exc))
+            told.update(_case_ids(case, scenario_ids))
+            continue
         if sid is not None:
             found[sid].append(case)
-    mapped: dict[str, TestCaseResult] = {}
-    for sid, cases in found.items():
-        if not cases:
-            raise DriverError(
-                f"Ningún test ejecuta el escenario '{sid}': cada escenario necesita un test "
-                "enlazado con su escenario del Gherkin"
-            )
-        if len(cases) > 1:
-            raise AmbiguousMappingError(sid, [case.name for case in cases])
-        mapped[sid] = cases[0]
-    return mapped
+    return _settled(found, problems, told, _missing_by_scenario)
+
+
+def _case_ids(case: TestCaseResult, scenario_ids: Sequence[str]) -> list[str]:
+    """The scenarios a test executes, or else those it is named after."""
+    linked = [sid for sid in scenario_ids if sid in case.scenario_tags]
+    return linked or named_ids(case, scenario_ids)
 
 
 def present_scenarios(
@@ -893,6 +956,29 @@ def _finished_outcome(status: Mapping[str, str], told: str, note: str) -> tuple[
 
 
 _REPORT_DETAIL: Final = "Detalle en .lictor/report.md"
+
+
+def nothing_pending_reason(
+    classes: Mapping[str, ScenarioClass], retired: Collection[str]
+) -> str | None:
+    """Why a run ends right after reading the specification, if it has nothing to do (aip §9.1).
+
+    With every scenario green for its current text and none retired, no agent has anything to
+    write: neither the driver, nor an implementer, nor a refactor. None while something is left.
+    """
+    if retired or any(cls != "green" for cls in classes.values()):
+        return None
+    if not classes:
+        return "Nada pendiente: features/ no tiene escenarios. No se ha llamado a ningún agente."
+    told = (
+        "su escenario está en verde"
+        if len(classes) == 1
+        else f"sus {len(classes)} escenarios están en verde"
+    )
+    return (
+        f"Nada pendiente: {told} para su texto de ahora y ninguno se ha retirado. No se ha "
+        "llamado a ningún agente."
+    )
 
 
 def _to_assert_note(to_assert: Sequence[str]) -> str:
