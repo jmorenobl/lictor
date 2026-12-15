@@ -19,6 +19,7 @@ from pydantic import (
 from pydantic.config import JsonDict
 
 from lictor.domain.api import reference_name_problem
+from lictor.domain.consolidation import DEFAULT_ATTEMPTS as DEFAULT_CONSOLIDATION_ATTEMPTS
 from lictor.domain.controls import (
     CommandControl,
     Control,
@@ -1295,12 +1296,29 @@ class Profile(BaseModel):
         return self
 
 
+class ConsolidationConfig(BaseModel):
+    """La consolidación del diseño del trabajo al final del run (ADR-0010, enmienda de 0.36.0)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempts: int = Field(
+        default=DEFAULT_CONSOLIDATION_ATTEMPTS,
+        ge=0,
+        description=(
+            "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones "
+            "por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. "
+            "Usa el modelo y los turnos del refactor, y se para con el presupuesto."
+        ),
+    )
+
+
 class RefactorConfig(BaseModel):
     """El paso de refactor tras cada escenario implementado (ADR-0010)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     enabled: bool = True
+    consolidation: ConsolidationConfig = Field(default_factory=ConsolidationConfig)
 
 
 def refactor_hints_message() -> str:

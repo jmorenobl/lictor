@@ -171,6 +171,21 @@
     "CappedHints": {
       "type": "string"
     },
+    "ConsolidationConfig": {
+      "additionalProperties": false,
+      "description": "La consolidación del diseño del trabajo al final del run (ADR-0010, enmienda de 0.36.0).",
+      "properties": {
+        "attempts": {
+          "default": 2,
+          "description": "Intentos de consolidar al final del run lo que el trabajo dejó abierto (funciones por encima del límite, clones, módulos muertos, nombres provisionales); 0 la apaga. Usa el modelo y los turnos del refactor, y se para con el presupuesto.",
+          "minimum": 0,
+          "title": "Attempts",
+          "type": "integer"
+        }
+      },
+      "title": "ConsolidationConfig",
+      "type": "object"
+    },
     "ControlChange": {
       "additionalProperties": false,
       "description": "Un control escrito en lictor.json: cambia, quita o añade uno sobre los del perfil.\n\nCon el `id` de un control del perfil, cambia solo los campos escritos, y `enabled: false` lo\nquita. Con otro `id`, añade un control: uno que ejecuta necesita `level`, `report` y `run`, y\nuno que lee la ejecución de otro, `level`, `report: \"coverage\"`, `reads` y `adds`. `run`,\n`reads` y `adds` se escriben o no, pero nunca con null.",
@@ -527,6 +542,9 @@
           "default": true,
           "title": "Enabled",
           "type": "boolean"
+        },
+        "consolidation": {
+          "$ref": "#/$defs/ConsolidationConfig"
         }
       },
       "title": "RefactorConfig",

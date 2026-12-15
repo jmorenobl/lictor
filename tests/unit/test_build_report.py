@@ -2279,3 +2279,40 @@ def test_a_skipped_refactor_says_nothing_of_what_stays_open(tmp_path: Path) -> N
     refactors = _report(tmp_path, run).split("## Refactors")[1].split("##")[0]
 
     assert "Abierto" not in refactors
+
+
+def test_the_consolidation_has_its_section_and_its_reasons_reach_the_design(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: each attempt, why it stopped and its cost; its declared reasons go to «Diseño»."""
+    tokens = {"input": 1, "output": 2, "cache_read": 0, "cache_write": 0}
+    call = _call("IVA-001", 1, 0.05, tokens)
+    data = {**call.data, "role": "refactor", "phase": "consolidation", "duration_ms": 4000}
+    consolidation_call = replace(call, id="consolidation-call", scenarioid=None, data=data)
+    left = _open_finding(reason="separarla duplica el cálculo")
+    applied = _event(
+        "lictor.run.consolidated.v1",
+        {
+            "phase": "consolidation",
+            "attempt": 1,
+            "outcome": "applied",
+            "commit": "f" * 40,
+            "asked": [_open_finding(), _open_finding(key="src/iva.py::otra")],
+            "open": [left],
+        },
+    )
+    stopped = _event(
+        "lictor.run.consolidated.v1",
+        {"phase": "consolidation", "attempt": 1, "outcome": "stopped", "stopped": "spent"},
+    )
+    run = _summary_run()
+    finished = replace(run[-1], data={**run[-1].data, "design_open": [_open_finding()]})
+
+    report = _report(tmp_path, [*run[:-1], consolidation_call, applied, stopped, finished])
+
+    section = report.split("## Consolidación")[1].split("\n## ")[0]
+    assert "- Intento 1: aplicado en `ffffffffffff`; siguen abiertos 1 de 2." in section
+    assert "- Terminada: intentos agotados." in section
+    assert "- Coste: 1 llamada" in section
+    design = report.split("## Diseño")[1].split("\n## ")[0]
+    assert "(motivo: separarla duplica el cálculo)" in design

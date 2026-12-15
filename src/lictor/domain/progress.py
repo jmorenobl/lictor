@@ -27,6 +27,7 @@ from lictor.domain.conflict_pause import (
     decided_line,
     paused_line,
 )
+from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, outcome_text, stop_text
 from lictor.domain.declared_conflict import (
     conflict_from_record,
     conflict_subject,
@@ -78,6 +79,9 @@ _NODE_TEXT: Final[Mapping[str, str]] = {
     "refactor": "refactorizar",
     "verify_refactor": "verificar el refactor",
     "commit_refactor": "confirmar el refactor",
+    "consolidate": "consolidar el diseño del trabajo",
+    "verify_consolidation": "verificar la consolidación",
+    "commit_consolidation": "confirmar la consolidación",
     "quarantine": "poner en cuarentena",
     "pause": "pausa",
     "assert_scenarios": "probar lo que queda por afirmar",
@@ -88,9 +92,26 @@ REFACTOR_ROLE: Final[str] = "refactor"
 _REFACTOR_NODES: Final[frozenset[str]] = frozenset(
     {"refactor", "verify_refactor", "commit_refactor"}
 )
+CONSOLIDATION_NODES: Final[frozenset[str]] = frozenset(
+    {"consolidate", "verify_consolidation", "commit_consolidation"}
+)
 _MS_PER_S: Final[int] = 1000
 _S_PER_MIN: Final[int] = 60
 _MIN_PER_H: Final[int] = 60
+
+
+CONSOLIDATION_OWNER: Final[str] = "consolidación"
+
+
+def _owner_name(event: Event) -> str:
+    """Whose an agent call or a verification is: a scenario, the driver or the consolidation."""
+    if event.data.get("phase") == CONSOLIDATION:
+        return CONSOLIDATION_OWNER
+    return event.scenarioid or DRIVER_OWNER
+
+
+def _count(value: object) -> int:
+    return len(value) if isinstance(value, list) else 0
 
 
 def status_text(status: str) -> str:
@@ -248,6 +269,8 @@ def released_how(data: Mapping[str, object]) -> str:
     after = data.get("after_refactor")
     if after:
         return f"pasa tras el refactor de {after}"
+    if data.get("after_consolidation"):
+        return "pasa tras la consolidación del diseño"
     by = data.get("with")
     return f"pasa con el código de {by}" if by else "pasa con el código de un verde posterior"
 
@@ -419,6 +442,7 @@ class RunProgress:
             "lictor.scenario.green.v1": self._green,
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
+            CONSOLIDATED: self._consolidated,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
@@ -427,7 +451,7 @@ class RunProgress:
         }
 
     def _owner(self, event: Event) -> Spend:
-        owner = event.scenarioid or DRIVER_OWNER
+        owner = _owner_name(event)
         if event.data.get("role") == REFACTOR_ROLE:
             return self._refactor_spend.setdefault(owner, Spend())
         return self._spend.setdefault(owner, Spend())
@@ -444,6 +468,11 @@ class RunProgress:
         return [f"Escenarios: {total} ({green} en verde, {_pending_text(total - green)})."]
 
     def _agent_started(self, event: Event) -> list[str]:
+        if event.data.get("phase") == CONSOLIDATION:
+            attempt = event.data.get("attempt")
+            return [
+                f"{CONSOLIDATION_OWNER}: consolidando el diseño del trabajo, intento {attempt}…"
+            ]
         if event.data.get("role") == REFACTOR_ROLE:
             return [f"{event.scenarioid}: refactorizando sin cambiar el comportamiento…"]
         attempt = f"intento {event.data.get('attempt')}"
@@ -459,7 +488,7 @@ class RunProgress:
         spend.calls += int(event.data.get("status") != "not_started")
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
-        owner = event.scenarioid or DRIVER_OWNER
+        owner = _owner_name(event)
         lines: list[str] = []
         skills = event.data.get("project_skills")
         if isinstance(skills, list) and skills:
@@ -625,6 +654,23 @@ class RunProgress:
         where = f" en {failed_at}" if failed_at else ""
         return [f"{sid}: refactor descartado (falló{where}); el verde se queda, {took}."]
 
+    def _consolidated(self, event: Event) -> list[str]:
+        """An attempt of the consolidation at the end of the run, or why it stopped (0.36.0)."""
+        outcome, attempt = event.data.get("outcome"), event.data.get("attempt")
+        if outcome == "stopped":
+            return [f"{CONSOLIDATION_OWNER}: terminada, {stop_text(event.data.get('stopped'))}."]
+        spend = self._refactor_spend.get(CONSOLIDATION_OWNER, Spend())
+        took = f"{duration_text(spend.agent_ms + spend.verify_ms)}, {cost_text(spend.cost_usd)}"
+        line = f"{CONSOLIDATION_OWNER}: intento {attempt} {outcome_text(outcome)}"
+        if outcome == "applied":
+            asked, left = _count(event.data.get("asked")), _count(event.data.get("open"))
+            warning = Rewritten.of(event.data.get("rewritten")).warning()
+            lines = [f"{line}, quedan {left} de {asked} abiertos; llevaba {took}."]
+            return [*lines, f"⚠ {CONSOLIDATION_OWNER}: {warning}."] if warning else lines
+        failed_at = event.data.get("failed_at")
+        where = f" (falló en {failed_at})" if failed_at else ""
+        return [f"{line}{where}; llevaba {took}."]
+
     def _assertion_decided(self, event: Event) -> list[str]:
         decision = AssertionDecision.of(event.data)
         if decision is not None:
@@ -768,6 +814,8 @@ def _attempt_line(view: StatusView) -> list[str]:
         done = int(values.get("driver_attempts") or 0)
         attempt = done + 1 if node == "build_driver" else max(done, 1)
         return [f"Driver: intento {attempt} de {view.max_driver_attempts}."]
+    if node in CONSOLIDATION_NODES:
+        return [_consolidating_line(values)]
     current = values.get("current")
     if node not in _SCENARIO_NODES or not current:
         return []
@@ -776,6 +824,13 @@ def _attempt_line(view: StatusView) -> list[str]:
     done = int(values.get("attempt") or 0)
     attempt = done + 1 if node == "implement" else max(done, 1)
     return [f"Escenario en curso: {current}, intento {attempt} de {view.max_attempts}."]
+
+
+def _consolidating_line(values: Mapping[str, Any]) -> str:
+    """Where the consolidation at the end of the run stands (0.36.0)."""
+    done = int(values.get("consolidation_attempt") or 0)
+    made = "1 intento hecho" if done == 1 else f"{done} intentos hechos"
+    return f"Consolidando el diseño del trabajo: {made}."
 
 
 def _greens_line(view: StatusView, status: Mapping[str, str]) -> str:

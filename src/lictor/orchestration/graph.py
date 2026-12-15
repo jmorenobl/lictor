@@ -32,6 +32,7 @@ from lictor.application.refactor_scope import (
     declared_reasons,
     design_open,
     open_after,
+    target_scope,
 )
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
@@ -45,12 +46,18 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.usecases.build_report import BuildReport, BuildReportRequest
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
+from lictor.application.usecases.commit_consolidation import (
+    CommitConsolidation,
+    CommitConsolidationRequest,
+    consolidated_event,
+)
 from lictor.application.usecases.commit_green import CommitGreen, CommitGreenRequest
 from lictor.application.usecases.commit_refactor import (
     CommitRefactor,
     CommitRefactorRequest,
     refactored_event,
 )
+from lictor.application.usecases.consolidate_run import ConsolidateRun, ConsolidateRunRequest
 from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
@@ -103,6 +110,18 @@ from lictor.domain.conflict_pause import (
     pausing_ids,
     with_decided_conflict,
 )
+from lictor.domain.consolidation import (
+    CONSOLIDATION,
+    AttemptOutcome,
+    ConsolidationRecord,
+    ConsolidationStop,
+    RefactorTarget,
+    consolidation_stop,
+    green_target,
+    run_target,
+    stop_line,
+    told_stop,
+)
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
     AgentCommands,
@@ -121,6 +140,7 @@ from lictor.domain.declared_conflict import (
     rejection_note,
     state_record,
 )
+from lictor.domain.declared_open import reasons_by_key
 from lictor.domain.driver_rejections import (
     DriverRejection,
     driver_conflict_reason,
@@ -160,13 +180,21 @@ from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
+    AgentSignal,
     AgentStatus,
     Candidate,
     Scenario,
     ScenarioId,
     TurnLimits,
 )
-from lictor.domain.open_findings import Design, design_gap, design_line, design_record
+from lictor.domain.open_findings import (
+    Design,
+    OpenFinding,
+    design_gap,
+    design_line,
+    design_record,
+    with_reasons,
+)
 from lictor.domain.person_tests import (
     WaitingTest,
     WaitRules,
@@ -193,7 +221,13 @@ from lictor.domain.refactor import (
     refactor_additions,
     settled_without_verifying,
 )
-from lictor.domain.refactor_scope import NO_CODE, CodePaths
+from lictor.domain.refactor_scope import (
+    NO_CODE,
+    CodePaths,
+    RefactorScope,
+    refactor_need,
+    scope_findings,
+)
 from lictor.domain.reports import ApiComparison
 from lictor.domain.results import (
     VERIFY_FINISHED,
@@ -204,17 +238,21 @@ from lictor.domain.results import (
 )
 from lictor.domain.routing import (
     conflict_stands,
+    route_after_scenarios,
     route_assert_scenarios,
     route_build_driver,
     route_commit,
     route_commit_assertions,
+    route_commit_consolidation,
     route_commit_refactor,
+    route_consolidate,
     route_implement,
     route_load_spec,
     route_pause,
     route_red_check,
     route_refactor,
     route_verify,
+    route_verify_consolidation,
     route_verify_refactor,
 )
 from lictor.domain.rules import (
@@ -352,6 +390,12 @@ class GraphState(TypedDict, total=False):
     refactor_outcome: str | None
     # The reasons the refactor declared on `LICTOR: OPEN`, by id: only the person reads them.
     refactor_declared: dict[str, str]
+    # The consolidation at the end of the run (0.36.0): the attempts it counted, how the last one
+    # ended or why it stopped (`ConsolidationStop`), and where the last discarded one failed, for
+    # the next one to hear (`failed_at`, `error`).
+    consolidation_attempt: int
+    consolidation_outcome: str | None
+    consolidation_failure: dict[str, Any] | None
     # The run's base: where HEAD left `api.base`, or without it the commit the run started from.
     # The public API is compared with it (ADR-0017), and what a refactor rewrote is told apart by
     # it (S88). Only its SHA; its report is measured again from git, never read from `runs/`.
@@ -485,6 +529,10 @@ class GraphContext:
     commit_refactor: CommitRefactor | None = None
     refactor_hints: str = ""
     code_paths: CodePaths = NO_CODE  # where the code is: a refactor stays in its own (F84)
+    # The consolidation of the work's design at the end of the run (0.36.0), with the refactor on.
+    consolidate_run: ConsolidateRun | None = None
+    commit_consolidation: CommitConsolidation | None = None
+    consolidation_attempts: int = 0
     # The profile's files, copied next to an agent call whose `agent_run` names them (ADR-0013).
     agent_files: Sequence[Path] = ()
     # The project's rules of code (F79): every agent gets them, and nothing checks them.
@@ -505,6 +553,16 @@ class GraphContext:
     def refactor(self) -> bool:
         """Whether every implemented green goes through a refactor."""
         return self.refactor_scenario is not None and self.commit_refactor is not None
+
+    @property
+    def consolidate(self) -> bool:
+        """Whether the run consolidates its work's design before its end (0.36.0)."""
+        return (
+            self.refactor
+            and self.consolidate_run is not None
+            and self.commit_consolidation is not None
+            and self.consolidation_attempts > 0
+        )
 
 
 def _conventions_record(text: str) -> dict[str, str] | None:
@@ -543,6 +601,34 @@ def _measured(res: VerifyResult) -> dict[str, Any]:
     if not res.ok:
         return {}
     return {"measures": measures_record(oracle_measures(res.controls)), "step": res.reports}
+
+
+def _refactor_update(res: RefactorScenarioResult, resume_to: str) -> dict[str, Any]:
+    """What a refactor's call, a green's or the consolidation's, leaves in the state."""
+    return {
+        "attempt_tree": res.tree,
+        **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, resume_to),
+        "refactor_declared": dict(res.declared),
+    }
+
+
+def _agent_update(
+    result: AgentResult, signal: AgentSignal, failures: int, resume_to: str
+) -> dict[str, Any]:
+    """What an agent's call leaves in the state: how it ended, what it cost, where to resume."""
+    return {
+        "agent_signal": signal,
+        "agent_failures": failures,
+        "agent_detail": result.text,
+        "agent_status": result.status,
+        "totals": _agent_totals(result),
+        "resume_to": resume_to,
+    }
+
+
+def _blocked(exc: CandidateError, resume_to: str) -> dict[str, Any]:
+    """A branch that can't take a verified refactor waits for the user at a pause."""
+    return {"agent_signal": "blocked", "agent_detail": str(exc), "resume_to": resume_to}
 
 
 def _promoted(last_verify: Mapping[str, Any]) -> dict[str, Any]:
@@ -666,6 +752,8 @@ class _GraphNodes:
         # What stayed open of the design, before what waits and what is left to check.
         design = self._design(state)
         reason = self._with_design(reason, design, state, told=at != "early")
+        consolidation = stop_line(state.get("consolidation_outcome"))
+        reason = f"{reason} {consolidation}" if consolidation else reason
         reason = _with_waiting(reason, code, state)
         reason = final_reason(
             with_decided_conflict(
@@ -720,14 +808,10 @@ class _GraphNodes:
         """What stays open on what the work wrote, as HEAD measured it; `unmeasured` when what
         was measured isn't HEAD's tree (no verified commit of the run, a commit by hand at a
         pause)."""
-        measured = state.get("head_measures")
+        measures = self._head_measures(state)
         base = state.get("api_base")
-        if not measured or not base:
+        if measures is None or not base:
             return "unmeasured"
-        head = self.ctx.vcs.get_head_sha()
-        if measured.get("tree") != self.ctx.vcs.get_tree(head):
-            return "unmeasured"
-        measures = measures_from_record(measured.get("measures") or {})
         return design_open(self.ctx.vcs, base, measures, self._finding_rules())
 
     def _finding_rules(self) -> FindingRules:
@@ -742,6 +826,15 @@ class _GraphNodes:
             ),
             code_controls(self.ctx.controls),
         )
+
+    def _head_measures(self, state: GraphState) -> dict[str, Measure] | None:
+        """What HEAD measured, when the state's measures are of HEAD's tree; None otherwise."""
+        measured = state.get("head_measures")
+        if not measured:
+            return None
+        if measured.get("tree") != self.ctx.vcs.get_tree(self.ctx.vcs.get_head_sha()):
+            return None
+        return measures_from_record(measured.get("measures") or {})
 
     def _moved(self, state: GraphState) -> bool:
         """Whether the run moved its branch: then its last line tells its design."""
@@ -1023,13 +1116,8 @@ class _GraphNodes:
             **rejected,
             "attempt_tree": res.tree,
             "driver_attempts": res.driver_attempts,
-            "agent_signal": res.agent_signal,
-            "agent_failures": res.agent_failures,
-            "agent_detail": res.agent_result.text,
-            "agent_status": res.agent_result.status,
+            **_agent_update(res.agent_result, res.agent_signal, res.agent_failures, "build_driver"),
             "conflict": state_record(res.conflict),
-            "totals": _agent_totals(res.agent_result),
-            "resume_to": "build_driver",
         }
 
     def red_check(self, state: GraphState) -> dict[str, Any]:
@@ -1464,26 +1552,9 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
-                    **self._agent_call(state, "refactor"),
-                    green_ids=_greens(state),
-                    guarded_ids=_guarded(state),
-                    check_commands=self._agent_commands().checks,
-                    fixes=self._agent_commands().fixes,
-                    hints=self.ctx.hints,
-                    scoped_hints=self.ctx.scoped_hints,
-                    conventions=self.ctx.conventions,
-                    refactor_hints=self.ctx.refactor_hints,
+                    **self._refactor_call(state),
                     code_paths=self.ctx.code_paths,
-                    forbidden_paths=self.ctx.forbidden_paths,
-                    controls=self.ctx.controls,
-                    installed_plugins=(
-                        self.ctx.environment.installed_plugins if self.ctx.environment else ()
-                    ),
-                    agent_failures=state.get("agent_failures", 0),
                     baseline=_baseline(state),
-                    baseline_step=_baseline_step(self.ctx.project_root, state),
-                    agent_files=self.ctx.agent_files,
-                    due=attempt_due(_greens(state)),
                 )
             )
         except SealTamperedError as exc:
@@ -1491,17 +1562,7 @@ class _GraphNodes:
 
         if isinstance(res, RefactorSkipped):
             return self._skipped_refactor(state, scenario, res)
-        update: dict[str, Any] = {
-            "attempt_tree": res.tree,
-            "agent_signal": res.agent_signal,
-            "agent_failures": res.agent_failures,
-            "agent_detail": res.agent_result.text,
-            "agent_status": res.agent_result.status,
-            "refactor_outcome": None,
-            "refactor_declared": dict(res.declared),
-            "totals": _agent_totals(res.agent_result),
-            "resume_to": "refactor",
-        }
+        update = _refactor_update(res, "refactor")
         update["refactor_outcome"] = self._settled_refactor(state, scenario, res)
         return update
 
@@ -1587,20 +1648,54 @@ class _GraphNodes:
         self._refactored(state, record)
         return {"attempt_tree": None, "agent_signal": None, "refactor_outcome": "skipped"}
 
-    def verify_refactor(self, state: GraphState) -> dict[str, Any]:
-        """Verify the refactor's tree with no scenario of its own: every green must stay green."""
-        current_id = state.get("current")
-        if not current_id:
-            return {}
-        refactor_of = state.get("refactor_of")
-        if not refactor_of:
-            reason = f"El refactor de {current_id} no sabe de qué verde parte"
-            return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
+    def _refactor_call(self, state: GraphState) -> dict[str, Any]:
+        """What a green's refactor and the consolidation ask the agent with alike (0.36.0)."""
+        return {
+            **self._agent_call(state, "refactor"),
+            "green_ids": _greens(state),
+            "guarded_ids": _guarded(state),
+            "check_commands": self._agent_commands().checks,
+            "fixes": self._agent_commands().fixes,
+            "hints": self.ctx.hints,
+            "scoped_hints": self.ctx.scoped_hints,
+            "conventions": self.ctx.conventions,
+            "refactor_hints": self.ctx.refactor_hints,
+            "forbidden_paths": self.ctx.forbidden_paths,
+            "controls": self.ctx.controls,
+            "installed_plugins": self._installed(),
+            "agent_failures": state.get("agent_failures", 0),
+            "baseline_step": _baseline_step(self.ctx.project_root, state),
+            "agent_files": self.ctx.agent_files,
+            "due": attempt_due(_greens(state)),
+        }
+
+    def _advanced(
+        self, collateral: Sequence[str], last_verify: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The state after the branch took a verified refactor: its collaterals green, the anchor
+        moved and HEAD's measures promoted."""
+        return {
+            "status": dict.fromkeys(collateral, "green"),
+            "agent_signal": None,
+            "anchor": self._anchor(),
+            **_promoted(last_verify),
+        }
+
+    def _verify_as_refactor(
+        self,
+        state: GraphState,
+        scenario_id: str,
+        attempt: int,
+        target: RefactorTarget,
+        baseline: Mapping[str, Measure],
+    ) -> VerifyResult:
+        """Verify a refactor's tree, a green's or the consolidation's, with no scenario of its
+        own: every green must stay green, and the gates judge both alike (0.36.0)."""
         status = state.get("status", {})
         all_sids = [s["id"] for s in state.get("scenarios", [])]
-        res = self.ctx.verify_attempt.execute(
+        return self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
-                scenario_id=current_id,
+                scenario_id=scenario_id,
                 run_id=state["run_id"],
                 role="refactor",
                 **self._write_rules(),
@@ -1615,17 +1710,33 @@ class _GraphNodes:
                 all_scenario_ids=all_sids,
                 scenario_files=_scenario_files(state),
                 error_max_chars=self.ctx.error_max_chars,
-                attempt=self._green_slot(state),
+                attempt=attempt,
                 acceptance_failure_exit_codes=self.ctx.acceptance_failure_exit_codes,
                 tree=state.get("attempt_tree"),
                 link=self.ctx.map_link,
-                refactor_of=refactor_of,
-                baseline=_baseline(state),
+                target=target,
+                baseline=baseline,
                 code_paths=self.ctx.code_paths,
                 api_base=state.get("api_base"),
                 waits=_waits(state),
                 person_waits=_person_waits(state),
             )
+        )
+
+    def verify_refactor(self, state: GraphState) -> dict[str, Any]:
+        """Verify the refactor's tree with no scenario of its own: every green must stay green."""
+        current_id = state.get("current")
+        if not current_id:
+            return {}
+        refactor_of = state.get("refactor_of")
+        if not refactor_of:
+            reason = f"El refactor de {current_id} no sabe de qué verde parte"
+            return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
+        target = green_target(
+            state["run_id"], current_id, refactor_of, self.ctx.vcs.parent_of(refactor_of)
+        )
+        res = self._verify_as_refactor(
+            state, current_id, self._green_slot(state), target, _baseline(state)
         )
         self._verified(state, current_id, "refactor", self._green_slot(state), res)
         if not res.ok:
@@ -1686,18 +1797,246 @@ class _GraphNodes:
                 )
             )
         except CandidateError as exc:
-            return {
-                "agent_signal": "blocked",
-                "agent_detail": str(exc),
-                "resume_to": "commit_refactor",
-            }
+            return _blocked(exc, "commit_refactor")
+        return {**self._advanced(collateral, last_verify), "refactor_outcome": "applied"}
+
+    def consolidate(self, state: GraphState) -> dict[str, Any]:
+        """Ask the refactor's agent to close what the work left open, in a fresh copy of HEAD
+        (0.36.0, ADR-0010, point 3); first decide whether there is anything to ask, and whether
+        attempts and budget are left."""
+        consolidate = self.ctx.consolidate_run
+        attempt = state.get("consolidation_attempt") or 0
+        work = self._work(state, attempt + 1)
+        if consolidate is None or work is None:
+            return self._stop_consolidation(state, "unmeasured", attempt, None)
+        scope, measures, base, _ = work
+        need = refactor_need(scope, measures, code_controls(self.ctx.controls))
+        stop = consolidation_stop(
+            need,
+            attempt=attempt,
+            attempts=self.ctx.consolidation_attempts,
+            over_budget=self._over_budget(state) is not None,
+        )
+        found = scope_findings(scope, measures)
+        if stop is not None:
+            return self._stop_consolidation(state, stop, attempt, tuple(f for _, f in found))
+        number = attempt + 1
+        try:
+            res = consolidate.execute(
+                ConsolidateRunRequest(
+                    project_root=self.ctx.project_root,
+                    run_id=state["run_id"],
+                    attempt=number,
+                    attempts=self.ctx.consolidation_attempts,
+                    base=base,
+                    base_ref=self.ctx.api_base_ref,
+                    scope=scope,
+                    **self._refactor_call(state),
+                    feature_files=sorted({s["file"] for s in state.get("scenarios", [])}),
+                    baseline=measures,
+                    previous_failure=state.get("consolidation_failure"),
+                )
+            )
+        except SealTamperedError as exc:
+            return self._finish(state, int(ExitCode.PRECONDITION), str(exc))
+        update = _refactor_update(res, "consolidate")
+        if res.keeps:
+            return update  # the backend failed, not the work: the attempt isn't counted
+        update["consolidation_attempt"] = number
+        return {**update, **self._settled_consolidation(state, res, number, found)}
+
+    def _settled_consolidation(
+        self,
+        state: GraphState,
+        res: RefactorScenarioResult,
+        number: int,
+        found: Sequence[tuple[str, OpenFinding]],
+    ) -> dict[str, Any]:
+        """How an attempt ends before any verification, recorded; nothing settled when its tree
+        is verified. A discarded one tells the next attempt where it failed."""
+        settled = settled_without_verifying(res.agent_signal, res.agent_result.status, res.changed)
+        if settled is None:
+            return {"consolidation_outcome": None}
+        outcome: AttemptOutcome = "unchanged" if settled == "unchanged" else "discarded"
+        failed_at = res.failed_at or ("L0-sin-cambios" if settled == "discarded" else None)
+        asked = tuple(finding for _, finding in found)
+        reasons = reasons_by_key(res.declared, {i: f.key for i, f in found})
+        self._consolidated(
+            state,
+            ConsolidationRecord(
+                number,
+                outcome,
+                stopped="unchanged" if outcome == "unchanged" else None,
+                failed_at=failed_at,
+                asked=asked,
+                open=with_reasons(asked, reasons),
+                declared=dict(res.declared),
+            ),
+        )
+        failure = {"failed_at": failed_at, "error": res.error} if outcome == "discarded" else None
         return {
-            "status": dict.fromkeys(collateral, "green"),
-            "agent_signal": None,
-            "anchor": self._anchor(),
-            "refactor_outcome": "applied",
-            **_promoted(last_verify),
+            "attempt_tree": None,
+            "consolidation_outcome": outcome,
+            "consolidation_failure": failure,
         }
+
+    def _work(
+        self, state: GraphState, attempt: int
+    ) -> tuple[RefactorScope, dict[str, Measure], str, str] | None:
+        """The consolidation's scope over what the work wrote since its base, with HEAD's
+        measures and the range; None when nothing measured HEAD."""
+        base = state.get("api_base")
+        measures = self._head_measures(state)
+        if not base or measures is None:
+            return None
+        head = self.ctx.vcs.get_head_sha()
+        target = run_target(state["run_id"], attempt, base, head)
+        scope = target_scope(
+            self.ctx.vcs, target, measures, self.ctx.code_paths, self._finding_rules().area
+        )
+        return scope, measures, base, head
+
+    def _stop_consolidation(
+        self,
+        state: GraphState,
+        stop: ConsolidationStop,
+        attempt: int,
+        left: tuple[OpenFinding, ...] | None,
+    ) -> dict[str, Any]:
+        """End the consolidation, told after an attempt or by the budget; the run goes on to its
+        end, and never with another exit for it."""
+        if told_stop(stop, attempt):
+            self._consolidated(
+                state, ConsolidationRecord(attempt, "stopped", stopped=stop, open=left)
+            )
+        return {"consolidation_outcome": stop, "attempt_tree": None, "agent_signal": None}
+
+    def verify_consolidation(self, state: GraphState) -> dict[str, Any]:
+        """Verify the consolidation's tree as a refactor, with the work as its target."""
+        attempt = state.get("consolidation_attempt") or 1
+        base = state.get("api_base")
+        measures = self._head_measures(state)
+        if not base or measures is None:
+            reason = "La consolidación no sabe de qué base ni de qué medidas parte"
+            return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
+        head = self.ctx.vcs.get_head_sha()
+        target = run_target(state["run_id"], attempt, base, head)
+        res = self._verify_as_refactor(state, CONSOLIDATION, attempt, target, measures)
+        self._verified(state, CONSOLIDATION, "refactor", attempt, res)
+        verified = {
+            "last_verify": {
+                "ok": res.ok,
+                "failed_at": res.failed_at,
+                "condensed_error": res.condensed_error,
+                "candidate": asdict(res.candidate) if res.candidate else None,
+                "collateral": list(res.collateral),
+                **_measured(res),
+            },
+            **_verified_step(res),
+            **_waits_after(res),
+            "totals": _verify_totals(verification_duration(res.controls, res.acceptance)),
+        }
+        if res.ok:
+            return {**verified, "consolidation_outcome": None}
+        asked = self._findings(state, base, head, measures)
+        self._consolidated(
+            state,
+            ConsolidationRecord(
+                attempt,
+                "discarded",
+                failed_at=res.failed_at,
+                asked=asked,
+                open=with_reasons(asked, self._reasons(state, base, head, measures)),
+                declared=dict(state.get("refactor_declared") or {}),
+            ),
+        )
+        return {
+            **verified,
+            "attempt_tree": None,
+            "consolidation_outcome": "discarded",
+            "consolidation_failure": {"failed_at": res.failed_at, "error": res.condensed_error},
+        }
+
+    def commit_consolidation(self, state: GraphState) -> dict[str, Any]:
+        """Move the branch to the verified consolidation; one that closed nothing is the last.
+
+        What it was asked and left is drawn from git and the state, never from HEAD's tree: after
+        a kill that moved the branch, the commit repeats and tells the same.
+        """
+        committer = self.ctx.commit_consolidation
+        if committer is None:
+            return {}
+        last_verify = state.get("last_verify") or {}
+        verified = last_verify.get("candidate")
+        candidate = Candidate(**verified) if isinstance(verified, Mapping) else None
+        collateral = list(last_verify.get("collateral") or [])
+        base = state.get("api_base")
+        asked, left = self._asked_and_left(state, candidate, last_verify)
+        try:
+            committed = committer.execute(
+                CommitConsolidationRequest(
+                    run_id=state["run_id"],
+                    attempt=state.get("consolidation_attempt") or 1,
+                    candidate=candidate,
+                    collateral=collateral,
+                    released=released_from_quarantine(
+                        collateral, state.get("status", {}), state.get("reasons", {})
+                    ),
+                    base=base,
+                    base_ref=self.ctx.api_base_ref,
+                    asked=asked,
+                    open=left,
+                    declared=dict(state.get("refactor_declared") or {}),
+                )
+            )
+        except CandidateError as exc:
+            return _blocked(exc, "commit_consolidation")
+        return {
+            **self._advanced(collateral, last_verify),
+            "consolidation_outcome": "applied" if committed.closed else "closed_none",
+            "consolidation_failure": None,
+        }
+
+    def _asked_and_left(
+        self, state: GraphState, candidate: Candidate | None, last_verify: Mapping[str, Any]
+    ) -> tuple[tuple[OpenFinding, ...], tuple[OpenFinding, ...] | None]:
+        """What the attempt was asked, on its parent's measures, and what stays open on its own,
+        with the reasons it declared; nothing known without a base or a candidate."""
+        base = state.get("api_base")
+        if not base or candidate is None:
+            return (), None
+        before = _baseline(state)
+        after = measures_from_record(last_verify.get("measures") or {})
+        asked = self._findings(state, base, candidate.parent, before)
+        reasons = self._reasons(state, base, candidate.parent, before)
+        return asked, with_reasons(self._findings(state, base, candidate.sha, after), reasons)
+
+    def _findings(
+        self, state: GraphState, base: str, head: str, measures: Mapping[str, Measure]
+    ) -> tuple[OpenFinding, ...]:
+        """The findings on what the work wrote in `base..head`, as these measures found them."""
+        target = run_target(state["run_id"], 0, base, head)
+        scope = target_scope(
+            self.ctx.vcs, target, measures, self.ctx.code_paths, self._finding_rules().area
+        )
+        return tuple(finding for _, finding in scope_findings(scope, measures))
+
+    def _reasons(
+        self, state: GraphState, base: str, head: str, measures: Mapping[str, Measure]
+    ) -> dict[str, str]:
+        """The reasons the attempt declared, by the key of the finding each id named: the ids
+        are drawn again from what it was asked, which git and the state keep."""
+        declared = state.get("refactor_declared") or {}
+        if not declared:
+            return {}
+        target = run_target(state["run_id"], 0, base, head)
+        scope = target_scope(
+            self.ctx.vcs, target, measures, self.ctx.code_paths, self._finding_rules().area
+        )
+        return reasons_by_key(declared, {i: f.key for i, f in scope_findings(scope, measures)})
+
+    def _consolidated(self, state: GraphState, record: ConsolidationRecord) -> None:
+        self.ctx.event_log.append(consolidated_event(self.ctx.clock, state["run_id"], record))
 
     def _verified(
         self, state: GraphState, sid: str, role: str, attempt: int, res: VerifyResult
@@ -1708,7 +2047,7 @@ class _GraphNodes:
                 self.ctx.clock,
                 VERIFY_FINISHED,
                 state["run_id"],
-                scenario_id=sid,
+                scenario_id=None if sid == CONSOLIDATION else sid,
                 data={
                     "role": role,
                     "attempt": attempt,
@@ -1724,6 +2063,8 @@ class _GraphNodes:
                     "tree": res.candidate.tree if res.candidate else None,
                     "collateral": list(res.collateral),
                     "fixed": res.fixed.record() if res.fixed else None,
+                    # The consolidation's has no scenario: its phase says whose it is (0.36.0).
+                    **({"phase": CONSOLIDATION} if sid == CONSOLIDATION else {}),
                     **_held_passed(state, res),
                     # The second run before its collaterals turned green (ADR-0026).
                     **({"waited": res.waited.record()} if res.waited else {}),
@@ -2331,11 +2672,50 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     return ctx.prepare_driver.prompt(_GraphNodes(ctx).driver_request(state))
 
 
+def _add_consolidation(
+    builder: StateGraph[Any, Any, Any, Any],
+    nodes: _GraphNodes,
+    untrusted: Callable[[_Node], _Node],
+) -> None:
+    """The consolidation at the end of the run (0.36.0): its three nodes and their edges. Its
+    call and its verification run what the agent left, held off the checkpoint."""
+    builder.add_node("consolidate", untrusted(nodes.consolidate))
+    builder.add_node("verify_consolidation", untrusted(nodes.verify_consolidation))
+    builder.add_node("commit_consolidation", nodes.commit_consolidation)
+    builder.add_conditional_edges(
+        "consolidate",
+        route_consolidate,
+        {
+            "pause": "pause",
+            "consolidate": "consolidate",
+            "verify_consolidation": "verify_consolidation",
+            "assert_scenarios": "assert_scenarios",
+            "report": "report",
+            END: END,
+        },
+    )
+    builder.add_conditional_edges(
+        "verify_consolidation",
+        route_verify_consolidation,
+        {"commit_consolidation": "commit_consolidation", "consolidate": "consolidate", END: END},
+    )
+    builder.add_conditional_edges(
+        "commit_consolidation",
+        route_commit_consolidation,
+        {
+            "pause": "pause",
+            "consolidate": "consolidate",
+            "assert_scenarios": "assert_scenarios",
+            "report": "report",
+        },
+    )
+
+
 def create_graph(
     context: GraphContext,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Build and compile the 16-node LangGraph execution graph."""
+    """Build and compile the 19-node LangGraph execution graph."""
     nodes = _GraphNodes(context)
 
     def route_preflight(state: GraphState) -> str:
@@ -2351,9 +2731,9 @@ def create_graph(
             return "pause"
         if state.get("current") is not None:
             return "implement"
-        # Nothing left to implement: a person asserts what passes unproved, before the end.
-        left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
-        return "assert_scenarios" if left and not state.get("assertion_decision") else "report"
+        # Nothing left to implement: the work's design is consolidated (0.36.0), then a person
+        # asserts what passes unproved, before the end.
+        return route_after_scenarios(state, consolidate=context.consolidate)
 
     def route_verify_edge(state: GraphState) -> str:
         return route_verify(state, max_attempts=context.max_attempts)
@@ -2377,6 +2757,7 @@ def create_graph(
     builder.add_node("refactor", untrusted(nodes.refactor))
     builder.add_node("verify_refactor", untrusted(nodes.verify_refactor))
     builder.add_node("commit_refactor", nodes.commit_refactor)
+    _add_consolidation(builder, nodes, untrusted)
     builder.add_node("quarantine", nodes.quarantine)
     builder.add_node("pause", nodes.pause)
     # It runs the whole acceptance, as the red check does: project code, held off the checkpoint.
@@ -2414,6 +2795,7 @@ def create_graph(
             "report": "report",
             "pause": "pause",
             "assert_scenarios": "assert_scenarios",
+            "consolidate": "consolidate",
         },
     )
     builder.add_conditional_edges(
@@ -2479,6 +2861,8 @@ def create_graph(
             "red_check": "red_check",
             "refactor": "refactor",
             "commit_refactor": "commit_refactor",
+            "consolidate": "consolidate",
+            "commit_consolidation": "commit_consolidation",
             "pick_next": "pick_next",
             "pause": "pause",
             "assert_scenarios": "assert_scenarios",

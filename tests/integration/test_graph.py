@@ -38,8 +38,10 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
+from lictor.application.usecases.commit_consolidation import CommitConsolidation
 from lictor.application.usecases.commit_green import CommitGreen
 from lictor.application.usecases.commit_refactor import CommitRefactor
+from lictor.application.usecases.consolidate_run import ConsolidateRun
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.preconditions import CheckPreconditions
 from lictor.application.usecases.prepare_driver import PrepareDriver, PrepareDriverResult
@@ -360,7 +362,7 @@ def test_every_node_of_the_graph_has_a_text_for_status(tmp_path: Path) -> None:
 
     nodes = [node for node in graph.get_graph().nodes if not node.startswith("__")]
 
-    assert len(nodes) == 16
+    assert len(nodes) == 19
     assert [node for node in nodes if node_text(node) == node] == []
 
 
@@ -969,6 +971,168 @@ def test_a_refactor_skipped_for_no_measures_keeps_null_open(tmp_path: Path) -> N
 
 def _lines(root: Path) -> list[str]:
     return (root / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+
+
+def _consolidating(tmp_path: Path, executor: FakeExecutor, attempts: int = 2) -> GraphContext:
+    """A run with the refactor and the consolidation on (0.36.0), measuring dead modules."""
+    context = _with_structure(tmp_path, {})
+    vcs, log, clock = context.vcs, context.event_log, context.clock
+    spec = context.spec_source
+    return replace(
+        context,
+        executor=executor,
+        prepare_driver=replace_executor(context.prepare_driver, executor),
+        implement_scenario=replace_executor(context.implement_scenario, executor),
+        refactor_scenario=RefactorScenario(vcs, executor, spec, log, clock),
+        commit_refactor=CommitRefactor(vcs, log, clock),
+        consolidate_run=ConsolidateRun(vcs, executor, spec, log, clock),
+        commit_consolidation=CommitConsolidation(vcs, log, clock),
+        consolidation_attempts=attempts,
+        build_report=BuildReport(log),
+    )
+
+
+def replace_executor(use_case: Any, executor: FakeExecutor) -> Any:
+    use_case.executor = executor
+    return use_case
+
+
+def _journal_data(tmp_path: Path, kind: str) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)["data"]
+        for line in (tmp_path / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if f'"{kind}"' in line
+    ]
+
+
+_DEAD = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+
+
+def test_the_consolidation_closes_what_the_work_left_open_and_stops_when_nothing_is_left(
+    tmp_path: Path,
+) -> None:
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0001")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño" not in final["exit_reason"]
+    assert executor.calls.count("consolidation") == 1
+    head = subprocess.run(
+        ["git", "log", "-1", "--format=%B"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert head.startswith("refactor: consolidar el diseño del trabajo")
+    assert "Lictor-Consolidation: 1" in head
+    assert "Scenario:" not in head
+    assert "Lictor-Refactor-Of" not in head
+    assert not (tmp_path / "src" / "vacio.py").exists()
+    applied, stopped = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["attempt"], applied["stopped"]) == ("applied", 1, None)
+    assert [f["path"] for f in applied["asked"]] == ["src/vacio.py"]
+    assert applied["open"] == []
+    assert (stopped["outcome"], stopped["stopped"]) == ("stopped", "nothing")
+    [finished] = _journal_data(tmp_path, "lictor.run.finished.v1")
+    assert finished["design_open"] == []
+    verified = [d for d in _journal_data(tmp_path, VERIFY_FINISHED) if d.get("phase")]
+    assert [(d["phase"], d["role"], d["ok"]) for d in verified] == [
+        ("consolidation", "refactor", True)
+    ]
+    assert (tmp_path / ".lictor" / "runs" / "20261215-110000-0001" / "consolidation").is_dir()
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "## Consolidación" in report
+    assert "- Intento 1: aplicado" in report
+    assert "- Terminada: nada del trabajo sigue abierto." in report
+
+
+def test_an_applied_attempt_that_closes_nothing_is_the_last_and_the_run_says_what_stays(
+    tmp_path: Path,
+) -> None:
+    files = {**_DEAD, "consolidation": {"src/otro.py": "X = 1\n"}}
+    executor = FakeExecutor(files_to_write=files)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0002")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert executor.calls.count("consolidation") == 1
+    assert (
+        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
+        in (final["exit_reason"])
+    )
+    [applied] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (applied["outcome"], applied["stopped"]) == ("applied", "closed_none")
+    assert final["consolidation_outcome"] == "closed_none"
+
+
+def test_a_consolidation_that_changes_nothing_stops_and_one_discarded_tries_again(
+    tmp_path: Path,
+) -> None:
+    """The first attempt leaves the scope, and is discarded at L0-alcance; the second changes
+    nothing: two attempts, the default, and the run ends with what stays open."""
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role == "refactor" and sid is None and count == 1:
+            (task.cwd / "src" / "iva.py").write_text("# fuera del alcance\n", encoding="utf-8")
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = _consolidating(tmp_path, executor)
+
+    final = _run_to_the_end(context, "20261215-110000-0003")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    discarded, unchanged = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (discarded["outcome"], discarded["failed_at"]) == ("discarded", "L0-alcance")
+    assert (unchanged["outcome"], unchanged["attempt"]) == ("unchanged", 2)
+    started = [d for d in _journal_data(tmp_path, "lictor.agent.started.v1") if d.get("phase")]
+    assert [d["attempt"] for d in started] == [1, 2]
+    prompt = (tmp_path / started[1]["prompt"]["path"]).read_text(encoding="utf-8")
+    assert "El intento anterior se descartó en L0-alcance" in prompt
+
+
+def test_past_its_budget_the_consolidation_stops_and_the_run_ends_normally(
+    tmp_path: Path,
+) -> None:
+    holder: list[GraphContext] = []
+
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role == "implement" and sid == "IVA-002":
+            # The last scenario spends past the budget: no pick_next checks it after it.
+            holder[0].invocation.begin(-100.0, holder[0].clock.now())
+        return None
+
+    executor = FakeExecutor(files_to_write=_DEAD, effect=effect)
+    context = replace(_consolidating(tmp_path, executor), budget=Budget(cost_usd=1.0))
+    holder.append(context)
+
+    final = _run_to_the_end(context, "20261215-110000-0004")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "consolidation" not in executor.calls
+    assert final["exit_reason"].endswith("Consolidación detenida por presupuesto.")
+    [stopped] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (stopped["outcome"], stopped["stopped"]) == ("stopped", "budget")
+
+
+def test_with_the_consolidation_off_the_run_still_says_what_stays_open(tmp_path: Path) -> None:
+    executor = FakeExecutor(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    context = _consolidating(tmp_path, executor, attempts=0)
+
+    final = _run_to_the_end(context, "20261215-110000-0005")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "consolidation" not in executor.calls
+    assert _journal_data(tmp_path, "lictor.run.consolidated.v1") == []
+    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in final["exit_reason"]
 
 
 def test_graph_mode_cheat(tmp_path: Path) -> None:

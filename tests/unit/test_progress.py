@@ -1432,3 +1432,55 @@ def test_status_tells_what_the_person_did_not_assert() -> None:
     lines = _status([], values, progress)
 
     assert "Verdes: 1 de 2. En cuarentena: 0. Pendientes: 1 (1 sin afirmar)." in lines
+
+
+# The consolidation at the end of the run (0.36.0).
+
+
+def _consolidation_call(kind: str, **data: Any) -> Event:
+    return _event(kind, None, role="refactor", phase="consolidation", attempt=1, **data)
+
+
+def test_the_consolidations_calls_are_its_own_and_count_as_the_refactors() -> None:
+    progress = RunProgress()
+
+    started = progress.observe(_consolidation_call("agent.started"))
+    progress.observe(_consolidation_call("agent.finished", cost_usd=0.2, duration_ms=1000))
+    applied = progress.observe(
+        _event(
+            "run.consolidated",
+            attempt=1,
+            outcome="applied",
+            asked=[{}, {}],
+            open=[{}],
+            rewritten=None,
+        )
+    )
+    stopped = progress.observe(
+        _event("run.consolidated", attempt=1, outcome="stopped", stopped="nothing")
+    )
+
+    assert started == ["consolidación: consolidando el diseño del trabajo, intento 1…"]
+    assert applied == [
+        "consolidación: intento 1 aplicado, quedan 1 de 2 abiertos; llevaba 1 s, 0,20 $."
+    ]
+    assert stopped == ["consolidación: terminada, nada del trabajo sigue abierto."]
+    assert progress.refactor_spend().calls == 1
+    assert "driver" not in progress._spend
+
+
+def test_a_discarded_attempt_says_where_it_failed() -> None:
+    lines = RunProgress().observe(
+        _event("run.consolidated", attempt=2, outcome="discarded", failed_at="L0-alcance")
+    )
+
+    assert lines == [
+        "consolidación: intento 2 descartado (falló en L0-alcance); llevaba 0 s, 0,00 $."
+    ]
+
+
+def test_status_says_the_run_is_consolidating() -> None:
+    lines = _status(["consolidate"], {"consolidation_attempt": 1})
+
+    assert "Consolidando el diseño del trabajo: 1 intento hecho." in lines
+    assert any("consolidar el diseño del trabajo" in line for line in lines)

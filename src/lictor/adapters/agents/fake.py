@@ -51,6 +51,18 @@ _DECLARATIONS: dict[str, str] = {
 }
 
 
+# The call key of the consolidation at the end of the run: a refactor's call with no scenario.
+CONSOLIDATION_KEY = "consolidation"
+
+
+def _call_key(role: str, scenario_id: str | None) -> str:
+    """What a call is counted and answered under: its scenario, its role, a green's refactor or
+    the consolidation, which has no scenario (0.36.0)."""
+    if role == "refactor":
+        return f"refactor:{scenario_id}" if scenario_id else CONSOLIDATION_KEY
+    return scenario_id or role
+
+
 class FakeExecutor:
     """Deterministic agent test double simulating LLM runs with configured scripts and modes."""
 
@@ -84,7 +96,8 @@ class FakeExecutor:
         self.duration_ms = duration_ms
         self.effect = effect
         # A refactor writes only what is under "refactor" or "refactor:<ID>": by default nothing,
-        # so it ends unchanged and the tree of the run is the implementer's (ADR-0010).
+        # so it ends unchanged and the tree of the run is the implementer's (ADR-0010). The
+        # consolidation, a refactor's call with no scenario, writes what is under "consolidation".
         self.refactor_mode = refactor_mode
         # What a call deletes, keyed as `files_to_write` (0.36.0): the agent can delete now.
         self.files_to_delete = files_to_delete or {}
@@ -107,7 +120,8 @@ class FakeExecutor:
         return match.group(1) if match else None
 
     def _apply_refactor_effects(self, cwd: Path, scenario_id: str | None) -> None:
-        for key in ("refactor", f"refactor:{scenario_id}" if scenario_id else ""):
+        keys = ("refactor", f"refactor:{scenario_id}") if scenario_id else (CONSOLIDATION_KEY,)
+        for key in keys:
             for rel_path, content in self.files_to_write.get(key, {}).items():
                 dest = cwd / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -185,9 +199,7 @@ class FakeExecutor:
         if mode == "crash":
             raise RuntimeError("Simulated FakeExecutor crash")
 
-        call_key = (
-            f"refactor:{scenario_id}" if task.role == "refactor" else scenario_id or task.role
-        )
+        call_key = _call_key(task.role, scenario_id)
         self.calls.append(call_key)
         if task.role == "refactor":
             self._apply_refactor_effects(task.cwd, scenario_id)
