@@ -22,8 +22,14 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from lictor.domain.consolidation import CONSOLIDATION
 from lictor.domain.controls import allowed_by
-from lictor.domain.model import DenialCause, PermissionDenial
+from lictor.domain.model import (
+    AgentTask,
+    DenialCause,
+    HarnessDeclaration,
+    PermissionDenial,
+)
 
 BASH: Final = "Bash"
 # What makes a command more than one: the backend no longer grants it by a rule's prefix.
@@ -32,54 +38,11 @@ COMPOUND_MARKERS: Final[tuple[str, ...]] = ("|", ";", "&", ">", "<", "`", "$(", 
 HARNESS_CAUSES: Final[frozenset[DenialCause]] = frozenset({"person_rule", "hook"})
 
 RefusalKind = Literal["rewritten", "denied"]
-
-
-@dataclass(frozen=True)
-class HarnessPlugin:
-    """A plugin the harness loaded, without its path: that holds the person's home."""
-
-    name: str
-    source: str = ""
-    version: str = ""
-
-
-@dataclass(frozen=True)
-class McpServer:
-    """An MCP server the harness declared; `status` is the one at start, out of the digest."""
-
-    name: str
-    source: str = ""
-    status: str = ""
-
-
-@dataclass(frozen=True)
-class HarnessDeclaration:
-    """What the backend declared about the person's harness when the call started.
-
-    `local_files` are the paths the run brought to the copy from the person's checkout, with the
-    sha256 of each, as `(path, sha)` pairs. The `account_*` fields are what came with the
-    account's session rather than from a file (synced plugins with their skills and servers, the
-    account's connectors, an origin the adapter doesn't know): they come and go between calls,
-    so they are recorded and never hashed (D2). The adapter splits them, knowing the backend's
-    vocabulary.
-    """
-
-    cli_version: str = ""
-    model: str = ""
-    permission_mode: str = ""
-    skills: tuple[str, ...] = ()
-    agents: tuple[str, ...] = ()
-    plugins: tuple[HarnessPlugin, ...] = ()
-    mcp_servers: tuple[McpServer, ...] = ()
-    memory: bool = False
-    api_key_source: str = ""
-    additional_directories: tuple[str, ...] = ()
-    sandbox: str = ""
-    output_style: str = ""
-    local_files: tuple[tuple[str, str], ...] = ()
-    account_plugins: tuple[HarnessPlugin, ...] = ()
-    account_mcp_servers: tuple[McpServer, ...] = ()
-    account_skills: tuple[str, ...] = ()
+# What tells the person's hooks, and the agent's own commands, that they run under Lictor and in
+# which role: `driver`, `implement`, `refactor` or `consolidate` (0.37.0, C15). Lictor never reads
+# it, and verification never gets it: it starts from an empty environment.
+AGENT_ROLE_VARIABLE: Final = "LICTOR_AGENT_ROLE"
+CONSOLIDATE_ROLE: Final = "consolidate"
 
 
 @dataclass(frozen=True)
@@ -104,6 +67,11 @@ class HarnessRefusal:
     asked: str
     denied: str
     by_subagent: bool = False
+
+
+def agent_role_value(task: AgentTask) -> str:
+    """The role a call tells the harness: the consolidation is a refactor's call of its own."""
+    return CONSOLIDATE_ROLE if task.phase == CONSOLIDATION else task.role
 
 
 def _items(decl: HarnessDeclaration) -> dict[str, tuple[str, ...]]:

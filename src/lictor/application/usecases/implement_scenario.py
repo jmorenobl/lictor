@@ -15,6 +15,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.agent_events import started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
@@ -203,6 +204,7 @@ class ImplementScenario:
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
                 due=request.due,
+                excluded_skills=LICTOR_SKILLS,
             )
             prompt_file = save_prompt(raw_path, prompt, request.project_root)
             started = started_call(

@@ -15,6 +15,9 @@ from lictor.application.ports import ProfileCatalog
 from lictor.domain.errors import ConfigError
 
 SKILL_FILE = Path(".claude/skills/lictor/SKILL.md")
+# Lictor's skills by name, which every agent call keeps out: they are for the person, and would
+# tell the agent how to drive Lictor itself (0.37.0).
+LICTOR_SKILLS: tuple[str, ...] = ("lictor",)
 # Where the body takes the essentials of the profile, and where a profile's text splits in two.
 # Claude Code keeps only the start of a skill when it compacts a conversation (about 5000
 # tokens), so what must survive goes first, and the rest after the body.

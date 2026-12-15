@@ -25,6 +25,8 @@ CASES = (
     "init_harness",
     "init_on",
     "init_off",
+    "mcp_tool",
+    "mcp_tool_allowed",
 )
 # Built-in tools that leave work for after the call (`arnes-diseno.md` §1.2, C10).
 OUTLIVES_THE_CALL = ("CronCreate", "ScheduleWakeup", "RemoteTrigger")
@@ -195,3 +197,22 @@ def test_the_tools_that_outlive_the_call_exist_and_leave_init_when_denied() -> N
     assert not set(OUTLIVES_THE_CALL) & set(harness["tools"])
     assert {"Agent", "Skill"} & set(harness["tools"]) == {"Skill"}
     assert "Task" in harness["tools"]
+
+
+def test_an_mcp_tool_runs_under_dont_ask_only_if_a_rule_allows_it() -> None:
+    # C11: neither the tool that declares nothing nor the one that declares `readOnlyHint` runs
+    # with no rule; a rule of the person's user settings lets `echo` run.
+    denied = _events("mcp_tool")
+    allowed = _events("mcp_tool_allowed")
+
+    assert _reasons_by_tool(denied) == {"mcp__echo__echo": "mode", "mcp__echo__peek": "mode"}
+    assert _reasons_by_tool(allowed) == {"mcp__echo__peek": "mode"}
+    assert "ECHO hola" in json.dumps(_of(allowed, "user"))
+    assert "ECHO hola" not in json.dumps(_of(denied, "user"))
+
+
+def _reasons_by_tool(events: list[dict[str, Any]]) -> dict[str, str]:
+    return {
+        e["tool_name"]: e["decision_reason_type"]
+        for e in _of(events, "system", "permission_denied")
+    }

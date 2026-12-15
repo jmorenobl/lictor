@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from lictor.adapters.agents.fake import FakeExecutor, FakeMode
+from lictor.adapters.agents.fake import FAKE_HARNESS, FakeExecutor, FakeMode
 from lictor.application.ports import Executor
-from lictor.domain.model import AgentTask
+from lictor.domain.model import AgentTask, HarnessDeclaration
 
 
 def _sample_task(
@@ -32,6 +32,22 @@ class TestFakeExecutor:
     def test_implements_executor_protocol(self) -> None:
         fake = FakeExecutor()
         assert isinstance(fake, Executor)
+
+    def test_keeps_the_excluded_skills_and_declares_its_harness(self, tmp_path: Path) -> None:
+        fake = FakeExecutor()
+        task = replace(_sample_task(tmp_path, tmp_path / "raw.json"), excluded_skills=("lictor",))
+
+        res = fake.run(task)
+
+        assert fake.excluded_skills == [("lictor",)]
+        assert res.harness == FAKE_HARNESS
+
+    def test_a_test_gives_its_own_harness_or_none(self, tmp_path: Path) -> None:
+        mine = HarnessDeclaration(skills=("otra",))
+        task = _sample_task(tmp_path, tmp_path / "raw.json")
+
+        assert FakeExecutor(harness=mine).run(task).harness == mine
+        assert FakeExecutor(harness=None).run(task).harness is None
 
     def test_health(self) -> None:
         fake = FakeExecutor()

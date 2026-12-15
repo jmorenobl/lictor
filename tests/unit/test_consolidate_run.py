@@ -99,6 +99,8 @@ def test_the_call_is_the_refactors_role_with_its_turns_and_evidence_of_its_own(
 
     task = _task(executor)
     assert task.role == "refactor"
+    # 0.37.0: the harness is told it is the consolidation, and Lictor's skill stays out.
+    assert (task.phase, task.excluded_skills) == ("consolidation", ("lictor",))
     assert task.max_turns == 7
     assert task.raw_path == tmp_path / ".lictor" / "runs" / "run" / "consolidation" / "001.json"
     assert any("lictor_remove.py" in rule for rule in task.allowed_tools)

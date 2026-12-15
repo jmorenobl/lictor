@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.prepare_driver import (
     REPAIR_COMMIT_MESSAGE,
     PrepareDriver,
@@ -712,14 +713,15 @@ def test_driver_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> No
     )
 
     prompt = _prompt(executor)
+    assert executor.run.call_args.args[0].excluded_skills == LICTOR_SKILLS
     # F83: Bash by prefix; its call has no copy of the profile's files, so what names them goes.
-    assert "Bash solo admite órdenes que empiecen por: `make`." in prompt
+    assert "Lictor te concede en Bash las órdenes que empiezan por: `make`." in prompt
     assert (
         "El proyecto se comprueba con estas órdenes; no las relances sin haber cambiado nada:\n"
         "  - `make lint`\n  - `make test`\n"
     ) in prompt
     assert "lictor_files" not in prompt
-    assert "un intérprete o un script" in prompt
+    assert "Otra orden\n  puede denegarse y costarte turnos." in prompt
     assert "Lee con Read, Grep y Glob" in prompt
     # S31: the agent tried pipes and `;` first, and each denial cost turns.
     assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in prompt
@@ -1087,4 +1089,4 @@ def test_the_driver_never_gets_lictors_delete_command(tmp_path: Path) -> None:
     assert task.allowed_tools == ("Bash(make:*)",)
     assert "lictor_remove" not in task.prompt
     assert "Para borrar un fichero" not in task.prompt
-    assert "Bash solo admite órdenes que empiecen por: `make`." in task.prompt
+    assert "Lictor te concede en Bash las órdenes que empiezan por: `make`." in task.prompt

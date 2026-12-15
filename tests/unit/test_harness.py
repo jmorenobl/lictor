@@ -3,17 +3,18 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from lictor.domain.consolidation import CONSOLIDATION
 from lictor.domain.harness import (
+    AGENT_ROLE_VARIABLE,
     COMPOUND_MARKERS,
     HARNESS_CAUSES,
     HarnessChange,
-    HarnessDeclaration,
-    HarnessPlugin,
     HarnessRefusal,
-    McpServer,
+    agent_role_value,
     blocking_refusal,
     commands_to_warn,
     excluded_loaded,
@@ -25,7 +26,16 @@ from lictor.domain.harness import (
     is_simple_command,
     records_declaration,
 )
-from lictor.domain.model import DENIAL_CAUSES, DenialCause, PermissionDenial
+from lictor.domain.model import (
+    DENIAL_CAUSES,
+    AgentRole,
+    AgentTask,
+    DenialCause,
+    HarnessDeclaration,
+    HarnessPlugin,
+    McpServer,
+    PermissionDenial,
+)
 
 RULES = ("Read", "Edit", "Bash(ls:*)", "Bash(uv run pytest:*)", "Bash(make check)")
 
@@ -411,3 +421,33 @@ def test_each_denied_command_is_warned_once_per_run() -> None:
     assert commands_to_warn(refusals, ()) == ("ls b", "ls a", "ls d")
     assert commands_to_warn(refusals, {"ls a", "ls c"}) == ("ls b", "ls d")
     assert commands_to_warn(refusals, {"ls a", "ls b", "ls d"}) == ()
+
+
+def _task(role: AgentRole, phase: str | None = None) -> AgentTask:
+    return AgentTask(
+        role=role,
+        prompt="x",
+        prompt_sha="sha256:x",
+        cwd=Path("/copia"),
+        model="haiku",
+        allowed_tools=(),
+        max_turns=1,
+        timeout_s=1,
+        raw_path=Path("/r.json"),
+        phase=phase,
+    )
+
+
+@pytest.mark.parametrize(
+    ("role", "phase", "value"),
+    [
+        ("driver", None, "driver"),
+        ("implement", None, "implement"),
+        ("refactor", None, "refactor"),
+        ("refactor", CONSOLIDATION, "consolidate"),
+        ("implement", "otra", "implement"),
+    ],
+)
+def test_the_role_a_call_tells_the_harness(role: AgentRole, phase: str | None, value: str) -> None:
+    assert agent_role_value(_task(role, phase)) == value
+    assert AGENT_ROLE_VARIABLE == "LICTOR_AGENT_ROLE"

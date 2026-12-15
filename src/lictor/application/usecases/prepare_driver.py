@@ -13,6 +13,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.agent_events import (
     agent_finished_event,
     agent_started_event,
@@ -307,6 +308,7 @@ class PrepareDriver:
             timeout_s=request.timeout_s,
             raw_path=raw_path,
             due=request.due,
+            excluded_skills=LICTOR_SKILLS,
         )
         prompt_file = save_prompt(raw_path, prompt, request.project_root)
         started = started_call(request, task, None, request.driver_attempts + 1, prompt_file)

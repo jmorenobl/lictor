@@ -24,6 +24,7 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.agent_events import CallRequest, started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import REFACTOR_API
@@ -247,6 +248,8 @@ def refactor_turn(
         timeout_s=request.timeout_s,
         raw_path=call.raw_path,
         due=request.due,
+        excluded_skills=LICTOR_SKILLS,
+        phase=call.phase,
     )
     saved = save_prompt(call.raw_path, call.prompt, request.project_root)
     started = replace(

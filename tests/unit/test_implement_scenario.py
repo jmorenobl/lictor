@@ -7,6 +7,7 @@ import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.seal import hash_file
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
@@ -319,7 +320,7 @@ def test_prompt_falls_back_when_the_profile_has_no_commands(tmp_path: Path) -> N
     # Lictor's delete command is the only one, and the prompt says so where it says what Bash
     # admits: the two sentences never disagree (0.36.0).
     command = _remove_command(task)
-    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
+    assert f"Lictor te concede en Bash las órdenes que empiezan por: `{command}`." in task.prompt
     assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
 
 
@@ -787,12 +788,15 @@ def test_prompt_names_the_only_commands_bash_admits(tmp_path: Path) -> None:
 
     task = executor.run.call_args.args[0]
     prompt = task.prompt
+    assert task.excluded_skills == LICTOR_SKILLS
     # F83: what Bash admits comes from the tools, by prefix; what checks the work, one per line.
-    assert f"Bash solo admite órdenes que empiecen por: `make`, `{_remove_command(task)}`." in (
-        prompt
-    )
+    assert (
+        "Lictor te concede en Bash las órdenes que empiezan por: "
+        f"`make`, `{_remove_command(task)}`."
+    ) in prompt
     assert "no las relances sin haber cambiado nada.\n  - `make test`\n" in prompt
-    assert "un intérprete o un script" in prompt
+    # 0.37.0: what Lictor grants, not a ceiling the person's permissions may raise.
+    assert "Otra orden\n  puede denegarse y costarte turnos." in prompt
     assert "Lee con Read, Grep y Glob" in prompt
     # S31: the agent tried pipes and `;` first, and each denial cost turns.
     assert "Una orden por llamada a Bash: una tubería (`|`), `;` o `&&` se deniega" in prompt
@@ -937,7 +941,7 @@ def test_one_that_blocks_tells_the_implementer_its_limit_and_how_to_measure(
     [rule] = _profile_rules(task)
     assert "{lictor_files}" not in rule
     assert "  - `tests`\n  - `uv run python " in task.prompt
-    assert "Bash solo admite órdenes que empiecen por: `uv run python /" in task.prompt
+    assert "Lictor te concede en Bash las órdenes que empiezan por: `uv run python /" in task.prompt
 
 
 def _duplication(mode: ControlMode) -> CommandControl:

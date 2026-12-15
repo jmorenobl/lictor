@@ -14,11 +14,20 @@ from lictor.domain.model import (
     AgentStatus,
     AgentTask,
     ConflictDeclaration,
+    HarnessDeclaration,
     Health,
     Tokens,
 )
 
 FAKE_CLI_VERSION = "fake-1.0.0"
+# What the fake's harness declares at every call, unless a test gives another.
+FAKE_HARNESS = HarnessDeclaration(
+    cli_version=FAKE_CLI_VERSION,
+    model="fake-model",
+    permission_mode="dontAsk",
+    skills=("demo",),
+    agents=("general-purpose",),
+)
 
 FakeMode = Literal[
     "good",
@@ -88,6 +97,7 @@ class FakeExecutor:
         refactor_mode: FakeMode = "good",
         files_to_delete: dict[str, list[str]] | None = None,
         answers: dict[str, str] | None = None,
+        harness: HarnessDeclaration | None = FAKE_HARNESS,
     ) -> None:
         self.default_mode = mode
         self.scenario_modes = scenario_modes or {}
@@ -111,6 +121,9 @@ class FakeExecutor:
         # `LICTOR: OPEN {...}`.
         self.answers = answers or {}
         self.calls: list[str] = []
+        self.harness = harness
+        # The skills each call was told to keep out, in order: the fake has none to keep out.
+        self.excluded_skills: list[tuple[str, ...]] = []
 
     def health(self) -> Health:
         """Return healthy fake status."""
@@ -209,6 +222,7 @@ class FakeExecutor:
 
         call_key = _call_key(task.role, scenario_id)
         self.calls.append(call_key)
+        self.excluded_skills.append(tuple(task.excluded_skills))
         if task.role == "refactor":
             self._apply_refactor_effects(task.cwd, scenario_id)
         else:
@@ -262,4 +276,5 @@ class FakeExecutor:
             cost_kind="notional_subscription",
             raw_path=task.raw_path,
             cli_version=FAKE_CLI_VERSION,
+            harness=self.harness,
         )

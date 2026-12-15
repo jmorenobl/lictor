@@ -17,6 +17,8 @@ one of those says so in `CASES` of the script.
 | `init_harness` | The project's skills, subagent and `.mcp.json` server with 0.37.0's flags: `lictor` hidden, no `memory_paths` |
 | `init_on` | The same with what Lictor turns off left on: `lictor` loaded, `memory_paths`, and `init.tools` with `CronCreate`, `ScheduleWakeup`, `RemoteTrigger` |
 | `init_off` | No harness of the project's own |
+| `mcp_tool` | A tool of the project's `.mcp.json` server called with no rule: `echo` (declares nothing) and `peek` (`readOnlyHint`) are both denied with `mode` |
+| `mcp_tool_allowed` | The same with the person's `allow: mcp__echo__echo` in their user settings: `echo` runs, `peek` is still denied. A project's `allow` wouldn't do: the CLI ignores it in a folder it hasn't trusted, and the copy is a new one at each call |
 
 `tests/unit/test_claude_stream_captures.py` pins the facts of each.
 

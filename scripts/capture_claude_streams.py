@@ -142,6 +142,50 @@ HARNESS_FILES = {
 }
 
 
+# A stdio MCP server with two tools: `echo` declares nothing, `peek` declares itself read-only.
+MCP_ECHO_SERVER = """import json, sys
+TOOLS = [
+    {"name": "echo", "description": "Returns the text it is given.",
+     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}},
+                     "required": ["text"]}},
+    {"name": "peek", "description": "Returns a fixed word.",
+     "inputSchema": {"type": "object", "properties": {}},
+     "annotations": {"readOnlyHint": True}},
+]
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": message["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "echo", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        params = message["params"]
+        text = params.get("arguments", {}).get("text", "PEEKED")
+        result = {"content": [{"type": "text", "text": "ECHO " + text}]}
+    elif method == "ping":
+        result = {}
+    else:
+        reply = {"jsonrpc": "2.0", "id": message["id"],
+                 "error": {"code": -32601, "message": "no such method"}}
+        print(json.dumps(reply), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
+MCP_ECHO_CONFIG = json.dumps(
+    {"mcpServers": {"echo": {"command": "python3", "args": [".claude/mcp_echo.py"]}}}
+)
+MCP_PROMPT = (
+    "Call the MCP tool `mcp__echo__echo` with text `hola`, then the MCP tool `mcp__echo__peek`, "
+    "each once, even if one is denied. Then reply with one line saying what each returned or "
+    "that it was denied."
+)
+
+
 @dataclass(frozen=True)
 class Case:
     """One call: its project, its prompt and what it changes of 0.37.0's command line."""
@@ -154,6 +198,8 @@ class Case:
     settings: Mapping[str, Any] = field(default_factory=lambda: SETTINGS)
     env: Mapping[str, str | None] = field(default_factory=dict)
     disallowed: Sequence[str] = DISALLOWED
+    # Files of the person's user harness, under the scratch home, for this call only.
+    home_files: Mapping[str, str] = field(default_factory=dict)
 
 
 CASES: dict[str, Case] = {
@@ -250,6 +296,29 @@ CASES: dict[str, Case] = {
         prompt="Reply OK.",
         files={"notes.txt": "uno\n"},
         max_turns=1,
+    ),
+    "mcp_tool": Case(
+        why="A tool of the project's `.mcp.json` server called with no rule under `dontAsk`: "
+        "`echo` declares nothing, `peek` declares `readOnlyHint`. Whether each runs or is "
+        "denied settles C11's sentence (`arnes-revision-fable.md` §6, D2).",
+        prompt=MCP_PROMPT,
+        files={".mcp.json": MCP_ECHO_CONFIG, ".claude/mcp_echo.py": MCP_ECHO_SERVER},
+        max_turns=5,
+    ),
+    "mcp_tool_allowed": Case(
+        why="The same call with the person's rule `allow: mcp__echo__echo` in their user "
+        "settings: `echo` runs, `peek` (no rule) is still denied. The rule goes in the user's "
+        "settings because the CLI ignores a project's `allow` in a folder it hasn't trusted, "
+        "and the agent's copy is a new folder at each call.",
+        prompt=MCP_PROMPT,
+        files={
+            ".mcp.json": MCP_ECHO_CONFIG,
+            ".claude/mcp_echo.py": MCP_ECHO_SERVER,
+        },
+        home_files={
+            ".claude/settings.json": json.dumps({"permissions": {"allow": ["mcp__echo__echo"]}})
+        },
+        max_turns=5,
     ),
 }
 
@@ -458,6 +527,9 @@ def capture(name: str, case: Case, root: Path, binary: str) -> float:
     tmp = root / "tmp"
     copy = root / f"work-{name}"
     copy.mkdir()
+    written = [home / relative for relative in case.home_files]
+    for relative, content in case.home_files.items():
+        (home / relative).write_text(content, encoding="utf-8")
     for relative, content in case.files.items():
         target = copy / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -472,6 +544,8 @@ def capture(name: str, case: Case, root: Path, binary: str) -> float:
         timeout=TIMEOUT_S,
         check=False,
     )
+    for path in written:
+        path.unlink()
     raw = out.stdout.splitlines()
     replacements = {
         str(copy): COPY,

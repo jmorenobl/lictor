@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.refactor_scenario import (
     RefactorScenario,
     RefactorScenarioRequest,
@@ -566,8 +567,10 @@ def test_the_refactor_hears_how_to_leave_a_finding_open_and_to_delete(tmp_path: 
     [remove] = [t for t in task.allowed_tools if t.endswith("lictor_remove.py:*)")]
     command = remove.removeprefix("Bash(").removesuffix(":*)")
     assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
+    # 0.37.0: a green's refactor has no phase, and Lictor's skill stays out of it.
+    assert (task.phase, task.excluded_skills) == (None, LICTOR_SKILLS)
     # What Bash admits is written from the same rules the call gets (0.36.0).
-    assert f"Bash solo admite órdenes que empiecen por: `{command}`." in task.prompt
+    assert f"Lictor te concede en Bash las órdenes que empiezan por: `{command}`." in task.prompt
 
 
 def test_the_reasons_it_declares_are_kept_only_for_the_ids_it_was_shown(tmp_path: Path) -> None:

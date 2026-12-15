@@ -19,15 +19,21 @@ from unittest.mock import patch
 
 import pytest
 
-from lictor.adapters.agents.claude_cli import ClaudeCLI, context_tokens
+from lictor.adapters.agents.claude_cli import _OUTLIVES_THE_CALL, ClaudeCLI, context_tokens
+from lictor.adapters.agents.claude_harness import split_init
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
+from lictor.application.skill import LICTOR_SKILLS
+from lictor.domain.harness import excluded_loaded, harness_digest
 from lictor.domain.model import (
     AgentResult,
+    AgentRole,
     AgentTask,
     CommandOutput,
     ConflictDeclaration,
+    HookRuns,
+    McpServer,
     PermissionDenial,
     Tokens,
 )
@@ -49,6 +55,7 @@ def _sample_task(cwd: Path, raw_path: Path, prompt: str = "Responde OK") -> Agen
         max_turns=30,
         timeout_s=1800,
         raw_path=raw_path,
+        excluded_skills=("lictor",),
     )
 
 
@@ -209,21 +216,48 @@ class TestClaudeCLIRun:
             "Read(.lictor/**)",
             "Edit(.lictor/**)",
             "Write(.lictor/**)",
+            "Skill(lictor)",
+            "CronCreate",
+            "ScheduleWakeup",
+            "RemoteTrigger",
         ]
 
-    def test_command_loads_no_user_or_project_configuration(self, tmp_path: Path) -> None:
+    def test_command_loads_the_persons_harness(self, tmp_path: Path) -> None:
         cmd = _cli()[0]._build_command(_sample_task(tmp_path, tmp_path / "raw.json"))
 
-        assert cmd[cmd.index("--setting-sources") + 1] == ""
-        assert "--strict-mcp-config" in cmd
+        assert cmd[cmd.index("--setting-sources") + 1] == "user,project,local"
+        assert "--strict-mcp-config" not in cmd
+        assert "--tools" not in cmd
+        assert "--include-hook-events" in cmd
         assert "--no-session-persistence" in cmd
-        assert "--bare" not in cmd
+        assert not {"--bare", "--safe-mode", "--restricted"} & set(cmd)
+        assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+
+    def test_settings_turn_off_memory_and_each_excluded_skill(self, tmp_path: Path) -> None:
+        task = replace(
+            _sample_task(tmp_path, tmp_path / "raw.json"), excluded_skills=("lictor", "otra")
+        )
+        cmd = _cli()[0]._build_command(task)
+
+        assert json.loads(cmd[cmd.index("--settings") + 1]) == {
+            "autoMemoryEnabled": False,
+            "skillOverrides": {"lictor": "off", "otra": "off"},
+        }
+        assert {"Skill(lictor)", "Skill(otra)"} <= set(cmd)
+
+    def test_without_excluded_skills_settings_only_turn_off_memory(self, tmp_path: Path) -> None:
+        task = replace(_sample_task(tmp_path, tmp_path / "raw.json"), excluded_skills=())
+        cmd = _cli()[0]._build_command(task)
+
         assert json.loads(cmd[cmd.index("--settings") + 1]) == {"autoMemoryEnabled": False}
+        assert not [arg for arg in cmd if arg.startswith("Skill(")]
 
-    def test_command_makes_only_the_allowed_tools_available(self, tmp_path: Path) -> None:
+    def test_no_rule_names_the_subagent_or_skill_tools(self, tmp_path: Path) -> None:
+        """`Agent` and `Skill` ask no permission under `dontAsk` (E1): no rule allows them."""
         cmd = _cli()[0]._build_command(_sample_task(tmp_path, tmp_path / "raw.json"))
+        allowed = cmd[cmd.index("--allowedTools") + 1 : cmd.index("--disallowedTools")]
 
-        assert cmd[cmd.index("--tools") + 1] == "Read,Edit,Write,Glob,Grep,Bash"
+        assert allowed == ["Read", "Edit", "Write", "Glob", "Grep", "Bash(uv run pytest:*)"]
 
     def test_agent_gets_no_variable_of_the_callers_session_or_virtualenv(
         self, tmp_path: Path
@@ -246,10 +280,34 @@ class TestClaudeCLIRun:
         assert runner.calls[0]["env"] == {
             "CLAUDE_CONFIG_DIR": "/home/u/.claude-work",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
             "DISABLE_AUTOUPDATER": "1",
+            "LICTOR_AGENT_ROLE": "implement",
             "LICTOR_REMOVE_ROOT": str(tmp_path),
             "PATH": "/usr/bin",
         }
+
+    @pytest.mark.parametrize(
+        ("role", "phase", "told"),
+        [
+            ("driver", None, "driver"),
+            ("implement", None, "implement"),
+            ("refactor", None, "refactor"),
+            ("refactor", "consolidation", "consolidate"),
+        ],
+    )
+    def test_the_harness_is_told_the_calls_role_never_the_callers(
+        self, tmp_path: Path, role: AgentRole, phase: str | None, told: str
+    ) -> None:
+        """C15: the person's hooks and the agent's commands see it; the caller's never passes."""
+        cli, runner = _cli(_output(json.dumps(_result())))
+        task = replace(_sample_task(tmp_path, tmp_path / "raw.json"), role=role, phase=phase)
+        with patch.dict(os.environ, {"LICTOR_AGENT_ROLE": "otro", "PATH": "/b"}, clear=True):
+            cli.run(task)
+            health_env = cli._prepare_env()
+
+        assert runner.calls[0]["env"]["LICTOR_AGENT_ROLE"] == told
+        assert "LICTOR_AGENT_ROLE" not in health_env
 
     def test_each_call_gets_its_roles_model_and_effort_never_the_callers(
         self, tmp_path: Path
@@ -474,8 +532,8 @@ class TestClaudeCLIRun:
 
         assert res.status == "ok"
         assert res.permission_denials == (
-            PermissionDenial(tool="Bash", target="curl -V"),
-            PermissionDenial(tool="Read", target="/a/b"),
+            PermissionDenial(tool="Bash", target="curl -V", tool_use_id="1"),
+            PermissionDenial(tool="Read", target="/a/b", tool_use_id="2"),
             PermissionDenial(tool="Task"),
             PermissionDenial(tool="", target="forma desconocida"),
         )
@@ -728,28 +786,235 @@ def test_e2big_tells_the_sizes_of_the_command_line_and_the_prompt(tmp_path: Path
     assert "El prompt (2000 bytes) va por la entrada estándar" in res.text
 
 
-class TestProjectSkills:
-    """The copy may hold the project's own skills; the agent must never load them."""
+def _capture(case: str) -> str:
+    return CAPTURE.with_name(f"claude_stream_{case}.jsonl").read_text(encoding="utf-8")
 
-    @staticmethod
-    def _with_skill(tmp_path: Path, name: str) -> None:
-        skill = tmp_path / ".claude" / "skills" / name / "SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_text("---\nname: x\n---\n", encoding="utf-8")
 
-    def test_a_skill_of_the_copy_the_backend_loaded_is_reported(self, tmp_path: Path) -> None:
-        self._with_skill(tmp_path, "lictor")
-        stdout = _stream(
-            {"type": "system", "subtype": "init", "skills": ["simplify", "lictor"]}, _result()
+def _from_capture(tmp_path: Path, case: str) -> AgentResult:
+    return _run(tmp_path, _capture(case))
+
+
+def _by_target(result: AgentResult) -> dict[str, PermissionDenial]:
+    return {denial.target: denial for denial in result.permission_denials}
+
+
+class TestDenialsFromCaptures:
+    """D1's causes, D3's join and E6's cycles, read from the real streams of package F."""
+
+    def test_each_denial_gets_its_cause(self, tmp_path: Path) -> None:
+        denials = _by_target(_from_capture(tmp_path, "denials"))
+
+        assert {target: d.cause for target, d in denials.items()} == {
+            "echo hi": "person_rule",
+            "touch made.txt": "mode",
+            "wc -l notes.txt": "hook",
+            "head -n 1 notes.txt": "hook",
+            "cat .lictor/x": "lictor",
+            "cat /etc/hostname": "mode",
+            "/copia/.lictor/x": "lictor",
+            "/copia/secret.txt": "unknown",
+        }
+
+    def test_each_denial_keeps_what_the_model_asked_for_by_its_id(self, tmp_path: Path) -> None:
+        result = _from_capture(tmp_path, "denials")
+
+        assert all(d.asked == d.target and d.tool_use_id for d in result.permission_denials)
+        assert not any(d.by_subagent for d in result.permission_denials)
+        assert [d.tool for d in result.permission_denials] == ["Bash"] * 6 + ["Read"] * 2
+
+    def test_a_subagents_denial_is_lictors_and_told_apart(self, tmp_path: Path) -> None:
+        (denial,) = _from_capture(tmp_path, "subagent").permission_denials
+
+        assert (denial.tool, denial.target, denial.asked) == ("Bash", "git status", "git status")
+        assert (denial.cause, denial.by_subagent) == ("lictor", True)
+
+    def test_a_rewritten_command_is_denied_as_the_hook_left_it(self, tmp_path: Path) -> None:
+        (denial,) = _from_capture(tmp_path, "hook_rewrite").permission_denials
+
+        assert (denial.asked, denial.target, denial.cause) == ("ls", "env ls", "mode")
+
+    def test_a_second_cycle_keeps_the_first_ones_denials_and_turns(self, tmp_path: Path) -> None:
+        result = _from_capture(tmp_path, "background")
+
+        assert [(d.target, d.cause) for d in result.permission_denials] == [
+            ("git status", "lictor")
+        ]
+        assert result.cost_usd == pytest.approx(0.02193273)
+        # The main loop's calls of both cycles, never the subagent's.
+        assert result.turns == 3
+        assert result.subagent_turns == (("claude-sonnet-5-5", 2),)
+        assert result.backgrounded is True
+        assert result.tokens.output == 481 + 78
+
+    def test_a_denial_only_an_event_holds_is_kept(self, tmp_path: Path) -> None:
+        """A call cut before its `result` still says what was denied, from the event."""
+        lines = [
+            line
+            for line in _capture("subagent").splitlines()
+            if json.loads(line)["type"] != "result"
+        ]
+        cli, _ = _cli(_output("\n".join(lines), -9, timed_out=True))
+
+        result = cli.run(_sample_task(tmp_path, tmp_path / "raw.json"))
+
+        assert [(d.target, d.cause, d.by_subagent) for d in result.permission_denials] == [
+            ("git status", "lictor", True)
+        ]
+
+    def test_mcp_tools_with_no_rule_are_denied_by_the_mode(self, tmp_path: Path) -> None:
+        """C11: under `dontAsk` an MCP tool runs only if a rule of the person's allows it, even
+        one that declares itself read-only (`peek`)."""
+        denied = _from_capture(tmp_path, "mcp_tool").permission_denials
+        allowed = _from_capture(tmp_path, "mcp_tool_allowed").permission_denials
+
+        assert [(d.tool, d.cause) for d in denied] == [
+            ("mcp__echo__echo", "mode"),
+            ("mcp__echo__peek", "mode"),
+        ]
+        assert [(d.tool, d.cause) for d in allowed] == [("mcp__echo__peek", "mode")]
+
+
+class TestTurnsFromCaptures:
+    def test_turns_count_the_main_loop_and_subagents_go_apart_by_model(
+        self, tmp_path: Path
+    ) -> None:
+        result = _from_capture(tmp_path, "subagent")
+
+        assert result.turns == 2
+        assert result.subagent_turns == (("claude-sonnet-5-5", 2),)
+        assert [usage.model for usage in result.model_usage] == [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+        ]
+        assert sum(usage.cost_usd for usage in result.model_usage) == pytest.approx(result.cost_usd)
+        assert result.backgrounded is False
+
+    def test_a_call_of_one_model_and_no_subagent_gives_no_usage_by_model(
+        self, tmp_path: Path
+    ) -> None:
+        result = _from_capture(tmp_path, "denials")
+
+        assert (result.model_usage, result.subagent_turns) == ((), ())
+
+    def test_the_max_turns_capture_still_gives_its_forty(self, tmp_path: Path) -> None:
+        assert _run(tmp_path, CAPTURE_MAX_TURNS.read_text(encoding="utf-8")).turns == 40
+
+
+class TestHooksFromCaptures:
+    def test_each_hook_counts_its_runs_and_its_rewrites(self, tmp_path: Path) -> None:
+        assert _from_capture(tmp_path, "hook_rewrite").hooks == (
+            HookRuns("PreToolUse:Bash", runs=1, rewrote=1),
+        )
+        assert _from_capture(tmp_path, "denials").hooks == (
+            HookRuns("PreToolUse:Bash", runs=7, rewrote=0),
         )
 
-        assert _run(tmp_path, stdout).project_skills == ("lictor",)
 
-    def test_built_in_skills_are_not_the_projects(self, tmp_path: Path) -> None:
-        self._with_skill(tmp_path, "lictor")
-        stdout = _stream({"type": "system", "subtype": "init", "skills": ["simplify"]}, _result())
+class TestDeclarationFromCaptures:
+    """D2: what a file configures is hashed; the account's part is recorded apart."""
 
-        assert _run(tmp_path, stdout).project_skills == ()
+    def test_the_projects_harness_is_hashed(self, tmp_path: Path) -> None:
+        harness = _from_capture(tmp_path, "init_harness").harness
+
+        assert harness is not None
+        assert "demo" in harness.skills
+        assert "helper" in harness.agents
+        assert McpServer("echo", "project", "pending") in harness.mcp_servers
+        assert (harness.cli_version, harness.model) == ("2.1.346", "claude-haiku-5-5")
+        assert (harness.permission_mode, harness.api_key_source) == ("dontAsk", "none")
+        assert (harness.memory, harness.sandbox, harness.output_style) == (False, "", "default")
+        assert all(plugin.source.endswith("@builtin") for plugin in harness.plugins)
+
+    def test_the_accounts_connectors_are_recorded_apart(self, tmp_path: Path) -> None:
+        harness = _from_capture(tmp_path, "init_harness").harness
+
+        assert harness is not None
+        assert {s.source for s in harness.account_mcp_servers} == {"claudeai"}
+        assert not [s for s in harness.mcp_servers if s.source == "claudeai"]
+
+    def test_a_synced_plugin_with_its_server_and_skills_is_the_accounts(
+        self, tmp_path: Path
+    ) -> None:
+        harness = _from_capture(tmp_path, "denials").harness
+
+        assert harness is not None
+        assert [p.source for p in harness.account_plugins] == ["cuenta1@synced"]
+        assert [s.name for s in harness.account_mcp_servers if s.source == "plugin"] == [
+            "plugin:cuenta1:cuenta1"
+        ]
+        assert {s for s in harness.account_skills if s.startswith("cuenta1:")} == {
+            f"cuenta1:elemento{i}" for i in range(1, 5)
+        }
+        assert not [s for s in harness.skills if ":" in s]
+        assert not [p for p in harness.plugins if p.source.endswith("@synced")]
+        assert not [s for s in harness.mcp_servers if s.source == "plugin"]
+
+    def test_the_accounts_skills_are_the_union_of_every_init(self, tmp_path: Path) -> None:
+        events = [json.loads(line) for line in _capture("background").splitlines()]
+        first, second = (e for e in events if e.get("subtype") == "init")
+        harness = _from_capture(tmp_path, "background").harness
+
+        assert harness is not None
+        assert [s for s in second["skills"] if s.startswith("anthropic-skills:")]
+        assert set(harness.account_skills) == {
+            s for s in (*first["skills"], *second["skills"]) if s.startswith("anthropic-skills:")
+        }
+        assert {s.source for s in harness.account_mcp_servers} == {"claudeai"}
+
+    def test_the_two_inits_of_one_call_hash_the_same(self) -> None:
+        events = [json.loads(line) for line in _capture("background").splitlines()]
+        first, second = (split_init(e).hashed for e in events if e.get("subtype") == "init")
+
+        assert harness_digest(first) == harness_digest(second)
+        assert first.skills == second.skills
+
+    def test_lictors_skill_shows_only_when_left_on(self, tmp_path: Path) -> None:
+        on = _from_capture(tmp_path, "init_on").harness
+        off = _from_capture(tmp_path, "init_harness").harness
+
+        assert on is not None
+        assert off is not None
+        assert excluded_loaded(on, LICTOR_SKILLS) == ("lictor",)
+        assert excluded_loaded(off, LICTOR_SKILLS) == ()
+        assert (on.memory, off.memory) == (True, False)
+
+    def test_a_stream_with_no_init_declares_nothing(self, tmp_path: Path) -> None:
+        assert _run(tmp_path, _stream(_result())).harness is None
+
+    @pytest.mark.parametrize("case", ["init_on", "init_harness"])
+    def test_the_tools_that_outlive_the_call_are_denied_by_name(self, case: str) -> None:
+        """C10 and D3: each name exists where nothing denies it and leaves `init.tools` when
+        `_OUTLIVES_THE_CALL` denies it."""
+        (init,) = (
+            e for e in map(json.loads, _capture(case).splitlines()) if e.get("subtype") == "init"
+        )
+        present = set(_OUTLIVES_THE_CALL) & set(init["tools"])
+
+        assert present == (set(_OUTLIVES_THE_CALL) if case == "init_on" else set())
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        path.stem.removeprefix("claude_stream_")
+        for path in sorted(CAPTURE.parent.glob("claude_stream_*.jsonl"))
+    ],
+)
+def test_every_capture_reads_without_losing_a_denial(case: str, tmp_path: Path) -> None:
+    events = [json.loads(line) for line in _capture(case).splitlines() if line.strip()]
+    listed = {
+        d["tool_use_id"]
+        for e in events
+        if e.get("type") == "result"
+        for d in e.get("permission_denials", [])
+    }
+    told = {e["tool_use_id"] for e in events if e.get("subtype") == "permission_denied"}
+
+    result = _from_capture(tmp_path, case)
+
+    assert {d.tool_use_id for d in result.permission_denials} == listed | told
+    assert result.turns >= 0
+    assert result.status in ("ok", "max_turns")
 
 
 @pytest.mark.parametrize(

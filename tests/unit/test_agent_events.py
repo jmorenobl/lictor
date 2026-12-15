@@ -147,13 +147,6 @@ def test_agent_started_event_without_a_saved_prompt() -> None:
     assert event.data["prompt"] is None
 
 
-def test_agent_finished_event_names_the_projects_skills_the_backend_loaded() -> None:
-    loaded = agent_finished_event(_Clock(), CALL, replace(RESULT, project_skills=("lictor",)))
-
-    assert loaded.data["project_skills"] == ["lictor"]
-    assert "project_skills" not in agent_finished_event(_Clock(), CALL, RESULT).data
-
-
 def test_a_started_call_takes_the_run_from_its_request_and_the_rest_from_its_task() -> None:
     @dataclass(frozen=True)
     class _Request:

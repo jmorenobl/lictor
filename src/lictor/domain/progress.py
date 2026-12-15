@@ -534,13 +534,6 @@ class RunProgress:
         self.by_model.add(event.data)
         owner = _owner_name(event)
         lines: list[str] = []
-        skills = event.data.get("project_skills")
-        if isinstance(skills, list) and skills:
-            names = ", ".join(str(name) for name in skills)
-            lines.append(
-                f"⚠ {owner}: el agente cargó skills del proyecto ({names}), y no debería: "
-                "comprueba la versión de Claude Code."
-            )
         if event.data.get("signal") == "error":
             again = (
                 "se repite"

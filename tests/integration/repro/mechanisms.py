@@ -73,7 +73,10 @@ MECHANISMS: dict[str, str] = {
     "agent/status-from-structured-output": (
         "An agent's status comes from structured fields, never from text."
     ),
-    "agent/no-user-settings": "The agent runs without the user's or the project's settings.",
+    "agent/persons-harness": (
+        "The agent runs with the person's harness, which `LICTOR_AGENT_ROLE` tells it runs under "
+        "Lictor, and without Lictor's own skill."
+    ),
     "agent/backend-down": "A backend that answers badly pauses the run and costs no scenario.",
     "agent/commands-from-controls": "The agent's commands come from the controls.",
     "agent/prompt-content": "The prompt gets the scenario whole, bounded, with what a person owns.",
