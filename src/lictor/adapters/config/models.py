@@ -44,7 +44,7 @@ from lictor.domain.survey import GROUPS_PLACEHOLDER
 
 ControlLevel = Literal["L1", "L2", "L4", "L5"]
 ReportFormat = Literal[
-    "exit-code", "junit", "mutation", "coverage", "complexity", "duplication", "api"
+    "exit-code", "junit", "mutation", "coverage", "complexity", "duplication", "api", "structure"
 ]
 ControlMode = Literal["block", "measure"]
 # When a control runs: in every attempt of a run, or only in `lictor check` (ADR-0007).

@@ -451,6 +451,11 @@ class GitCli(Vcs, Worktrees, TextSearch):
             path: self._hunks(base, head, path) for path in self._paths_kept(base, head, side=1)
         }
 
+    def added_paths(self, base: str, head: str) -> list[str]:
+        """List the paths `head` has and `base` didn't; a rename is a deletion and an addition."""
+        kept_in_base = set(self._paths_kept(base, head, side=0))
+        return [path for path in self._paths_kept(base, head, side=1) if path not in kept_in_base]
+
     def _paths_kept(self, base: str, head: str, side: int) -> list[str]:
         """The paths that differ between two commits and that one side still has: `side` 0 is
         `base`, 1 is `head`, as the modes of a raw diff come."""

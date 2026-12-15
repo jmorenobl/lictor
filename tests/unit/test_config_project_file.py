@@ -24,7 +24,17 @@ from lictor.domain.errors import ConfigError, ExitCode
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WRITTEN_BY_0_2_0 = REPO_ROOT / "tests" / "fixtures" / "lictor_0_2_0.json"
-PROFILE_IDS = ["lint", "format", "types", "unit", "coverage", "complexity", "duplication", "api"]
+PROFILE_IDS = [
+    "lint",
+    "format",
+    "types",
+    "unit",
+    "coverage",
+    "complexity",
+    "duplication",
+    "structure",
+    "api",
+]
 ADDED = {"id": "audit", "level": "L4", "run": "pip-audit", "report": "exit-code"}
 
 
@@ -38,7 +48,7 @@ def _python_project(root: Path) -> Path:
 
 def _with_controls(tmp_path: Path, controls: list[dict[str, object]]) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", "controls": controls}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "controls": controls}), "utf-8")
     return path
 
 
@@ -83,7 +93,7 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
 
     data["backend"]["max_turns"] = {"implement": 40}
     copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.4"):
+    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.5"):
         load_config(copied)
 
 
@@ -190,7 +200,16 @@ def test_the_stage_of_a_control_enters_the_fingerprint(tmp_path: Path) -> None:
 def test_enabled_false_drops_a_control_of_the_profile(tmp_path: Path) -> None:
     path = _with_controls(tmp_path, [{"id": "types", "enabled": False}])
 
-    assert _ids(path) == ["lint", "format", "unit", "coverage", "complexity", "duplication", "api"]
+    assert _ids(path) == [
+        "lint",
+        "format",
+        "unit",
+        "coverage",
+        "complexity",
+        "duplication",
+        "structure",
+        "api",
+    ]
 
 
 def test_an_id_the_profile_lacks_adds_a_control_at_the_end(tmp_path: Path) -> None:
@@ -212,6 +231,7 @@ def test_an_added_control_goes_after_the_one_written_before_it(tmp_path: Path) -
         "coverage",
         "complexity",
         "duplication",
+        "structure",
         "api",
     ]
 
@@ -307,7 +327,7 @@ def test_a_limit_goes_with_a_complexity_report_and_nothing_else(
 
 def _with_api(tmp_path: Path, api: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.4", "api": api}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "api": api}), "utf-8")
     return path
 
 
@@ -351,7 +371,7 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     still stop a run."""
     path = tmp_path / "lictor.json"
     payload = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "api": {"base": "origin/main"},
         "controls": [{"id": "api", "enabled": False}],
     }

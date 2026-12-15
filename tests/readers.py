@@ -11,6 +11,7 @@ from lictor.adapters.readers.coverage import CoverageReader
 from lictor.adapters.readers.duplication import DuplicationReader
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.adapters.readers.mutation import MutationReader
+from lictor.adapters.readers.structure import StructureReader
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.application.ports import ReportReaders
 from lictor.domain.model import CommandOutput
@@ -24,6 +25,7 @@ def all_readers() -> ReportReaders:
         complexity=ComplexityReader(),
         duplication=DuplicationReader(),
         api=ApiReader(),
+        structure=StructureReader(),
     )
 
 

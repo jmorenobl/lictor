@@ -54,7 +54,7 @@ def test_build_report_generates_markdown_with_metrics(tmp_path: Path) -> None:
             data={
                 "lictor_version": "0.1.0",
                 "cli_version": "claude-code 1.0.0",
-                "profile": "python-uv@0.4",
+                "profile": "python-uv@0.5",
                 "config_hash": "cfg123",
             },
         ),
@@ -2169,3 +2169,59 @@ def test_report_tells_the_second_run_of_a_green_registered_at_the_end_once(tmp_p
 
     line = "- Segunda pasada al final de la ejecución: probó IVA-001, IVA-002; `a/1`."
     assert section.count(line) == 1
+
+
+def _open_finding(**fields: object) -> dict[str, object]:
+    return {
+        "kind": "complexity",
+        "control": "complexity",
+        "path": "src/iva.py",
+        "line": 3,
+        "end_line": 20,
+        "subject": "`calcular`",
+        "key": "src/iva.py::calcular",
+        "amount": "12 (límite 10)",
+        "reason": None,
+        **fields,
+    }
+
+
+def test_the_design_section_names_what_stays_open_with_the_refactors_reason(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: the run's end measures afresh; the reason is the last refactor's for that key."""
+    run = _refactor_run("applied")
+    refactored = run[-2]
+    left = [_open_finding(reason="bajarla rompe la API pública")]
+    run[-2] = replace(refactored, data={**refactored.data, "open": left})
+    finished = run[-1]
+    run[-1] = replace(finished, data={**finished.data, "design_open": [_open_finding()]})
+
+    report = _report(tmp_path, run)
+
+    refactors = report.split("## Refactors")[1].split("##")[0]
+    assert (
+        "  - Abierto: complejidad: `src/iva.py:3` `calcular`: 12 (límite 10) "
+        "(motivo: bajarla rompe la API pública)"
+    ) in refactors
+    design = report.split("## Diseño")[1].split("##")[0]
+    assert (
+        "- complejidad: `src/iva.py:3` `calcular`: 12 (límite 10) "
+        "(motivo: bajarla rompe la API pública)"
+    ) in design
+
+
+@pytest.mark.parametrize(
+    ("design_open", "line"),
+    [(None, "- *Sin medir en este run.*"), ([], "- *Nada abierto en lo que cambió el trabajo.*")],
+)
+def test_the_design_section_says_when_nothing_was_measured_or_nothing_stays(
+    tmp_path: Path, design_open: list[object] | None, line: str
+) -> None:
+    run = _refactor_run("applied")
+    finished = run[-1]
+    run[-1] = replace(finished, data={**finished.data, "design_open": design_open})
+
+    design = _report(tmp_path, run).split("## Diseño")[1].split("##")[0]
+
+    assert line in design

@@ -104,6 +104,9 @@ class FakeVcs(Vcs):
     def removed_lines(self, tree: str) -> list[str]:
         return list(self._removed)
 
+    def added_paths(self, base: str, head: str) -> list[str]:
+        return []
+
     def commit_tree(
         self,
         tree: str,

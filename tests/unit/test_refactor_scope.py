@@ -16,8 +16,10 @@ from lictor.domain.refactor_scope import (
     NO_CODE,
     CodePaths,
     RefactorScope,
+    clone_key,
     code_paths_problem,
     excluded_everything,
+    function_key,
     out_of_scope,
     out_of_scope_reason,
     outside_counts,
@@ -25,10 +27,12 @@ from lictor.domain.refactor_scope import (
     outside_scope_text,
     refactor_need,
     refactor_scope,
+    scope_findings,
     scope_rule,
     skip_reason,
 )
-from lictor.domain.reports import Clone, CloneOccurrence, FunctionComplexity
+from lictor.domain.reports import Clone, CloneOccurrence, DeadModule, FunctionComplexity
+from lictor.domain.structure import Structure
 
 _CODE = CodePaths(("src/",))
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "refactors_pyverifactu_0_20_0.json"
@@ -462,3 +466,79 @@ def test_findings_only_outside_the_scope_are_nothing_and_are_counted() -> None:
 
     assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION)) == "nothing"
     assert outside_counts([over, duplication], scope) == Outside(2, 1)
+
+
+# Dead modules and scratch names (0.36.0).
+
+_STRUCTURE = CommandControl("structure", "L1", "medir", "structure", mode="measure")
+_SHADOWED = DeadModule("src/app/adapters.py", "shadowed", "src/app/adapters/__init__.py")
+_EMPTY = DeadModule("src/app/vacio.py", "empty")
+
+
+def test_a_module_shadowed_by_a_package_the_green_touched_may_only_be_deleted() -> None:
+    """GAT-001: the green wrote `adapters/`, and left `adapters.py` beside it (aip §6.1)."""
+    structure = Structure((_SHADOWED, _EMPTY))
+    scope = refactor_scope({"src/app/adapters/http.py": (LineSpan(1, 9),)}, _CODE, [structure])
+
+    assert scope.modules == (_SHADOWED,)
+    assert scope.deletable == frozenset({"src/app/adapters.py"})
+    deleted = TreeChange("src/app/adapters.py", "000000", "100644")
+    edited = _changed("src/app/adapters.py")
+    assert out_of_scope(scope, [deleted], _CODE) == []
+    assert out_of_scope(scope, [edited], _CODE) == ["src/app/adapters.py"]
+    assert "borrar sin editarlos: src/app/adapters.py" in out_of_scope_reason(["x"], scope)
+    assert "(src/app/adapters.py) solo puedes borrarlos, no editarlos" in scope_rule(scope)
+
+
+def test_a_dead_module_the_green_changed_is_named_and_may_be_edited() -> None:
+    scope = refactor_scope({"src/app/vacio.py": (LineSpan(1, 1),)}, _CODE, [Structure((_EMPTY,))])
+
+    assert scope.modules == (_EMPTY,)
+    assert scope.deletable == frozenset()
+    measured = {**_MEASURED, "structure": Measure(findings=Structure((_EMPTY,)))}
+    assert refactor_need(scope, measured, (_COMPLEXITY, _DUPLICATION, _STRUCTURE)) == "asked"
+
+
+def test_a_scratch_name_the_change_added_is_asked_even_with_no_control() -> None:
+    scope = refactor_scope(
+        {"tests/test_tmp_probe.py": (LineSpan(1, 3),)},
+        _CODE,
+        [],
+        added=["tests/test_tmp_probe.py", "tests/test_real.py"],
+    )
+
+    assert scope.scratch == ("tests/test_tmp_probe.py",)
+    assert refactor_need(scope, {}, ()) == "asked"
+
+
+def test_every_finding_gets_its_id_in_the_prompts_order() -> None:
+    over = OverLimit(10, (_f("src/app/a.py", 1, 5, "g", 14), _f("src/app/a.py", 8, 9, "g", 11)))
+    duplication = Duplication(50, 120, (_clone(("src/app/a.py", 1, 5), ("src/b.py", 1, 5)),))
+    structure = Structure((_SHADOWED,))
+    changed = {"src/app/a.py": (LineSpan(1, 9),), "src/app/adapters/x.py": (LineSpan(1, 1),)}
+    scope = refactor_scope(changed, _CODE, [over, duplication, structure], added=["src/tmp.py"])
+    measures = {
+        "complexity": Measure(findings=over),
+        "duplication": Measure(findings=duplication),
+        "structure": Measure(findings=structure),
+    }
+
+    found = scope_findings(scope, measures)
+
+    assert [i for i, _ in found] == ["C1", "C2", "D1", "M1", "N1"]
+    assert [f.key for _, f in found] == [
+        "src/app/a.py::g@1",
+        "src/app/a.py::g@8",
+        "clon:src/app/a.py,src/b.py",
+        "src/app/adapters.py",
+        "src/tmp.py",
+    ]
+    assert found[0][1].amount == "14 (límite 10)"
+    assert found[4][1].control is None
+
+
+def test_a_function_key_has_its_line_only_when_its_name_repeats() -> None:
+    one, other = _f("src/a.py", 1, 5, "f"), _f("src/a.py", 8, 9, "g")
+
+    assert function_key(one, [one, other]) == "src/a.py::f"
+    assert clone_key(_clone(("src/b.py", 1, 5), ("src/a.py", 1, 5))) == "clon:src/a.py,src/b.py"

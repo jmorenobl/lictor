@@ -8,8 +8,10 @@ from pathlib import Path
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.run_files import (
+    LictorTools,
     agent_files_dir,
     attempt_prefix,
+    lictor_tools_dir,
     save_prompt,
     unused_path,
 )
@@ -47,6 +49,7 @@ from lictor.domain.prompt_lists import (
     person_tests_rule,
     suppressions_rule,
 )
+from lictor.domain.removal import remove_text
 from lictor.domain.rules import error_for_agent
 
 _STOPPED_EARLY_NOTES: dict[str, str] = {
@@ -164,9 +167,12 @@ class ImplementScenario:
 
         # Only a control of the code that blocks is the implementer's to meet (ADR-0013, 0014).
         blocking = tuple(c for c in code_controls(request.controls) if c.mode == "block")
-        with agent_files_dir(request.project_root, _profile_files(request, blocking)) as files_dir:
+        with (
+            agent_files_dir(request.project_root, _profile_files(request, blocking)) as files_dir,
+            lictor_tools_dir(request.project_root) as tools,
+        ):
             files = str(files_dir) if files_dir is not None else None
-            prompt = self._prompt(request, raw_template, blocking, files)
+            prompt = self._prompt(request, raw_template, blocking, files, tools)
 
             prefix = attempt_prefix(
                 request.project_root, request.run_id, request.scenario.id.value, request.attempt + 1
@@ -183,7 +189,7 @@ class ImplementScenario:
                 prompt_sha=prompt_sha,
                 cwd=request.project_root,
                 model=request.model,
-                allowed_tools=agent_tools_with_files(request.allowed_tools, files),
+                allowed_tools=(*agent_tools_with_files(request.allowed_tools, files), tools.rule),
                 max_turns=request.max_turns,
                 timeout_s=request.timeout_s,
                 raw_path=raw_path,
@@ -224,6 +230,7 @@ class ImplementScenario:
         template: str,
         blocking: Sequence[CommandControl],
         files: str | None,
+        tools: LictorTools,
     ) -> str:
         measures = [
             replace(measure, command=command)
@@ -241,6 +248,7 @@ class ImplementScenario:
             "{protected}": ", ".join(request.paths_protected),
             "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "implement"),
             "{regla_supresiones}": suppressions_rule(request.suppressions, "implement"),
+            "{regla_borrar}": remove_text(tools.remove),
             "{regla_verdes}": greens_rule(len(request.green_ids), "implement")
             + guarded_rule(request.guarded_ids),
             "{regla_tests_persona}": person_tests_rule(request.person_tests),

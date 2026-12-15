@@ -805,12 +805,28 @@ def test_a_minimum_measured_with_a_profile_module_gets_the_profiles_files(
     )
 
     task = executor.run.call_args.args[0]
-    [rule] = task.allowed_tools
+    [rule] = _profile_rules(task)
     files = rule.removeprefix("Bash(uv run python ").removesuffix("/cobertura.py:*)")
     assert f"  - coverage: al menos 80 %, con `uv run python {files}/cobertura.py tests`." in (
         task.prompt
     )
     assert "{lictor_files}" not in task.prompt
+
+
+def _profile_rules(task: AgentTask) -> list[str]:
+    """The call's rules but Lictor's own, to delete files, which every implementer gets."""
+    return [rule for rule in task.allowed_tools if not rule.endswith("lictor_remove.py:*)")]
+
+
+def test_every_implementer_can_delete_files_with_lictors_command(tmp_path: Path) -> None:
+    """0.36.0: Edit and Write can't delete; Lictor's command, confined to the copy, can."""
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), check_commands=["tests"])
+
+    task = executor.run.call_args.args[0]
+    [remove] = [rule for rule in task.allowed_tools if rule.endswith("lictor_remove.py:*)")]
+    command = remove.removeprefix("Bash(").removesuffix(":*)")
+    assert f"- Para borrar un fichero, ejecuta `{command} <ruta> [<ruta>…]`" in task.prompt
+    assert "-I -B" in command
 
 
 def test_a_minimum_the_run_skips_is_not_told(tmp_path: Path) -> None:
@@ -855,7 +871,7 @@ def test_a_complexity_control_that_measures_is_not_the_implementers(tmp_path: Pa
 
     task = executor.run.call_args.args[0]
     assert "complejidad" not in task.prompt
-    assert list(task.allowed_tools) == []
+    assert _profile_rules(task) == []
 
 
 def test_one_that_blocks_tells_the_implementer_its_limit_and_how_to_measure(
@@ -875,7 +891,7 @@ def test_one_that_blocks_tells_the_implementer_its_limit_and_how_to_measure(
 
     task = executor.run.call_args.args[0]
     assert "ninguna función supere una complejidad ciclomática de 10. Mídela con `" in task.prompt
-    [rule] = task.allowed_tools
+    [rule] = _profile_rules(task)
     assert "{lictor_files}" not in rule
     assert "  - `tests`\n  - `uv run python " in task.prompt
     assert "Bash solo admite órdenes que empiecen por: `uv run python /" in task.prompt

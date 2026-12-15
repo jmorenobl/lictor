@@ -218,6 +218,14 @@ class ConflictDeclaration:
 
 
 @dataclass(frozen=True)
+class OpenDeclaration:
+    """What an agent wrote after `LICTOR: OPEN`: the id-to-reason pairs of its JSON object;
+    `domain/declared_open.py` reads and judges it. Only a person reads the reasons."""
+
+    reasons: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class AgentResult:
     """Result returned by an agent executor."""
 
@@ -237,6 +245,7 @@ class AgentResult:
     cli_version: str = ""  # as the backend reported it when the call started
     project_skills: tuple[str, ...] = ()  # the project's skills the backend loaded; never any
     bash_commands: tuple[str, ...] = ()  # what the agent gave Bash, in order, refused or not
+    declared_open: OpenDeclaration | None = None  # the last `LICTOR: OPEN` its answer wrote
 
 
 @dataclass(frozen=True)

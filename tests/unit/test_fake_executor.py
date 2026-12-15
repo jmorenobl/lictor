@@ -280,3 +280,21 @@ def test_a_refactor_has_a_mode_of_its_own(tmp_path: Path) -> None:
 
     assert fake.run(_refactor_task(tmp_path)).status == "rate_limited"
     assert fake.run(_sample_task(tmp_path, tmp_path / "raw.json")).status == "ok"
+
+
+def test_a_refactor_deletes_what_is_under_its_key_and_says_what_it_left_open(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: the agent can delete files, and may end with `LICTOR: OPEN`."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "tmp_probe.py").write_text("", encoding="utf-8")
+    fake = FakeExecutor(
+        files_to_delete={"refactor:IVA-001": ["src/tmp_probe.py"]},
+        answers={"refactor:IVA-001": 'LICTOR: OPEN {"C1": "es la tabla del BOE"}'},
+    )
+
+    res = fake.run(_refactor_task(tmp_path))
+
+    assert not (tmp_path / "src" / "tmp_probe.py").exists()
+    assert res.declared_open is not None
+    assert res.declared_open.reasons == (("C1", "es la tabla del BOE"),)

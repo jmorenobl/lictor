@@ -367,6 +367,8 @@ def test_a_record_carries_everything_but_the_scenario() -> None:
             "work": {},
         },
         "added": {"names": [], "modules": []},
+        "open": [],
+        "declared": {},
     }
 
 

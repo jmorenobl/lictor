@@ -7,6 +7,36 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **El umbral es el objetivo del refactor, y el run dice lo que quedó abierto (enmienda de 0.36.0
+  del ADR-0010).** El prompt del refactor numera cada hallazgo de lo que cambió su escenario
+  (`C1` una función por encima del límite, `D1` un clon, `M1` un módulo muerto, `N1` un nombre
+  provisional) y pide cerrarlo; lo que deje a propósito lo explica en una última línea
+  `LICTOR: OPEN {"C1": "motivo"}`. Lo abierto se mide, nunca se declara: un refactor que baja una
+  función sin llegar al límite se aplica, y el motivo solo lo lee la persona. `report.md` nombra
+  lo abierto de cada refactor y añade la sección «Diseño»; la última línea del run dice
+  «Diseño del trabajo: 1 función por encima de 10 sigue abierto (ver report.md).», o «Diseño: sin
+  medir en este run.» si nada midió HEAD, y `run.finished` lo guarda en `design_open`. El diseño
+  nunca bloquea un verde ni cambia el código de salida.
+- **Control `structure` en `python-uv@0.5`**: mide los módulos muertos, los que solo tienen su
+  docstring (salvo `__init__.py` y `conftest.py`) y los que tapa un paquete con su mismo nombre
+  (`x.py` junto a `x/__init__.py`). Mide sin bloquear, y un refactor no puede dejar más que su
+  verde. Un módulo tapado por un paquete que tocó el verde, el refactor puede borrarlo aunque el
+  verde no lo cambiara, y solo borrarlo.
+- **Nombres provisionales**: un fichero que añade un escenario con `tmp`, `probe`, `scratch` o
+  `debug` como palabra de su nombre (`test_tmp_probe.py`) se pide renombrar al refactor, en
+  cualquier perfil. Un fichero de tests se renombra, nunca se borra.
+- **El agente puede borrar ficheros.** El implementador y el refactor reciben una orden de Lictor,
+  `lictor_remove.py`, que borra solo dentro de su copia (ni directorios, ni `.git`, ni `.lictor`;
+  todo o nada). Mover un fichero es crearlo con Write y borrar el viejo.
+
+### Cambiado
+
+- **`python-uv@0.4` ya no existe: usa `python-uv@0.5`**, que añade el control `structure`.
+- **El control `api` de `python-uv` no cuenta un módulo tapado por un paquete**: el import llega
+  al paquete, así que borrar el módulo no rompe ningún nombre público.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

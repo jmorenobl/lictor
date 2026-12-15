@@ -70,6 +70,7 @@ from lictor.domain.model import (
     TurnLimits,
 )
 from lictor.domain.progress import node_text
+from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
 from lictor.orchestration.graph import (
     DURABILITY,
@@ -675,11 +676,75 @@ def test_a_green_lictors_fix_saved_leaves_its_reports_where_its_readers_look(
     final = _run_to_the_end(context, "20261208-100000-0071")
 
     assert final["exit_code"] == 0, final.get("exit_reason")
-    for key in ("verified_step", "refactor_baseline_step"):
-        step = tmp_path / final[key]
+    for key, value in (
+        ("verified_step", final["verified_step"]),
+        ("head_measures", final["head_measures"]["step"]),
+    ):
+        step = tmp_path / value
         assert step.name == "fixed-verify", key
         assert (step / "acceptance.xml").is_file(), key
         assert (step / "control_unit.xml").is_file(), key
+
+
+class _StructureRunner(DynamicTestRunner):
+    """`estructura {out}` reports every empty module under `src/`, as the profile's would."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if list(cmd)[:1] == ["estructura"]:
+            modules = [
+                {"file": path.relative_to(cwd).as_posix(), "kind": "empty"}
+                for path in sorted((cwd / "src").glob("*.py"))
+                if not path.read_text(encoding="utf-8").strip()
+            ]
+            Path(cmd[1]).write_text(json.dumps({"modules": modules}), encoding="utf-8")
+            return CommandOutput(returncode=0, stdout="", stderr="", duration_ms=1)
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def _with_structure(tmp_path: Path, files: dict[str, dict[str, str]]) -> GraphContext:
+    context = _setup_test_environment(tmp_path, FakeExecutor(files_to_write=files))
+    structure = CommandControl("structure", "L1", "estructura {out}", "structure", mode="measure")
+    context = replace(
+        context, controls=[*context.controls, structure], code_paths=CodePaths(("src/",))
+    )
+    context.verify_attempt.environment = PlainEnvironment(_StructureRunner(tmp_path))
+    return context
+
+
+def test_a_run_that_leaves_a_finding_open_exits_0_and_its_last_line_names_it(
+    tmp_path: Path,
+) -> None:
+    """0.36.0, ADR-0010 point 4: the run never blocks a green for design; it tells what stayed."""
+    files = {**GOOD_FILES, "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""}}
+    context = _with_structure(tmp_path, files)
+
+    final = _run_to_the_end(context, "20261215-100000-0001")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert (
+        "Diseño del trabajo: 1 módulo muerto sigue abierto (ver report.md)."
+        in (final["exit_reason"])
+    )
+    [finished] = [
+        json.loads(line)
+        for line in (tmp_path / ".lictor" / "journal.jsonl").read_text("utf-8").splitlines()
+        if '"lictor.run.finished.v1"' in line
+    ]
+    [open_module] = finished["data"]["design_open"]
+    assert (open_module["kind"], open_module["path"]) == ("empty", "src/vacio.py")
+
+
+def test_a_run_whose_work_leaves_nothing_open_says_nothing_of_its_design(tmp_path: Path) -> None:
+    final = _run_to_the_end(_with_structure(tmp_path, GOOD_FILES), "20261215-100000-0002")
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    assert "Diseño" not in final["exit_reason"]
 
 
 def test_graph_mode_cheat(tmp_path: Path) -> None:

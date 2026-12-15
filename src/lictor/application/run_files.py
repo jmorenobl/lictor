@@ -9,12 +9,15 @@ never reused: a retry, a resume or a repeated verification gets an `-rN` suffix.
 import contextlib
 import fcntl
 import hashlib
+import importlib.resources
 import os
 import shlex
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
@@ -22,6 +25,7 @@ from lictor.application.ports import Vcs
 from lictor.application.seal import hash_file, hash_tree
 from lictor.domain.errors import CleanupError, EnvironmentUnavailableError, RunInProgressError
 from lictor.domain.model import CommandOutput
+from lictor.domain.removal import REMOVE_SCRIPT, remove_command, remove_rule
 from lictor.domain.rules import retired_to_prune, runs_to_prune
 from lictor.domain.run_standing import EntryKind
 
@@ -435,6 +439,28 @@ def agent_files_dir(
             if source.is_file() and not source.is_symlink():
                 shutil.copyfile(source, tmp / name)
         yield tmp
+
+
+@dataclass(frozen=True)
+class LictorTools:
+    """Lictor's own tools for one agent call: the command that deletes files, and its rule."""
+
+    remove: str  # the command, before the paths
+    rule: str  # the Bash rule that allows it
+
+
+@contextlib.contextmanager
+def lictor_tools_dir(project_root: Path) -> Iterator[LictorTools]:
+    """Yield Lictor's tools copied for one call, outside the project and the copy (0.36.0).
+
+    Apart from the profile's files: their rules drop when the profile has none, and this one
+    never does. The command runs with Lictor's interpreter, so no profile has to provide one.
+    """
+    source = importlib.resources.files("lictor.tools").joinpath(REMOVE_SCRIPT)
+    with scratch_dir(project_root, "tools-") as tmp:
+        (tmp / REMOVE_SCRIPT).write_bytes(source.read_bytes())
+        command = remove_command(sys.executable, str(tmp))
+        yield LictorTools(command, remove_rule(command))
 
 
 def fill_report_paths(parts: Sequence[tuple[str, Path]]) -> list[str]:

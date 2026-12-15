@@ -52,7 +52,7 @@ def _workspace(root: Path, pyproject: str = VIRTUAL, **lictor: object) -> Path:
             MEMBER.format(name=name, requires=requires), encoding="utf-8"
         )
     (root / "lictor.json").write_text(
-        json.dumps({"profile": "python-uv@0.4", **lictor}), encoding="utf-8"
+        json.dumps({"profile": "python-uv@0.5", **lictor}), encoding="utf-8"
     )
     return root
 

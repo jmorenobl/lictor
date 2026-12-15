@@ -102,9 +102,9 @@ def test_the_refactor_hears_what_its_green_left_and_lowering_it_is_applied(
 
     assert green_ids(root) == ALL
     [first] = agent.prompts["refactor:IVA-001"]
-    assert "- src/iva/__init__.py:" in first
+    assert "- C1 src/iva/__init__.py:" in first
     assert "`_clasifica`: 12" in first
-    assert "Baja al menos una" in first
+    assert "es tu objetivo" in first
     assert "{lictor_files}" not in first
     assert any(
         "_clasifica" in line and line.lstrip().startswith("12") for line in measured[0].splitlines()

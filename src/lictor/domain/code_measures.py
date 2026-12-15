@@ -5,7 +5,7 @@ same four things: what the green left, or that it left nothing; what to do with 
 verification discards; and how to measure it alone, before editing and when done.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -20,6 +20,24 @@ WHOLE_PROJECT: Final[str] = (
     "Mide todo el proyecto y sirve para comprobar el total; lo que se te pide es solo lo "
     "nombrado arriba."
 )
+
+
+# How many findings a message names before it only counts the rest.
+NAMED: Final[int] = 20
+
+
+def named_lines[T](
+    findings: Sequence[T], line: Callable[[T], str], ids: Sequence[str] = ()
+) -> list[str]:
+    """The lines of the first `NAMED` findings, each with its id if given (0.36.0), and how many
+    more there are."""
+    lines = [
+        f"- {ids[i] + ' ' if i < len(ids) and ids[i] else ''}{line(finding)}"
+        for i, finding in enumerate(findings[:NAMED])
+    ]
+    if len(findings) > NAMED:
+        lines.append(f"- y {len(findings) - NAMED} más")
+    return lines
 
 
 @dataclass(frozen=True)

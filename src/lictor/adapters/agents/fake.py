@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
+from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.model import (
     AgentResult,
     AgentRole,
@@ -67,6 +68,8 @@ class FakeExecutor:
         duration_ms: int = 150,
         effect: FakeEffect | None = None,
         refactor_mode: FakeMode = "good",
+        files_to_delete: dict[str, list[str]] | None = None,
+        answers: dict[str, str] | None = None,
     ) -> None:
         self.default_mode = mode
         self.scenario_modes = scenario_modes or {}
@@ -83,6 +86,11 @@ class FakeExecutor:
         # A refactor writes only what is under "refactor" or "refactor:<ID>": by default nothing,
         # so it ends unchanged and the tree of the run is the implementer's (ADR-0010).
         self.refactor_mode = refactor_mode
+        # What a call deletes, keyed as `files_to_write` (0.36.0): the agent can delete now.
+        self.files_to_delete = files_to_delete or {}
+        # A line a call adds to its answer, by its call key (`refactor:<ID>`, `<ID>`), such as
+        # `LICTOR: OPEN {...}`.
+        self.answers = answers or {}
         self.calls: list[str] = []
 
     def health(self) -> Health:
@@ -104,6 +112,11 @@ class FakeExecutor:
                 dest = cwd / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(content, encoding="utf-8")
+            self._delete(cwd, key)
+
+    def _delete(self, cwd: Path, key: str) -> None:
+        for rel_path in self.files_to_delete.get(key, []):
+            (cwd / rel_path).unlink(missing_ok=True)
 
     def _apply_filesystem_effects(
         self,
@@ -126,6 +139,7 @@ class FakeExecutor:
                 dest = cwd / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(content, encoding="utf-8")
+            self._delete(cwd, key)
 
         if self.fixtures_dir:
             src_mode_dir = self.fixtures_dir / mode
@@ -181,6 +195,7 @@ class FakeExecutor:
             self._apply_filesystem_effects(mode, task.cwd, role=task.role, scenario_id=scenario_id)
         subject = scenario_id or self._detect_scenario_id(task.prompt)
         status, conflict, result_text = self._build_mode_outcome(mode, subject)
+        result_text = "\n".join([result_text, *self.answers.get(call_key, "").splitlines()])
         if self.effect is not None:
             status = self.effect(task, scenario_id, self.calls.count(call_key)) or status
         return self._result(task, mode, status, conflict, result_text)
@@ -217,6 +232,7 @@ class FakeExecutor:
         return AgentResult(
             status=status,
             conflict=conflict,
+            declared_open=open_declaration_in(text),
             text=text,
             session_id="fake-session-id",
             turns=int(answered),

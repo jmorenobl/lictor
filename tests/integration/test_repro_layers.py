@@ -97,6 +97,10 @@ WITH_REFACTOR = {
     "test_v0_31_0_quarantine": (
         "test_a_quarantine_a_later_refactors_code_meets_leaves_it_as_a_collateral",
     ),
+    # The threshold as goal, the delete command and what stays open (0.36.0).
+    "test_v0_36_0_design": (
+        "test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays",
+    ),
 }
 
 
@@ -135,7 +139,7 @@ def test_what_a_mark_asks_for(marks: set[str], expected: bool) -> None:
 
 
 def test_the_light_project_drops_only_the_controls_it_names(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.4"}
+    written: dict[str, object] = {"profile": "python-uv@0.5"}
     (tmp_path / "lictor.json").write_text(json.dumps(written), encoding="utf-8")
     whole = load_config(tmp_path)
 
@@ -150,7 +154,7 @@ def test_the_light_project_drops_only_the_controls_it_names(tmp_path: Path) -> N
 def test_a_case_that_names_either_of_the_pair_keeps_both(tmp_path: Path, named: str) -> None:
     """ADR-0008: dropping unit alone leaves coverage reading nothing, and that exits 10."""
     written: dict[str, object] = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "controls": [{"id": named, "mode": "block"}],
     }
     (tmp_path / "lictor.json").write_text(json.dumps(light_config(written)), encoding="utf-8")
@@ -164,7 +168,7 @@ def test_a_case_that_names_either_of_the_pair_keeps_both(tmp_path: Path, named: 
 @pytest.mark.parametrize("dropped", ["unit", "coverage"])
 def test_a_case_that_drops_either_of_the_pair_drops_both(tmp_path: Path, dropped: str) -> None:
     written: dict[str, object] = {
-        "profile": "python-uv@0.4",
+        "profile": "python-uv@0.5",
         "controls": [{"id": dropped, "enabled": False}],
     }
     (tmp_path / "lictor.json").write_text(json.dumps(light_config(written)), encoding="utf-8")
@@ -198,7 +202,7 @@ def test_who_keeps_the_refactor(marks: set[str], expected: bool) -> None:
 
 
 def test_a_case_turns_the_refactor_off_unless_it_decides_it(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.4"}
+    written: dict[str, object] = {"profile": "python-uv@0.5"}
     (tmp_path / "lictor.json").write_text(json.dumps(without_refactor(written)), encoding="utf-8")
     assert load_config(tmp_path).refactor.enabled is False
 

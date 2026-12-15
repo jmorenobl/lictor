@@ -11,6 +11,7 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event
+from lictor.domain.open_findings import OpenFinding
 from lictor.domain.refactor import NOTHING_ADDED, REFACTORED, Added, RefactorRecord
 from lictor.domain.rewritten import (
     DRIVER_COMMIT_MESSAGE,
@@ -39,6 +40,9 @@ class CommitRefactorRequest:
     # it is the work's, and only what was there before is flagged (S88).
     base: str | None = None
     base_ref: str | None = None
+    # What it left open, measured on its tree, and the reasons it declared (0.36.0).
+    open: tuple[OpenFinding, ...] | None = ()
+    declared: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,8 @@ class CommitRefactor:
                     collateral=tuple(request.collateral),
                     rewritten=self._rewritten(request, candidate.parent, own),
                     added=request.added,
+                    open=request.open,
+                    declared=request.declared,
                 ),
             )
         )

@@ -1,7 +1,7 @@
 {
   "name": "python-uv",
-  "version": "0.4",
-  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos"},
+  "version": "0.5",
+  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos", "0.4": "mide los módulos muertos (vacíos o tapados por un paquete) con el control structure"},
   "status": "stable",
   "detect": ["pyproject.toml"],
   "paths": {
@@ -24,6 +24,7 @@
     {"id": "coverage", "level": "L2", "reads": "unit", "adds": "--cov={source} --cov-branch --cov-fail-under=0 --cov-report=json:{out}", "report": "coverage", "mode": "measure", "when_plugin": "pytest_cov.plugin", "agent_run": "uv run python -I -B {lictor_files}/lictor_coverage.py tests/unit -q"},
     {"id": "complexity", "level": "L1", "run": "uv run python -I -B -m lictor_complexity {source} --out {out}", "report": "complexity", "mode": "measure", "limit": 10, "agent_run": "uv run python -I -B {lictor_files}/lictor_complexity.py {source}"},
     {"id": "duplication", "level": "L1", "run": "uv run python -I -B -m lictor_duplication {source} --out {out}", "report": "duplication", "mode": "measure", "agent_run": "uv run python -I -B {lictor_files}/lictor_duplication.py {source}"},
+    {"id": "structure", "level": "L1", "run": "uv run python -I -B -m lictor_structure {source} --out {out}", "report": "structure", "mode": "measure", "agent_run": "uv run python -I -B {lictor_files}/lictor_structure.py {source}"},
     {"id": "api", "level": "L1", "run": "uv run python -I -B -m lictor_api {source} --out {out}", "report": "api", "mode": "measure"}
   ],
   "suppressions": ["# noqa", "# type: ignore", "# pragma: no cover"],
@@ -76,7 +77,7 @@
     ],
     "files_dir_command": "{env_dir}/bin/python -I -B -c 'import sysconfig; print(sysconfig.get_path(\"purelib\"))'",
     "plugins_noted": {"pytest_randomly": "baraja el orden de los tests y cambia la semilla al azar de cada orden", "random_order.plugin": "baraja el orden de los tests"},
-    "files": ["python_uv/lictor_project_path.py", "python_uv/lictor_metadata.py", "python_uv/lictor_outcome.py", "python_uv/lictor_impostor.py", "python_uv/lictor_gherkin.py", "python_uv/lictor_targets.py", "python_uv/lictor_doubles.py", "python_uv/lictor_complexity.py", "python_uv/lictor_duplication.py", "python_uv/lictor_coverage.py", "python_uv/lictor_survey.py", "python_uv/lictor_api.py", "python_uv/lictor_with_src.py", "python_uv/lictor_deprecations.py", "python_uv/lictor_module_names.py"]
+    "files": ["python_uv/lictor_project_path.py", "python_uv/lictor_metadata.py", "python_uv/lictor_outcome.py", "python_uv/lictor_impostor.py", "python_uv/lictor_gherkin.py", "python_uv/lictor_targets.py", "python_uv/lictor_doubles.py", "python_uv/lictor_complexity.py", "python_uv/lictor_duplication.py", "python_uv/lictor_structure.py", "python_uv/lictor_coverage.py", "python_uv/lictor_survey.py", "python_uv/lictor_api.py", "python_uv/lictor_with_src.py", "python_uv/lictor_deprecations.py", "python_uv/lictor_module_names.py"]
   },
   "survey": {
     "run": "uv run python -I -B -m lictor_survey {source} --in {in} --out {out}",
@@ -100,7 +101,7 @@
     "interface_impostor": {"variable": "LICTOR_IMPOSTOR", "gherkin": "LICTOR_GHERKIN", "control": "control", "modes": ["mas", "menos"]},
     "targets": "LICTOR_TARGETS"
   },
-  "agent_tools": ["Bash(uv run pytest:*)", "Bash(uv run ruff:*)", "Bash(uv run mypy:*)", "Bash(uv run python -I -B {lictor_files}/lictor_complexity.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_coverage.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_duplication.py:*)"],
+  "agent_tools": ["Bash(uv run pytest:*)", "Bash(uv run ruff:*)", "Bash(uv run mypy:*)", "Bash(uv run python -I -B {lictor_files}/lictor_complexity.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_coverage.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_duplication.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_structure.py:*)"],
   "hints": "Python {requires-python}, gestor uv, tests con pytest. El código va en {source}/<paquete>/.",
   "code_paths": ["{source}/"],
   "sources": {"root": "src", "workspace": {"file": "pyproject.toml", "table": "tool.uv.workspace", "project": "project"}},

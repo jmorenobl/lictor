@@ -81,7 +81,8 @@ def test_a_refactor_of_its_scenarios_file_and_a_new_one_is_applied(
 ) -> None:
     def refactor(task: AgentTask, scenario_id: str, attempt: int) -> None:
         good_refactor(task, scenario_id, attempt)
-        write(task.cwd, f"src/iva/apoyo_{scenario_id.lower().replace('-', '_')}.py", '"""A."""\n')
+        # With code: a module with only its docstring is dead, and `structure` (0.36.0) discards it.
+        write(task.cwd, f"src/iva/apoyo_{scenario_id.lower().replace('-', '_')}.py", "APOYO = 1\n")
 
     root = _project(make_project)
 

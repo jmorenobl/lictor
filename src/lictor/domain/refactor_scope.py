@@ -18,12 +18,15 @@ from typing import Literal
 
 from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CommandControl
-from lictor.domain.duplication import Duplication
+from lictor.domain.duplication import Duplication, clone_line
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import TreeChange
+from lictor.domain.open_findings import ID_LETTER, FindingKind, OpenFinding
 from lictor.domain.refactor import Findings, Measure, Outside, SkipReason
-from lictor.domain.reports import Clone, FunctionComplexity
+from lictor.domain.reports import Clone, DeadModule, FunctionComplexity
 from lictor.domain.rules import path_within
+from lictor.domain.scratch import scratch_paths
+from lictor.domain.structure import Structure, module_line
 
 REFACTOR_SCOPE = "L0-alcance"
 
@@ -81,11 +84,25 @@ class RefactorScope:
     clone_files: frozenset[str]  # the other code files of the clones it names
     functions: tuple[FunctionComplexity, ...] = ()  # above the limit, on the green's lines
     clones: tuple[Clone, ...] = ()  # with a place on the green's lines
+    # Dead modules of the green's files, or shadowed by a package with a file there (0.36.0).
+    modules: tuple[DeadModule, ...] = ()
+    scratch: tuple[str, ...] = ()  # the files the green added with a scratch name
 
     @property
     def allowed(self) -> frozenset[str]:
         """The code files that already exist and the refactor may change."""
         return self.files | self.clone_files
+
+    @property
+    def deletable(self) -> frozenset[str]:
+        """The dead modules outside `allowed` the refactor may delete, and only delete: a module
+        shadowed by a package the green touched, which the green itself didn't change."""
+        return frozenset(m.file for m in self.modules) - self.allowed
+
+    @property
+    def names_any(self) -> bool:
+        """Whether there is anything to ask: a finding of any kind."""
+        return bool(self.functions or self.clones or self.modules or self.scratch)
 
     def functions_of(self, over: OverLimit | None) -> list[FunctionComplexity]:
         """The functions of one measure the prompt names, as that measure orders them."""
@@ -109,21 +126,38 @@ def _clone_touched(changed: ChangedLines, clone: Clone) -> bool:
 
 
 def refactor_scope(
-    changed: ChangedLines, code: CodePaths, findings: Iterable[Findings]
+    changed: ChangedLines,
+    code: CodePaths,
+    findings: Iterable[Findings],
+    added: Iterable[str] = (),
 ) -> RefactorScope:
-    """The scope of a refactor, from what its green changed and what its verification found.
+    """The scope of a refactor, from what a change wrote and what the measures found.
 
-    A function is named when a line of it is on the green's lines, a nested one and the one that
+    A function is named when a line of it is on the change's lines, a nested one and the one that
     holds it alike: both are what the agent reads there. A clone is named when one of its places
-    is, and its other places open their files. Without a measure nothing is named, and the files
-    come from the diff alone.
+    is, and its other places open their files. A dead module is named when the change changed it,
+    or a file of the package that shadows it; a file the change added (`added`) with a scratch
+    name is named too. Without a measure nothing of it is named, and the files come from the diff
+    alone.
     """
     found = list(findings)
     functions = _named_functions(changed, _of(found, OverLimit))
     clones = _named_clones(changed, _of(found, Duplication))
     files = frozenset(path for path in changed if code.holds(path))
     reached = frozenset(o.file for clone in clones for o in clone.occurrences if code.holds(o.file))
-    return RefactorScope(files, reached - files, functions, clones)
+    modules = tuple(
+        m for s in _of(found, Structure) for m in s.modules if _module_touched(changed, m)
+    )
+    return RefactorScope(files, reached - files, functions, clones, modules, scratch_paths(added))
+
+
+def _module_touched(changed: ChangedLines, module: DeadModule) -> bool:
+    if module.file in changed:
+        return True
+    if module.by is None:
+        return False
+    package = module.by.rsplit("/", 1)[0] + "/"
+    return any(path.startswith(package) for path in changed)
 
 
 def _named_functions(
@@ -171,13 +205,12 @@ def refactor_need(
     failed, or its report wasn't valid) says nothing of what there is to do.
     """
     if not code:
-        return "no_controls"
+        # A scratch name is git's, measured with no control (0.36.0).
+        return "asked" if scope.scratch else "no_controls"
     measured = [baseline.get(control.id) for control in code]
     if any(m is None or m.findings is None for m in measured):
         return "unmeasured"
-    if scope.functions or scope.clones:
-        return "asked"
-    return "nothing"
+    return "asked" if scope.names_any else "nothing"
 
 
 def skip_reason(need: RefactorNeed) -> SkipReason | None:
@@ -199,13 +232,17 @@ def out_of_scope(scope: RefactorScope, changes: Sequence[TreeChange], code: Code
     """The code files that already existed, the refactor changed and its scope doesn't allow.
 
     A new file is never outside: what is taken out of the scenario's files goes somewhere. A file
-    deleted, or moved (a deletion and an addition), is changed like any other.
+    deleted, or moved (a deletion and an addition), is changed like any other. A dead module the
+    scope names outside its files may be deleted, and nothing else (0.36.0).
     """
     return sorted(
         {
             change.path
             for change in changes
-            if code.holds(change.path) and not change.is_new and change.path not in scope.allowed
+            if code.holds(change.path)
+            and not change.is_new
+            and change.path not in scope.allowed
+            and not (change.is_deleted and change.path in scope.deletable)
         }
     )
 
@@ -213,10 +250,13 @@ def out_of_scope(scope: RefactorScope, changes: Sequence[TreeChange], code: Code
 def out_of_scope_reason(outside: Sequence[str], scope: RefactorScope) -> str:
     """Why a refactor that left its scope is discarded: which files, and which it may change."""
     allowed = ", ".join(sorted(scope.allowed)) or "ninguno"
+    deletable = (
+        f"; borrar sin editarlos: {', '.join(sorted(scope.deletable))}" if scope.deletable else ""
+    )
     return (
         "El refactor cambia ficheros de código que este escenario no cambió: "
         f"{', '.join(outside)}. De código solo puede cambiar los que ya existen entre estos: "
-        f"{allowed}; y crear ficheros nuevos."
+        f"{allowed}{deletable}; y crear ficheros nuevos."
     )
 
 
@@ -235,12 +275,20 @@ def scope_rule(scope: RefactorScope) -> str:
         if reached
         else ""
     )
+    deletable = ", ".join(sorted(scope.deletable))
+    dead = (
+        f". Los módulos muertos que se nombran abajo fuera de esos ficheros ({deletable}) solo "
+        "puedes borrarlos, no editarlos"
+        if deletable
+        else ""
+    )
     return (
         f"- Este refactor mejora lo que cambió el escenario. De código solo puedes modificar "
-        f"{files}{clones}. Puedes crear ficheros nuevos para lo que saques de ellos, y los tests "
-        "unitarios pueden seguir al código que muevas. Modificar, mover o borrar cualquier otro "
-        "fichero de código que ya exista descarta el refactor. Si un cambio te obligaría a tocar "
-        "otro fichero de código, por ejemplo a quien importa lo que mueves, no hagas ese cambio."
+        f"{files}{clones}{dead}. Puedes crear ficheros nuevos para lo que saques de ellos, y los "
+        "tests unitarios pueden seguir al código que muevas. Modificar, mover o borrar cualquier "
+        "otro fichero de código que ya exista descarta el refactor. Si un cambio te obligaría a "
+        "tocar otro fichero de código, por ejemplo a quien importa lo que mueves, no hagas ese "
+        "cambio."
     )
 
 
@@ -279,3 +327,92 @@ def code_paths_problem(code: Sequence[str], writable: Sequence[str]) -> str | No
         f"({', '.join(code)}): la puerta L0-alcance del refactor no comprobaría nada. Añade a "
         "paths.writable la ruta donde está el código."
     )
+
+
+def function_key(function: FunctionComplexity, among: Sequence[FunctionComplexity]) -> str:
+    """What ties a declared reason to a function: its file and name, and its line when another
+    function of the file has the same name (a report may name methods without their class)."""
+    repeated = sum(1 for f in among if f.file == function.file and f.function == function.function)
+    line = f"@{function.line}" if repeated > 1 else ""
+    return f"{function.file}::{function.function}{line}"
+
+
+def clone_key(clone: Clone) -> str:
+    """What ties a declared reason to a clone: the files of its places."""
+    return "clon:" + ",".join(sorted({o.file for o in clone.occurrences}))
+
+
+def scope_findings(
+    scope: RefactorScope, measures: Mapping[str, Measure]
+) -> tuple[tuple[str, OpenFinding], ...]:
+    """Every finding the scope names, with its id in the prompt (`C1`, `D1`, `M1`, `N1`).
+
+    The order is the prompt's: the functions and the clones as each measure orders them, then the
+    modules, then the scratch names. The control of each is the one whose measure holds it.
+    """
+    found = [
+        *(f for cid, m in measures.items() for f in _functions_named(scope, cid, m.findings)),
+        *(f for cid, m in measures.items() for f in _clones_named(scope, cid, m.findings)),
+        *(f for cid, m in measures.items() for f in _modules_named(scope, cid, m.findings)),
+        *(OpenFinding("scratch", None, path, path, path) for path in scope.scratch),
+    ]
+    return _with_ids(found)
+
+
+def _functions_named(scope: RefactorScope, cid: str, found: object) -> list[OpenFinding]:
+    if not isinstance(found, OverLimit):
+        return []
+    return [_function_finding(cid, f, found) for f in scope.functions_of(found)]
+
+
+def _clones_named(scope: RefactorScope, cid: str, found: object) -> list[OpenFinding]:
+    if not isinstance(found, Duplication):
+        return []
+    return [_clone_finding(cid, c) for c in scope.clones_of(found)]
+
+
+def _modules_named(scope: RefactorScope, cid: str, found: object) -> list[OpenFinding]:
+    if not isinstance(found, Structure):
+        return []
+    return [_module_finding(cid, m) for m in found.modules if m in scope.modules]
+
+
+def _with_ids(findings: Sequence[OpenFinding]) -> tuple[tuple[str, OpenFinding], ...]:
+    counts: dict[str, int] = {}
+    labelled: list[tuple[str, OpenFinding]] = []
+    for finding in findings:
+        letter = ID_LETTER[finding.kind]
+        counts[letter] = counts.get(letter, 0) + 1
+        labelled.append((f"{letter}{counts[letter]}", finding))
+    return tuple(labelled)
+
+
+def _function_finding(cid: str, function: FunctionComplexity, over: OverLimit) -> OpenFinding:
+    return OpenFinding(
+        "complexity",
+        cid,
+        function.file,
+        f"`{function.function}`",
+        function_key(function, over.functions),
+        function.line,
+        function.last_line,
+        f"{function.complexity} (límite {over.limit})",
+    )
+
+
+def _clone_finding(cid: str, clone: Clone) -> OpenFinding:
+    first = clone.occurrences[0]
+    return OpenFinding(
+        "duplication",
+        cid,
+        first.file,
+        clone_line(clone),
+        clone_key(clone),
+        first.first_line,
+        first.last_line,
+    )
+
+
+def _module_finding(cid: str, module: DeadModule) -> OpenFinding:
+    kind: FindingKind = module.kind
+    return OpenFinding(kind, cid, module.file, module_line(module), module.file)

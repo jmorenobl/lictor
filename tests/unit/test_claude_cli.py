@@ -247,8 +247,22 @@ class TestClaudeCLIRun:
             "CLAUDE_CONFIG_DIR": "/home/u/.claude-work",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
             "DISABLE_AUTOUPDATER": "1",
+            "LICTOR_REMOVE_ROOT": str(tmp_path),
             "PATH": "/usr/bin",
         }
+
+    def test_the_delete_command_is_confined_to_the_calls_copy_never_the_callers(
+        self, tmp_path: Path
+    ) -> None:
+        """0.36.0: `LICTOR_REMOVE_ROOT` is the task's directory, whatever the caller had."""
+        cli, runner = _cli(_output(json.dumps(_result())))
+        caller = {"LICTOR_REMOVE_ROOT": "/", "PATH": "/usr/bin"}
+        with patch.dict(os.environ, caller, clear=True):
+            cli.run(_sample_task(tmp_path, tmp_path / "raw.json"))
+
+        env = runner.calls[0]["env"]
+        assert isinstance(env, dict)
+        assert env["LICTOR_REMOVE_ROOT"] == str(tmp_path)
 
     def test_what_is_due_is_the_calls_never_the_callers(self, tmp_path: Path) -> None:
         """ADR-0026: `LICTOR_DUE` is set from the task, or removed; never inherited."""

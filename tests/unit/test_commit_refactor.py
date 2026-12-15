@@ -64,6 +64,8 @@ def test_it_moves_the_branch_and_records_the_refactor_only() -> None:
             "work": {},
         },
         "added": {"names": [], "modules": []},
+        "open": [],
+        "declared": {},
     }
     vcs.line_origins.assert_not_called()
 

@@ -968,7 +968,7 @@ def agent_tools_with_files(tools: Sequence[str], files_dir: str | None) -> tuple
 
 # The reports of a control that measures the code itself, whose findings the refactor's prompt
 # names: the functions above a limit (ADR-0013) and the clones (ADR-0014).
-CODE_REPORTS: Final[frozenset[str]] = frozenset({"complexity", "duplication"})
+CODE_REPORTS: Final[frozenset[str]] = frozenset({"complexity", "duplication", "structure"})
 
 
 def code_controls(controls: Sequence[Control]) -> tuple[CommandControl, ...]:
