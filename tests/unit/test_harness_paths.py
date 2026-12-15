@@ -1,6 +1,7 @@
 """The harness's paths a run protects and the person's local files it brings (0.37.0, P3)."""
 
 import hashlib
+import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import replace
@@ -21,6 +22,7 @@ from lictor.application.harness import (
     harness_named,
 )
 from lictor.application.ports import Vcs
+from lictor.application.run_files import agent_workspace
 from lictor.application.usecases.agent_turn import AgentCopy, local_data
 from lictor.domain.harness_paths import IN_HEAD, LINK, LOCAL_FILE_BYTES, TOO_BIG
 from lictor.domain.model import AgentStatus, AgentTask, TreeEntry
@@ -306,3 +308,51 @@ def test_a_call_without_local_files_declares_none(project: Path) -> None:
     assert outcome.local_changed == ()
     assert local_data(outcome) == {}
     assert outcome.agent_result.harness == replace(FAKE_HARNESS, model="m")
+
+
+# What `agent_workspace` writes of the local files over a copy whose tree is in their way.
+
+
+def _commit_link(root: Path, path: str, target: Path) -> None:
+    shutil.rmtree(root / ".claude")  # the fixture's local file, which the link replaces
+    link = root / path
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    _git(root, "add", path)
+    _git(root, "commit", "-qm", f"enlace {path}")
+
+
+@pytest.mark.parametrize(
+    ("link", "local"),
+    [
+        (".claude", ".claude/settings.local.json"),  # its folder
+        ("CLAUDE.local.md", "CLAUDE.local.md"),  # the file itself
+    ],
+)
+def test_a_link_of_head_never_takes_a_local_file_out_of_the_copy(
+    project: Path, tmp_path: Path, link: str, local: str
+) -> None:
+    outside = tmp_path / "fuera"
+    outside.mkdir()
+    (outside / "CLAUDE.local.md").write_text("de fuera", encoding="utf-8")
+    _commit_link(project, link, outside if link == ".claude" else outside / "CLAUDE.local.md")
+
+    with agent_workspace(GitCli(project), project, local=[LocalFile(local, b"local")]) as copy:
+        assert (copy / link).is_symlink()
+
+    assert sorted(path.name for path in outside.iterdir()) == ["CLAUDE.local.md"]
+    assert (outside / "CLAUDE.local.md").read_text(encoding="utf-8") == "de fuera"
+
+
+def test_a_file_of_head_where_a_local_files_folder_goes_wins(project: Path) -> None:
+    """The driver's retry starts from its attempt, which `choose_local` never saw: the call goes
+    on with the copy as its tree has it."""
+    shutil.rmtree(project / ".claude")
+    _write(project, ".claude", "un archivo")
+    _git(project, "add", "-f", ".claude")
+    _git(project, "commit", "-qm", "archivo .claude")
+    local = [LocalFile(".claude/settings.local.json", b"{}"), LocalFile("CLAUDE.local.md", b"m")]
+
+    with agent_workspace(GitCli(project), project, local=local) as copy:
+        assert (copy / ".claude").read_text(encoding="utf-8") == "un archivo"
+        assert (copy / "CLAUDE.local.md").read_bytes() == b"m"

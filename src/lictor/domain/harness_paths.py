@@ -28,6 +28,7 @@ LOCAL_TOTAL_BYTES: Final = 4 * 1024 * 1024
 LINK = "es un enlace, y no se sigue"
 TOO_BIG = "pasa de 256 KiB"
 IN_HEAD = "HEAD tiene esa ruta, y gana lo confirmado"
+ON_ITS_WAY = "HEAD tiene un archivo o un enlace donde va su carpeta, y gana lo confirmado"
 OVER_CAP = (
     f"con su carpeta, los ficheros locales pasarían de {LOCAL_TOTAL_FILES} o de 4 MiB, y traer "
     "una parte sería peor que no traerla"
@@ -132,7 +133,15 @@ def _left_out(candidate: LocalCandidate, head: Collection[str]) -> str | None:
         return TOO_BIG
     if candidate.path in head:
         return IN_HEAD
+    if any(folder in head for folder in _folders(candidate.path)):
+        return ON_ITS_WAY
     return None
+
+
+def _folders(path: str) -> list[str]:
+    """The folders `path` lies in, outermost first: `a/b/c.md` lies in `a` and `a/b`."""
+    parts = path.split("/")
+    return ["/".join(parts[:end]) for end in range(1, len(parts))]
 
 
 @dataclass(frozen=True)

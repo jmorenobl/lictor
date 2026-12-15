@@ -426,8 +426,11 @@ def agent_workspace(
             # A link of HEAD on its way would take the write out of the copy: it stays out.
             if not target.parent.resolve().is_relative_to(inside) or target.is_symlink():
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(found.data)
+            # A file of `rev` where its folder goes wins, as `choose_local` decides for HEAD's
+            # (`ON_ITS_WAY`): `rev` may be the driver's attempt, which no choice has seen.
+            with contextlib.suppress(OSError):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(found.data)
         yield workspace
 
 

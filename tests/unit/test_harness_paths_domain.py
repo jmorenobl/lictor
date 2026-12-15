@@ -9,6 +9,7 @@ from lictor.domain.harness_paths import (
     LOCAL_FILE_BYTES,
     LOCAL_TOTAL_BYTES,
     LOCAL_TOTAL_FILES,
+    ON_ITS_WAY,
     OVER_CAP,
     TOO_BIG,
     HarnessNames,
@@ -121,6 +122,20 @@ def test_the_local_files_reach_the_copy_but_links_big_ones_and_heads() -> None:
         (".claude/agents/held.md", IN_HEAD),
         (".claude/agents/link.md", LINK),
     )
+
+
+@pytest.mark.parametrize("held", [".claude", ".claude/skills", ".claude/skills/zeta"])
+def test_a_local_file_whose_folder_head_holds_as_a_file_stays_out(held: str) -> None:
+    """A file or a link of HEAD where its folder goes: the copy can't hold both."""
+    choice = choose_local(
+        [LocalCandidate(".claude/skills/zeta/SKILL.md", 1), LocalCandidate("CLAUDE.local.md", 1)],
+        PATTERNS,
+        ROOTS,
+        head={held, "CLAUDE"},
+    )
+
+    assert choice.brought == ("CLAUDE.local.md",)
+    assert choice.omitted == ((".claude/skills/zeta/SKILL.md", ON_ITS_WAY),)
 
 
 def test_past_the_number_of_files_a_whole_skill_stays_out() -> None:
