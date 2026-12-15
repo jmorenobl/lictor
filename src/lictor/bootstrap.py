@@ -555,8 +555,9 @@ def bootstrap_runtime(
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         # From the graph's own context, defined below: it measures the prompt a call would get.
         driver_prompt=lambda: worst_driver_prompt(graph_context),
+        # The driver's prompt is measured against the driver's model, the one that reads it.
         prompt_budget=PromptBudget(
-            context_tokens(active_config.backend.model), active_config.backend.model
+            context_tokens(active_config.backend.model.driver), active_config.backend.model.driver
         ),
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
         hints=active_config.hints,
@@ -584,7 +585,7 @@ def bootstrap_runtime(
         api_base_ref=active_config.api.base,
         unexecuted=unexecuted,
         budget=Budget(active_config.limits.budget.cost_usd, active_config.limits.budget.minutes),
-        model=active_config.backend.model,
+        models=active_config.backend.models(),
         allowed_tools=active_config.agent_tools,
         generated=_generated(active_config),
         max_turns=active_config.backend.max_turns.limits(),

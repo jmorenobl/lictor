@@ -196,7 +196,7 @@ lictor init
 ```text
 Configuración inicializada en 'lictor.json':
   Perfil: python-uv@0.4
-  Modelo: claude-sonnet-5-5 (backend.model; otro con --model)
+  Modelo: claude-sonnet-5-5 en cada papel (backend.model.<papel>; otro con --model)
   hints: «Python >=3.14, gestor uv, tests con pytest. El código va en src/<paquete>/.»
     Lo lee el agente en cada llamada: ajústalo a tu proyecto.
   .gitignore: añadidas .lictor/, __pycache__/, *.pyc, .venv/, .pytest_cache/, .mypy_cache/, .ruff_cache/, .coverage, .coverage.*
@@ -462,7 +462,7 @@ Cada intento del agente atraviesa una tubería de verificación secuencial que *
 El archivo `lictor.json` define el perfil del proyecto, el backend del agente, los límites de intentos, las fronteras de rutas y los controles. Puedes consultar su esquema formal en [`schema/lictor.schema.json`](https://github.com/jmorenobl/lictor/blob/master/schema/lictor.schema.json).
 
 > [!IMPORTANT]
-> - **ID de modelo explícito:** `backend.model` exige el identificador completo con versión (p. ej. `claude-sonnet-5-5`) y rechaza alias mutables como `sonnet` o `latest`.
+> - **Modelo y esfuerzo por papel:** `backend.model` da el modelo de cada papel (`driver`, `implement`, `refactor`), y cada uno exige el identificador completo con versión (p. ej. `claude-sonnet-5-5`) y rechaza alias mutables como `sonnet` o `latest`. `backend.effort` da, si quieres, el esfuerzo de cada papel (`low`, `medium`, `high`, `xhigh` o `max`); sin darlo, el del backend. Qué esfuerzos admite un modelo, y cuál usa por defecto, depende del modelo: en el informe, «—» es el esfuerzo por defecto de ese modelo, que no es el mismo en todos. Basta con escribir los papeles que cambian, y `report.md` y `status --json` dan llamadas, turnos y coste por papel y modelo para comparar ejecuciones.
 > - **Fronteras disjuntas:** `paths.writable` nunca puede solaparse con `paths.driver`, ni con `paths.protected` salvo en un caso: una ruta protegida estrictamente dentro de una escribible, un fichero tuyo entre los del agente, que `L0-rutas` rechaza si cambia.
 > - **Marcador JUnit:** Todo control o suite de aceptación con `"report": "junit"` debe incluir `{out}` en su comando `run`.
 
@@ -477,7 +477,9 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 {
   "version": "0.1",
   "profile": "python-uv@0.4",
-  "backend": {"model": "claude-sonnet-5-5"},
+  "backend": {
+    "model": {"driver": "claude-sonnet-5-5", "implement": "claude-sonnet-5-5", "refactor": "claude-sonnet-5-5"}
+  },
   "hints": "Python 3.12, gestor uv, tests con pytest. El código va en src/<paquete>/."
 }
 ```

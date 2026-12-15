@@ -67,7 +67,7 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
 {
   "version": "0.1",
   "profile": "generic@0.2",
-  "backend": {"model": "…"},
+  "backend": {"model": {"driver": "…", "implement": "…", "refactor": "…"}},
   "hints": "Go 1.26. El paquete iva/ expone Calcular(base float64) float64.",
   "paths": {
     "writable": ["iva/"],

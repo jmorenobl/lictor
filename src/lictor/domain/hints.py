@@ -21,6 +21,8 @@ from lictor.domain.rules import path_within
 # The longest block of a milestone in the real project measured was 7 946 characters: this
 # leaves room for what it shares with others, and a text above it is several texts.
 MAX_HINTS_CHARS = 10000
+# Who hears a scoped hint by default: today every role. Whether `review` hears them is 0.37.0's
+# decision, so this list stays apart from `AGENT_ROLES`.
 HINT_ROLES: tuple[PromptRole, ...] = ("driver", "implement", "refactor")
 FEATURES_ROOT = "features"
 

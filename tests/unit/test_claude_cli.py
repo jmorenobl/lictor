@@ -250,6 +250,26 @@ class TestClaudeCLIRun:
             "PATH": "/usr/bin",
         }
 
+    def test_each_call_gets_its_roles_model_and_effort_never_the_callers(
+        self, tmp_path: Path
+    ) -> None:
+        """The effort goes by `--effort`, from the task; the caller's `CLAUDE_EFFORT` stays."""
+        cli, runner = _cli(_output(json.dumps(_result())), _output(json.dumps(_result())))
+        task = _sample_task(tmp_path, tmp_path / "raw.json")
+        with patch.dict(os.environ, {"CLAUDE_EFFORT": "max", "PATH": "/usr/bin"}, clear=True):
+            cli.run(replace(task, role="driver", model="claude-opus-5-5", effort="xhigh"))
+            cli.run(replace(task, role="refactor", model="claude-haiku-4-5-20251001"))
+
+        with_effort, without = (call["cmd"] for call in runner.calls)
+        assert isinstance(with_effort, list)
+        assert isinstance(without, list)
+        assert with_effort[with_effort.index("--model") + 1] == "claude-opus-5-5"
+        assert with_effort[with_effort.index("--effort") + 1] == "xhigh"
+        assert without[without.index("--model") + 1] == "claude-haiku-4-5-20251001"
+        assert "--effort" not in without
+        envs = [call["env"] for call in runner.calls]
+        assert all(isinstance(env, dict) and "CLAUDE_EFFORT" not in env for env in envs)
+
     def test_what_is_due_is_the_calls_never_the_callers(self, tmp_path: Path) -> None:
         """ADR-0026: `LICTOR_DUE` is set from the task, or removed; never inherited."""
         cli, runner = _cli(_output(json.dumps(_result())), _output(json.dumps(_result())))

@@ -130,7 +130,7 @@ def _setup_demo_iva_repo(
         "profile": "sin-entorno@0.4",
         "backend": {
             "kind": "fake",
-            "model": "claude-3-5-sonnet-20241022",
+            "model": {"implement": "claude-3-5-sonnet-20241022"},
             "auth": "subscription",
             "max_turns": {"driver": 10, "implement": 10, "refactor": 10},
             "timeout_s": 60,

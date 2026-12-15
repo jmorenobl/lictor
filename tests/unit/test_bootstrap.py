@@ -3,7 +3,7 @@ from pathlib import Path
 
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.config.loader import load_config, resolve_defences
-from lictor.adapters.config.models import domain_controls
+from lictor.adapters.config.models import DEFAULT_MODEL, domain_controls
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.bootstrap import (
@@ -13,6 +13,8 @@ from lictor.bootstrap import (
     proof_defences,
 )
 from lictor.domain.controls import controls_of_stage
+from lictor.domain.model import ModelChoice, RoleModels
+from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import PROVED, proof_level
 from lictor.domain.stages import ATTEMPT
 
@@ -29,7 +31,8 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
   "profile": "python-uv@0.4",
   "backend": {
     "kind": "claude-cli",
-    "model": "claude-3-5-sonnet",
+    "model": {"driver": "claude-opus-4-6", "implement": "claude-3-5-sonnet"},
+    "effort": {"refactor": "low"},
     "auth": "subscription"
   },
   "limits": {
@@ -69,7 +72,13 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
     assert res.config.profile == "python-uv@0.4"
     assert res.executor is fake_exec
     assert res.graph_context.project_root == tmp_path
-    assert res.graph_context.model == "claude-3-5-sonnet"
+    assert res.graph_context.models == RoleModels(
+        driver=ModelChoice("claude-opus-4-6"),
+        implement=ModelChoice("claude-3-5-sonnet"),
+        refactor=ModelChoice(DEFAULT_MODEL, "low"),
+    )
+    # The driver's prompt is measured against the model that reads it: the driver's.
+    assert res.preconditions.prompt_budget == PromptBudget(200_000, "claude-opus-4-6")
     assert [c.id for c in res.graph_context.controls] == [
         "lint",
         "format",
@@ -86,7 +95,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
 def test_bootstrap_hands_the_acceptance_failure_codes_to_the_graph(tmp_path: Path) -> None:
     config = {
         "profile": "python-uv@0.4",
-        "backend": {"kind": "fake", "model": "claude-sonnet-4-5-20250929"},
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "suite {out}", "failure_exit_codes": [1, 2]},
         "controls": [],
@@ -105,7 +114,7 @@ def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path:
     """ADR-0007: the run never runs a `check` control, and only looks for `attempt` programs."""
     config = {
         "profile": "python-uv@0.4",
-        "backend": {"kind": "fake", "model": "claude-sonnet-4-5-20250929"},
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "controls": [
             {"id": "unit", "stage": "check"},
             {"id": "coverage", "stage": "check"},

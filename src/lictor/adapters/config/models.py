@@ -13,6 +13,7 @@ from pydantic import (
     Discriminator,
     Field,
     Tag,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -36,7 +37,7 @@ from lictor.domain.hints import (
     scoped_path_problem,
     scoped_too_long_message,
 )
-from lictor.domain.model import TurnLimits
+from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.rules import carved_out
 from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
@@ -1036,13 +1037,99 @@ class TurnLimitsConfig(BaseModel):
         return TurnLimits(driver=self.driver, implement=self.implement, refactor=self.refactor)
 
 
+_MODEL_ID = "ID completo con versión, nunca un alias corto."
+_EFFORT_TEXT = "Sin dar, el del backend."
+
+
+def _full_model_id(value: str, key: str) -> str:
+    """A model ID with its version, never a short alias that changes under the run."""
+    cleaned = value.strip()
+    if not cleaned:
+        msg = f"{key} no puede estar vacío"
+        raise ValueError(msg)
+    lowered = cleaned.lower()
+    if lowered in _SHORT_MODEL_ALIASES or lowered.endswith("-latest"):
+        msg = f"{key} no admite alias cortos ('{value}'); usa el ID completo"
+        raise ValueError(msg)
+    if "-" not in cleaned or not any(ch.isdigit() for ch in cleaned):
+        msg = f"{key} debe ser un ID completo con versión ('{value}')"
+        raise ValueError(msg)
+    return cleaned
+
+
+class RoleModelsConfig(BaseModel):
+    """Modelo de cada llamada al agente, por papel."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    driver: str = Field(
+        default=DEFAULT_MODEL, description=f"Modelo del driver, que escribe los tests. {_MODEL_ID}"
+    )
+    implement: str = Field(
+        default=DEFAULT_MODEL, description=f"Modelo de cada intento de implementación. {_MODEL_ID}"
+    )
+    refactor: str = Field(
+        default=DEFAULT_MODEL, description=f"Modelo de cada refactor tras un verde. {_MODEL_ID}"
+    )
+
+    @field_validator("*")
+    @classmethod
+    def _validate_full_model_id(cls, value: str, info: ValidationInfo) -> str:
+        return _full_model_id(value, f"backend.model.{info.field_name}")
+
+
+class RoleEffortsConfig(BaseModel):
+    """Esfuerzo que pide al modelo cada llamada al agente, por papel."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    driver: Effort | None = Field(default=None, description=f"Esfuerzo del driver. {_EFFORT_TEXT}")
+    implement: Effort | None = Field(
+        default=None, description=f"Esfuerzo de cada intento de implementación. {_EFFORT_TEXT}"
+    )
+    refactor: Effort | None = Field(
+        default=None, description=f"Esfuerzo de cada refactor tras un verde. {_EFFORT_TEXT}"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _explain_effort(cls, data: object) -> object:
+        """Each wrong key or value said in a sentence, with what it may be."""
+        if not isinstance(data, dict):
+            return data
+        roles = ", ".join(AGENT_ROLES)
+        efforts = ", ".join(EFFORTS)
+        for role, effort in data.items():
+            if role not in AGENT_ROLES:
+                msg = f"backend.effort.{role} no es un papel: los papeles son {roles}"
+                raise ValueError(msg)
+            if effort is not None and effort not in EFFORTS:
+                msg = f"backend.effort.{role} no admite {effort!r}: puede ser {efforts}"
+                raise ValueError(msg)
+        return data
+
+
+def _reject_one_for_all(key: str, value: object, example: str, *, was: bool = True) -> object:
+    """A value for every role isn't taken: the message gives the shape by role. `was`: the key
+    took one before, and the message says it no longer does."""
+    if isinstance(value, (int, str)) and not isinstance(value, bool):
+        not_one = "ya no es" if was else "no es"
+        msg = (
+            f"backend.{key} {not_one} un valor para todos ({value!r}): cada papel tiene "
+            f"el suyo, p. ej. {example}, y basta con dar los que cambian"
+        )
+        raise ValueError(msg)
+    return value
+
+
 class BackendConfig(BaseModel):
     """Configuración del backend de agente."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: BackendKind = "claude-cli"
-    model: str = DEFAULT_MODEL
+    model: RoleModelsConfig = Field(default_factory=RoleModelsConfig)
+    effort: RoleEffortsConfig = Field(default_factory=RoleEffortsConfig)
     auth: BackendAuth = "subscription"
     max_turns: TurnLimitsConfig = Field(default_factory=TurnLimitsConfig)
     timeout_s: int = Field(default=1800, gt=0)
@@ -1059,21 +1146,25 @@ class BackendConfig(BaseModel):
             raise ValueError(msg)
         return value
 
-    @field_validator("model")
+    @field_validator("model", mode="before")
     @classmethod
-    def _validate_full_model_id(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            msg = "backend.model no puede estar vacío"
-            raise ValueError(msg)
-        lowered = cleaned.lower()
-        if lowered in _SHORT_MODEL_ALIASES or lowered.endswith("-latest"):
-            msg = f"backend.model no admite alias cortos ('{value}'); usa el ID completo"
-            raise ValueError(msg)
-        if "-" not in cleaned or not any(ch.isdigit() for ch in cleaned):
-            msg = f"backend.model debe ser un ID completo con versión ('{value}')"
-            raise ValueError(msg)
-        return cleaned
+    def _reject_one_model_for_all(cls, value: object) -> object:
+        example = f'{{"driver": "{DEFAULT_MODEL}", "implement": "{DEFAULT_MODEL}"}}'
+        return _reject_one_for_all("model", value, example)
+
+    @field_validator("effort", mode="before")
+    @classmethod
+    def _reject_one_effort_for_all(cls, value: object) -> object:
+        example = '{"driver": "high", "refactor": "low"}'
+        return _reject_one_for_all("effort", value, example, was=False)
+
+    def models(self) -> RoleModels:
+        """Each role's model and effort, as the domain takes them."""
+        return RoleModels(
+            driver=ModelChoice(self.model.driver, self.effort.driver),
+            implement=ModelChoice(self.model.implement, self.effort.implement),
+            refactor=ModelChoice(self.model.refactor, self.effort.refactor),
+        )
 
 
 class BudgetConfig(BaseModel):

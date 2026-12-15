@@ -150,6 +150,14 @@ def test_the_prompt_names_the_scenario_its_commit_and_the_profiles_goals(tmp_pat
     vcs.changed_paths.assert_called_once_with("padre", "verde")
 
 
+def test_the_call_takes_the_requests_model_and_effort(tmp_path: Path) -> None:
+    _, executor, _, _ = _execute(
+        tmp_path, AgentResult(status="ok"), model="model-r-1", effort="low"
+    )
+
+    assert (_task(executor).model, _task(executor).effort) == ("model-r-1", "low")
+
+
 def test_its_evidence_goes_beside_the_attempt_that_turned_it_green(tmp_path: Path) -> None:
     _, executor, event_log, _ = _execute(tmp_path, AgentResult(status="ok"))
 

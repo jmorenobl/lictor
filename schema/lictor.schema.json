@@ -91,9 +91,10 @@
           "type": "string"
         },
         "model": {
-          "default": "claude-sonnet-5-5",
-          "title": "Model",
-          "type": "string"
+          "$ref": "#/$defs/RoleModelsConfig"
+        },
+        "effort": {
+          "$ref": "#/$defs/RoleEffortsConfig"
         },
         "auth": {
           "default": "subscription",
@@ -549,6 +550,100 @@
         }
       },
       "title": "RetentionConfig",
+      "type": "object"
+    },
+    "RoleEffortsConfig": {
+      "additionalProperties": false,
+      "description": "Esfuerzo que pide al modelo cada llamada al agente, por papel.",
+      "properties": {
+        "driver": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Esfuerzo del driver. Sin dar, el del backend.",
+          "title": "Driver"
+        },
+        "implement": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Esfuerzo de cada intento de implementación. Sin dar, el del backend.",
+          "title": "Implement"
+        },
+        "refactor": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Esfuerzo de cada refactor tras un verde. Sin dar, el del backend.",
+          "title": "Refactor"
+        }
+      },
+      "title": "RoleEffortsConfig",
+      "type": "object"
+    },
+    "RoleModelsConfig": {
+      "additionalProperties": false,
+      "description": "Modelo de cada llamada al agente, por papel.",
+      "properties": {
+        "driver": {
+          "default": "claude-sonnet-5-5",
+          "description": "Modelo del driver, que escribe los tests. ID completo con versión, nunca un alias corto.",
+          "title": "Driver",
+          "type": "string"
+        },
+        "implement": {
+          "default": "claude-sonnet-5-5",
+          "description": "Modelo de cada intento de implementación. ID completo con versión, nunca un alias corto.",
+          "title": "Implement",
+          "type": "string"
+        },
+        "refactor": {
+          "default": "claude-sonnet-5-5",
+          "description": "Modelo de cada refactor tras un verde. ID completo con versión, nunca un alias corto.",
+          "title": "Refactor",
+          "type": "string"
+        }
+      },
+      "title": "RoleModelsConfig",
       "type": "object"
     },
     "ScopedHintConfig": {

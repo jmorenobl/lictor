@@ -43,7 +43,8 @@ from lictor.domain.driver_measures import (
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
-from lictor.domain.model import Event, JournalDamage
+from lictor.domain.model import Event, JournalDamage, role_text
+from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
 from lictor.domain.progress import (
     DRIVER_OWNER,
     REFACTOR_ROLE,
@@ -126,12 +127,10 @@ def _owner_totals(owners: list[dict[str, Any]]) -> dict[str, int | float]:
 
 
 def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> None:
-    """What a call says of the prompt, the model and the CLI it ran with."""
+    """What a call says of the prompt and the CLI it ran with; its model goes by role."""
     sha = data.get("prompt_sha")
     if role and sha:
         info["prompt_shas"][role] = str(sha)
-    if data.get("model"):
-        info["model"] = str(data.get("model"))
     if data.get("cli_version"):
         info["cli_version"] = str(data.get("cli_version"))
 
@@ -1262,7 +1261,7 @@ class BuildReport:
         info: dict[str, Any] = {
             "lictor_version": "0.1.0",
             "cli_version": "desconocido",
-            "model": "desconocido",
+            "by_model": SpendByModel(),
             "profile": "desconocido",
             "prompt_shas": {},
             "exit_code": 0,
@@ -1592,6 +1591,7 @@ class BuildReport:
             info["not_started"] += 1
             return
         info["turns"].add(_turns_call(role, sid, ev.data))
+        info["by_model"].add(ev.data)
         scen = info["driver"] if sid is None else info["scenarios"].get(sid)
         if sid is not None and role == REFACTOR_ROLE:
             scen = _refactor_of(info, sid)
@@ -1738,6 +1738,7 @@ class BuildReport:
         lines.extend(_attempt_sections(info))
 
         lines.extend(["", "## Duración de los controles", *info["durations"].lines()])
+        lines.extend(["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])])
         lines.extend(["", "## Turnos del agente", *info["turns"].lines()])
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
@@ -1795,7 +1796,7 @@ class BuildReport:
                 "## Versiones",
                 f"- **Lictor**: {info['lictor_version']}",
                 f"- **CLI**: {info['cli_version']}",
-                f"- **Modelo**: {info['model']}",
+                f"- **Modelos**: {', '.join(info['by_model'].models()) or UNKNOWN_MODEL}",
                 f"- **Perfil**: {info['profile']}",
             ]
         )
@@ -1807,6 +1808,27 @@ class BuildReport:
 
         lines.append("")
         return "\n".join(lines)
+
+
+_MODEL_SPEND_HEADER: Final = (
+    "| Papel | Modelo | Esfuerzo | Llamadas | Turnos | Coste |",
+    "|---|---|---|---|---|---|",
+)
+
+
+def _model_spend_lines(by_model: SpendByModel) -> list[str]:
+    """Calls, turns and cost of each role by model and effort: runs with other models compare."""
+    rows = by_model.rows()
+    if not rows:
+        return ["- *Ninguna llamada al agente.*"]
+    return [
+        *_MODEL_SPEND_HEADER,
+        *(
+            f"| {role_text(role)} | {model} | {effort or '—'} | {spend.calls} | "
+            f"{spend.turns} | {cost_text(spend.cost_usd, _COST_DECIMALS)} |"
+            for (role, model, effort), spend in rows
+        ),
+    ]
 
 
 def _held_summary(held: int) -> list[str]:

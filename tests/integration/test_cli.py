@@ -60,7 +60,7 @@ def test_cli_status_and_report(tmp_path: Path) -> None:
     )
     lictor_json = {
         "profile": "python-uv@0.4",
-        "backend": {"kind": "fake", "model": "fake-model-1"},
+        "backend": {"kind": "fake", "model": {"implement": "fake-model-1"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "echo test {out}"},
         "controls": [

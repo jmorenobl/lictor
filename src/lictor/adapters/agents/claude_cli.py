@@ -258,6 +258,9 @@ class ClaudeCLI:
             "--verbose",
             "--model",
             task.model,
+            # The role's effort, by its flag: the caller's own (`CLAUDE_EFFORT`) never reaches the
+            # agent, `_prepare_env` drops it. None asks nothing: the backend's own.
+            *(("--effort", task.effort) if task.effort is not None else ()),
             "--max-turns",
             str(task.max_turns),
             # Only the listed tools exist for the agent: no web, subagents, schedules or messages.

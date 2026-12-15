@@ -38,10 +38,12 @@ from lictor.application.usecases.assert_scenarios import (
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.check_red import CheckRed
 from lictor.application.usecases.commit_green import CommitGreen
+from lictor.application.usecases.commit_refactor import CommitRefactor
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.preconditions import CheckPreconditions
 from lictor.application.usecases.prepare_driver import PrepareDriver, PrepareDriverResult
 from lictor.application.usecases.quarantine import Quarantine
+from lictor.application.usecases.refactor_scenario import RefactorScenario
 from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
@@ -66,6 +68,8 @@ from lictor.domain.model import (
     AgentTask,
     CommandOutput,
     Health,
+    ModelChoice,
+    RoleModels,
     Scenario,
     TurnLimits,
 )
@@ -308,7 +312,7 @@ Característica: IVA de facturas
         suppressions=["# noqa", "# type: ignore"],
         driver_hints="Escribe tests en tests/acceptance/",
         hints="Python 3.12",
-        model="fake-agent",
+        models=RoleModels(*(ModelChoice("fake-agent") for _ in range(3))),
         allowed_tools=["Bash(*)"],
         max_turns=TurnLimits(),
         timeout_s=600,
@@ -473,6 +477,43 @@ def test_each_call_takes_its_roles_turn_limit_and_the_refactors_request_too(
     # This context wires no refactor: its request is built the same way.
     refactor_call = _GraphNodes(context)._agent_call(cast(GraphState, {"run_id": "R"}), "refactor")
     assert refactor_call["max_turns"] == 9
+
+
+_UNMEASURED_CODE = CommandControl(
+    id="clones", level="L1", run="repetido {out}", report="duplication", mode="measure"
+)
+
+
+def test_each_call_takes_its_roles_model_and_effort(tmp_path: Path) -> None:
+    """The driver, the implementer and the refactor each get their role's, from the context."""
+    calls: set[tuple[str, str, str | None]] = set()
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        calls.add((task.role, task.model, task.effort))
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    base = _setup_test_environment(tmp_path, executor)
+    vcs, event_log = GitCli(tmp_path), JsonlEventLog(tmp_path / ".lictor" / "journal.jsonl")
+    clock = FixedClock(datetime(2026, 10, 30, 15, 0, 0, tzinfo=UTC))
+    context = replace(
+        base,
+        models=RoleModels(
+            driver=ModelChoice("model-d-1", "max"),
+            implement=ModelChoice("model-i-1", "medium"),
+            refactor=ModelChoice("model-r-1", "low"),
+        ),
+        refactor_scenario=RefactorScenario(vcs, executor, GherkinSource(), event_log, clock),
+        commit_refactor=CommitRefactor(vcs, event_log, clock),
+        # A measure of the code that leaves no report: the refactor is called, not skipped.
+        controls=(*base.controls, _UNMEASURED_CODE),
+    )
+
+    assert _run_to_the_end(context, "run-models").get("exit_code") == 0
+    assert calls == {
+        ("driver", "model-d-1", "max"),
+        ("implement", "model-i-1", "medium"),
+        ("refactor", "model-r-1", "low"),
+    }
 
 
 def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
 from lictor.domain.controls import whole_acceptance_runs
-from lictor.domain.model import AgentResult, AgentRole, AgentTask, Event
+from lictor.domain.model import AgentResult, AgentRole, AgentTask, Effort, Event
 
 
 def tokens_data(result: AgentResult) -> dict[str, int]:
@@ -78,6 +78,7 @@ class AgentCall:
     project_root: Path
     prompt: Mapping[str, str] | None = None  # the file the prompt was saved to, and its hash
     max_turns: int = 0  # the call's limit, which the report sets its turns against
+    effort: Effort | None = None  # what the call asked of its model; None: the backend's own
     # The acceptance as the run has it: what the agent's whole runs of it are counted against.
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it: a run with it isn't a whole one
@@ -118,6 +119,7 @@ def started_call(
         project_root=request.project_root,
         prompt=prompt,
         max_turns=task.max_turns,
+        effort=task.effort,
         acceptance_run=request.acceptance_run,
         acceptance_select=request.acceptance_select,
     )
@@ -167,6 +169,7 @@ def agent_finished_event(
             "exit_code": result.exit_code,
             "permission_denials": denial_targets(result),
             "model": call.model,
+            "effort": call.effort,
             "cli_version": call.cli_version,
             "tokens": tokens_data(result),
             "cost_usd": result.cost_usd or 0.0,

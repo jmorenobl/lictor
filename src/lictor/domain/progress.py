@@ -35,6 +35,7 @@ from lictor.domain.declared_conflict import (
 )
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.model import Event
+from lictor.domain.model_spend import SpendByModel
 from lictor.domain.person_tests import person_tests_line, person_tests_status
 from lictor.domain.prompt_budget import PROMPT_CHECK
 from lictor.domain.proof_level import (
@@ -328,6 +329,8 @@ class RunProgress:
     _spend: dict[str, Spend] = field(default_factory=dict)
     # What the refactors cost, by scenario: apart, so a green's line tells only its own work.
     _refactor_spend: dict[str, Spend] = field(default_factory=dict)
+    # What the calls spent by role, model and effort, so runs with other models compare.
+    by_model: SpendByModel = field(default_factory=SpendByModel)
     _held: list[str] = field(default_factory=list)  # collateral greens not told yet
     _held_met: list[str] = field(default_factory=list)  # those already met, not told yet
     # What the passing verification of a scenario broke of the public API (ADR-0017), told with
@@ -459,6 +462,7 @@ class RunProgress:
         spend.calls += int(event.data.get("status") != "not_started")
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
+        self.by_model.add(event.data)
         owner = event.scenarioid or DRIVER_OWNER
         lines: list[str] = []
         skills = event.data.get("project_skills")
