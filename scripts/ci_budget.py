@@ -5,11 +5,12 @@ Its uses:
     ci_budget.py slow-tests <junit.xml>        tests outside `repro` slower than SLOW_TEST_S
     ci_budget.py jobs <jobs.json>              each job, and the critical path, against its budget
     ci_budget.py api-jobs <endpoint>           the same, asking GitHub's API for the jobs
-    ci_budget.py full-suite-jobs <endpoint>    each job of the full suite, with no critical path
+    ci_budget.py apart-jobs <endpoint>         each job that runs apart, with no critical path
 
 `jobs.json` is what `gh api repos/<repo>/actions/runs/<id>/attempts/<n>/jobs` returns, and
-`api-jobs` and `full-suite-jobs` take that endpoint. The critical path is a pull request's: the full
-suite's jobs run apart, each with its own budget, and nobody waits on the slowest.
+`api-jobs` and `apart-jobs` take that endpoint. The critical path is a pull request's: the full
+suite's jobs and the macOS jobs of a push to master run apart, each with its own budget, and nobody
+waits on the slowest.
 
 Each finding is a GitHub annotation (`::warning::`), and the job commands also append a table to
 `$GITHUB_STEP_SUMMARY`. They exit 0 whatever they find: a budget is an alarm, not a gate, and a
@@ -61,7 +62,7 @@ API_RETRY_WAITS_S = (5.0, 15.0)
 API_TIMEOUT_S = 60.0
 USAGE = (
     "Uso: ci_budget.py slow-tests <junit.xml> | ci_budget.py jobs <jobs.json> "
-    "| ci_budget.py api-jobs <endpoint> | ci_budget.py full-suite-jobs <endpoint>"
+    "| ci_budget.py api-jobs <endpoint> | ci_budget.py apart-jobs <endpoint>"
 )
 
 
@@ -252,7 +253,7 @@ def _budget_warnings(
 
 
 def main(argv: Sequence[str]) -> int:
-    commands = ("slow-tests", "jobs", "api-jobs", "full-suite-jobs")
+    commands = ("slow-tests", "jobs", "api-jobs", "apart-jobs")
     if len(argv) != len(("command", "argument")) or argv[0] not in commands:
         print(USAGE, file=sys.stderr)
         return 2
@@ -267,7 +268,7 @@ def main(argv: Sequence[str]) -> int:
             _append_summary(f"{fetched.warning}\n")
             warnings = [fetched.warning]
         else:
-            critical_path_min = None if command == "full-suite-jobs" else CRITICAL_PATH_MIN
+            critical_path_min = None if command == "apart-jobs" else CRITICAL_PATH_MIN
             warnings = _budget_warnings(fetched, critical_path_min)
     for warning in warnings:
         print(f"::warning::{warning}")

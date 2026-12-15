@@ -1,9 +1,18 @@
 name: CI
 
+# Each event runs a layer, which the `changes` job names (`layer`, scripts/ci_changes.py):
+# - `draft`, a draft pull request: the fast gates, on Linux with Python 3.12, and the dependencies.
+# - `pr`, a pull request ready for review (and `ready_for_review`, when a draft becomes one): every
+#   job on Linux. This is what «CI passed» requires before a merge; macOS isn't in it.
+# - `master`, a push to master: only what the pull request didn't run, the gates and `repro` on
+#   macOS. The ruleset requires a branch up to date with master before its merge, so the pull
+#   request already ran its Linux jobs on the tree master gets.
+# suite-completa.yml runs everything on the six platforms every night and before each release.
 on:
   push:
     branches: [master]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -29,6 +38,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       suite: ${{ steps.diff.outputs.suite }}
+      layer: ${{ steps.diff.outputs.layer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,33 +48,31 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: python3 scripts/ci_changes.py >> "$GITHUB_OUTPUT"
 
-  # A pull request runs in layers. Everything small and medium runs on Linux with every Python and
-  # on macOS with one: Python 3.12 on macOS is what a maintainer runs locally. The audit
-  # reproduction cases (`repro`, each one a real project built with uv) run once on Linux and once
-  # on macOS, split in four by duration. The cells of a matrix beyond one per class (`exhaustive`)
-  # and `repro` on every platform run in suite-completa.yml: every night, and before every release.
+  # A pull request runs everything small and medium on Linux with every Python, and a draft with
+  # 3.12 alone. A push to master runs it on macOS with 3.14: 3.12 on macOS is what a
+  # maintainer runs locally. The audit reproduction cases (`repro`, each one a real project built
+  # with uv) run once on Linux in a pull request and once on macOS on master, split in four by
+  # duration. The cells of a matrix beyond one per class (`exhaustive`) and `repro` on every
+  # platform run in suite-completa.yml: every night, and before every release.
   gates:
-    name: Puertas (${{ matrix.os }}, Python ${{ matrix.python }})
+    name: Puertas (ubuntu-24.04, Python ${{ matrix.python }})
     needs: changes
-    if: needs.changes.outputs.suite != 'false'
-    runs-on: ${{ matrix.os }}
-    # macOS takes 6.5-7.5 min where Linux takes 2-3 (2026-12-11), more than the 1.8 times runners
-    # usually differ: at the cut of 8 it was cut three times in eight runs of master, with every
-    # test passed in one of them. Each OS gets its cut from its own budget in ci_budget.py.
-    timeout-minutes: ${{ matrix.cut }}
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer != 'master'
+    runs-on: ubuntu-24.04
+    # Each OS gets its cut from its own budget in ci_budget.py.
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-24.04, python: "3.12", cut: 8}
-          - {os: ubuntu-24.04, python: "3.13", cut: 8}
-          - {os: ubuntu-24.04, python: "3.14", cut: 8}
-          - {os: macos-15, python: "3.14", cut: 18}
+        python: >-
+          ${{ fromJSON(needs.changes.outputs.layer == 'draft'
+          && '["3.12"]' || '["3.12", "3.13", "3.14"]') }}
     env:
       UV_PYTHON: ${{ matrix.python }}
-    steps:
+    steps: &gates-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -83,28 +91,37 @@ jobs:
       - if: always()
         run: uv run python scripts/ci_budget.py slow-tests "$RUNNER_TEMP/gates.xml"
 
-  repro:
-    name: Repro (${{ matrix.os }}, Python ${{ matrix.python }}, parte ${{ matrix.group }} de 4)
+  # The same steps on macOS, on master alone: its queue (a median of 9.7 min, up to 48.5, on
+  # 2026-12-15) and its own runs no longer hold a pull request.
+  gates-macos:
+    name: Puertas (macos-15, Python 3.14)
     needs: changes
-    if: needs.changes.outputs.suite != 'false'
-    runs-on: ${{ matrix.os }}
-    # macOS sets the critical path. In three parts a macOS one took 22-25 min on 2026-12-09 (Linux
-    # 10-15), at the 25 min cut, and some were cut; four bring it to about 17-19 min. The cut stays
-    # at 25, under the 2.5 times of the rule above: a part that nears it again asks for another
-    # part, not a longer cut. `CI passed` reads the matrix's one result, whatever its parts.
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'master'
+    runs-on: macos-15
+    # macOS takes 6.5-7.5 min where Linux takes 2-3 (2026-12-11), more than the 1.8 times runners
+    # usually differ: at the cut of 8 it was cut three times in eight runs of master, with every
+    # test passed in one of them.
+    timeout-minutes: 18
+    env:
+      UV_PYTHON: "3.14"
+    steps: *gates-steps
+
+  repro:
+    name: Repro (ubuntu-24.04, Python 3.13, parte ${{ matrix.group }} de 4)
+    needs: changes
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'pr'
+    runs-on: ubuntu-24.04
+    # The cut stays at 25, under the 2.5 times of the rule above: a part that nears it asks for
+    # another part, not a longer cut. `CI passed` reads the matrix's one result, whatever its parts.
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
         group: [1, 2, 3, 4]
-        include:
-          # Python 3.13 on Linux: the self-verification runs 3.12, and so does a maintainer.
-          - {os: ubuntu-24.04, python: "3.13"}
-          - {os: macos-15, python: "3.14"}
     env:
-      UV_PYTHON: ${{ matrix.python }}
-    steps:
+      # Python 3.13 on Linux: the self-verification runs 3.12, and so does a maintainer.
+      UV_PYTHON: "3.13"
+    steps: &repro-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -117,13 +134,29 @@ jobs:
           uv run pytest tests -n auto -q -m "repro and not toolchain and not exhaustive"
           --splits 4 --group ${{ matrix.group }} --splitting-algorithm least_duration
 
+  # The same parts on macOS, on master alone. In three parts a macOS one took 22-25 min on
+  # 2026-12-09 (Linux 10-15), at the 25 min cut, and some were cut; four bring it to about 17-19 min.
+  repro-macos:
+    name: Repro (macos-15, Python 3.14, parte ${{ matrix.group }} de 4)
+    needs: changes
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'master'
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
+    env:
+      UV_PYTHON: "3.14"
+    steps: *repro-steps
+
   # The cases on Go and Node with the generic profile (ADR-0020): only here are the toolchains, so
   # every other job leaves them out by their mark. A runner without one fails instead of skipping
   # (`LICTOR_REQUIRE_TOOLCHAINS`). Linux alone until the harness settles (D7 of 0.23.0).
   toolchains:
     name: "Cadenas: Go y Node (Node ${{ matrix.node }})"
     needs: changes
-    if: needs.changes.outputs.suite != 'false'
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'pr'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -155,8 +188,11 @@ jobs:
       - run: uv sync --all-groups --frozen
       - run: uv run pytest tests -n auto -q -m "toolchain and not exhaustive"
 
+  # Every pull request, a draft too, and not master: the pull request already audited its tree.
   supply-chain:
     name: Dependencias y secretos
+    needs: changes
+    if: needs.changes.outputs.layer != 'master'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -186,7 +222,7 @@ jobs:
   self-verification:
     name: Lictor se verifica a sí mismo
     needs: changes
-    if: needs.changes.outputs.suite != 'false'
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'pr'
     runs-on: ubuntu-24.04
     timeout-minutes: 17
     steps:
@@ -233,7 +269,7 @@ jobs:
   mutation:
     name: Mutación (parte ${{ matrix.shard }} de 3)
     needs: changes
-    if: needs.changes.outputs.suite != 'false'
+    if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'pr'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -265,7 +301,16 @@ jobs:
 
   budget:
     name: Presupuesto
-    needs: [changes, gates, repro, toolchains, supply-chain, self-verification, mutation]
+    needs:
+      - changes
+      - gates
+      - gates-macos
+      - repro
+      - repro-macos
+      - toolchains
+      - supply-chain
+      - self-verification
+      - mutation
     # Nothing to measure when the suite skipped: its jobs took no time.
     if: always() && needs.changes.outputs.suite != 'false'
     runs-on: ubuntu-24.04
@@ -283,18 +328,32 @@ jobs:
       # The script asks the API itself: a failed answer (a 502 once failed this job) is asked
       # again and, if it never comes, is a warning; a failure of the script still fails the job.
       # Only the reader's own dependency, not the whole environment: this job reads, nothing else.
+      # A pull request has a critical path, which someone waits on; master's macOS jobs run apart,
+      # like the full suite's, each against its own budget.
       - env:
           GH_TOKEN: ${{ github.token }}
           JOBS_ENDPOINT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
-        run: uv run --no-project --with defusedxml python scripts/ci_budget.py api-jobs "$JOBS_ENDPOINT"
+          COMMAND: ${{ needs.changes.outputs.layer == 'master' && 'apart-jobs' || 'api-jobs' }}
+        run: uv run --no-project --with defusedxml python scripts/ci_budget.py "$COMMAND" "$JOBS_ENDPOINT"
 
   # The one check the ruleset of master requires: the matrices' job names change with their cells,
   # so requiring each by name would break whenever a cell does. `budget` stays out: it never fails.
-  # `changes` and `supply-chain` must succeed always; the heavy jobs must succeed, or be skipped
-  # when `changes` said the change touches only `site/`. Any other result fails it.
+  # Each layer names the jobs that must succeed; every other job must be skipped, so a job that
+  # ran where its layer leaves it out fails this too. When `changes` said the change touches only
+  # `site/`, only `changes` and `supply-chain` run. Any other result fails it: on master, a failed
+  # macOS job fails it as it fails the run.
   ci-passed:
     name: CI passed
-    needs: [changes, gates, repro, toolchains, supply-chain, self-verification, mutation]
+    needs:
+      - changes
+      - gates
+      - gates-macos
+      - repro
+      - repro-macos
+      - toolchains
+      - supply-chain
+      - self-verification
+      - mutation
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -302,22 +361,33 @@ jobs:
     steps:
       - env:
           SUITE: ${{ needs.changes.outputs.suite }}
-          ALWAYS: ${{ needs.changes.result }} ${{ needs.supply-chain.result }}
-          HEAVY: >-
-            ${{ needs.gates.result }} ${{ needs.repro.result }} ${{ needs.toolchains.result }}
-            ${{ needs.self-verification.result }} ${{ needs.mutation.result }}
+          LAYER: ${{ needs.changes.outputs.layer }}
+          RESULTS: >-
+            changes=${{ needs.changes.result }}
+            supply-chain=${{ needs.supply-chain.result }}
+            gates=${{ needs.gates.result }}
+            gates-macos=${{ needs.gates-macos.result }}
+            repro=${{ needs.repro.result }}
+            repro-macos=${{ needs.repro-macos.result }}
+            toolchains=${{ needs.toolchains.result }}
+            self-verification=${{ needs.self-verification.result }}
+            mutation=${{ needs.mutation.result }}
         run: |
-          expected=success
-          if [ "$SUITE" = "false" ]; then expected=skipped; fi
-          for result in $ALWAYS; do
-            if [ "$result" != "success" ]; then
-              echo "::error::A job that always runs ended as '$result': $ALWAYS"
-              exit 1
-            fi
-          done
-          for result in $HEAVY; do
+          case "$LAYER" in
+            draft) suite="gates"; always="changes supply-chain" ;;
+            pr) suite="gates repro toolchains self-verification mutation"; always="changes supply-chain" ;;
+            master) suite="gates-macos repro-macos"; always="changes" ;;
+            *) echo "::error::Unknown layer '$LAYER': $RESULTS"; exit 1 ;;
+          esac
+          required="$always"
+          if [ "$SUITE" != "false" ]; then required="$always $suite"; fi
+          for pair in $RESULTS; do
+            job="${pair%%=*}"
+            result="${pair#*=}"
+            expected=skipped
+            case " $required " in *" $job "*) expected=success ;; esac
             if [ "$result" != "$expected" ]; then
-              echo "::error::A job of the suite ended as '$result', not '$expected': $HEAVY"
+              echo "::error::In the '$LAYER' layer '$job' ended as '$result', not '$expected': $RESULTS"
               exit 1
             fi
           done

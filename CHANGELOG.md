@@ -175,6 +175,18 @@ en su significado se anota en «Cambiado».
   dejó algo abierto hace hasta dos llamadas más al agente de refactor antes de terminar. Se apaga
   con `{"refactor": {"consolidation": {"attempts": 0}}}`. `refactor.consolidation` entra en
   la huella: cambiarlo impide reanudar un run empezado con el otro valor.
+- **La CI de una pull request de Lictor corre solo en Linux.** macOS marcaba su camino crítico
+  (una parte de `repro` tardaba 18-20 min, Linux acaba en 10-15) y su cola (mediana de 9,7 min,
+  hasta 48,5). Ahora las puertas y `repro` en macOS corren al empujar a `master`, y la suite
+  completa de cada noche y de cada release sigue corriendo las seis plataformas. `master` ya no
+  repite los jobs de Linux: el ruleset exige la rama al día con `master` antes de integrar, así que
+  la pull request ya los pasó sobre el árbol que llega. Una pull request en borrador corre solo la
+  capa rápida (puertas de Linux con Python 3.12 y dependencias, unos 3 min), y la entera corre al
+  marcarla lista (`ready_for_review`). «CI passed» exige a cada capa sus jobs y que el resto se
+  salte; en `master`, un fallo de macOS la hace fallar. `ci_budget.py full-suite-jobs` pasa a
+  llamarse `apart-jobs`, porque también mide los jobs de macOS de `master`. «Dependencias y
+  secretos» deja `master` y entra en la suite completa: una alerta publicada tras la última pull
+  request se ve a la mañana siguiente, y una release no publica sobre ella.
 
 ### Corregido
 
