@@ -176,6 +176,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_driver_repair.py",
     "tests/unit/test_driver_head.py",
     "tests/unit/test_excluded.py",
+    "tests/unit/test_harness.py",
     "tests/unit/test_stub_proof.py",
     "tests/unit/test_declared_stubs.py",
     "tests/unit/test_basic_stub_proof.py",
