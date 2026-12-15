@@ -994,6 +994,7 @@ def test_orden_por_runpy():
 """
 
 ASYNC_EXPECTED = {
+    # F69: an `async` interface the code already meets is proved (was the repro case of 0.17.0).
     "test_corrutina": "probado",
     "test_gather": "probado",
     "test_tarea": "probado",
