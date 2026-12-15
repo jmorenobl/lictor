@@ -6,6 +6,7 @@ for the refactor itself (ADR-0010): only the collaterals its tree also turned gr
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from lictor.application.events import new_event
 from lictor.application.ports import Clock, EventLog, Vcs
@@ -58,30 +59,77 @@ def refactored_event(clock: Clock, run_id: str, record: RefactorRecord) -> Event
     return new_event(clock, REFACTORED, run_id, scenario_id=record.scenario_id, data=record.data())
 
 
-class CommitRefactor:
-    """Use case to move the branch to a verified refactor."""
+class ChainedRequest(Protocol):
+    """What a verified refactor's commit says of the collaterals chained on top of it."""
+
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def collateral(self) -> Sequence[str]: ...
+    @property
+    def released(self) -> Mapping[str, str]: ...
+
+
+class BranchAdvance:
+    """Moves the branch to a verified refactor, a green's or the consolidation's (0.36.0), and
+    records the collaterals its tree also turned green; the refactor itself turns none."""
 
     def __init__(self, vcs: Vcs, event_log: EventLog, clock: Clock) -> None:
         self.vcs = vcs
         self.event_log = event_log
         self.clock = clock
 
-    def execute(self, request: CommitRefactorRequest) -> CommitRefactorResult:
-        """Advance the branch to the verified commit and record the refactor and its collaterals."""
-        candidate = request.candidate
+    def _advance(self, candidate: Candidate | None, missing: str) -> Candidate:
+        """Advance the branch to the verified commit; `missing` says why there is none."""
         if candidate is None:
-            raise CandidateError(
-                f"No hay refactor verificado para {request.scenario_id}: "
-                "lanza una ejecución nueva con --new."
-            )
+            raise CandidateError(missing)
         if self.vcs.get_tree(candidate.sha) != candidate.tree:
             raise CandidateError(f"El commit {candidate.sha[:12]} no es el árbol verificado.")
-
         # After a crash the branch may already be there.
         if self.vcs.get_head_sha() != candidate.sha:
             self.vcs.advance_head(candidate.sha, expected=candidate.parent)
+        return candidate
 
-        own = self.vcs.parent_of(candidate.sha) if request.collateral else candidate.sha
+    def _own(self, candidate: Candidate, chained: bool) -> str:
+        """The refactor's own commit: with collaterals, the parent of their empty commit."""
+        return self.vcs.parent_of(candidate.sha) if chained else candidate.sha
+
+    def _collaterals(
+        self, request: ChainedRequest, candidate: Candidate, after: Mapping[str, object]
+    ) -> None:
+        """Mark green each collateral, on the empty commit chained on top of the refactor."""
+        for sid in request.collateral:
+            data: dict[str, object] = {
+                "commit": candidate.sha,
+                "tree": candidate.tree,
+                "attempt": 0,
+                "collateral": True,
+                **after,
+            }
+            if sid in request.released:
+                data["quarantined"] = request.released[sid]
+            self.event_log.append(
+                new_event(
+                    self.clock,
+                    "lictor.scenario.green.v1",
+                    request.run_id,
+                    scenario_id=sid,
+                    data=data,
+                )
+            )
+
+
+class CommitRefactor(BranchAdvance):
+    """Use case to move the branch to a verified refactor."""
+
+    def execute(self, request: CommitRefactorRequest) -> CommitRefactorResult:
+        """Advance the branch to the verified commit and record the refactor and its collaterals."""
+        missing = (
+            f"No hay refactor verificado para {request.scenario_id}: "
+            "lanza una ejecución nueva con --new."
+        )
+        candidate = self._advance(request.candidate, missing)
+        own = self._own(candidate, bool(request.collateral))
         self.event_log.append(
             refactored_event(
                 self.clock,
@@ -100,25 +148,7 @@ class CommitRefactor:
                 ),
             )
         )
-        for sid in request.collateral:
-            data: dict[str, object] = {
-                "commit": candidate.sha,
-                "tree": candidate.tree,
-                "attempt": 0,
-                "collateral": True,
-                "after_refactor": request.scenario_id,
-            }
-            if sid in request.released:
-                data["quarantined"] = request.released[sid]
-            self.event_log.append(
-                new_event(
-                    self.clock,
-                    "lictor.scenario.green.v1",
-                    request.run_id,
-                    scenario_id=sid,
-                    data=data,
-                )
-            )
+        self._collaterals(request, candidate, {"after_refactor": request.scenario_id})
         return CommitRefactorResult(commit_sha=own)
 
     def _rewritten(self, request: CommitRefactorRequest, parent: str, own: str) -> Rewritten:

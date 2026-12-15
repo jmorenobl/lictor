@@ -22,6 +22,8 @@ from lictor.application.usecases.verify_attempt import (
     control_summaries,
 )
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.domain.complexity import OverLimit
+from lictor.domain.consolidation import RefactorTarget, green_target, run_target
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import InternalLictorError
@@ -37,13 +39,18 @@ from lictor.domain.person_tests import (
 )
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.reports import CoverageReport
+from lictor.domain.reports import CoverageReport, FunctionComplexity
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
 
 _SUPPRESSIONS = ("# noqa", "# type: ignore", "# pragma: no cover")
+
+
+def _green(sha: str) -> RefactorTarget:
+    """The target of the refactor of the green `sha`, as the graph builds it."""
+    return green_target("run-001", "IVA-001", sha, "fake-green-parent")
 
 
 class FakeVcs(Vcs):
@@ -121,6 +128,7 @@ class FakeVcs(Vcs):
             return Candidate(sha="fake-colateral", tree=tree, parent=parent)
         self.candidate_tree = tree
         self.candidate_trailers = trailers
+        self.candidate_message = message
         return Candidate(sha="fake-candidate", tree="fake-tree", parent="fake-sha-head")
 
     def export_tree(self, rev: str, dest: Path) -> None:
@@ -232,7 +240,7 @@ def test_l0_routes_refuses_a_protected_file_inside_writable(tmp_path: Path, role
         all_scenario_ids=("IVA-001",),
         paths_driver=("tests/acceptance/",),
         suppressions=_SUPPRESSIONS,
-        refactor_of="c" * 40 if role == "refactor" else "",
+        target=_green("c" * 40) if role == "refactor" else None,
     )
 
     result = verifier.execute(req)
@@ -264,7 +272,7 @@ def test_l0_routes_lets_a_generated_file_be_added_never_changed(tmp_path: Path, 
         all_scenario_ids=("IVA-001",),
         paths_driver=("tests/acceptance/",),
         suppressions=_SUPPRESSIONS,
-        refactor_of="c" * 40 if role == "refactor" else "",
+        target=_green("c" * 40) if role == "refactor" else None,
     )
 
     result = verifier.execute(req)
@@ -403,7 +411,7 @@ def _suppressions_of(
         scenario_id="IVA-001",
         run_id=run_id,
         role=role,
-        refactor_of="green-sha" if role == "refactor" else "",
+        target=_green("green-sha") if role == "refactor" else None,
         paths_writable=("src/",),
         suppressions=("# noqa",),
         all_scenario_ids=("IVA-001",),
@@ -1992,7 +2000,7 @@ def _refactor(tmp_path: Path, runner: FakeRunner, **overrides: Any) -> tuple[Ver
         role="refactor",
         green_scenario_ids=("IVA-001",),
         collateral_candidates=("IVA-002",),
-        refactor_of="green-sha",
+        target=_green("green-sha"),
         **overrides,
     )
     return verifier, req
@@ -2149,7 +2157,7 @@ def test_a_refactor_must_keep_the_seal(tmp_path: Path) -> None:
         scenario_id="IVA-001",
         run_id=run_id,
         role="refactor",
-        refactor_of="green-sha",
+        target=_green("green-sha"),
         paths_writable=("src/",),
         paths_driver=("tests/acceptance/",),
         suppressions=_SUPPRESSIONS,
@@ -2261,7 +2269,7 @@ def test_a_failure_the_profile_can_fix_is_fixed_once_and_verified_whole(
     tmp_path: Path, role: str
 ) -> None:
     runner = _Formatter()
-    refactor = {"refactor_of": "green-sha", "green_scenario_ids": ("IVA-001",)}
+    refactor = {"target": _green("green-sha"), "green_scenario_ids": ("IVA-001",)}
     verifier, req, vcs = _fixing(
         tmp_path, runner, role=role, **(refactor if role == "refactor" else {})
     )
@@ -2494,3 +2502,108 @@ def test_the_second_run_after_lictors_fix_runs_over_the_fixed_candidate(tmp_path
     assert result.waited == proved
     [asked] = [call.args[0] for call in waited.prove.call_args_list]
     assert asked.evidence_dir.parts[-2:] == ("fixed-verify", "waited-verify")
+
+
+# The consolidation is verified as a refactor, by the same role (0.36.0, Fable's high finding 1):
+# every gate gives the same verdict whether the target is a green's or the work's.
+_FOUND = {
+    "complexity": Measure(
+        findings=OverLimit(10, (FunctionComplexity("src/code.py", "f", 1, 12, 5),))
+    ),
+}
+
+
+def _gate_case(
+    tmp_path: Path, gate: str, target: RefactorTarget
+) -> tuple[VerifyAttempt, VerifyAttemptRequest]:
+    runner = ReportingRunner()
+    acceptance = _BOTH_GREEN if gate == "ok" else _PENDING_REPORT
+    if gate == "acceptance":
+        acceptance = (
+            '<testsuite><testcase name="test_iva_001"><failure message="roto">t</failure>'
+            '</testcase><testcase name="test_iva_002"/></testsuite>'
+        )
+    code = 0 if gate == "ok" else 1
+    runner.set_report("suite", CommandOutput(returncode=code, stdout="", stderr=""), acceptance)
+    one_case = '<testsuite><testcase name="test_a"/></testsuite>'
+    runner.set_report("unittests", CommandOutput(returncode=0, stdout="", stderr=""), one_case)
+    passed = 3 if gate == "L0-regresión" else 1
+    verifier, req = _verify(
+        tmp_path,
+        runner,
+        role="refactor",
+        target=target,
+        green_scenario_ids=("IVA-001",),
+        collateral_candidates=("IVA-002",),
+        controls=(_UNITTESTS,),
+        baseline={**_FOUND, "unit": Measure(passed=passed)},
+        code_paths=CodePaths(("src/",)),
+        suppressions=("# noqa",),
+    )
+    vcs = verifier.vcs
+    assert isinstance(vcs, FakeVcs)
+    vcs.green_lines = {"src/code.py": (LineSpan(2, 3),)}
+    if gate == "L0-sin-cambios":
+        vcs._changed_files = []
+    if gate == "L0-rutas":
+        vcs._changed_files = ["src/code.py", "features/iva.feature"]
+    if gate == "L0-alcance":
+        vcs._changed_files = ["src/code.py", "src/other.py"]
+    if gate == "L0-supresiones":
+        vcs._added = ["x = 1  # noqa"]
+    if gate == "L0-sello":
+        driver = verifier.project_root / "tests" / "acceptance" / "test_iva.py"
+        driver.write_text("def test_iva_001(): assert False\n", encoding="utf-8")
+    return verifier, req
+
+
+_GATES = (
+    "ok",
+    "L0-sin-cambios",
+    "L0-rutas",
+    "L0-alcance",
+    "L0-sello",
+    "L0-supresiones",
+    "L0-regresión",
+    "acceptance",
+)
+
+
+@pytest.mark.parametrize("gate", _GATES)
+def test_every_gate_judges_a_greens_refactor_and_the_consolidation_alike(
+    tmp_path: Path, gate: str
+) -> None:
+    verdicts = []
+    for name, target in (
+        ("green", _green("green-sha")),
+        ("run", run_target("run-001", 1, "base-sha", "head-sha")),
+    ):
+        verifier, req = _gate_case(tmp_path / name, gate, target)
+        result = verifier.execute(req)
+        verdicts.append((result.ok, result.failed_at))
+
+    expected = (True, None) if gate == "ok" else (False, gate)
+    assert verdicts == [expected, expected]
+
+
+def test_the_consolidations_candidate_has_its_own_subject_trailers_and_directory(
+    tmp_path: Path,
+) -> None:
+    verifier, req = _gate_case(tmp_path, "ok", run_target("run-001", 2, "base-sha", "head-sha"))
+    req = replace(req, scenario_id="consolidation", attempt=2)
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    vcs = verifier.vcs
+    assert isinstance(vcs, FakeVcs)
+    assert vcs.candidate_trailers == {"Lictor-Run": "run-001", "Lictor-Consolidation": "2"}
+    assert vcs.candidate_message == "refactor: consolidar el diseño del trabajo"
+    assert result.evidence["path"] == ".lictor/runs/run-001/consolidation/002-verify"
+
+
+def test_a_refactor_without_its_target_is_an_internal_error(tmp_path: Path) -> None:
+    verifier, req = _gate_case(tmp_path, "ok", _green("green-sha"))
+
+    with pytest.raises(InternalLictorError):
+        verifier.execute(replace(req, target=None))

@@ -10,9 +10,9 @@ what it left.
 import hashlib
 import importlib.resources
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
 from lictor.application.refactor_scope import baseline_findings, green_scope
@@ -24,9 +24,10 @@ from lictor.application.run_files import (
     save_prompt,
     unused_path,
 )
-from lictor.application.usecases.agent_events import started_call
+from lictor.application.usecases.agent_events import CallRequest, started_call
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import REFACTOR_API
+from lictor.domain.code_measures import GREEN_SUBJECT, Subject, outside_text
 from lictor.domain.complexity import OverLimit, refactor_complexity_text
 from lictor.domain.controls import (
     GREEN_COVERAGE,
@@ -67,7 +68,6 @@ from lictor.domain.refactor_scope import (
     CodePaths,
     RefactorScope,
     outside_counts,
-    outside_scope,
     refactor_need,
     scope_findings,
     scope_rule,
@@ -162,6 +162,137 @@ class RefactorScenarioResult:
     declared: Mapping[str, str] = field(default_factory=dict)
 
 
+class RefactorCallRequest(CallRequest, Protocol):
+    """What a refactor's call and its prompt read of their request: a green's refactor and the
+    consolidation at the end of the run share it (0.36.0)."""
+
+    @property
+    def model(self) -> str: ...
+    @property
+    def allowed_tools(self) -> Sequence[str]: ...
+    @property
+    def max_turns(self) -> int: ...
+    @property
+    def timeout_s(self) -> int: ...
+    @property
+    def due(self) -> Sequence[str] | None: ...
+    @property
+    def paths_driver(self) -> Sequence[str]: ...
+    @property
+    def paths_writable(self) -> Sequence[str]: ...
+    @property
+    def paths_protected(self) -> Sequence[str]: ...
+    @property
+    def forbidden_paths(self) -> Sequence[str]: ...
+    @property
+    def suppressions(self) -> Sequence[str]: ...
+    @property
+    def green_ids(self) -> Sequence[str]: ...
+    @property
+    def guarded_ids(self) -> Sequence[str]: ...
+    @property
+    def check_commands(self) -> Sequence[str]: ...
+    @property
+    def fixes(self) -> Sequence[AgentFix]: ...
+    @property
+    def refactor_hints(self) -> str: ...
+    @property
+    def controls(self) -> Sequence[Control]: ...
+    @property
+    def installed_plugins(self) -> Sequence[str]: ...
+    @property
+    def baseline(self) -> Mapping[str, Measure]: ...
+    @property
+    def agent_failures(self) -> int: ...
+
+
+@dataclass(frozen=True)
+class RefactorCall:
+    """One refactor's call: its prompt, where its evidence goes, and how it is recorded."""
+
+    prompt: str
+    prompt_sha: str
+    raw_path: Path
+    files: str | None  # the profile's files copied for the call, if any
+    tools: LictorTools  # Lictor's own tools for the call, and their rules
+    scenario_id: str | None
+    attempt: int
+    max_attempts: int
+    asked: Sequence[str]  # the ids the prompt showed: only those can be declared open
+    phase: str | None = None
+
+
+def refactor_turn(
+    turns: AgentTurns, request: RefactorCallRequest, call: RefactorCall
+) -> RefactorScenarioResult:
+    """Make a refactor's call in a fresh copy of HEAD, and read what it left."""
+    task = AgentTask(
+        role=ROLE,
+        prompt=call.prompt,
+        prompt_sha=call.prompt_sha,
+        cwd=request.project_root,
+        model=request.model,
+        allowed_tools=call.tools.call_rules(request.allowed_tools, call.files),
+        max_turns=request.max_turns,
+        timeout_s=request.timeout_s,
+        raw_path=call.raw_path,
+        due=request.due,
+    )
+    saved = save_prompt(call.raw_path, call.prompt, request.project_root)
+    started = replace(
+        started_call(request, task, call.scenario_id, call.attempt, saved), phase=call.phase
+    )
+    turn = turns.take(
+        task,
+        started,
+        max_attempts=call.max_attempts,
+        agent_failures=request.agent_failures,
+        attempt_if_kept=call.attempt,
+    )
+    outcome = turn.outcome
+    rejected = turn.signal == "rejected"
+    return RefactorScenarioResult(
+        agent_result=outcome.agent_result,
+        agent_signal=turn.signal,
+        agent_failures=turn.failures,
+        keeps=turn.keeps,
+        tree=outcome.tree,
+        changed=bool(outcome.tree and turns.vcs.changes(outcome.tree)),
+        failed_at=outcome.failed_at if rejected else None,
+        error=outcome.error if rejected else None,
+        declared=judged_open(outcome.agent_result.declared_open, call.asked),
+    )
+
+
+def refactor_replacements(
+    request: RefactorCallRequest, files: str | None, tools: LictorTools
+) -> dict[str, str]:
+    """The placeholders a green's refactor and the consolidation fill alike: the paths, the
+    rules, the commands and what HEAD left measured."""
+    measures = runnable_measures(request.controls, request.installed_plugins, files)
+    code = code_controls(request.controls)
+    own = [cmd for c in code if (cmd := agent_command(c, files)) is not None]
+    return {
+        "{refactor_hints}": request.refactor_hints,
+        "{writable}": ", ".join(request.paths_writable),
+        "{protected}": ", ".join(request.paths_protected),
+        "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "refactor"),
+        "{regla_supresiones}": suppressions_rule(request.suppressions, "refactor"),
+        "{regla_borrar}": remove_text(tools.remove),
+        "{regla_verdes}": greens_rule(len(request.green_ids), "refactor")
+        + guarded_rule(request.guarded_ids),
+        **agent_command_lines(
+            tools.call_rules(request.allowed_tools, files),
+            request.check_commands,
+            request.fixes,
+            files,
+            [*(cmd for _, cmd in measures), *own],
+        ),
+        "{medidas}": refactor_measures_text(measures, green_left(request.baseline)),
+        "{tests_unitarios}": unit_tests_rule(guards_tests(request.baseline)),
+    }
+
+
 @dataclass(frozen=True)
 class RefactorSkipped:
     """A refactor with nothing to ask, never called: why, and what the measures found outside."""
@@ -170,8 +301,9 @@ class RefactorSkipped:
     outside: Outside
 
 
-class RefactorScenario:
-    """Use case to make the refactor call after a scenario turned green."""
+class RefactorCaller:
+    """What a green's refactor and the consolidation share: their ports, the seal they check
+    before anything, and the template of their prompt (0.36.0)."""
 
     def __init__(
         self,
@@ -187,16 +319,37 @@ class RefactorScenario:
         self.event_log = event_log
         self.clock = clock
 
-    def execute(self, request: RefactorScenarioRequest) -> RefactorScenarioResult | RefactorSkipped:
-        """Verify the seal, call the agent in a copy of HEAD and read what it left.
-
-        With nothing to ask there is no call, no prompt and no evidence: only why.
-        """
+    def _check_seal(self, request: RefactorCallRequest) -> None:
+        """Stop the run if the specification or the driver changed outside Lictor."""
         if not self.spec_source.verify_seal(request.project_root, request.paths_driver):
             raise SealTamperedError(
                 "La especificación o el driver cambiaron fuera de Lictor. "
                 "Edición manual detectada; ejecución terminada."
             )
+
+    @staticmethod
+    def _template(given: str | None, name: str) -> tuple[str, str]:
+        """The prompt's template, the given one or Lictor's `name`, and its hash."""
+        template = (
+            given
+            if given is not None
+            else importlib.resources.files("lictor.prompts").joinpath(name).read_text("utf-8")
+        )
+        return template, f"sha256:{hashlib.sha256(template.encode('utf-8')).hexdigest()}"
+
+    def _turns(self, request: RefactorCallRequest) -> AgentTurns:
+        return AgentTurns(self.vcs, self.executor, self.event_log, self.clock, request.paths_driver)
+
+
+class RefactorScenario(RefactorCaller):
+    """Use case to make the refactor call after a scenario turned green."""
+
+    def execute(self, request: RefactorScenarioRequest) -> RefactorScenarioResult | RefactorSkipped:
+        """Verify the seal, call the agent in a copy of HEAD and read what it left.
+
+        With nothing to ask there is no call, no prompt and no evidence: only why.
+        """
+        self._check_seal(request)
         scope = green_scope(
             self.vcs, request.refactor_of, request.baseline, request.code_paths, request.area
         )
@@ -206,15 +359,8 @@ class RefactorScenario:
             return RefactorSkipped(
                 reason, outside_counts(baseline_findings(request.baseline), scope)
             )
-        green = _green_reports(request)
-        template = (
-            request.prompt_template
-            if request.prompt_template is not None
-            else importlib.resources.files("lictor.prompts")
-            .joinpath("refactor.md")
-            .read_text(encoding="utf-8")
-        )
-        prompt_sha = f"sha256:{hashlib.sha256(template.encode('utf-8')).hexdigest()}"
+        green = green_reports(request.baseline_step, request.controls)
+        template, prompt_sha = self._template(request.prompt_template, "refactor.md")
         asked = scope_findings(scope, request.baseline)
         with (
             agent_files_dir(request.project_root, request.agent_files, green) as files_dir,
@@ -227,48 +373,19 @@ class RefactorScenario:
             prefix = attempt_prefix(request.project_root, request.run_id, sid, request.attempt_slot)
             prefix.parent.mkdir(parents=True, exist_ok=True)
             raw_path = unused_path(prefix.with_name(f"{prefix.name}-refactor.json"))
-            task = AgentTask(
-                role=ROLE,
-                prompt=prompt,
-                prompt_sha=prompt_sha,
-                cwd=request.project_root,
-                model=request.model,
-                allowed_tools=tools.call_rules(request.allowed_tools, files),
-                max_turns=request.max_turns,
-                timeout_s=request.timeout_s,
-                raw_path=raw_path,
-                due=request.due,
-            )
-            started = started_call(
-                request,
-                task,
+            # A single attempt: the call is always recorded under the green's, whatever it means.
+            call = RefactorCall(
+                prompt,
+                prompt_sha,
+                raw_path,
+                files,
+                tools,
                 sid,
                 request.attempt_slot,
-                save_prompt(raw_path, prompt, request.project_root),
-            )
-            # A single attempt: the call is always recorded under the green's, whatever it means.
-            turn = AgentTurns(
-                self.vcs, self.executor, self.event_log, self.clock, request.paths_driver
-            ).take(
-                task,
-                started,
                 max_attempts=1,
-                agent_failures=request.agent_failures,
-                attempt_if_kept=request.attempt_slot,
+                asked=[i for i, _ in asked],
             )
-        outcome = turn.outcome
-        rejected = turn.signal == "rejected"
-        return RefactorScenarioResult(
-            agent_result=outcome.agent_result,
-            agent_signal=turn.signal,
-            agent_failures=turn.failures,
-            keeps=turn.keeps,
-            tree=outcome.tree,
-            changed=bool(outcome.tree and self.vcs.changes(outcome.tree)),
-            failed_at=outcome.failed_at if rejected else None,
-            error=outcome.error if rejected else None,
-            declared=judged_open(outcome.agent_result.declared_open, [i for i, _ in asked]),
-        )
+            return refactor_turn(self._turns(request), request, call)
 
     def _prompt(
         self,
@@ -278,11 +395,9 @@ class RefactorScenario:
         scope: RefactorScope,
         tools: LictorTools,
     ) -> str:
-        measures = _runnable_measures(request, files)
-        code = code_controls(request.controls)
-        own = [cmd for c in code if (cmd := agent_command(c, files)) is not None]
         parent = self.vcs.parent_of(request.refactor_of)
         changed = self.vcs.changed_paths(parent, request.refactor_of) if parent else []
+        code = code_controls(request.controls)
         replacements = {
             "{repo}": request.project_root.name,
             "{id}": request.scenario.id.value,
@@ -291,25 +406,9 @@ class RefactorScenario:
             ),
             "{cambiados}": ", ".join(changed) or "nada",
             "{alcance}": scope_rule(scope),
-            "{regla_borrar}": remove_text(tools.remove),
-            "{refactor_hints}": request.refactor_hints,
-            "{writable}": ", ".join(request.paths_writable),
-            "{protected}": ", ".join(request.paths_protected),
-            "{regla_prohibidas}": forbidden_rule(request.forbidden_paths, "refactor"),
-            "{regla_supresiones}": suppressions_rule(request.suppressions, "refactor"),
-            "{regla_verdes}": greens_rule(len(request.green_ids), "refactor")
-            + guarded_rule(request.guarded_ids),
-            **agent_command_lines(
-                tools.call_rules(request.allowed_tools, files),
-                request.check_commands,
-                request.fixes,
-                files,
-                [*(cmd for _, cmd in measures), *own],
-            ),
-            "{medidas}": refactor_measures_text(measures, _green_left(request.baseline)),
-            "{tests_unitarios}": unit_tests_rule(guards_tests(request.baseline)),
+            **refactor_replacements(request, files, tools),
             "{descartes}": discards_text(guards_tests(request.baseline)),
-            "{medidas_del_codigo}": _code_text(request, code, files, scope),
+            "{medidas_del_codigo}": code_text(request.baseline, code, files, scope),
             "{abiertos}": open_rule(scope_findings(scope, request.baseline)),
             # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
@@ -323,88 +422,101 @@ class RefactorScenario:
         return filled(template, replacements)
 
 
-def _code_text(
-    request: RefactorScenarioRequest,
+def code_text(
+    baseline: Mapping[str, Measure],
     controls: Sequence[CommandControl],
     files: str | None,
     scope: RefactorScope,
+    subject: Subject = GREEN_SUBJECT,
 ) -> str:
-    """What the green left of each control that measures the code, and how to measure it.
+    """What HEAD left of each control that measures the code, and how to measure it.
 
     One block per control, in the order they were declared: the functions above a complexity
-    limit (ADR-0013), the clones (ADR-0014) and the dead modules (0.36.0) on what the scenario
-    changed, each with its id; then the files it added with a scratch name, one line counting
-    the rest (F84), and the rule of the public API (ADR-0017).
+    limit (ADR-0013), the clones (ADR-0014) and the dead modules (0.36.0) in the scope, each with
+    its id; then the files added with a scratch name, the line counting the rest (F84), and the
+    rule of the public API (ADR-0017). The refactor and the consolidation share it.
     """
-    asked = scope_findings(scope, request.baseline)
+    asked = scope_findings(scope, baseline)
     texts = [
-        text
+        _BLOCKS.get(control.report, _complexity_block)(
+            _findings(baseline, control),
+            scope,
+            agent_command(control, files),
+            # `scope_findings` lists a control's findings in the order its block names them, so
+            # the ids go by position, never by key.
+            [i for i, finding in asked if finding.control == control.id],
+            subject,
+        )
         for control in controls
-        if (text := _control_text(request, control, files, scope, asked))
     ]
-    texts.append(scratch_text(scope.scratch, {f.path: i for i, f in asked if f.control is None}))
-    texts.append(outside_scope(baseline_findings(request.baseline), scope))
+    scratch_ids = {finding.path: i for i, finding in asked if finding.control is None}
+    texts.append(scratch_text(scope.scratch, scratch_ids, subject))
+    outside = outside_counts(baseline_findings(baseline), scope)
+    texts.append(outside_text(outside.functions, outside.clones, subject))
     # The public API has no findings to name: only what the green already broke (ADR-0017).
-    if any(m.breaks is not None for m in request.baseline.values()):
+    if any(m.breaks is not None for m in baseline.values()):
         texts.append(REFACTOR_API)
     return "\n\n".join(text for text in texts if text)
 
 
-def _control_text(
-    request: RefactorScenarioRequest,
-    control: CommandControl,
-    files: str | None,
-    scope: RefactorScope,
-    asked: Sequence[tuple[str, OpenFinding]],
-) -> str:
-    """One control's block, each finding with its id: `scope_findings` lists a control's
-    findings in the order its block names them, so the ids go by position, never by key."""
-    measure = request.baseline.get(control.id)
-    findings = measure.findings if measure else None
-    text = _BLOCKS.get(control.report, _complexity_block)
-    labels = [i for i, finding in asked if finding.control == control.id]
-    return text(findings, scope, agent_command(control, files), labels)
+def _findings(baseline: Mapping[str, Measure], control: CommandControl) -> object:
+    measure = baseline.get(control.id)
+    return measure.findings if measure else None
 
 
 def _complexity_block(
-    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
+    findings: object,
+    scope: RefactorScope,
+    command: str | None,
+    labels: Sequence[str],
+    subject: Subject,
 ) -> str:
     over = findings if isinstance(findings, OverLimit) else None
-    return refactor_complexity_text(over, scope.functions_of(over), command, labels)
+    return refactor_complexity_text(over, scope.functions_of(over), command, labels, subject)
 
 
 def _duplication_block(
-    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
+    findings: object,
+    scope: RefactorScope,
+    command: str | None,
+    labels: Sequence[str],
+    subject: Subject,
 ) -> str:
     repeated = findings if isinstance(findings, Duplication) else None
-    return refactor_duplication_text(repeated, scope.clones_of(repeated), command, labels)
+    named = scope.clones_of(repeated)
+    return refactor_duplication_text(repeated, named, command, labels, subject)
 
 
 def _structure_block(
-    findings: object, scope: RefactorScope, command: str | None, labels: Sequence[str]
+    findings: object,
+    scope: RefactorScope,
+    command: str | None,
+    labels: Sequence[str],
+    subject: Subject,
 ) -> str:
     structure = findings if isinstance(findings, Structure) else None
     modules = [m for m in structure.modules if m in scope.modules] if structure else []
-    return refactor_structure_text(structure, modules, command, labels)
+    return refactor_structure_text(structure, modules, command, labels, subject)
 
 
 # The block of each kind of report that measures the code, by `report`; complexity otherwise.
-type _Block = Callable[[object, RefactorScope, str | None, Sequence[str]], str]
+type _Block = Callable[[object, RefactorScope, str | None, Sequence[str], Subject], str]
 _BLOCKS: Final[Mapping[str, _Block]] = {
     "duplication": _duplication_block,
     "structure": _structure_block,
 }
 
 
-def scratch_text(scratch: Sequence[str], ids: Mapping[str, str]) -> str:
-    """The prompt's block on the files the scenario added with a scratch name (0.36.0)."""
+def scratch_text(
+    scratch: Sequence[str], ids: Mapping[str, str], subject: Subject = GREEN_SUBJECT
+) -> str:
+    """The prompt's block on the files the change added with a scratch name (0.36.0)."""
     if not scratch:
         return ""
     lines = [f"- {ids[path]} {path}" if path in ids else f"- {path}" for path in scratch]
     return "\n".join(
         [
-            "Ficheros que añadió este escenario con un nombre provisional (tmp, probe, scratch, "
-            "debug):",
+            f"Ficheros que {subject.added} con un nombre provisional (tmp, probe, scratch, debug):",
             *lines,
             "Cámbiales el nombre para que diga lo que contienen: créalos con Write en su sitio "
             "nuevo y borra el viejo. Un fichero de tests se renombra o se integra en otro, nunca "
@@ -430,7 +542,7 @@ def open_rule(asked: Sequence[tuple[str, OpenFinding]]) -> str:
     )
 
 
-def _green_left(baseline: Mapping[str, Measure]) -> dict[str, dict[str, int]]:
+def green_left(baseline: Mapping[str, Measure]) -> dict[str, dict[str, int]]:
     """What the green left untested, by control and kind, for the refactor's prompt (F71)."""
     return {
         control_id: {str(kind): count for kind, count in measure.misses}
@@ -439,23 +551,25 @@ def _green_left(baseline: Mapping[str, Measure]) -> dict[str, dict[str, int]]:
     }
 
 
-def _green_reports(request: RefactorScenarioRequest) -> list[tuple[Path, str]]:
-    """The green's coverage report, for the profile's coverage measure to compare with (F71)."""
-    if request.baseline_step is None:
+def green_reports(
+    baseline_step: Path | None, controls: Sequence[Control]
+) -> list[tuple[Path, str]]:
+    """HEAD's coverage report, for the profile's coverage measure to compare with (F71)."""
+    if baseline_step is None:
         return []
     return [
-        (request.baseline_step / f"control_{control.id}.xml", GREEN_COVERAGE)
-        for control in request.controls
+        (baseline_step / f"control_{control.id}.xml", GREEN_COVERAGE)
+        for control in controls
         if control.report == "coverage"
     ][:1]
 
 
-def _runnable_measures(
-    request: RefactorScenarioRequest, files: str | None
+def runnable_measures(
+    controls: Sequence[Control], installed: Sequence[str], files: str | None
 ) -> list[tuple[str, str]]:
-    """Each control the refactor can measure, with its command as this call can run it."""
+    """Each control the agent can measure, with its command as this call can run it."""
     return [
         (control_id, command)
-        for control_id, raw in refactor_measures(request.controls, request.installed_plugins)
+        for control_id, raw in refactor_measures(controls, installed)
         if (command := runnable_command(raw, files)) is not None
     ]

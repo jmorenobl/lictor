@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from lictor.application.ports import Vcs
+from lictor.domain.consolidation import RefactorTarget, consolidation_scope
 from lictor.domain.controls import CommandControl
 from lictor.domain.declared_open import reasons_by_key
 from lictor.domain.open_findings import Design, OpenFinding, with_reasons
@@ -48,6 +49,19 @@ def green_scope(
     """Where the refactor of the green `refactor_of` may work, and what it is asked there."""
     parent = vcs.parent_of(refactor_of)
     return change_scope(vcs, (parent, refactor_of), baseline, code, area)
+
+
+def target_scope(
+    vcs: Vcs,
+    target: RefactorTarget,
+    measures: Mapping[str, Measure],
+    code: CodePaths,
+    area: ScratchArea,
+) -> RefactorScope:
+    """Where a refactor's target may work: a green's lines, or the work's (0.36.0), narrowed for
+    the consolidation to the files holding a finding."""
+    scope = change_scope(vcs, (target.base, target.head), measures, code, area)
+    return consolidation_scope(scope, code) if target.whole_run else scope
 
 
 def change_scope(
