@@ -260,6 +260,8 @@ def test_a_base_without_an_api_control_still_resolves_and_says_the_api_isnt_comp
     result = use_case.execute(_request(api_base="main"))
 
     assert unexecuted.execute.call_args.args[1][0] == _git(project, "rev-parse", "HEAD")
+    # Only what this check ran vouches for a file: its controls, no acceptance here.
+    assert unexecuted.execute.call_args.args[4] == ("lint", "unit")
     assert result.unexecuted == "sin survey"
     assert result.api_uncompared
     with pytest.raises(PreconditionError, match="«nada», no es ningún commit"):

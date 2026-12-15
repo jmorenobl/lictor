@@ -42,12 +42,15 @@ def _finder(
     return UnexecutedSurvey(vcs, Path("/p"), survey, rules, junit, ("unit", "acceptance")), survey
 
 
-def _run(finder: UnexecutedSurvey) -> UnexecutedChanges | str:
+def _run(
+    finder: UnexecutedSurvey, executed: tuple[str, ...] = ("unit", "acceptance")
+) -> UnexecutedChanges | str:
     return finder.execute(
         MagicMock(spec=VerificationCommands),
         ("a" * 40, "b" * 40),
         Path("/e"),
         lambda command: Path(f"/r/{command}.xml"),
+        executed,
     )
 
 
@@ -86,3 +89,14 @@ def test_git_failing_is_the_reason_not_the_end_of_the_run() -> None:
     vcs.changed_paths.side_effect = OSError("git no está")
 
     assert _run(finder) == "no se pudo leer lo que cambió (OSError: git no está)"
+
+
+def test_a_junit_command_that_didnt_run_reads_no_report_and_vouches_for_nothing() -> None:
+    finder, _ = _finder(["tests/unit/test_a.py"])
+    junit = finder.junit
+    assert isinstance(junit, MagicMock)
+
+    found = _run(finder, executed=("acceptance",))
+
+    assert found == UnexecutedChanges(files=(Unexecuted("tests/unit/test_a.py", "sin_ejecutar"),))
+    assert [call.args[0].name for call in junit.read.call_args_list] == ["acceptance.xml"]

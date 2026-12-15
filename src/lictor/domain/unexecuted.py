@@ -20,7 +20,7 @@ from typing import Final, Literal
 from lictor.domain.blind_spots import BlindSpots, StartRules, accepted_paths
 from lictor.domain.rules import path_within
 from lictor.domain.spec_rules import FEATURES_DIR
-from lictor.domain.survey import SurveyedTests, SurveyReport
+from lictor.domain.survey import SurveyedCommand, SurveyedTests, SurveyReport
 
 # How `report.md` and `check` title the facts.
 UNEXECUTED_TITLE: Final[str] = "Cambios que ningún control ejecutó"
@@ -118,10 +118,13 @@ class _Facts:
         return "sin_leer"
 
     def _executed(self, test: SurveyedTests) -> bool:
-        """Whether a command that names the file ran any case of it: its JUnit says, or,
-        without one, the survey is trusted."""
+        """Whether a command that names the file, and that this verification ran, ran any case
+        of it: its JUnit says, or, without one, the survey is trusted. A command that didn't run
+        here, as a `check` control in a run, vouches for nothing."""
         for command in test.run_by:
-            files = self.ran.get(command)
+            if command not in self.ran:
+                continue
+            files = self.ran[command]
             if files is None or test.path in files:
                 return True
         return False
@@ -144,9 +147,11 @@ def unexecuted_changes(
 ) -> UnexecutedChanges:
     """Of `changed`, what no control executed in `tree`.
 
-    A changed path missing from the tree was deleted. `ran` gives, for each command id, the test
-    files its JUnit had cases of, or None when it has no JUnit to read: then what the survey says
-    it runs is trusted.
+    A changed path missing from the tree was deleted. `ran` has every command this verification
+    ran, and only those: for each, the test files its JUnit had cases of, or None when it has no
+    JUnit to read, and then what the survey says it runs is trusted. A command the survey knows
+    and `ran` lacks didn't run (a `check` control in a run, or what `check` didn't select): what
+    it would run or read counts for nothing.
     """
     deleted = tuple(p for p in changed if p not in tree.present)
     accepted, judged = _split_accepted([p for p in changed if p in tree.present], rules)
@@ -166,7 +171,7 @@ def _split_accepted(paths: Sequence[str], rules: StartRules) -> tuple[list[str],
 
 def _facts(tree: FinalTree, rules: StartRules, ran: Mapping[str, frozenset[str] | None]) -> _Facts:
     report = tree.report
-    commands = report.commands
+    commands = [c for c in report.commands if c.id in ran]
     return _Facts(
         by_spot={
             path: spot.kind
@@ -175,14 +180,25 @@ def _facts(tree: FinalTree, rules: StartRules, ran: Mapping[str, frozenset[str] 
             for path in spot.paths
         },
         tests={t.path: t for t in report.tests},
-        read={f.path for f in report.loaded}
-        | {u.path for u in report.code_users}
-        | {path for c in commands for path in c.covers},
+        read=_read(report, commands, ran),
         code_dirs=report.code_dirs,
         oracle=(FEATURES_DIR, *rules.driver),
         ran=ran,
         unknown=any(not c.understood for c in commands),
     )
+
+
+def _any_ran(ids: Sequence[str], ran: Mapping[str, object]) -> bool:
+    return any(cid in ran for cid in ids)
+
+
+def _read(
+    report: SurveyReport, commands: Sequence[SurveyedCommand], ran: Mapping[str, object]
+) -> set[str]:
+    """What the commands that ran load (a `conftest.py`, an import), name above it, or read."""
+    loaded = {f.path for f in report.loaded if _any_ran(f.by, ran)}
+    users = {u.path for u in report.code_users if _any_ran(u.read_by, ran)}
+    return loaded | users | {path for c in commands for path in c.covers}
 
 
 def _notes(judged: Sequence[str], facts: _Facts) -> tuple[str, ...]:
