@@ -4,7 +4,8 @@ A scenario that turns green without the agent got there by somebody else's work,
 reviewing the run needs to know whose: the commit of the implementation or the refactor whose tree
 first made its test pass, and that commit's scenario. A scenario the code already met when the run
 started is something else: no sibling did its work, and its scenario may be weak. The red check is
-the only place where that is decided, since it runs before any implementation of the run.
+the only place where that is decided, since it runs before any implementation of the run (with a
+fresh driver, on the driver's commit, which adds tests and no code).
 
 `scenario.green` keeps the origin in its field `origin` (`record`); `RunProgress`, `status` and
 `report.md` read it back with `of` and tell it with `text`.
@@ -17,6 +18,9 @@ from typing import Final, Literal, get_args
 OriginKind = Literal["implementation", "refactor", "before_run"]
 SHORT_SHA: Final[int] = 7  # as `git log --oneline` names a commit
 _KINDS: Final[frozenset[str]] = frozenset(get_args(OriginKind))
+# The one wording of a green the code already met before the run, for one scenario or several.
+BEFORE_RUN: Final[str] = "ya se cumplía antes del run"
+BEFORE_RUN_MANY: Final[str] = "ya se cumplían antes del run"
 
 
 @dataclass(frozen=True)
@@ -24,7 +28,7 @@ class GreenOrigin:
     """The commit whose tree turned a collateral green, and why that commit was there.
 
     `implementation` and `refactor` name the scenario whose own commit it is; `before_run` names
-    the commit the red check found, which no work of the run had touched yet.
+    the commit the red check found, before any implementation of the run.
     """
 
     kind: OriginKind
@@ -57,19 +61,15 @@ class GreenOrigin:
         return self.commit[:SHORT_SHA]
 
     def by(self) -> str:
-        """Who did the work, in the person's words: «db4787d, de RUN-018»."""
-        if self.kind == "refactor":
-            return f"{self.short}, del refactor de {self.scenario}"
-        if self.kind == "implementation":
-            return f"{self.short}, de {self.scenario}"
-        return f"{self.short}, el código con que empezó el run"
+        """Whose work a sibling's origin was, in the person's words: «db4787d, de RUN-018», or
+        «db4787d, del refactor de RUN-018». A `before_run` origin has no one: see `text`."""
+        whose = "del refactor de" if self.kind == "refactor" else "de"
+        return f"{self.short}, {whose} {self.scenario}"
 
     def text(self) -> str:
         """How the scenario turned green: «en verde por db4787d, de RUN-018», or that the code
         already met it before the run."""
-        if self.before_run:
-            return f"ya lo cumplía antes del run (en {self.short})"
-        return f"en verde por {self.by()}"
+        return BEFORE_RUN if self.before_run else f"en verde por {self.by()}"
 
 
 def implemented_by(commit: str, scenario: str) -> GreenOrigin:

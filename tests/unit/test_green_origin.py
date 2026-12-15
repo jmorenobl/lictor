@@ -26,6 +26,7 @@ def test_a_collateral_of_a_refactor_says_it_was_the_refactor() -> None:
 
     assert origin.record() == {"kind": "refactor", "commit": SHA, "scenario": "RUN-018"}
     assert origin.text() == "en verde por db4787d, del refactor de RUN-018"
+    assert origin.by() == "db4787d, del refactor de RUN-018"
     assert not origin.before_run
 
 
@@ -33,8 +34,7 @@ def test_a_scenario_the_code_already_met_is_no_siblings_work() -> None:
     origin = met_before_run(SHA)
 
     assert origin.record() == {"kind": "before_run", "commit": SHA}
-    assert origin.text() == "ya lo cumplía antes del run (en db4787d)"
-    assert origin.by() == "db4787d, el código con que empezó el run"
+    assert origin.text() == "ya se cumplía antes del run"
     assert origin.before_run
 
 

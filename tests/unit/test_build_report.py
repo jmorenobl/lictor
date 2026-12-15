@@ -806,8 +806,8 @@ def test_a_green_the_code_met_before_the_run_is_no_collateral(tmp_path: Path) ->
 
     assert "*Ningún verde colateral.*" in _section(report, "Verdes colaterales")
     assert _section(report, "Ya se cumplían") == (
-        "- **IVA-002**: el código ya lo cumplía antes del run: el test del driver sellado ya "
-        f"pasaba en `aaaaaaa`, y se registró sin llamar al agente en `{'c' * 12}`"
+        "- **IVA-002**: ya se cumplía antes del run: el test del driver sellado ya pasaba en "
+        f"`{'a' * 12}`, y se registró sin llamar al agente en `{'c' * 12}`"
     )
     assert "| IVA-002 | R | verde (ya se cumplía) |" in report
 
@@ -1084,6 +1084,9 @@ def test_report_counts_apart_the_calls_that_never_started(tmp_path: Path) -> Non
     assert "- **Llamadas al agente**: 1 (driver: 1), más 2 que no arrancaron" in report
 
 
+_BEFORE_RUN = {"kind": "before_run", "commit": "a" * 40}
+
+
 def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along(
     tmp_path: Path,
 ) -> None:
@@ -1093,6 +1096,7 @@ def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along
         {"id": "A-002", "name": "Dos", "file": "features/a.feature"},
         {"id": "A-003", "name": "Tres", "file": "features/a.feature"},
         {"id": "B-001", "name": "Otra", "file": "features/b.feature"},
+        *({"id": f"C-00{n}", "name": "C", "file": "features/c.feature"} for n in (1, 2, 3)),
         {
             "id": "V-001",
             "name": "Vieja",
@@ -1108,18 +1112,30 @@ def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along
         _event("lictor.scenario.green.v1", {"commit": "b" * 40, "collateral": True}, "A-002"),
         _event("lictor.scenario.green.v1", {"commit": "c" * 40, "collateral": True}, "A-003"),
         _call("B-001", 1, 0.25, tokens),
+        _event("lictor.scenario.green.v1", {"commit": "d" * 40, "attempt": 1}, "C-001"),
+        # The code met these before the run (0.36.0): no sibling's work, no warning.
+        *(
+            _event(
+                "lictor.scenario.green.v1",
+                {"commit": "f" * 40, "collateral": True, "origin": _BEFORE_RUN},
+                sid,
+            )
+            for sid in ("C-002", "C-003")
+        ),
     ]
 
     section = _report(tmp_path, events).split("## Por fichero")[1].split("\n## ")[0]
 
-    assert "| features/a.feature | 1 | 2 | 0 | 0 | 0,5000 $ |" in section
-    assert "| features/b.feature | 0 | 0 | 0 | 1 | 0,2500 $ |" in section
+    assert "| features/a.feature | 1 | 2 | 0 | 0 | 0 | 0,5000 $ |" in section
+    assert "| features/b.feature | 0 | 0 | 0 | 0 | 1 | 0,2500 $ |" in section
+    assert "| features/c.feature | 1 | 0 | 2 | 0 | 0 | 0,0000 $ |" in section
+    assert "features/c.feature: " not in section
     assert "v.feature" not in section
     assert (
         "⚠ features/a.feature: 2 de sus 3 escenarios salieron en verde colateral tras el "
         "primero, sin rojo ni refactor propios."
     ) in section
-    assert "- **Coste por escenario implementado**: 0,7500 $" in section
+    assert "- **Coste por escenario implementado**: 0,3750 $" in section  # 0,75 $ over 2
 
 
 def test_report_has_a_row_for_the_driver_and_one_for_the_total(tmp_path: Path) -> None:

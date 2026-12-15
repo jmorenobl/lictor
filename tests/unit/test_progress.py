@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from lictor import cli
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import ConflictDeclaration, Event
@@ -302,6 +303,55 @@ def test_a_green_the_code_met_before_the_run_is_no_collateral() -> None:
         "A-004: ya se cumplía; su test comprueba el resultado, sin llamar al agente.",
     ]
     assert (progress.collateral, progress.already_met) == ([], ["A-002", "A-003", "A-004"])
+
+
+def test_a_single_green_the_code_met_before_the_run_is_singular() -> None:
+    progress = RunProgress()
+    progress.observe(
+        _event(
+            "scenario.green",
+            "A-002",
+            collateral=True,
+            origin={"kind": "before_run", "commit": "aaaaaaa1"},
+        )
+    )
+
+    assert progress.flush() == [
+        "A-002: ya se cumplía antes del run: su test, del driver sellado, ya pasaba, sin llamar "
+        "al agente."
+    ]
+    assert progress.already_met_sealed == ["A-002"]
+
+
+def test_status_tells_a_green_the_code_met_before_the_run_from_one_the_interface_proved() -> None:
+    """0.36.0: both are «ya se cumplía»; only the interface's was proved by an impostor."""
+    before = {"kind": "before_run", "commit": "aaaaaaa1"}
+    progress = _folded(
+        _spec("A-001", "A-002"),
+        _event("scenario.green", "A-001", collateral=True, origin=before),
+        _event("scenario.green", "A-002", collateral=True, proof="interface", origin=before),
+    )
+    status = {"A-001": "green", "A-002": "green"}
+    view = StatusView(
+        run_id="R1",
+        next_nodes=[],
+        values={"status": status},
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+
+    lines = describe_status(view)
+    payload = cli._status_payload(view, [])
+
+    assert lines[lines.index("Escenarios:") + 1 :] == [
+        "  - A-001: verde (ya se cumplía antes del run)",
+        "  - A-002: verde (ya se cumplía)",
+    ]
+    assert payload["greens"]["already_met"] == ["A-001", "A-002"]
+    assert payload["greens"]["already_met_sealed"] == ["A-001"]
+    assert payload["greens"]["origins"]["A-001"] == {"kind": "before_run", "commit": "aaaaaaa1"}
 
 
 def test_a_single_collateral_green_is_singular_and_flush_releases_it() -> None:

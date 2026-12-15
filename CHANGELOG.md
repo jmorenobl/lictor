@@ -16,9 +16,13 @@ en su significado se anota en «Cambiado».
   RUN-018»), o que el código ya lo cumplía antes del run, cuando lo registra la comprobación del
   rojo con un driver sellado («ya se cumplía antes del run: su test, del driver sellado, ya
   pasaba»), que ya no cuenta como colateral sino con los que ya se cumplían. Lo dicen el
-  terminal, una línea por commit; `status` («colateral por db4787d, de RUN-018»); `status --json`,
-  en `greens.origins`; y `report.md`, en «Verdes colaterales», «Salieron de cuarentena» y «Ya se
-  cumplían». El evento deja de llevar `with` y `after_refactor`, que `origin` sustituye.
+  terminal, una línea por commit; `status` («colateral por db4787d, de RUN-018», o «ya se cumplía
+  antes del run»); `status --json`, en `greens.origins` y `greens.already_met_sealed`; y
+  `report.md`, en «Verdes colaterales», «Salieron de cuarentena» y «Ya se cumplían», con una
+  columna propia en «Por fichero», de modo que el aviso de un fichero que salió casi entero con
+  el primero ya no cuenta lo que ya se cumplía. Solo lo que prueba la interfaz al final del run o
+  `lictor register` va sin `origin`: su `moment` ya dice cuándo. El evento deja de llevar `with`
+  y `after_refactor`, que `origin` sustituye.
 
 ## [0.35.0] - 2026-12-11
 

@@ -137,14 +137,17 @@ def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> 
         info["cli_version"] = str(data.get("cli_version"))
 
 
-_FILE_KINDS = ("implementado", "colateral", "cuarentena", "pendiente")
+_FILE_KINDS = ("implementado", "colateral", "ya_se_cumplia", "cuarentena", "pendiente")
 # A file this small tells nothing by its collaterals: one implemented and one along is normal.
 _FEW_SCENARIOS = 3
 
 
 def _file_kind(scenario: Mapping[str, Any]) -> str:
     if scenario["status"] == "green":
-        return "colateral" if scenario["collateral"] or scenario["already_met"] else "implementado"
+        # The code already met it (0.36.0): no sibling's work, so no collateral either.
+        if scenario["already_met"]:
+            return "ya_se_cumplia"
+        return "colateral" if scenario["collateral"] else "implementado"
     return "cuarentena" if scenario["status"] == "quarantined" else "pendiente"
 
 
@@ -155,8 +158,9 @@ def _file_lines(info: Mapping[str, Any], total_cost: float) -> list[str]:
     if not by_file:
         return ["- *Ningún escenario en esta ejecución.*"]
     lines = [
-        "| Fichero | Implementados | Colaterales | Cuarentena | Pendientes | Coste |",
-        "|---|---|---|---|---|---|",
+        "| Fichero | Implementados | Colaterales | Ya se cumplían | Cuarentena | Pendientes "
+        "| Coste |",
+        "|---|---|---|---|---|---|---|",
     ]
     for file, counts in sorted(by_file.items()):
         cells = " | ".join(str(counts[kind]) for kind in _FILE_KINDS)
@@ -275,13 +279,18 @@ def _without_agent_line(
     if origin is not None and origin.before_run:
         # Not a sibling's work (0.36.0): the sealed driver's test passed when the run began.
         return "already_met", (
-            f"{who}: el código ya lo cumplía antes del run: el test del driver sellado ya pasaba "
-            f"en `{origin.short}`, y se registró sin llamar al agente en `{commit}`"
+            f"{who}: {origin.text()}: el test del driver sellado ya pasaba en "
+            f"`{origin.commit[:12]}`, y se registró sin llamar al agente en `{commit}`"
         )
     if not data.get("collateral"):
         return None
     how = f"{origin.text()}, sin llamar al agente" if origin else "sin llamar al agente"
     return "collateral", f"{who}: {how}; registrado en `{commit}`"
+
+
+def _already_met(data: Mapping[str, Any], origin: GreenOrigin | None) -> bool:
+    """Whether the code already met it: the interface proved it, or it passed before the run."""
+    return data.get("proof") == "interface" or (origin is not None and origin.before_run)
 
 
 def _mark_green(row: dict[str, Any], data: Mapping[str, Any], *, already_met: bool) -> None:
@@ -1455,8 +1464,7 @@ class BuildReport:
         if sid and not ev.data.get("collateral"):
             info["green_rewrites"].green(sid, ev.data)
         if sid and sid in info["scenarios"]:
-            already_met = ev.data.get("proof") == "interface" or bool(origin and origin.before_run)
-            _mark_green(info["scenarios"][sid], ev.data, already_met=already_met)
+            _mark_green(info["scenarios"][sid], ev.data, already_met=_already_met(ev.data, origin))
             info["conflicts"].scenario(sid, "verde")
 
     @staticmethod

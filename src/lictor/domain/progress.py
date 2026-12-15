@@ -34,7 +34,7 @@ from lictor.domain.declared_conflict import (
     sealed_line,
 )
 from lictor.domain.excluded import ExclusionReason, excluded_for
-from lictor.domain.green_origin import GreenOrigin
+from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.model import Event
 from lictor.domain.person_tests import person_tests_line, person_tests_status
 from lictor.domain.prompt_budget import PROMPT_CHECK
@@ -267,9 +267,9 @@ def _met_line(sids: Sequence[str], proved: bool) -> str:
         )
     else:
         what = (
-            "ya se cumplía antes del run: su test, del driver sellado, ya pasaba"
+            f"{BEFORE_RUN}: su test, del driver sellado, ya pasaba"
             if one
-            else "ya se cumplían antes del run: sus tests, del driver sellado, ya pasaban"
+            else f"{BEFORE_RUN_MANY}: sus tests, del driver sellado, ya pasaban"
         )
     return f"{', '.join(sids)}: {what}, sin llamar al agente."
 
@@ -345,6 +345,8 @@ class RunProgress:
     # New scenarios the code already met: the impostor of the interface proved it (ADR-0011), or
     # a sealed driver's test already passed at the red check, before any work of the run.
     already_met: list[str] = field(default_factory=list)
+    # Those of `already_met` the interface didn't prove: a sealed driver's test passed (0.36.0).
+    already_met_sealed: list[str] = field(default_factory=list)
     # What turned each collateral green, and each one already met at the red check (0.36.0).
     origins: dict[str, GreenOrigin] = field(default_factory=dict)
     unchecked: int = 0  # new tests the driver's own constants left unchecked (ADR-0021)
@@ -599,16 +601,23 @@ class RunProgress:
         self.reregistered.append(sid)
         return [f"{sid}: sigue pasando con la especificación nueva; registrado sin agente."]
 
+    def _met(self, sid: str, data: Mapping[str, object], origin: GreenOrigin | None) -> bool:
+        """Count a green the code already met, if it is one: not a sibling's work (0.36.0)."""
+        proved = data.get("proof") == "interface"
+        if not proved and (origin is None or not origin.before_run):
+            return False
+        self.already_met.append(sid)
+        if not proved:
+            self.already_met_sealed.append(sid)
+        self._held_met.append((sid, proved))
+        return True
+
     def _green(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
         origin = GreenOrigin.of(event.data.get("origin"))
         if origin is not None:
             self.origins[sid] = origin
-        proved = event.data.get("proof") == "interface"
-        if proved or (origin is not None and origin.before_run):
-            # Not a sibling's work: the code already met it (0.36.0 tells the two apart).
-            self.already_met.append(sid)
-            self._held_met.append((sid, proved))
+        if self._met(sid, event.data, origin):
             return []
         released = event.data.get("quarantined")
         if event.data.get("collateral") and isinstance(released, str):
@@ -910,10 +919,7 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     kind = _green_kind(view, sid)
     if kind == "previous" and sid not in view.by_hand | view.asserted:
         return None
-    label = _LABELS.get(kind, "")
-    origin = view.progress.origins.get(sid)
-    if kind == "collateral" and origin is not None:
-        label = f"{label} por {origin.by()}"
+    label = _origin_label(view.progress, sid, kind)
     if sid in view.by_hand:
         label = "registrado a mano"
     elif sid in view.asserted:
@@ -921,6 +927,18 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     if sid == current and _step(view) in _REFACTOR_NODES:
         label = f"{label}, refactor en curso" if label else "refactor en curso"
     return label
+
+
+def _origin_label(progress: RunProgress, sid: str, kind: str) -> str:
+    """A collateral's label names whose commit turned it green; one a sealed driver's test met
+    before the run says so, apart from what the interface proved (0.36.0)."""
+    label = _LABELS.get(kind, "")
+    origin = progress.origins.get(sid)
+    if origin is None:
+        return label
+    if kind == "collateral":
+        return f"{label} por {origin.by()}"
+    return origin.text() if sid in progress.already_met_sealed else label
 
 
 def _labels(view: StatusView, current: object) -> dict[str, str]:
