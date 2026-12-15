@@ -36,6 +36,7 @@ def _edit_profile(tmp_path: Path) -> None:
     path.write_text(json.dumps(profile), encoding="utf-8")
 
 
+@pytest.mark.mechanism("resume/profile-fingerprint")
 def test_new_run_after_a_profile_change_gets_through(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -62,6 +63,7 @@ def test_new_run_after_a_profile_change_gets_through(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/collateral-green")
 def test_new_run_after_a_collateral_green_needs_no_trailer_by_hand(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -89,6 +91,7 @@ def test_new_run_after_a_collateral_green_needs_no_trailer_by_hand(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("integrity/evidence-altered")
 def test_journal_damage_reaches_the_report(make_project: ProjectFactory) -> None:
     root = make_project()
     limited = [True]
@@ -117,6 +120,7 @@ def _plant(site_packages: Path) -> None:
 
 
 @known_limitation("un proceso del mismo usuario puede plantar entre prepare y el hash")
+@pytest.mark.mechanism("limits/known")
 def test_nothing_planted_during_the_build_is_trusted(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

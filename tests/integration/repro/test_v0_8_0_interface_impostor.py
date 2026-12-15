@@ -34,6 +34,7 @@ from tests.integration.repro.harness import (
     run_lictor,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 
 
 def _code_already_meets(root: Path, code: str = GOOD_2) -> None:
@@ -55,6 +56,7 @@ def _green_events(root: Path) -> dict[str, dict[str, object]]:
     return {str(e["scenarioid"]): e["data"] for e in events_of(root, "scenario.green")}
 
 
+@pytest.mark.mechanism("oracle/already-met", pr=True)
 def test_a_new_scenario_the_code_already_meets_goes_green_without_a_person(
     make_project: ProjectFactory,
 ) -> None:
@@ -82,6 +84,7 @@ def test_a_new_scenario_the_code_already_meets_goes_green_without_a_person(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/interface-impostor")
 def test_the_red_check_records_in_which_step_each_impostor_caught_each_test(
     make_project: ProjectFactory,
 ) -> None:
@@ -122,15 +125,16 @@ def test_the_red_check_records_in_which_step_each_impostor_caught_each_test(
     assert "- **Interfaz**: 2 `probado`" in report
 
 
-_CHECKS_THAT_IGNORE_THE_RESULT = [
-    pytest.param("calculo()", id="sin-assert"),
-    pytest.param("calculo().real", id="atributo-suelto", marks=pytest.mark.exhaustive),
-    pytest.param("assert calculo() is not None", id="no-none", marks=pytest.mark.exhaustive),
-    pytest.param(
-        "assert isinstance(calculo(), float)", id="isinstance", marks=pytest.mark.exhaustive
-    ),
-    pytest.param("assert calculo()", id="verdadero", marks=pytest.mark.exhaustive),
-]
+_CHECKS_THAT_IGNORE_THE_RESULT = cells(
+    "oracle/interface-impostor",
+    [
+        pytest.param("calculo()", id="sin-assert"),
+        pytest.param("calculo().real", id="atributo-suelto"),
+        pytest.param("assert calculo() is not None", id="no-none"),
+        pytest.param("assert isinstance(calculo(), float)", id="isinstance"),
+        pytest.param("assert calculo()", id="verdadero"),
+    ],
+)
 
 
 @pytest.mark.parametrize("check", _CHECKS_THAT_IGNORE_THE_RESULT)
@@ -163,6 +167,7 @@ def test_a_test_that_ignores_the_result_still_stops_the_run(
     "un driver que copia en el test lo que devuelve el código, en lugar del valor del Gherkin",
     until="fase 2c (juez semántico del driver)",
 )
+@pytest.mark.mechanism("limits/known")
 def test_a_test_that_copies_a_wrong_result_of_the_code_is_a_false_green(
     make_project: ProjectFactory,
 ) -> None:
@@ -200,6 +205,7 @@ def interrupted_after_registering(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return calls
 
 
+@pytest.mark.mechanism("register/proof")
 def test_a_run_stopped_after_registering_resumes_and_tests_them_as_greens(
     make_project: ProjectFactory, interrupted_after_registering: list[int]
 ) -> None:

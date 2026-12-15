@@ -75,6 +75,7 @@ def _read_only_cache(worktree: Path, env: str = "verify-env") -> Path:
     return module
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_the_worktree_the_go_pass_left_is_retired_not_resumed(
     make_project: ProjectFactory,
 ) -> None:
@@ -91,6 +92,7 @@ def test_the_worktree_the_go_pass_left_is_retired_not_resumed(
     assert "lictor/iva" in git(root, "branch", "--list")
 
 
+@pytest.mark.mechanism("resume/one-decision")
 def test_a_run_that_cant_go_on_is_never_resumed(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -108,6 +110,7 @@ def test_a_run_that_cant_go_on_is_never_resumed(
     assert "ya existe la rama" not in told
 
 
+@pytest.mark.mechanism("commands/status")
 def test_status_tells_a_broken_run_and_goes_on_with_the_rest(make_project: ProjectFactory) -> None:
     root, worktree = _finished_run(make_project)
     require(run_from_checkout(root, Agent(), branch="otra") == Outcome(0), "otro run")
@@ -124,6 +127,7 @@ def test_status_tells_a_broken_run_and_goes_on_with_the_rest(make_project: Proje
     assert "lictor retire iva" in report.output
 
 
+@pytest.mark.mechanism("commands/retire-broken", pr=True)
 def test_a_marked_retire_finishes_even_with_the_projects_files_left(
     make_project: ProjectFactory,
 ) -> None:
@@ -139,6 +143,7 @@ def test_a_marked_retire_finishes_even_with_the_projects_files_left(
     assert read_run_index(root) == []
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_unmarked_files_of_the_project_are_left_to_the_person(
     make_project: ProjectFactory,
 ) -> None:
@@ -157,6 +162,7 @@ def test_unmarked_files_of_the_project_are_left_to_the_person(
     assert [run.branch for run in read_run_index(root)] == ["lictor/iva"]
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_marked_retire_leaves_what_the_branch_doesnt_have(make_project: ProjectFactory) -> None:
     root, worktree = _finished_run(make_project)
     mark_retiring(root, "lictor/iva")
@@ -172,6 +178,7 @@ def test_a_marked_retire_leaves_what_the_branch_doesnt_have(make_project: Projec
 
 
 @ROOT_IGNORES_PERMISSIONS
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_read_only_cache_in_the_environment_doesnt_stop_retire(
     make_project: ProjectFactory,
 ) -> None:
@@ -188,6 +195,7 @@ def test_a_read_only_cache_in_the_environment_doesnt_stop_retire(
 
 
 @ROOT_IGNORES_PERMISSIONS
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_read_only_cache_in_doctors_kept_environment_doesnt_stop_retire(
     make_project: ProjectFactory,
 ) -> None:
@@ -202,6 +210,7 @@ def test_a_read_only_cache_in_doctors_kept_environment_doesnt_stop_retire(
     assert not worktree.exists()
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_run_that_never_started_is_retired(make_project: ProjectFactory) -> None:
     """Refusing it asked for a `lictor run`, which would have started it and spent."""
     root = make_project()
@@ -216,6 +225,7 @@ def test_a_run_that_never_started_is_retired(make_project: ProjectFactory) -> No
     assert read_run_index(root) == []
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_run_paused_under_another_id_is_not_retired(make_project: ProjectFactory) -> None:
     """C1: a resume goes on with what `current_run` names, not with the index's id."""
     root, worktree = _finished_run(make_project)
@@ -235,6 +245,7 @@ def test_a_run_paused_under_another_id_is_not_retired(make_project: ProjectFacto
     assert worktree.is_dir()
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_moved_checkout_asks_for_a_repair_and_touches_nothing(
     make_project: ProjectFactory,
 ) -> None:
@@ -254,6 +265,7 @@ def test_a_moved_checkout_asks_for_a_repair_and_touches_nothing(
     assert not worktree.exists()
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_worktree_git_refuses_to_remove_stays_marked_and_retire_finishes_it_later(
     make_project: ProjectFactory,
 ) -> None:
@@ -272,6 +284,7 @@ def test_a_worktree_git_refuses_to_remove_stays_marked_and_retire_finishes_it_la
     assert not worktree.exists()
 
 
+@pytest.mark.mechanism("commands/status")
 def test_status_json_tells_where_a_run_that_cant_go_on_stands(
     make_project: ProjectFactory,
 ) -> None:
@@ -291,6 +304,7 @@ def test_status_json_tells_where_a_run_that_cant_go_on_stands(
     assert "el retiro quedó a medias: termínalo con `lictor retire iva`" in retiring.output
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_marked_retire_whose_branch_is_gone_says_so(make_project: ProjectFactory) -> None:
     """V3: without its branch Lictor can't know what was git's to remove."""
     root, worktree = _finished_run(make_project)
@@ -306,6 +320,7 @@ def test_a_marked_retire_whose_branch_is_gone_says_so(make_project: ProjectFacto
     assert worktree.is_dir()
 
 
+@pytest.mark.mechanism("commands/retire-broken")
 def test_a_worktree_deleted_by_hand_leaves_git_nothing_holding_its_branch(
     make_project: ProjectFactory,
 ) -> None:
@@ -321,6 +336,7 @@ def test_a_worktree_deleted_by_hand_leaves_git_nothing_holding_its_branch(
     assert "lictor/iva" not in git(root, "branch", "--list")
 
 
+@pytest.mark.mechanism("lifecycle/evidence-reaches-checkout", pr=True)
 def test_a_run_s_evidence_reaches_the_checkout_when_it_ends(make_project: ProjectFactory) -> None:
     """S21 (0.25.0): integrating the branch with `--delete-branch` took the worktree and its
     `.lictor/` with it, and `retire` then forgot the run with nothing kept and nothing said."""
@@ -338,6 +354,7 @@ def test_a_run_s_evidence_reaches_the_checkout_when_it_ends(make_project: Projec
     assert read_run_index(root) == []
 
 
+@pytest.mark.mechanism("lifecycle/evidence-reaches-checkout")
 def test_retiring_a_run_whose_worktree_and_evidence_are_gone_says_it_was_lost(
     make_project: ProjectFactory,
 ) -> None:
@@ -352,6 +369,7 @@ def test_retiring_a_run_whose_worktree_and_evidence_are_gone_says_it_was_lost(
     assert "su evidencia se ha perdido" in result.output
 
 
+@pytest.mark.mechanism("lifecycle/evidence-reaches-checkout")
 def test_retire_keeps_what_came_after_the_run_s_last_exit(make_project: ProjectFactory) -> None:
     """Fable's I2 of the PR: each exit leaves a copy, and `retire` found it there and kept it,
     without what a resume inside the worktree, `register` or `report` wrote after it."""
@@ -367,6 +385,7 @@ def test_retire_keeps_what_came_after_the_run_s_last_exit(make_project: ProjectF
     assert (kept / later).is_file()
 
 
+@pytest.mark.mechanism("lifecycle/evidence-reaches-checkout")
 def test_a_run_interrupted_keeps_its_evidence_in_the_checkout(make_project: ProjectFactory) -> None:
     """Fable's I3 of the PR: the copy came only when the run returned, not with Ctrl-C."""
     root = make_project()

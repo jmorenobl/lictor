@@ -10,6 +10,8 @@ names what stays open, whose reason only `report.md` tells.
 import os
 import subprocess
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -64,6 +66,7 @@ def _refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/design-findings", pr=True)
 def test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays(
     make_project: ProjectFactory,
 ) -> None:

@@ -78,6 +78,7 @@ def _lizard(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["lizard", *args], cwd=cwd, capture_output=True, text=True, check=False)
 
 
+@pytest.mark.mechanism("toolchain/lizard-csv", pr=True)
 def test_lizard_1_25_0_writes_what_the_reader_reads(tmp_path: Path) -> None:
     require_tools("lizard")
     assert _lizard("--version", cwd=tmp_path).stdout.strip() == "1.25.0"

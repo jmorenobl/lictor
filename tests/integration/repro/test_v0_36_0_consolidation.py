@@ -7,6 +7,8 @@ attempt, and its change passes the same verification as a refactor's; the run co
 its own subject and trailers, stops because nothing stays open, and says so in `report.md`.
 """
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from lictor.domain.consolidation import CONSOLIDATION_SUBJECT, CONSOLIDATION_TRAILER
 from tests.integration.repro.conftest import ProjectFactory
@@ -36,6 +38,7 @@ def _refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
 
 
 @with_consolidation
+@pytest.mark.mechanism("refactor/consolidation", pr=True)
 def test_the_consolidation_closes_what_the_refactors_left_and_the_run_says_so(
     make_project: ProjectFactory,
 ) -> None:

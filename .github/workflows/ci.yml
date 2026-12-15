@@ -54,9 +54,9 @@ jobs:
   # A pull request runs everything small and medium on Linux with every Python, and a draft with
   # 3.12 alone. A push to master runs it on macOS with 3.14: 3.12 on macOS is what a
   # maintainer runs locally. The audit reproduction cases (`repro`, each one a real project built
-  # with uv) run once on Linux in a pull request and once on macOS on master, split in four by
-  # duration. The cells of a matrix beyond one per class (`exhaustive`) and `repro` on every
-  # platform run in suite-completa.yml: every night, and before every release.
+  # with uv) run once on Linux in a pull request and once on macOS on master, split in two by
+  # duration, one case per mechanism class. The other cases of each class (`exhaustive`) and
+  # `repro` on every platform run in suite-completa.yml: every night, and before every release.
   gates:
     name: Puertas (ubuntu-24.04, Python ${{ matrix.python }})
     needs: changes
@@ -87,7 +87,7 @@ jobs:
       # Coverage, with its thresholds, is enforced once by the self-verification (the `coverage`
       # and `coverage-domain` controls of lictor.json); measuring it here too doubled the cost.
       - run: uv run pytest tests -n auto -q -m "not repro" --junitxml "$RUNNER_TEMP/gates.xml"
-      # A test outside `repro` slower than 10 s is a warning, never a failure.
+      # A test outside `repro` slower than 10 s is a warning; from 30 s on it fails (ci_budget.py).
       - if: always()
         run: uv run python scripts/ci_budget.py slow-tests "$RUNNER_TEMP/gates.xml"
 
@@ -107,7 +107,7 @@ jobs:
     steps: *gates-steps
 
   repro:
-    name: Repro (ubuntu-24.04, Python 3.13, parte ${{ matrix.group }} de 4)
+    name: Repro (ubuntu-24.04, Python 3.13, parte ${{ matrix.group }} de 2)
     needs: changes
     if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'pr'
     runs-on: ubuntu-24.04
@@ -117,7 +117,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2]
     env:
       # Python 3.13 on Linux: the self-verification runs 3.12, and so does a maintainer.
       UV_PYTHON: "3.13"
@@ -129,15 +129,17 @@ jobs:
         with:
           version: "0.12.18"
       - run: uv sync --all-groups --frozen
+      # One cell per mechanism class (tests/integration/repro/mechanisms.py): 141 cases, 35 min in
+      # series on the runner, from 403 and 91 min in four parts (2026-12-15); the rest run at night.
       # The parts come from .test_durations, measured; a case missing there counts as the average.
       - run: >-
           uv run pytest tests -n auto -q -m "repro and not toolchain and not exhaustive"
-          --splits 4 --group ${{ matrix.group }} --splitting-algorithm least_duration
+          --splits 2 --group ${{ matrix.group }} --splitting-algorithm least_duration
 
-  # The same parts on macOS, on master alone. In three parts a macOS one took 22-25 min on
-  # 2026-12-09 (Linux 10-15), at the 25 min cut, and some were cut; four bring it to about 17-19 min.
+  # The same parts on macOS, on master alone. macOS runs repro about 2.4 times slower than Linux
+  # (2026-12-15): each of the two parts, about 4.4 min of tests on Linux, should take 11-13 min.
   repro-macos:
-    name: Repro (macos-15, Python 3.14, parte ${{ matrix.group }} de 4)
+    name: Repro (macos-15, Python 3.14, parte ${{ matrix.group }} de 2)
     needs: changes
     if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'master'
     runs-on: macos-15
@@ -145,7 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2]
     env:
       UV_PYTHON: "3.14"
     steps: *repro-steps

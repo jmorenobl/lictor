@@ -11,6 +11,8 @@ because it only rewrote the file the attempt changed, verifies it whole, and the
 at once, its commit saying `Lictor-Fixed: format`.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -37,6 +39,7 @@ from tests.integration.repro.harness import (
 )
 
 
+@pytest.mark.mechanism("oracle/collateral-green")
 def test_a_quarantine_a_later_greens_code_meets_leaves_it_as_a_collateral(
     make_project: ProjectFactory,
 ) -> None:
@@ -67,6 +70,7 @@ def test_a_quarantine_a_later_greens_code_meets_leaves_it_as_a_collateral(
 
 
 @with_refactor
+@pytest.mark.mechanism("oracle/collateral-green")
 def test_a_quarantine_a_later_refactors_code_meets_leaves_it_as_a_collateral(
     make_project: ProjectFactory,
 ) -> None:
@@ -107,6 +111,7 @@ _UNFORMATTED = GOOD_BY_SCENARIO["IVA-001"].replace(
 
 
 @all_controls
+@pytest.mark.mechanism("controls/profile-fix", pr=True)
 def test_an_attempt_that_only_misses_the_format_is_fixed_once_and_green(
     make_project: ProjectFactory,
 ) -> None:

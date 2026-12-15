@@ -6,6 +6,8 @@ The list is gone: the agent checks each blocking control with what it runs, and 
 `format` only while that control blocks.
 """
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -25,6 +27,7 @@ ALL = ["IVA-001", "IVA-002", "IVA-003"]
 FIX = "- Tras tu último cambio, ejecuta `uv run ruff format` (el control format bloquea)"
 
 
+@pytest.mark.mechanism("agent/commands-from-controls")
 def test_the_implementer_checks_lint_with_the_run_the_project_wrote(
     make_project: ProjectFactory,
 ) -> None:
@@ -43,6 +46,7 @@ def test_the_implementer_checks_lint_with_the_run_the_project_wrote(
 
 
 @with_refactor
+@pytest.mark.mechanism("agent/commands-from-controls")
 def test_with_format_off_nothing_asks_to_format_and_the_refactor_stays_in_scope(
     make_project: ProjectFactory,
 ) -> None:
@@ -66,6 +70,7 @@ def test_with_format_off_nothing_asks_to_format_and_the_refactor_stays_in_scope(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("agent/commands-from-controls")
 def test_with_format_blocking_the_agent_formats_and_then_checks(
     make_project: ProjectFactory,
 ) -> None:

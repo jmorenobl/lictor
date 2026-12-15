@@ -75,7 +75,13 @@ def _rejections(root: Path) -> list[tuple[str, dict[str, str]]]:
     ]
 
 
-@pytest.mark.parametrize("check", ["vacuo", "debil"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        pytest.param("vacuo", marks=pytest.mark.mechanism("toolchain/go-vacuous-test", pr=True)),
+        pytest.param("debil", marks=pytest.mark.mechanism("toolchain/go-weak-test", pr=True)),
+    ],
+)
 def test_go_a_test_that_passes_with_every_constant_is_rejected_and_its_retry_is_green(
     tmp_path: Path, check: str
 ) -> None:
@@ -101,6 +107,7 @@ def test_go_a_test_that_passes_with_every_constant_is_rejected_and_its_retry_is_
     assert "Los stubs de un escenario en cuarentena siguen en la rama con la marca" in report
 
 
+@pytest.mark.mechanism("toolchain/go-right-driver", pr=True)
 def test_go_a_right_driver_is_sealed_at_once_and_reaches_green(tmp_path: Path) -> None:
     root = go_project(tmp_path / "nif")
     agent = Agent(driver=_driver(go_driver()), impl=_impl())  # type: ignore[arg-type]
@@ -148,6 +155,7 @@ WEAK_LETRA = (
 )
 
 
+@pytest.mark.mechanism("toolchain/go-weak-string", pr=True)
 def test_go_a_weak_test_of_a_string_is_rejected_with_constants_that_arent_empty(
     tmp_path: Path,
 ) -> None:
@@ -165,6 +173,7 @@ def test_go_a_weak_test_of_a_string_is_rejected_with_constants_that_arent_empty(
     assert green_ids(root) == []
 
 
+@pytest.mark.mechanism("toolchain/go-constant-doesnt-compile", pr=True)
 def test_go_a_constant_that_doesnt_compile_reaches_the_retry_with_the_compiler(
     tmp_path: Path,
 ) -> None:
@@ -186,6 +195,7 @@ def test_go_a_constant_that_doesnt_compile_reaches_the_retry_with_the_compiler(
     assert go_false_greens(root) == []
 
 
+@pytest.mark.mechanism("toolchain/go-stub-without-constants", pr=True)
 def test_go_a_stub_line_without_its_constants_is_named_before_anything_runs(
     tmp_path: Path,
 ) -> None:
@@ -202,6 +212,7 @@ def test_go_a_stub_line_without_its_constants_is_named_before_anything_runs(
     assert not list((root / ".lictor" / "runs").glob("*/driver/001-red/impostor-1"))
 
 
+@pytest.mark.mechanism("toolchain/go-driver-without-mark", pr=True)
 def test_go_a_driver_without_the_mark_is_sealed_unchecked_and_says_so(tmp_path: Path) -> None:
     """A recipe before 0.24.0: the impostor can't run, so nothing was checked, and every report
     says so instead of the level alone."""
@@ -224,6 +235,7 @@ def test_go_a_driver_without_the_mark_is_sealed_unchecked_and_says_so(tmp_path: 
     assert "2 tests del driver aceptados sin comprobar" in status
 
 
+@pytest.mark.mechanism("toolchain/node-asserts-nothing", pr=True)
 def test_node_a_test_that_asserts_nothing_is_rejected(tmp_path: Path) -> None:
     root = node_project(tmp_path / "iva")
     vacuous = (
@@ -254,6 +266,7 @@ def test_node_a_test_that_asserts_nothing_is_rejected(tmp_path: Path) -> None:
 DOC_GO = "// Package nif valida NIF.\npackage nif\n\n// Longitud de un NIF.\nconst Longitud = 9\n"
 
 
+@pytest.mark.mechanism("toolchain/go-paused-all-excluded", pr=True)
 def test_go_a_paused_run_whose_code_is_all_excluded_is_refused_on_resume(tmp_path: Path) -> None:
     """[M6]: without code at the start nothing is judged; the sealed driver brings the first, and
     `code_exclude` excludes it, so resuming the paused run must stop before the agent again."""
@@ -283,6 +296,7 @@ def test_go_a_paused_run_whose_code_is_all_excluded_is_refused_on_resume(tmp_pat
     assert any("code_exclude (*.go) excluye todos los ficheros" in reason for reason in stops)
 
 
+@pytest.mark.mechanism("toolchain/go-doctor-environment", pr=True)
 def test_go_doctor_keeps_its_environment_until_told_otherwise(tmp_path: Path) -> None:
     """G5: the module and build caches stay from one `doctor` to the next; `--fresh` drops them."""
     root = go_project(tmp_path / "nif")
@@ -305,6 +319,7 @@ SKIP_002 = (
 )
 
 
+@pytest.mark.mechanism("toolchain/go-skip-with-constant", pr=True)
 def test_go_a_test_that_skips_with_a_constant_is_rejected_not_sealed(tmp_path: Path) -> None:
     """Fable's B1 of the PR: a case skipped with one constant read as «that variant doesn't
     count», which left NIF-002 unjudged with no reason, and the driver sealed a false green."""
@@ -323,6 +338,7 @@ def test_go_a_test_that_skips_with_a_constant_is_rejected_not_sealed(tmp_path: P
 VET_BAD = "\nfunc ayuda() {\n\tx := 1\n\tx = x\n\t_ = x\n}\n"
 
 
+@pytest.mark.mechanism("toolchain/go-vet-and-impostor", pr=True)
 def test_go_one_rejection_says_both_the_vacuous_test_and_the_vet_warning(tmp_path: Path) -> None:
     """G3 and I6: `go vet` reads the driver; its warning and the impostor's go in one rejection."""
     root = go_project(tmp_path / "nif")
@@ -340,6 +356,7 @@ def test_go_one_rejection_says_both_the_vacuous_test_and_the_vet_warning(tmp_pat
     assert go_false_greens(root) == []
 
 
+@pytest.mark.mechanism("toolchain/go-constants-dont-compile", pr=True)
 def test_go_constants_that_dont_compile_at_all_are_told_without_blaming_each_test(
     tmp_path: Path,
 ) -> None:

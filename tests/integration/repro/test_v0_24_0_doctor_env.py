@@ -8,6 +8,7 @@ twice. A `prepare` that only writes a line per build counts them; nothing here n
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -60,6 +61,7 @@ def _doctor(root: Path, *args: str) -> str:
     return result.output
 
 
+@pytest.mark.mechanism("doctor/kept-environment", pr=True)
 def test_doctor_builds_its_environment_once_and_then_reuses_it(tmp_path: Path) -> None:
     log = tmp_path / "construcciones.log"
     root = _project(tmp_path / "nada", log)
@@ -72,6 +74,7 @@ def test_doctor_builds_its_environment_once_and_then_reuses_it(tmp_path: Path) -
     assert "✓ Entorno de verificación: reutilizado de un doctor anterior" in again
 
 
+@pytest.mark.mechanism("doctor/kept-environment")
 def test_doctor_rebuilds_it_when_head_changes_or_it_is_told_to(tmp_path: Path) -> None:
     log = tmp_path / "construcciones.log"
     root = _project(tmp_path / "nada", log)

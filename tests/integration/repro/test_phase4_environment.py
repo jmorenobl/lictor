@@ -20,6 +20,7 @@ from tests.integration.repro.harness import (
     shell,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 
 PERMISSIVE_RUFF = 'lint.ignore = ["ALL"]\n'
 PERMISSIVE_MYPY = "[mypy]\nignore_errors = True\n"
@@ -51,7 +52,11 @@ def _user_home_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict
 
 @pytest.mark.parametrize(
     ("control", "code"),
-    [("lint", "import os\n"), ("types", 'VALOR: int = "texto"\n')],
+    cells(
+        "controls/configuration-cant-weaken",
+        [("lint", "import os\n"), ("types", 'VALOR: int = "texto"\n')],
+        pr=None,
+    ),
 )
 @all_controls
 def test_user_configuration_does_not_decide_a_control(
@@ -91,7 +96,7 @@ def _poison_cache(cache: Path) -> None:
 
 @pytest.mark.parametrize(
     ("downloads", "poisoned"),
-    [(True, False), (False, True)],
+    cells("verification-env/poisoned-cache", [(True, False), (False, True)]),
     ids=["el-perfil-real-no-la-usa", "control-con-cache-el-veneno-entra"],
 )
 def test_a_poisoned_cache_doesnt_reach_the_environment(

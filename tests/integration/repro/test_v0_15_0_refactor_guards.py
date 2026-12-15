@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -84,6 +86,7 @@ def _with(task: AgentTask, scenario_id: str, extra: str) -> None:
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/suppression-guard")
 def test_a_refactor_that_joins_three_suppressions_into_one_is_applied(
     make_project: ProjectFactory,
 ) -> None:
@@ -103,6 +106,7 @@ def test_a_refactor_that_joins_three_suppressions_into_one_is_applied(
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/suppression-guard")
 def test_a_refactor_that_moves_a_suppressed_function_to_a_new_module_is_applied(
     make_project: ProjectFactory,
 ) -> None:
@@ -123,6 +127,7 @@ def test_a_refactor_that_moves_a_suppressed_function_to_a_new_module_is_applied(
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/suppression-guard", pr=True)
 def test_a_refactor_that_widens_a_suppression_is_discarded(make_project: ProjectFactory) -> None:
     root = _adopted(make_project)
     wide = THREE.replace("# noqa: PLC0415", "# noqa", 1)
@@ -167,6 +172,7 @@ def _measure_command(prompt: str) -> list[str]:
 
 @all_controls
 @with_refactor
+@pytest.mark.mechanism("refactor/complexity-guard")
 def test_the_refactor_hears_what_its_green_left_without_coverage_and_measures_the_same(
     make_project: ProjectFactory,
 ) -> None:

@@ -26,6 +26,7 @@ from tests.integration.repro.harness import (
     run_lictor,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 from tests.integration.repro.test_v0_8_0_interface_impostor import (
     _code_already_meets,
     _driver_over_the_code,
@@ -71,7 +72,11 @@ def _measured(root: Path) -> dict[str, tuple[str, str]]:
     return {sid: (m["outcome"], m["interface"]) for sid, m in measured["data"]["interface"].items()}
 
 
-@pytest.mark.parametrize("driver", [_ONE_STATEMENT, _TWO_LINES], ids=["una", "dos_lineas"])
+@pytest.mark.parametrize(
+    "driver",
+    cells("oracle/interface-impostor", [_ONE_STATEMENT, _TWO_LINES], pr=None),
+    ids=["una", "dos_lineas"],
+)
 def test_a_then_that_can_t_read_the_altered_xml_where_it_compares_the_value_proves_it(
     make_project: ProjectFactory, driver: str
 ) -> None:
@@ -92,6 +97,7 @@ def test_a_then_that_can_t_read_the_altered_xml_where_it_compares_the_value_prov
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("oracle/interface-impostor")
 def test_a_helper_that_parses_on_one_line_and_compares_on_another_goes_to_the_person(
     make_project: ProjectFactory,
 ) -> None:

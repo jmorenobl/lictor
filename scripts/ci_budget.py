@@ -1,8 +1,9 @@
-"""Warn, without failing, when the CI goes over its time budget.
+"""Warn, without failing, when the CI goes over its time budget; fail only a test far too slow.
 
 Its uses:
 
-    ci_budget.py slow-tests <junit.xml>        tests outside `repro` slower than SLOW_TEST_S
+    ci_budget.py slow-tests <junit.xml>        tests outside `repro` slower than SLOW_TEST_S,
+                                               failing from SLOW_TEST_LIMIT_S
     ci_budget.py jobs <jobs.json>              each job, and the critical path, against its budget
     ci_budget.py api-jobs <endpoint>           the same, asking GitHub's API for the jobs
     ci_budget.py apart-jobs <endpoint>         each job that runs apart, with no critical path
@@ -15,7 +16,15 @@ waits on the slowest.
 Each finding is a GitHub annotation (`::warning::`), and the job commands also append a table to
 `$GITHUB_STEP_SUMMARY`. They exit 0 whatever they find: a budget is an alarm, not a gate, and a
 timeout (the cut against a hung job) is set apart and much looser. A runner can be up to 1.8 times
-slower than another, so a gate set at the budget would fail work that didn't grow.
+slower than another, so a gate set at the budget would fail work that didn't grow. The one
+exception is a test outside `repro` from SLOW_TEST_LIMIT_S on: three times the warning, and five
+times the slowest such test on a Linux runner, it is a `repro` case without its mark, or a test at
+the wrong level, and `slow-tests` fails (exit 1) with an `::error::`. What a pull request's repro
+runs is held by count instead, in test_repro_layers.py (one cell per mechanism class).
+
+The nightly's `Presupuesto` will fail when the median of its last five runs passes a job's budget,
+once the repro cases a pull request no longer runs come down a level (step 3 of the CI's plan):
+today macOS takes 75-80 min against 60, and a nightly red on purpose teaches nobody to look.
 
 The API fails now and then (a 502 once failed the job): the commands that ask it ask again after a
 short wait, and if it never answers they say so with a warning and check nothing. A failure of the
@@ -38,6 +47,7 @@ from pathlib import Path
 from defusedxml import ElementTree
 
 SLOW_TEST_S = 10.0
+SLOW_TEST_LIMIT_S = 30.0
 REPRO_CLASSNAME = "tests.integration.repro"
 # Minutes each job may take on its runner, by the start of its name, and the critical path of a
 # pull request without the queue. Keep them with the budget table of docs/internals/testing.md.
@@ -82,18 +92,36 @@ class Job:
         return (self.started - self.created).total_seconds() / 60
 
 
-def slow_tests(junit: str, threshold_s: float = SLOW_TEST_S) -> list[str]:
-    """The cases outside `repro` slower than the threshold, slowest first."""
+def _outside_repro(junit: str) -> list[tuple[float, str]]:
+    """Each case outside `repro` with its seconds, slowest first."""
     found: list[tuple[float, str]] = []
     for case in ElementTree.fromstring(junit).iter("testcase"):
         classname = case.get("classname", "")
-        seconds = float(case.get("time", "0") or 0)
-        if seconds > threshold_s and not classname.startswith(REPRO_CLASSNAME):
+        if not classname.startswith(REPRO_CLASSNAME):
+            seconds = float(case.get("time", "0") or 0)
             found.append((seconds, f"{classname}::{case.get('name', '')}"))
     found.sort(reverse=True)
+    return found
+
+
+def slow_tests(
+    junit: str, threshold_s: float = SLOW_TEST_S, limit_s: float = SLOW_TEST_LIMIT_S
+) -> list[str]:
+    """The cases outside `repro` slower than the threshold and under the limit, slowest first."""
     return [
         f"{name} tarda {seconds:.1f} s: más de {threshold_s:.0f} s sin la marca repro"
-        for seconds, name in found
+        for seconds, name in _outside_repro(junit)
+        if threshold_s < seconds < limit_s
+    ]
+
+
+def too_slow_tests(junit: str, limit_s: float = SLOW_TEST_LIMIT_S) -> list[str]:
+    """The cases outside `repro` that reach the limit, slowest first: each fails the step."""
+    return [
+        f"{name} tarda {seconds:.1f} s: desde {limit_s:.0f} s sin la marca repro falla; "
+        "bájalo de nivel, o márcalo repro con su motivo"
+        for seconds, name in _outside_repro(junit)
+        if seconds >= limit_s
     ]
 
 
@@ -258,8 +286,11 @@ def main(argv: Sequence[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     command, argument = argv
+    errors: list[str] = []
     if command == "slow-tests":
-        warnings = slow_tests(Path(argument).read_text(encoding="utf-8"))
+        junit = Path(argument).read_text(encoding="utf-8")
+        warnings = slow_tests(junit)
+        errors = too_slow_tests(junit)
     elif command == "jobs":
         warnings = _budget_warnings(json.loads(Path(argument).read_text(encoding="utf-8")))
     else:
@@ -272,7 +303,9 @@ def main(argv: Sequence[str]) -> int:
             warnings = _budget_warnings(fetched, critical_path_min)
     for warning in warnings:
         print(f"::warning::{warning}")
-    return 0
+    for error in errors:
+        print(f"::error::{error}")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

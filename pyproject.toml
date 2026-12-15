@@ -112,7 +112,8 @@ timeout = 600
 timeout_method = "signal"
 markers = [
     "repro: audit reproduction cases run against a real uv project (slow)",
-    "exhaustive: cells of a matrix beyond one per class; nightly and on a tag, not in a PR",
+    "exhaustive: repro cases beyond the one cell of their class, which the repro conftest marks; nightly and on a tag, not in a PR",
+    "mechanism(name, pr=False): the mechanism class of a repro case (tests/integration/repro/mechanisms.py); pr=True makes it its class's one cell in a PR",
     "smoke: repro cases that prove, with the whole configuration, that everything fits",
     "all_controls: repro cases whose defence needs the controls a light project drops",
     "with_refactor: repro cases about the refactor, which keep it on (ADR-0010)",

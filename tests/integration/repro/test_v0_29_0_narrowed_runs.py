@@ -10,6 +10,7 @@ judges every green.
 
 from pathlib import Path
 
+import pytest
 from defusedxml import ElementTree
 
 from tests.integration.repro.conftest import ProjectFactory
@@ -38,6 +39,7 @@ def _tests_run(run: Path) -> list[str]:
     return sorted(str(case.get("name")) for case in tree.iter("testcase"))
 
 
+@pytest.mark.mechanism("oracle/narrowed-runs")
 def test_the_constants_after_the_first_run_only_the_new_test(make_project: ProjectFactory) -> None:
     """IVA-001 and IVA-002 were met before Lictor ran: only IVA-003 is a new pending test."""
     root = make_project()
@@ -67,6 +69,7 @@ def pytest_bdd_apply_tag(tag, function):
 """
 
 
+@pytest.mark.mechanism("oracle/narrowed-runs", pr=True)
 def test_the_runs_alone_stay_alone_when_the_project_leaves_no_marks(
     make_project: ProjectFactory,
 ) -> None:

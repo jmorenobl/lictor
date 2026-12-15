@@ -59,6 +59,7 @@ def _cli(*args: str) -> str:
     return result.output
 
 
+@pytest.mark.mechanism("toolchain/go-green", pr=True)
 def test_go_reaches_green_skips_a_refactor_nothing_measures_and_every_report_says_its_level(
     tmp_path: Path,
 ) -> None:
@@ -93,6 +94,7 @@ def test_go_reaches_green_skips_a_refactor_nothing_measures_and_every_report_say
     assert "✓ unit" in checked
 
 
+@pytest.mark.mechanism("toolchain/go-recover-in-first-test", pr=True)
 def test_go_without_the_recover_in_its_first_test_is_rejected_saying_why(
     tmp_path: Path,
 ) -> None:
@@ -108,6 +110,7 @@ def test_go_without_the_recover_in_its_first_test_is_rejected_saying_why(
     assert "panic: lictor: no implementado" in agent.prompts["driver"][1]
 
 
+@pytest.mark.mechanism("toolchain/go-driver-compiler", pr=True)
 def test_go_driver_that_doesnt_compile_hears_the_compiler_on_its_retry(tmp_path: Path) -> None:
     root = go_project(tmp_path / "nif")
     broken = go_driver(extra="\nvar _ = nif.NoExiste\n")
@@ -123,6 +126,7 @@ def test_go_driver_that_doesnt_compile_hears_the_compiler_on_its_retry(tmp_path:
     assert go_false_greens(root) == []
 
 
+@pytest.mark.mechanism("toolchain/go-code-all-excluded", pr=True)
 def test_go_an_exclusion_of_every_code_file_stops_before_any_agent(tmp_path: Path) -> None:
     """0.23.1: `code_exclude` that leaves the refactor's gate nothing to guard is the project's."""
     root = go_project(tmp_path / "nif", code_exclude=["*.go"])
@@ -141,6 +145,7 @@ def _node_driver(task: AgentTask, _attempt: int = 1) -> None:
     write(task.cwd, NODE_DRIVER_PATH, NODE_DRIVER)
 
 
+@pytest.mark.mechanism("toolchain/node-hashed-environment", pr=True)
 def test_node_builds_its_dependencies_into_a_hashed_environment_and_reaches_green(
     tmp_path: Path,
 ) -> None:
@@ -160,6 +165,7 @@ def test_node_builds_its_dependencies_into_a_hashed_environment_and_reaches_gree
     assert "entorno_sin_hash" not in json.dumps(started["proof"])
 
 
+@pytest.mark.mechanism("toolchain/node-dependency-changed", pr=True)
 def test_node_a_dependency_changed_in_the_agents_turn_fails_the_environment(
     tmp_path: Path,
 ) -> None:

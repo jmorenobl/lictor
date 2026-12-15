@@ -14,6 +14,8 @@ that lookup went away, only pytest-bdd's hook would tell it, past the Given, and
 fail: it is the test that the internal API still holds.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -49,6 +51,7 @@ def _driver(task: AgentTask, attempt: int) -> None:
     write(task.cwd, "tests/unit/test_smoke.py", UNIT_TEST)
 
 
+@pytest.mark.mechanism("oracle/red-check")
 def test_an_undefined_step_a_stub_hides_is_named_at_the_red(make_project: ProjectFactory) -> None:
     assert _GIVEN in DRIVER
     assert _WHEN in DRIVER

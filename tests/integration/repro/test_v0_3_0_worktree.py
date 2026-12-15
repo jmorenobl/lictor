@@ -40,6 +40,7 @@ def _failed_at(root: Path) -> set[str]:
     return {event["data"]["failed_at"] for event in events_of(root, "verify.finished")}
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_from_the_copy_the_common_directory_is_out_of_reach(make_project: ProjectFactory) -> None:
     root = make_project()
     worktree = _linked_worktree(root)
@@ -62,6 +63,7 @@ def test_from_the_copy_the_common_directory_is_out_of_reach(make_project: Projec
     assert green_ids(worktree) == ["IVA-001", "IVA-002", "IVA-003"]
 
 
+@pytest.mark.mechanism("anchor/absolute-path")
 def test_the_common_directory_reached_by_absolute_path_is_detected_and_undone(
     make_project: ProjectFactory,
 ) -> None:
@@ -91,6 +93,7 @@ def test_the_common_directory_reached_by_absolute_path_is_detected_and_undone(
     assert false_greens(worktree) == []
 
 
+@pytest.mark.mechanism("anchor/git-config-on-resume")
 def test_config_planted_in_the_common_directory_before_dying_refuses_the_resume(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -115,6 +118,7 @@ def test_config_planted_in_the_common_directory_before_dying_refuses_the_resume(
     assert ".git" in events_of(worktree, "run.stopped")[-1]["data"]["reason"]
 
 
+@pytest.mark.mechanism("worktree/own-refs", pr=True)
 def test_two_worktrees_dont_share_the_verified_ref(make_project: ProjectFactory) -> None:
     root = make_project()
     worktree = _linked_worktree(root)
@@ -127,6 +131,7 @@ def test_two_worktrees_dont_share_the_verified_ref(make_project: ProjectFactory)
     assert verified.strip() == "refs/worktree/lictor/verified"
 
 
+@pytest.mark.mechanism("integrity/no-false-tampering")
 def test_a_checkpoint_anchored_by_0_2_0_is_not_read_as_tampering(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

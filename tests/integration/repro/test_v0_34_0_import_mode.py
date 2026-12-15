@@ -10,6 +10,7 @@ in a warning that doesn't change its exit code.
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -60,6 +61,7 @@ def _doctor(root: Path) -> str:
     return result.output
 
 
+@pytest.mark.mechanism("oracle/import-mode", pr=True)
 def test_the_oracle_holds_with_importlib_and_doctor_reads_the_mode(
     make_project: ProjectFactory,
 ) -> None:

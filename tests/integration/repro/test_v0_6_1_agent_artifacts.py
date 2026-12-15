@@ -11,6 +11,8 @@ import re
 import shlex
 from pathlib import Path
 
+import pytest
+
 from lictor.adapters.config.loader import load_config
 from lictor.adapters.config.models import domain_controls
 from lictor.adapters.config.profiles.python_uv import lictor_coverage
@@ -57,6 +59,7 @@ def _measuring_impl(task: AgentTask, scenario_id: str, attempt: int = 1) -> None
     good_impl(task, scenario_id, attempt)
 
 
+@pytest.mark.mechanism("agent/artifacts")
 def test_the_coverage_the_agent_measures_stays_out_of_its_change(
     make_project: ProjectFactory,
 ) -> None:
@@ -77,6 +80,7 @@ def test_the_coverage_the_agent_measures_stays_out_of_its_change(
     assert not git(root, "ls-files", ".coverage*"), "nada de la medida llega a un commit"
 
 
+@pytest.mark.mechanism("agent/artifacts", pr=True)
 def test_the_agents_commands_leave_nothing_init_doesnt_ignore(
     make_project: ProjectFactory,
 ) -> None:

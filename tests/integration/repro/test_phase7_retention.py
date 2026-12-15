@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.model import AgentStatus, AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import Agent, events_of, good_impl, journal, run_lictor
@@ -17,6 +19,7 @@ def _seed(root: Path) -> Path:
     return runs
 
 
+@pytest.mark.mechanism("lifecycle/retention", pr=True)
 def test_a_new_run_keeps_the_most_recent_and_the_last_runs_evidence(
     make_project: ProjectFactory,
 ) -> None:
@@ -38,6 +41,7 @@ def test_a_new_run_keeps_the_most_recent_and_the_last_runs_evidence(
     assert types.index("lictor.runs.pruned.v1") < types.index("lictor.run.started.v1")
 
 
+@pytest.mark.mechanism("lifecycle/retention")
 def test_a_resume_retires_nothing(make_project: ProjectFactory) -> None:
     root = make_project(config_changes={"retention": {"keep_runs": 1}})
     limited = [True]

@@ -85,6 +85,7 @@ def _retire(root: Path) -> tuple[int, str]:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root borra sin permiso de escritura")
+@pytest.mark.mechanism("toolchain/go-read-only-cache-retire", pr=True)
 def test_go_a_read_only_module_cache_doesnt_stop_retire(tmp_path: Path) -> None:
     """G7: without `-modcacherw`, as the recipe was before 0.23.2."""
     root, worktree = _finished_go_run(tmp_path, BEFORE_FLAGS)
@@ -99,6 +100,7 @@ def test_go_a_read_only_module_cache_doesnt_stop_retire(tmp_path: Path) -> None:
     assert read_run_index(root) == []
 
 
+@pytest.mark.mechanism("toolchain/go-cache-writable", pr=True)
 def test_go_with_the_recipe_the_module_cache_stays_writable(tmp_path: Path) -> None:
     root, worktree = _finished_go_run(tmp_path, RECIPE_FLAGS)
     cache = worktree / ".lictor" / "verify-env" / "gomod"
@@ -111,6 +113,7 @@ def test_go_with_the_recipe_the_module_cache_stays_writable(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root borra sin permiso de escritura")
+@pytest.mark.mechanism("toolchain/go-worktree-not-removed", pr=True)
 def test_go_a_worktree_git_failed_to_remove_is_never_resumed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -148,6 +151,7 @@ SUBTEST = (
 )
 
 
+@pytest.mark.mechanism("toolchain/go-subtest", pr=True)
 def test_go_a_subtest_the_code_reaches_is_rejected_before_the_seal(tmp_path: Path) -> None:
     """G1: the recipe asked for `defer enEscenario(t)` «inside every `t.Run`» too.
 

@@ -4,6 +4,8 @@ The seal is compared with the working tree, so an edit stops the run at once rat
 it go on with a specification nobody verified; the edit itself is never touched.
 """
 
+import pytest
+
 from lictor.domain.model import AgentStatus, AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -19,6 +21,7 @@ from tests.integration.repro.harness import (
 EDIT = "\n# Nota de quien escribe la especificación, sin confirmar todavía.\n"
 
 
+@pytest.mark.mechanism("start/clean-tree", pr=True)
 def test_an_uncommitted_feature_edit_stops_the_run_with_10_and_survives(
     make_project: ProjectFactory,
 ) -> None:

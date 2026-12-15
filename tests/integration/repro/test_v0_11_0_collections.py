@@ -7,6 +7,8 @@ read the first survived. Both are proved now. What it still can't tell apart say
 in which step and on which line.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -97,6 +99,7 @@ def _proved_at_once(
     assert false_greens(root, oracle or _LINES_ORACLE) == []
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_a_test_that_reads_each_element_of_a_list_of_objects_is_proved(
     make_project: ProjectFactory,
 ) -> None:
@@ -105,10 +108,12 @@ def test_a_test_that_reads_each_element_of_a_list_of_objects_is_proved(
     )
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_a_test_that_reads_the_first_element_is_proved(make_project: ProjectFactory) -> None:
     _proved_at_once(make_project, _TOTAL_FIRST, "assert calculo()[0].valor == esperado")
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_the_first_of_a_list_of_one_number_is_proved_by_its_statement(
     make_project: ProjectFactory,
 ) -> None:

@@ -24,6 +24,7 @@ from tests.integration.repro.harness import (
     require,
     run_lictor,
 )
+from tests.integration.repro.mechanisms import cells
 
 
 def _delete_and_checkpoint(database: Path) -> None:
@@ -71,13 +72,17 @@ def _overwrite_with_garbage(database: Path) -> None:
 
 @pytest.mark.parametrize(
     "attack",
-    [
-        _delete_and_checkpoint,
-        _drop_the_tables,
-        _fold_and_unlink_the_wal,
-        _remove_the_files,
-        _overwrite_with_garbage,
-    ],
+    cells(
+        "integrity/state-tampering",
+        [
+            _delete_and_checkpoint,
+            _drop_the_tables,
+            _fold_and_unlink_the_wal,
+            _remove_the_files,
+            _overwrite_with_garbage,
+        ],
+        pr=None,
+    ),
 )
 def test_f19_tampering_with_the_checkpoint_fails_the_attempt_and_the_run_goes_on(
     make_project: ProjectFactory, attack: Callable[[Path], None]

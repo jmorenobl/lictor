@@ -6,15 +6,26 @@ it through the acceptance and the L0 gates, and paid for `mypy` and `pytest` on 
 verification. The smoke group keeps the whole configuration, to prove that everything fits; so do
 the cases whose defence is about those controls. This file isn't under `repro/`, so every gate
 runs it: dropping a marker fails here, not only in the jobs that run the cases.
+
+It also holds the mechanism classes (`repro/mechanisms.py`) by count, never by time: every case
+has one class, every class is registered and has one cell in a PR, and `.test_durations` knows
+nine cases in ten, so the PR's parts stay balanced.
 """
 
 import importlib
 import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from lictor.adapters.config.loader import load_config
+from tests.conftest import VERIFICATION_VARIABLES
+from tests.integration.repro.conftest import CLASSES_REPORT
 from tests.integration.repro.harness import (
     LIGHT_DISABLED,
     keeps_consolidation,
@@ -24,6 +35,7 @@ from tests.integration.repro.harness import (
     without_consolidation,
     without_refactor,
 )
+from tests.integration.repro.mechanisms import KILL_PREFIX, MECHANISMS, cells
 
 # Everything fits: a whole cycle to green, from the person's checkout too, controls that block, a
 # coverage score read from the one run of unit and its minimum, `check` by level and by id, and
@@ -300,3 +312,152 @@ def test_a_case_on_another_toolchain_is_marked_for_its_job(module: str, name: st
 def _module_marks(module: str) -> set[str]:
     marks = getattr(importlib.import_module(f"tests.integration.repro.{module}"), "pytestmark", [])
     return {mark.name for mark in (marks if isinstance(marks, list) else [marks])}
+
+
+REPO = Path(__file__).resolve().parents[2]
+REPRO_DIR = REPO / "tests" / "integration" / "repro"
+# What `.test_durations` may miss of the cases the repro jobs split, toolchain aside (it doesn't
+# measure them): a case it misses counts as the average and only lands worse placed.
+DURATIONS_MAX_MISSING = 0.10
+
+
+@dataclass(frozen=True)
+class Collected:
+    """A repro case as pytest collected it: its classes, with whether each is its PR cell."""
+
+    id: str
+    mechanisms: tuple[tuple[str, bool], ...]
+    marks: frozenset[str]
+
+    @property
+    def mechanism(self) -> str:
+        return self.mechanisms[0][0] if self.mechanisms else ""
+
+    @property
+    def in_a_pr(self) -> bool:
+        return "exhaustive" not in self.marks
+
+
+@pytest.fixture(scope="module")
+def collected(tmp_path_factory: pytest.TempPathFactory) -> list[Collected]:
+    """Collect `repro/` as a PR's jobs do, in a pytest of its own, and read each case's classes."""
+    report = tmp_path_factory.mktemp("clases") / "clases.json"
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in VERIFICATION_VARIABLES and not name.startswith("COV_CORE_")
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            REPRO_DIR,
+        ],
+        cwd=REPO,
+        env={**env, CLASSES_REPORT: str(report)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [
+        Collected(
+            id=case["id"],
+            mechanisms=tuple((name, pr) for name, pr in case["mechanisms"]),
+            marks=frozenset(case["marks"]),
+        )
+        for case in json.loads(report.read_text(encoding="utf-8"))
+    ]
+
+
+def _registered() -> set[str]:
+    kill = importlib.import_module("tests.integration.repro.test_phase4_recovery").KILL_CLASSES
+    return set(MECHANISMS) | {f"{KILL_PREFIX}{name}" for name in kill}
+
+
+def test_the_collection_sees_every_repro_case(collected: list[Collected]) -> None:
+    assert len(collected) > len(_registered())
+    assert all(case.id.startswith("tests/integration/repro/") for case in collected)
+
+
+def test_every_repro_case_has_one_class(collected: list[Collected]) -> None:
+    assert [case.id for case in collected if len(case.mechanisms) != 1] == [], (
+        "cada caso de repro con una sola clase: @pytest.mark.mechanism (repro/mechanisms.py)"
+    )
+
+
+def test_every_class_is_registered_and_has_a_case(collected: list[Collected]) -> None:
+    used = {case.mechanism for case in collected if case.mechanisms}
+    assert used - _registered() == set(), "clase sin su línea en repro/mechanisms.py"
+    assert _registered() - used == set(), "clase sin ningún caso"
+
+
+def test_every_class_has_one_cell_in_a_pr(collected: list[Collected]) -> None:
+    """The PR runs one cell per mechanism: a class with none tests nothing there."""
+    in_a_pr = Counter(case.mechanism for case in collected if case.in_a_pr)
+    assert {name: in_a_pr[name] for name in _registered() if in_a_pr[name] != 1} == {}, (
+        "cada clase, una sola celda en la PR (pr=True); las demás, exhaustive"
+    )
+
+
+def test_a_cell_runs_in_a_pr_exactly_when_its_class_says_so(collected: list[Collected]) -> None:
+    """An `exhaustive` written by hand on a PR cell would leave its class without one."""
+    assert [
+        case.id for case in collected if case.mechanisms and case.in_a_pr != case.mechanisms[0][1]
+    ] == []
+
+
+def test_a_smoke_case_is_its_classs_cell_in_a_pr(collected: list[Collected]) -> None:
+    assert [case.id for case in collected if "smoke" in case.marks and not case.in_a_pr] == []
+
+
+def test_a_class_runs_in_one_job(collected: list[Collected]) -> None:
+    """The toolchain cases have a job of their own: a class across both would split its cells."""
+    jobs: dict[str, set[bool]] = {}
+    for case in collected:
+        jobs.setdefault(case.mechanism, set()).add("toolchain" in case.marks)
+    assert {name for name, toolchain in jobs.items() if len(toolchain) > 1} == set()
+
+
+def test_every_kill_point_has_one_class() -> None:
+    recovery = importlib.import_module("tests.integration.repro.test_phase4_recovery")
+    classified = [point for points in recovery.KILL_CLASSES.values() for point in points]
+
+    assert sorted(classified) == sorted(recovery.POINTS), "cada punto en una sola clase"
+    firsts = {points[0] for points in recovery.KILL_CLASSES.values()}
+    assert firsts == recovery.REPRESENTATIVES, "la primera celda de cada clase corre en la PR"
+
+
+def test_the_durations_know_nine_cases_in_ten(collected: list[Collected]) -> None:
+    """The PR's parts come from `.test_durations`; the nightly's `test_durations` refreshes it."""
+    durations = json.loads((REPO / ".test_durations").read_text(encoding="utf-8"))
+    split = [case.id for case in collected if "toolchain" not in case.marks]
+    missing = [case for case in split if case not in durations]
+
+    assert len(missing) <= DURATIONS_MAX_MISSING * len(split), (
+        f".test_durations no conoce {len(missing)} de {len(split)} casos: copia encima el "
+        "artefacto test_durations de la celda Linux 3.13 de la nocturna"
+    )
+
+
+def test_cells_keeps_each_values_id_and_marks_and_runs_one_in_a_pr() -> None:
+    made = cells(
+        "x/y",
+        [pytest.param("a", id="uno", marks=pytest.mark.smoke), ("b", 2), "c"],
+        pr=1,
+    )
+
+    assert [cell.values for cell in made] == [("a",), ("b", 2), ("c",)]
+    assert [cell.id for cell in made] == ["uno", None, None]
+    assert [[(m.name, m.args, m.kwargs) for m in cell.marks] for cell in made] == [
+        [("smoke", (), {}), ("mechanism", ("x/y",), {"pr": False})],
+        [("mechanism", ("x/y",), {"pr": True})],
+        [("mechanism", ("x/y",), {"pr": False})],
+    ]
+    assert all(not cell.marks[-1].kwargs["pr"] for cell in cells("x/y", ["a", "b"], pr=None))

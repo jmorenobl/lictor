@@ -53,6 +53,7 @@ UNLINKED_DRIVER = DRIVER.replace(
 MISSING = "Ningún test ejecuta el escenario 'IVA-003'"
 
 
+@pytest.mark.mechanism("oracle/red-check")
 def test_d11_rejected_driver_is_told_which_test_is_missing(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -68,6 +69,7 @@ def test_d11_rejected_driver_is_told_which_test_is_missing(make_project: Project
     assert MISSING in error_block(agent.prompts["driver"][1])
 
 
+@pytest.mark.mechanism("oracle/red-check")
 def test_e11_red_rule_names_the_offender_and_only_it(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -90,6 +92,7 @@ def test_e11_red_rule_names_the_offender_and_only_it(make_project: ProjectFactor
     assert rejected["data"]["scenarios"]["IVA-003"]["verdict"] == "to_fix"
 
 
+@pytest.mark.mechanism("agent/prompt-content", pr=True)
 def test_e12_current_scenario_survives_many_pending() -> None:
     long_trace = "\n".join(f"traza {line}" for line in range(40))
     cases = [
@@ -111,6 +114,7 @@ def test_e12_current_scenario_survives_many_pending() -> None:
     assert "CLAVE" in condensed
 
 
+@pytest.mark.mechanism("agent/prompt-content")
 def test_e12_regression_reason_is_kept() -> None:
     cases = [TestCaseResult("test_iva_001", status="failure", message="m")]
     condensed = condense_error(
@@ -119,12 +123,14 @@ def test_e12_regression_reason_is_kept() -> None:
     assert "Regresión" in condensed
 
 
+@pytest.mark.mechanism("agent/prompt-content")
 def test_e12_assertion_line_survives_long_details() -> None:
     details = "\n".join(f"    línea {line}" for line in range(30)) + "\nE   assert 110.1 == 110"
     cases = [TestCaseResult("t", status="error", details=details)]
     assert "E   assert" in condense_error("x", "", cases)
 
 
+@pytest.mark.mechanism("controls/crashed-suite", pr=True)
 def test_d24_stale_report_does_not_hide_a_crashed_suite(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -155,6 +161,7 @@ def test_d24_stale_report_does_not_hide_a_crashed_suite(
     assert result.ok is False
 
 
+@pytest.mark.mechanism("start/clean-tree")
 def test_d25_dirty_tree_exit_explains_itself(make_project: ProjectFactory) -> None:
     """The run's worktree still has to be clean; the person's checkout no longer does (0.3.0)."""
     root = make_project(sync=False)
@@ -168,6 +175,7 @@ def test_d25_dirty_tree_exit_explains_itself(make_project: ProjectFactory) -> No
     assert result.output.strip(), "exit 10 sin mensaje"
 
 
+@pytest.mark.mechanism("oracle/red-check")
 def test_m4_rejected_driver_leaves_an_event_and_the_full_error(
     make_project: ProjectFactory,
 ) -> None:
@@ -188,6 +196,7 @@ def test_m4_rejected_driver_leaves_an_event_and_the_full_error(
     assert MISSING in (root / data["error_path"]).read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("lifecycle/evidence", pr=True)
 def test_m4_every_attempt_keeps_its_own_report(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -208,6 +217,7 @@ def test_m4_every_attempt_keeps_its_own_report(make_project: ProjectFactory) -> 
     assert "assert 1 == 121" in (root / failed[0]["data"]["error_path"]).read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves", pr=True)
 def test_d25_invalid_spec_exit_names_the_file(make_project: ProjectFactory) -> None:
     root = make_project(sync=False)
     feature = root / "features" / "iva.feature"
@@ -223,6 +233,7 @@ def test_d25_invalid_spec_exit_names_the_file(make_project: ProjectFactory) -> N
     assert "iva.feature" in result.output
 
 
+@pytest.mark.mechanism("controls/measure-recorded", pr=True)
 def test_d30_failed_measure_control_is_recorded(make_project: ProjectFactory) -> None:
     root: Path = make_project(extra_controls=[MEASURE_CONTROL])
 
@@ -247,6 +258,7 @@ def test_d30_failed_measure_control_is_recorded(make_project: ProjectFactory) ->
     assert len(outputs) == 3, "una verificación machacó la salida de otra"
 
 
+@pytest.mark.mechanism("controls/measure-recorded")
 def test_d30_passing_measure_control_is_recorded_too(make_project: ProjectFactory) -> None:
     passing = {**MEASURE_CONTROL, "run": "sh -c 'echo todo-bien'"}
     root: Path = make_project(extra_controls=[passing])
@@ -266,6 +278,7 @@ def _stop_reason(root: Path, name: str = "run.finished") -> dict[str, Any]:
     return events[-1]["data"]
 
 
+@pytest.mark.mechanism("oracle/red-check")
 def test_m4_exhausted_driver_explains_the_exit(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -285,6 +298,7 @@ def test_m4_exhausted_driver_explains_the_exit(
     assert data["reason"] in (root / ".lictor" / "report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
 def test_m4_quarantine_exit_names_the_scenario(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -302,6 +316,7 @@ def test_m4_quarantine_exit_names_the_scenario(
     assert "IVA-001" in _stop_reason(root)["reason"]
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
 def test_m4_spec_conflict_keeps_the_agents_reason(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -327,6 +342,7 @@ def test_m4_spec_conflict_keeps_the_agents_reason(
     assert "contradictorio" in (root / ".lictor" / "report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
 def test_m4_green_run_says_so(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -338,6 +354,7 @@ def test_m4_green_run_says_so(
     assert "3 escenarios en verde" in capsys.readouterr().out
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
 def test_m4_rate_limit_stop_is_recorded(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -352,6 +369,7 @@ def test_m4_rate_limit_stop_is_recorded(
     assert "lictor run" in capsys.readouterr().err
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
 def test_m4_refused_resume_is_recorded(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -371,6 +389,7 @@ def test_m4_refused_resume_is_recorded(
     assert "lictor.json" in capsys.readouterr().err
 
 
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
 def test_m4_seal_broken_mid_run_explains_itself(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -391,6 +410,7 @@ def test_m4_seal_broken_mid_run_explains_itself(
     assert "cambiaron" in capsys.readouterr().err
 
 
+@pytest.mark.mechanism("lifecycle/evidence")
 def test_m4_each_agent_call_keeps_its_own_raw_output(make_project: ProjectFactory) -> None:
     root = make_project()
 

@@ -23,6 +23,7 @@ from tests.integration.repro.harness import (
     run_lictor,
     write,
 )
+from tests.integration.repro.mechanisms import cells
 
 
 def _register(root: Path, *args: str) -> tuple[int, str]:
@@ -69,6 +70,7 @@ def _reopened(make_project: ProjectFactory) -> Path:
     return root
 
 
+@pytest.mark.mechanism("register/proof", pr=True)
 def test_what_the_interface_proves_is_registered_without_asking(
     make_project: ProjectFactory,
 ) -> None:
@@ -92,6 +94,7 @@ def test_what_the_interface_proves_is_registered_without_asking(
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("register/proof")
 def test_a_reopened_test_is_a_persons_to_assert(make_project: ProjectFactory) -> None:
     """Only a person knows the change was only of wording: the interface never judges it."""
     root = _reopened(make_project)
@@ -110,6 +113,7 @@ def test_a_reopened_test_is_a_persons_to_assert(make_project: ProjectFactory) ->
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("register/proof")
 def test_a_scenario_without_a_test_is_sent_to_the_run(make_project: ProjectFactory) -> None:
     root = _with_iva_001_done(make_project)
     without = DRIVER.replace(
@@ -130,6 +134,7 @@ def test_a_scenario_without_a_test_is_sent_to_the_run(make_project: ProjectFacto
     assert git(root, "rev-parse", "HEAD") == head
 
 
+@pytest.mark.mechanism("register/proof")
 def test_without_registering_lictor_proves_what_the_code_already_meets(
     make_project: ProjectFactory,
 ) -> None:
@@ -149,10 +154,14 @@ def test_without_registering_lictor_proves_what_the_code_already_meets(
 
 @pytest.mark.parametrize(
     ("ids", "expected"),
-    [
-        (["IVA-404"], "No existe el escenario IVA-404"),
-        (["IVA-001", "IVA-404"], "No existe el escenario IVA-404"),
-    ],
+    cells(
+        "register/preconditions",
+        [
+            (["IVA-404"], "No existe el escenario IVA-404"),
+            (["IVA-001", "IVA-404"], "No existe el escenario IVA-404"),
+        ],
+        pr=0,
+    ),
 )
 def test_registering_is_all_or_nothing(
     make_project: ProjectFactory, ids: list[str], expected: str
@@ -167,6 +176,7 @@ def test_registering_is_all_or_nothing(
     assert git(root, "rev-parse", "HEAD") == head
 
 
+@pytest.mark.mechanism("register/proof")
 def test_a_green_scenario_isnt_registered_again(make_project: ProjectFactory) -> None:
     root = _with_iva_001_and_its_test(make_project)
     assert _register(root, "IVA-001", "--yes")[0] == 0
@@ -177,6 +187,7 @@ def test_a_green_scenario_isnt_registered_again(make_project: ProjectFactory) ->
     assert "IVA-001 ya está en verde" in output
 
 
+@pytest.mark.mechanism("register/preconditions")
 def test_without_a_terminal_nothing_is_asserted_on_anyones_behalf(
     make_project: ProjectFactory,
 ) -> None:
@@ -190,6 +201,7 @@ def test_without_a_terminal_nothing_is_asserted_on_anyones_behalf(
     assert git(root, "rev-parse", "HEAD") == head
 
 
+@pytest.mark.mechanism("register/preconditions")
 def test_registering_needs_a_clean_tree_and_an_identity(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,6 +219,7 @@ def test_registering_needs_a_clean_tree_and_an_identity(
     assert "git no tiene identidad para los commits que hace Lictor: fatal: " in output
 
 
+@pytest.mark.mechanism("register/preconditions")
 def test_a_run_halfway_keeps_its_branch(make_project: ProjectFactory) -> None:
     root = make_project()
     limited = [True]

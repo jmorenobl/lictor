@@ -9,6 +9,7 @@ import json
 import tomllib
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.adapters.config.loader import load_config, resolve_defences
@@ -91,6 +92,7 @@ def _impl(task: AgentTask, scenario_id: str, _attempt: int = 1) -> None:
 
 
 @smoke
+@pytest.mark.mechanism("verification-env/uv-workspace", pr=True)
 def test_a_workspace_runs_to_green_with_every_root_in_every_control(
     make_project: ProjectFactory,
 ) -> None:

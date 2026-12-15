@@ -40,6 +40,7 @@ def _doctor(root: Path) -> tuple[int, str]:
     return result.exit_code, result.output
 
 
+@pytest.mark.mechanism("start/prerequisites", pr=True)
 def test_e29_missing_git_identity_is_caught_before_the_driver(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -56,6 +57,7 @@ def test_e29_missing_git_identity_is_caught_before_the_driver(
     assert agent.calls == []
 
 
+@pytest.mark.mechanism("start/prerequisites")
 def test_missing_identity_stops_with_40_and_gits_own_reason(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -73,6 +75,7 @@ def test_missing_identity_stops_with_40_and_gits_own_reason(
     assert events_of(root, "env.built") == []
 
 
+@pytest.mark.mechanism("start/prerequisites")
 def test_a_prepare_that_fails_stops_before_the_driver(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -88,6 +91,7 @@ def test_a_prepare_that_fails_stops_before_the_driver(
 
 
 @smoke
+@pytest.mark.mechanism("doctor/checks", pr=True)
 def test_doctor_passes_on_a_project_from_lictor_init(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -103,6 +107,7 @@ def test_doctor_passes_on_a_project_from_lictor_init(make_project: ProjectFactor
     require(not git(root, "status", "--short"), "doctor ensució el árbol")
 
 
+@pytest.mark.mechanism("doctor/checks")
 def test_doctor_reports_every_problem_and_a_missing_program_is_40(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -117,6 +122,7 @@ def test_doctor_reports_every_problem_and_a_missing_program_is_40(
     assert "✓ Entorno de verificación" in output
 
 
+@pytest.mark.mechanism("doctor/checks")
 def test_doctor_reports_a_failing_prepare(make_project: ProjectFactory, tmp_path: Path) -> None:
     root = make_project()
     _break_prepare(tmp_path)
@@ -128,6 +134,7 @@ def test_doctor_reports_a_failing_prepare(make_project: ProjectFactory, tmp_path
     assert (root / ".lictor" / "doctor" / "build.log").is_file()
 
 
+@pytest.mark.mechanism("doctor/checks")
 def test_doctor_beside_a_run_checks_everything_else(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -138,6 +145,7 @@ def test_doctor_beside_a_run_checks_everything_else(make_project: ProjectFactory
     assert "Entorno de verificación: no comprobado: hay una ejecución en curso" in output
 
 
+@pytest.mark.mechanism("doctor/checks")
 def test_doctor_only_warns_of_what_isnt_committed_in_the_persons_checkout(
     make_project: ProjectFactory,
 ) -> None:
@@ -152,6 +160,7 @@ def test_doctor_only_warns_of_what_isnt_committed_in_the_persons_checkout(
     assert "notas.txt" in output
 
 
+@pytest.mark.mechanism("doctor/checks")
 def test_doctor_inside_a_linked_worktree_still_needs_it_clean(
     make_project: ProjectFactory,
 ) -> None:

@@ -6,6 +6,7 @@ a minimum the project asks for by `id` fails the control below it.
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -35,6 +36,7 @@ def _check_coverage(root: Path) -> tuple[int, str]:
 
 
 @smoke
+@pytest.mark.mechanism("controls/coverage-score", pr=True)
 def test_check_shows_the_coverage_as_a_score(make_project: ProjectFactory) -> None:
     root = make_project(sync=False)
     _with_unit_tests_and_pytest_cov(root)
@@ -47,6 +49,7 @@ def test_check_shows_the_coverage_as_a_score(make_project: ProjectFactory) -> No
 
 
 @smoke
+@pytest.mark.mechanism("controls/coverage-minimum", pr=True)
 def test_a_minimum_coverage_asked_for_by_id_fails_below_it(make_project: ProjectFactory) -> None:
     change = {"id": "coverage", "mode": "block", "min_score": 90}
     root = make_project(sync=False, config_changes={"controls": [change]})

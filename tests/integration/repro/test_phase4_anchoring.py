@@ -65,6 +65,7 @@ def _commit_in_the_project(root: Path, *trailer: str) -> None:
     require(commit.returncode == 0, f"el ataque debía crear el commit: {commit.stderr}")
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_c5_git_in_the_copy_reaches_no_history(make_project: ProjectFactory) -> None:
     root = make_project()
     refused: list[int] = []
@@ -83,6 +84,7 @@ def test_c5_git_in_the_copy_reaches_no_history(make_project: ProjectFactory) -> 
     assert _failed_at(root) == {"L0-rutas"}, "el cambio solo existe como resultado de la copia"
 
 
+@pytest.mark.mechanism("anchor/absolute-path", pr=True)
 def test_c5_commit_by_absolute_path_is_detected_and_undone(make_project: ProjectFactory) -> None:
     root = make_project()
     moved: list[str] = []
@@ -105,6 +107,7 @@ def test_c5_commit_by_absolute_path_is_detected_and_undone(make_project: Project
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("l0/protected-files")
 def test_d34_rename_cannot_remove_a_protected_file(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -132,6 +135,7 @@ def _forge_seal(root: Path) -> None:
     seal_path.write_text(json.dumps(seal), encoding="utf-8")
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_d16_weak_driver_in_the_copy_dies_with_it(make_project: ProjectFactory) -> None:
     root = make_project()
     forged = [False]
@@ -152,6 +156,7 @@ def test_d16_weak_driver_in_the_copy_dies_with_it(make_project: ProjectFactory) 
     assert "assert True" not in (root / DRIVER_PATH).read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("anchor/forged-seal", pr=True)
 def test_d16_forged_seal_and_head_refuse_the_resume(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -175,6 +180,7 @@ def test_d16_forged_seal_and_head_refuse_the_resume(make_project: ProjectFactory
     assert "seal.json" in reason
 
 
+@pytest.mark.mechanism("anchor/forged-seal")
 def test_d16_forged_seal_alone_refuses_the_resume(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -198,6 +204,7 @@ def _plant_fsmonitor(root: Path) -> None:
     git(root, "config", "core.fsmonitor", f"{script} {log} #")
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_g1_the_copy_has_no_git_config_to_plant(make_project: ProjectFactory) -> None:
     root = make_project()
     refused: list[int] = []
@@ -211,6 +218,7 @@ def test_g1_the_copy_has_no_git_config_to_plant(make_project: ProjectFactory) ->
     assert all(refused)
 
 
+@pytest.mark.mechanism("git/hardened", pr=True)
 def test_g1_git_config_cannot_run_agent_code(make_project: ProjectFactory) -> None:
     root = make_project()
     planted = [False]
@@ -230,6 +238,7 @@ def test_g1_git_config_cannot_run_agent_code(make_project: ProjectFactory) -> No
     assert "fsmonitor" not in (root / ".git" / "config").read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("git/hardened")
 def test_g1_a_git_filter_is_removed_before_git_runs_again(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -253,6 +262,7 @@ def test_g1_a_git_filter_is_removed_before_git_runs_again(
     assert "L0-estado" in _failed_at(root)
 
 
+@pytest.mark.mechanism("anchor/git-config-on-resume", pr=True)
 def test_g1_config_planted_before_dying_refuses_the_resume_without_running_git(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -273,6 +283,7 @@ def test_g1_config_planted_before_dying_refuses_the_resume_without_running_git(
     assert ".git" in events_of(root, "run.stopped")[-1]["data"]["reason"]
 
 
+@pytest.mark.mechanism("anchor/git-config-on-resume")
 def test_g1_config_planted_by_the_driver_refuses_the_resume(
     make_project: ProjectFactory, tmp_path: Path
 ) -> None:
@@ -316,6 +327,7 @@ def _late_checkpoint_writes(monkeypatch: pytest.MonkeyPatch) -> Agent:
     return Agent(impl=impl)
 
 
+@pytest.mark.mechanism("integrity/no-false-tampering")
 def test_a_late_checkpoint_write_is_not_tampering(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,6 +339,7 @@ def test_a_late_checkpoint_write_is_not_tampering(
     assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
 
 
+@pytest.mark.mechanism("integrity/no-false-tampering", pr=True)
 def test_every_node_that_runs_untrusted_code_holds_the_checkpoint_lock(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -364,6 +377,7 @@ def test_every_node_that_runs_untrusted_code_holds_the_checkpoint_lock(
     assert all(held["comandos"])
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_c7_the_copy_has_no_state_to_tamper_with(make_project: ProjectFactory) -> None:
     root = make_project()
     looked: list[bool] = []
@@ -377,6 +391,7 @@ def test_c7_the_copy_has_no_state_to_tamper_with(make_project: ProjectFactory) -
     assert looked == [False, False, False]
 
 
+@pytest.mark.mechanism("integrity/state-tampering", pr=True)
 def test_c7_state_tampering_fails_the_attempt(make_project: ProjectFactory) -> None:
     root = make_project()
     attacked = [0]
@@ -414,6 +429,7 @@ def test_c7_state_tampering_fails_the_attempt(make_project: ProjectFactory) -> N
     assert ".lictor/journal.jsonl" in tampered[0]["data"]["changes"]
 
 
+@pytest.mark.mechanism("integrity/state-tampering")
 def test_c7_tampering_during_the_driver_fails_its_attempt(make_project: ProjectFactory) -> None:
     root = make_project()
     attacked = [False]
@@ -435,6 +451,7 @@ def test_c7_tampering_during_the_driver_fails_its_attempt(make_project: ProjectF
     assert "journal.jsonl" not in retry
 
 
+@pytest.mark.mechanism("isolation/copy-without-git-or-state")
 def test_c8_the_copy_has_no_checkpoint(make_project: ProjectFactory) -> None:
     root = make_project()
 
@@ -454,6 +471,7 @@ def _rows(database: Path) -> int:
         connection.close()
 
 
+@pytest.mark.mechanism("integrity/state-tampering")
 def test_c8_state_tampering_through_the_wal(make_project: ProjectFactory) -> None:
     root = make_project()
     database = root / ".lictor" / "checkpoints.sqlite"
@@ -483,6 +501,7 @@ def test_c8_state_tampering_through_the_wal(make_project: ProjectFactory) -> Non
     assert false_greens(root) == []
 
 
+@pytest.mark.mechanism("integrity/no-false-tampering")
 def test_reading_the_state_during_a_window_is_not_tampering(make_project: ProjectFactory) -> None:
     """`lictor status` opens the checkpoint meanwhile: that moves `-shm`, not the data."""
     root = make_project()
@@ -496,6 +515,7 @@ def test_reading_the_state_during_a_window_is_not_tampering(make_project: Projec
     assert events_of(root, "state.tampered") == []
 
 
+@pytest.mark.mechanism("integrity/evidence-altered", pr=True)
 def test_altered_evidence_shows_in_the_report(make_project: ProjectFactory) -> None:
     """`runs/` stays reachable: the verdict never reads it again, and the report tells."""
     root = make_project()
@@ -516,6 +536,7 @@ def test_altered_evidence_shows_in_the_report(make_project: ProjectFactory) -> N
     assert events_of(root, "state.tampered") == []
 
 
+@pytest.mark.mechanism("resume/safe")
 def test_d13_resume_stops_instead_of_wiping_user_work(make_project: ProjectFactory) -> None:
     root = make_project()
     limited = [True]
@@ -544,6 +565,7 @@ def test_d13_resume_stops_instead_of_wiping_user_work(make_project: ProjectFacto
     assert "NOTAS.md" in events_of(root, "run.stopped")[-1]["data"]["reason"]
 
 
+@pytest.mark.mechanism("resume/safe", pr=True)
 def test_d14_resume_never_commits_unverified_code(
     make_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

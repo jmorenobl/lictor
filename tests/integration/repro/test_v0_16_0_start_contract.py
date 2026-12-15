@@ -9,6 +9,7 @@ and when a run starts, without stopping anything; what the person accepts is onl
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -35,6 +36,7 @@ def _commit(root: Path, message: str) -> None:
     git(root, "commit", "-q", "-m", message)
 
 
+@pytest.mark.mechanism("start/prerequisites")
 def test_f66_a_project_without_the_acceptances_plugin_stops_before_the_driver(
     make_project: ProjectFactory,
 ) -> None:
@@ -63,6 +65,7 @@ def test_f66_a_project_without_the_acceptances_plugin_stops_before_the_driver(
     assert "pytest_bdd.plugin" in finished["data"]["reason"]
 
 
+@pytest.mark.mechanism("controls/unexecuted")
 def test_f67_f70_what_the_controls_dont_see_is_told_and_stops_nothing(
     make_project: ProjectFactory,
 ) -> None:
@@ -99,6 +102,7 @@ def test_f67_f70_what_the_controls_dont_see_is_told_and_stops_nothing(
     ]
 
 
+@pytest.mark.mechanism("controls/unexecuted")
 def test_a_new_run_records_what_its_controls_dont_see(make_project: ProjectFactory) -> None:
     root = make_project()
     write(root, "examples/uso.py", ADOPTED["examples/uso.py"])

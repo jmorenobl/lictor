@@ -10,6 +10,8 @@ person at the first attempt instead of the second.
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -83,6 +85,7 @@ def _driver(text: str) -> Callable[[AgentTask, int], None]:
     return write_driver
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_an_async_interface_the_code_already_meets_goes_green_without_a_person(
     make_project: ProjectFactory,
 ) -> None:
@@ -108,6 +111,7 @@ def test_an_async_interface_the_code_already_meets_goes_green_without_a_person(
     assert false_greens(root, ASYNC_ORACLE) == []
 
 
+@pytest.mark.mechanism("oracle/already-met")
 def test_a_command_a_library_runs_is_sealed_without_for_a_person_at_the_first_attempt(
     make_project: ProjectFactory,
 ) -> None:

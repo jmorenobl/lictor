@@ -7,6 +7,8 @@ One that passes fewer unit tests than its green is discarded, and the green stay
 
 from pathlib import Path
 
+import pytest
+
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -42,6 +44,7 @@ def _outcomes(root: Path) -> dict[str, tuple[str, str | None]]:
 
 
 @with_refactor
+@pytest.mark.mechanism("refactor/cycle", pr=True)
 def test_each_implemented_green_gets_a_refactor_that_keeps_every_green(
     make_project: ProjectFactory,
 ) -> None:
@@ -66,6 +69,7 @@ def _empties_the_unit_tests(task: AgentTask, scenario_id: str, _attempt: int = 1
 
 @with_refactor
 @all_controls
+@pytest.mark.mechanism("refactor/cycle")
 def test_a_refactor_that_passes_fewer_unit_tests_is_discarded_and_the_green_stays(
     make_project: ProjectFactory,
 ) -> None:

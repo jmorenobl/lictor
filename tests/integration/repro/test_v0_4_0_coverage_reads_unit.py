@@ -10,6 +10,7 @@ import json
 import shlex
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from lictor.cli import app
@@ -64,6 +65,7 @@ def _runs_of_the_unit_tests(evidence: Path) -> list[Path]:
 
 
 @smoke
+@pytest.mark.mechanism("controls/coverage-reads-unit", pr=True)
 def test_each_verification_of_a_run_runs_the_unit_tests_once(make_project: ProjectFactory) -> None:
     """The whole cycle: unit runs with coverage's arguments, and coverage reads that run."""
     root = make_project(sync=False)
@@ -99,6 +101,7 @@ def test_each_verification_of_a_run_runs_the_unit_tests_once(make_project: Proje
 
 
 @all_controls
+@pytest.mark.mechanism("controls/coverage-reads-unit")
 def test_unit_runs_once_and_coverage_scores_that_run(make_project: ProjectFactory) -> None:
     root = make_project(sync=False)
     write(root, "src/iva/__init__.py", UNCOVERED)
@@ -130,6 +133,7 @@ def test_unit_runs_once_and_coverage_scores_that_run(make_project: ProjectFactor
 
 
 @all_controls
+@pytest.mark.mechanism("controls/coverage-reads-unit")
 def test_the_projects_fail_under_doesnt_fail_unit(make_project: ProjectFactory) -> None:
     """A threshold nobody wrote in lictor.json would block with no test in red."""
     root = make_project(sync=False)
@@ -151,6 +155,7 @@ def test_the_projects_fail_under_doesnt_fail_unit(make_project: ProjectFactory) 
 
 
 @all_controls
+@pytest.mark.mechanism("controls/coverage-reads-unit")
 def test_without_pytest_cov_unit_runs_as_it_is_and_coverage_is_skipped(
     make_project: ProjectFactory,
 ) -> None:
@@ -171,6 +176,7 @@ def test_without_pytest_cov_unit_runs_as_it_is_and_coverage_is_skipped(
 
 
 @all_controls
+@pytest.mark.mechanism("controls/coverage-reads-unit")
 def test_coverage_only_in_check_measures_there_and_never_in_the_run(
     make_project: ProjectFactory,
 ) -> None:

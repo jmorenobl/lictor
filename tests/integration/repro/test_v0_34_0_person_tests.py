@@ -18,6 +18,8 @@ is called without a red of its own and makes the test pass (ADR-0026, point 6).
 
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -93,6 +95,7 @@ def _with_the_person_tests(root: Path) -> None:
     git(root, "commit", "-qm", "test: lo que la persona espera de IVA-002 e IVA-003")
 
 
+@pytest.mark.mechanism("oracle/person-tests", pr=True)
 def test_a_person_test_runs_with_its_scenario_and_proves_a_collateral_again(
     make_project: ProjectFactory,
 ) -> None:
@@ -150,6 +153,7 @@ def test_a_person_test_runs_with_its_scenario_and_proves_a_collateral_again(
 _RATE = "\nTIPO_REDUCIDO = 0.10\n"
 
 
+@pytest.mark.mechanism("oracle/person-tests")
 def test_an_already_met_scenario_a_persons_test_fails_with_is_implemented_without_a_red(
     make_project: ProjectFactory,
 ) -> None:

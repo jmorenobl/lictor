@@ -755,7 +755,8 @@ uv run mypy --strict src scripts
 # L2: Pruebas unitarias rápidas
 uv run pytest tests/unit -q
 
-# L3: La aceptación de Lictor, los casos de reproducción de la auditoría
+# L3: La aceptación de Lictor, los casos de reproducción de la auditoría: uno por mecanismo; la
+# nocturna corre todos (sin el filtro de exhaustive)
 uv run pytest tests/integration -n auto -q -m "repro and not exhaustive"
 
 # L4: Contratos de arquitectura y cobertura de ramas (>= 90% global, >= 95% dominio)

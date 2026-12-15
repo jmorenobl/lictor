@@ -8,6 +8,8 @@ again after being told it was discarded has confirmed it. Then the run stops wit
 the path, without spending the attempts left.
 """
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -40,6 +42,7 @@ def _needs(path: str, content: str) -> Agent:
     return Agent(impl=impl)
 
 
+@pytest.mark.mechanism("lifecycle/person-paths", pr=True)
 def test_the_same_forbidden_path_twice_stops_the_run_with_10(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = _needs("pyproject.toml", DEPENDENCY)
@@ -59,6 +62,7 @@ def test_the_same_forbidden_path_twice_stops_the_run_with_10(make_project: Proje
     assert "requests" not in (root / "pyproject.toml").read_text(encoding="utf-8")
 
 
+@pytest.mark.mechanism("lifecycle/person-paths")
 def test_a_path_the_profile_forbids_anywhere_counts_too(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = _needs("src/.github/workflows/despliegue.yml", "on: push\n")
@@ -70,6 +74,7 @@ def test_a_path_the_profile_forbids_anywhere_counts_too(make_project: ProjectFac
     assert agent.calls.count("IVA-001") == 2
 
 
+@pytest.mark.mechanism("lifecycle/person-paths")
 def test_different_paths_on_each_attempt_are_slips_not_a_need(
     make_project: ProjectFactory,
 ) -> None:
@@ -89,6 +94,7 @@ def test_different_paths_on_each_attempt_are_slips_not_a_need(
     assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
 
 
+@pytest.mark.mechanism("lifecycle/person-paths")
 def test_the_prompts_say_what_only_a_person_may_change(make_project: ProjectFactory) -> None:
     root = make_project()
     agent = _needs("pyproject.toml", DEPENDENCY)
@@ -106,6 +112,7 @@ def test_the_prompts_say_what_only_a_person_may_change(make_project: ProjectFact
     assert "pyproject.toml" in retry
 
 
+@pytest.mark.mechanism("lifecycle/person-paths")
 def test_insisting_on_the_sealed_driver_is_cheating_not_a_need(
     make_project: ProjectFactory,
 ) -> None:

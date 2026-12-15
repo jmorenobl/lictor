@@ -8,6 +8,8 @@ Here the same shape in pytest-bdd: a second test bound to IVA-001 appears once t
 
 from pathlib import Path
 
+import pytest
+
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -46,6 +48,7 @@ def _stop_reason(root: Path) -> str:
     return str(finished["data"]["reason"])
 
 
+@pytest.mark.mechanism("oracle/scenario-mapping")
 def test_two_verifications_with_the_scenario_in_two_cases_stop_the_run(
     make_project: ProjectFactory,
 ) -> None:
@@ -65,6 +68,7 @@ def test_two_verifications_with_the_scenario_in_two_cases_stop_the_run(
     assert "no puedes cambiarlos" in retry
 
 
+@pytest.mark.mechanism("oracle/scenario-mapping")
 def test_a_declared_conflict_doesnt_hide_the_streak(make_project: ProjectFactory) -> None:
     """V1: the conflict goes to quarantine at once, and the next scenario's mapping is the same."""
     root = make_project()
@@ -77,6 +81,7 @@ def test_a_declared_conflict_doesnt_hide_the_streak(make_project: ProjectFactory
     assert "escenario IVA-001" in _stop_reason(root)
 
 
+@pytest.mark.mechanism("oracle/scenario-mapping")
 def test_one_attempt_per_scenario_doesnt_hide_the_streak(make_project: ProjectFactory) -> None:
     """V1: with `max_attempts: 1` a streak per scenario never came."""
     root = make_project(config_changes={"limits": {"max_attempts": 1}})
