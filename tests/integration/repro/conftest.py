@@ -272,7 +272,11 @@ def finished_run(
     source = finished_template.worktree
     shutil.copytree(source, worktree, symlinks=True, ignore=shutil.ignore_patterns("verify-env"))
     environment = Path(".lictor") / "verify-env"
-    shutil.copytree(source / environment, worktree / environment, copy_function=os.link)
+    # Hard links, but a symlink stays one: the interpreter it names may belong to another user, and
+    # Linux refuses a hard link to it (`fs.protected_hardlinks`), as on the CI's runner.
+    shutil.copytree(
+        source / environment, worktree / environment, symlinks=True, copy_function=os.link
+    )
     entry = Path((source / ".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip())
     admin = root / ".git" / "worktrees" / entry.name
     (worktree / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
