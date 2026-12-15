@@ -25,7 +25,8 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
   `permissions.allow` de `.claude/settings.json` y de `.claude/settings.local.json` en una
   carpeta que no has aprobado («Ignoring 1 permissions.allow entry from .claude/settings.json:
   this workspace has not been trusted»), y el agente trabaja en una copia nueva en cada llamada.
-  Sus `deny`, `ask`, hooks y `.mcp.json` sí se aplican. Las reglas que quieras para el agente,
+  Se vio así en la auditoría del diseño; ninguna captura lo fija aún, y la pasada real lo
+  confirmará. Sus `deny`, `ask`, hooks y `.mcp.json` sí se aplican. Las reglas que quieras para el agente,
   ponlas en tus ajustes de usuario (`~/.claude/settings.json`); una herramienta MCP solo corre con
   una regla `allow` de ahí. `doctor` avisa de cuántas hay en cada fichero.
 - **`conventions` ya no existe:** un `lictor.json` que lo tenga sale con 10 y un mensaje que dice
@@ -116,20 +117,25 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
   gastar el intento ni culpar a ningún escenario. El mensaje nombra las dos órdenes y los dos
   remedios, en este orden: que el hook respete `LICTOR_AGENT_ROLE`, o permitir la forma reescrita
   en los ajustes de usuario. Al relanzar, se reanuda. Se detecta en el flujo, nunca leyendo los
-  hooks.
+  hooks; una llamada que corta el tiempo del papel no trae su `result`, así que su reescritura no
+  se ve y ese intento se gasta.
 - **Lo que nombra el arnés también lo cambia solo una persona.** Además de las raíces, los
-  ficheros que importan las instrucciones con `@` (hasta cinco saltos, existan o no), los de HEAD
-  que ejecutan hooks, `statusLine`, `apiKeyHelper` y servidores MCP, y las carpetas de las que se
-  cargan plugins, calculados de HEAD y de los ficheros locales al arrancar. `L0-rutas` rechaza
+  ficheros que importan las instrucciones con `@` (hasta cinco saltos, existan o no), lo que
+  ejecutan hooks, `statusLine`, `apiKeyHelper` y servidores MCP (una ruta con `/` o con
+  `$CLAUDE_PROJECT_DIR/` o `./` delante, exista o no; una palabra suelta, solo si HEAD la tiene),
+  y las carpetas de las que se cargan plugins, calculados de HEAD y de los ficheros locales al arrancar. `L0-rutas` rechaza
   cambiarlos en cualquier papel, y dos intentos seguidos que insisten paran el run con 10. Lo que
   el arnés deja en la copia sin que el agente lo pida (la memoria de proyecto de un subagente, la
   caché de una herramienta) se rechaza igual, y el mensaje da el remedio: ignorarlo en el
-  `.gitignore` del proyecto.
+  `.gitignore` del proyecto. No se leen los hooks de los ajustes de usuario, de los plugins ni
+  de la cabecera de una skill o un subagente, ni se protege una palabra suelta que HEAD no tenga:
+  un intento podría dejar ahí un script que esos hooks ejecuten en las llamadas siguientes.
 - **Los ficheros locales del arnés llegan a cada copia, nunca a un commit.** Los ignorados que
   carga la CLI, de una lista cerrada (`.claude/settings.local.json`, `CLAUDE.local.md` y, bajo
   `.claude/`, `agents/`, `skills/`, `commands/`, `rules/`, `output-styles/`, `hooks/` y
   `agent-memory-local/`), del worktree del run y si no del checkout principal, en cada llamada:
-  nunca un enlace, uno de más de 256 KiB ni uno que HEAD tenga, y como mucho 200 ficheros o 4 MiB.
+  nunca un enlace, uno de más de 256 KiB, uno que HEAD tenga ni uno cuya carpeta sea en HEAD un
+  fichero o un enlace, y como mucho 200 ficheros o 4 MiB.
   Las dos capturas de la copia los saltan; su sha256 entra en la declaración del arnés, y lo que
   el agente cambie de ellos se pierde con la copia y se dice en `agent.finished`.
 - **`doctor`: «Arnés del agente» y «Rutas del arnés»**, solo avisos. Las instrucciones del
@@ -138,7 +144,8 @@ copia sin llegar nunca a un commit. `conventions` desaparece: las reglas del pro
   `allow` que un run no aplica (también en `run.started.ignored_allow`), que no ve el arnés de la
   cuenta; y las rutas del arnés, los ficheros locales que llegan y los que se quedan fuera con su
   motivo, y los ficheros del arnés ni confirmados ni ignorados. S51 se aplica a las instrucciones
-  del proyecto, y la medida del prompt del driver suma su tamaño y dice lo que no puede contar
+  del proyecto: dice que «nombran» lo que el perfil prohíbe, cada literal una vez, y que el aviso
+  se puede ignorar si lo nombran para prohibirlo; y la medida del prompt del driver suma su tamaño y dice lo que no puede contar
   (las instrucciones de usuario, las descripciones de skills y los esquemas MCP); el informe da el
   contexto real de la primera llamada.
 - **Cómo escribir las reglas del proyecto: `docs/writing-rules.md`.** Dónde va cada regla, por

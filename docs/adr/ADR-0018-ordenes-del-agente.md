@@ -144,7 +144,8 @@ decision and its reasons. In short:
   settings add to Lictor's grants, and the deny and ask rules of every source, the project's
   included, may take from them. The allow rules of the project's settings and of the local ones
   don't apply: the CLI ignores them in a folder the person hasn't trusted, and the copy is a new
-  one at each call.
+  one at each call (seen in the audit from the CLI's message, pending confirmation in the real
+  pass).
 - The prompt says what Lictor grants («Lictor te concede en Bash…»), no longer that Bash admits
   nothing else.
 - A granted simple command that a hook of the person's rewrites, and the CLI then denies, pauses

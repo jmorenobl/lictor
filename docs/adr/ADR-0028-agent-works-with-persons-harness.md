@@ -62,7 +62,9 @@ Checked with the CLI 2.1.346 on 2026-12-15 (`arnes-diseno.md` §0):
   declares itself read-only. It runs with an allow rule in the person's user settings.
 - The CLI ignores the `permissions.allow` of a project's settings, and of its local ones, in a
   folder the person hasn't trusted. The copy is a new folder at each call, so never trusted. The
-  project's deny and ask rules, its hooks and its `.mcp.json` still apply.
+  project's deny and ask rules, its hooks and its `.mcp.json` still apply. This one was seen from
+  the CLI's own message in the audit; no capture of `tests/fixtures/` pins it yet, and the real
+  pass is to confirm it.
 
 `conventions` (F79) existed because nothing read the project's instruction files. With the harness
 open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy of it in
@@ -162,8 +164,11 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
      `CLAUDE.local.md`, `AGENTS.md` and `.mcp.json`. They are no longer a profile heuristic, and
      the profiles drop them from `forbidden_paths`.
    - Also the harness's: the paths the roots name, computed from HEAD at `preflight`. These are
-     `@imports` of instruction files (whether they exist or not, up to 5 hops), files of HEAD named
-     by hook, status line, API key helper and MCP commands, and directory marketplaces.
+     `@imports` of instruction files (whether they exist or not, up to 5 hops), what hook, status
+     line, API key helper and MCP commands run (a word that is a path, with a `/` or with
+     `$CLAUDE_PROJECT_DIR/` or `./` in front, whether HEAD holds it or not; a bare word only as a
+     file of HEAD), and directory marketplaces. Only the project's and the local settings and
+     `.mcp.json` are read (see Consequences).
    - `L0-rutas` rejects a change to any of them for every role. Two consecutive attempts insisting
      on one stop the run with exit 10, as any path only a person may change. A named path inside a
      writable one is carved out (S59). `driver_exempt_paths` can't exempt a harness path.
@@ -179,7 +184,7 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
      commands, rules, output styles, hooks and local agent memory. Never everything ignored under
      `.claude/`: the CLI keeps its agents' worktrees there.
    - They come from the run's worktree first, then from the main checkout. Only regular files
-     whose path HEAD doesn't hold, at most 256 KiB each and 200 files or 4 MiB in all, read at
+     whose path HEAD doesn't hold, nor a file or a link of HEAD where their folder goes, at most 256 KiB each and 200 files or 4 MiB in all, read at
      every call.
    - They go in the `skip` of every `capture`, so no candidate holds them and `L0-rutas` never
      counts them. Their sha256 enters the harness declaration, and what they name enters the
@@ -200,8 +205,10 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
      instructions (commits, branches, PRs, files outside the writable paths, asking or waiting for
      anyone) don't apply.
    - `doctor` applies S51's check (`guidance_conflicts`) to HEAD's instruction files and the local
-     ones. It also adds their size to the driver's prompt measure, saying what it can't count (the
-     user's instructions, skill descriptions, MCP schemas).
+     ones. An instruction file «names» what the profile forbids, each literal once, and the
+     warning may be ignored when it names it to forbid it. It also adds their size to the
+     driver's prompt measure, saying what it can't count (the user's instructions, skill
+     descriptions, MCP schemas).
 
 ## Alternatives discarded
 - **Declare the run's skills in `lictor.json`.** The maintainer rejected it: the harness is the
@@ -242,6 +249,14 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
   and MCP results. It is never committed.
 - A person's hook that writes to the project's `.lictor/` or `.git/` makes every attempt fail at
   `L0-estado`. `IntegritySnapshot` can't tell who wrote it.
+- The harness's paths are protected as far as Lictor can name them (point 7). A bare word of a
+  hook's command that HEAD doesn't hold isn't named, and the hooks of the user settings, of
+  plugins and of a skill's or subagent's frontmatter aren't read: an attempt may write a script
+  one of them runs at every later call. That gives it persistence across calls, not a power it
+  didn't have, and what the script writes in the copy is judged by the same gates.
+- A rewrite in a call the role's timeout cuts isn't seen: the rewritten form comes only in the
+  `result`, which a cut call never emits. That call is judged as a timeout and its attempt is
+  spent; the next call's rewrite pauses the run.
 - A project whose product lives under `.claude/` can't have Lictor write it. Those files are the
   harness of the agent that would write them.
 - With subagents, the CLI leaves a directory per call in `~/.claude/projects/` and in `$TMPDIR`,
