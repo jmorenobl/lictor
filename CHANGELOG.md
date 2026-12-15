@@ -14,7 +14,7 @@ en su significado se anota en «Cambiado».
   lista en `repro/mechanisms.py`, y `KILL_CLASSES` como `kill/<clase>`); uno por clase lleva
   `pr=True` y corre en la PR, y los demás quedan `exhaustive`: los corre la suite completa, cada
   noche y antes de cada release. La PR pasa de 403 casos y 91 min en serie en el runner, en cuatro
-  partes, a 141 casos y 35 min, en dos partes de unos 4,4 min de tests cada una.
+  partes, a 145 casos y 35 min, en dos partes de unos 4,4 min de tests cada una.
   `test_repro_layers.py`, en todas las puertas, falla por conteo, nunca por reloj: un caso sin
   clase o con dos, una clase sin su línea o sin casos, una clase sin exactamente una celda en la
   PR, o un `.test_durations` al que le falte más de un caso de cada diez.

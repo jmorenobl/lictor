@@ -217,7 +217,7 @@ def test_m4_every_attempt_keeps_its_own_report(make_project: ProjectFactory) -> 
     assert "assert 1 == 121" in (root / failed[0]["data"]["error_path"]).read_text(encoding="utf-8")
 
 
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves", pr=True)
+@pytest.mark.mechanism("start/features-checked")
 def test_d25_invalid_spec_exit_names_the_file(make_project: ProjectFactory) -> None:
     root = make_project(sync=False)
     feature = root / "features" / "iva.feature"
@@ -278,7 +278,7 @@ def _stop_reason(root: Path, name: str = "run.finished") -> dict[str, Any]:
     return events[-1]["data"]
 
 
-@pytest.mark.mechanism("oracle/red-check")
+@pytest.mark.mechanism("lifecycle/exits-explain-themselves", pr=True)
 def test_m4_exhausted_driver_explains_the_exit(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:

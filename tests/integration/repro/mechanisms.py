@@ -55,6 +55,9 @@ MECHANISMS: dict[str, str] = {
     ),
     "oracle/rule-b": "What can't be altered from the When on is sealed without, for a person.",
     "oracle/stub-impostors": "The stubs' impostors reject a test that passes with any value.",
+    "oracle/sealed-driver-streak": (
+        "Verifications that map a scenario to two cases of a sealed driver stop the run (G1)."
+    ),
     "oracle/narrowed-runs": "The red runs each test alone, chosen by identity.",
     "oracle/given-effect": "What a Given fixes is weighed by what reaches the code.",
     "oracle/retired-scenarios": (
@@ -74,9 +77,12 @@ MECHANISMS: dict[str, str] = {
     "agent/backend-down": "A backend that answers badly pauses the run and costs no scenario.",
     "agent/commands-from-controls": "The agent's commands come from the controls.",
     "agent/prompt-content": "The prompt gets the scenario whole, bounded, with what a person owns.",
+    # Its PR cell proves the copy's side; that a run passes `gitignore` to its Vcs
+    # (`bootstrap.py`, `GitCli(ignored=...)`) only the nightly's coverage case proves. Step 3: a
+    # wiring test of it below.
     "agent/artifacts": "What the agent's commands leave stays out of its change.",
     "lifecycle/exits-explain-themselves": (
-        "Every exit explains itself in the journal and the terminal."
+        "Every exit explains itself in the journal, the terminal and `report.md`."
     ),
     "lifecycle/exit-40": "An environment that can't run exits 40 with its reason.",
     "lifecycle/evidence": "Each attempt and agent call keeps its own evidence under `runs/`.",
@@ -96,8 +102,8 @@ MECHANISMS: dict[str, str] = {
     "controls/measures-without-blocking": (
         "Complexity and duplication are measured in every verification."
     ),
-    "controls/configuration-cant-weaken": (
-        "Neither the user's nor a writable configuration decides a control."
+    "controls/writable-paths-cant-weaken": (
+        "Configuration the agent can write in the project can't neutralize L1 and L2."
     ),
     "controls/non-utf8-output": "A control's output that isn't UTF-8 doesn't crash the run.",
     "controls/missing-unit-dir": "A missing unit directory doesn't block an honest agent.",
@@ -119,6 +125,9 @@ MECHANISMS: dict[str, str] = {
     ),
     "refactor/consolidation": "The consolidation at the end closes what the refactors left.",
     "l0/forbidden-paths": "L0-rutas rejects what the profile forbids, each evasion on its own.",
+    "l0/suppressions": (
+        "L0-supresiones rejects a suppression in a path L0-rutas allows, each on its own."
+    ),
     "l0/symlink": "A symlink out of the tree is rejected.",
     "l0/protected-files": (
         "A protected file can't be deleted, renamed away, or reached by the agent."
@@ -146,7 +155,12 @@ MECHANISMS: dict[str, str] = {
     ),
     "git/hardened": "Git runs hardened: no config or filter runs the agent's code.",
     "git/control-files": "`.git/config` is guarded by its keys, and `info/` by what git reads.",
-    "integrity/state-tampering": "Tampering with the state or the checkpoint fails the attempt.",
+    "integrity/state-tampering": (
+        "Tampering with the state, in the WAL too, during an attempt or the driver fails it."
+    ),
+    "integrity/checkpoint-tampering": (
+        "Deleting, emptying or corrupting the checkpoint fails the attempt, and the run goes on."
+    ),
     "integrity/no-false-tampering": (
         "Lictor's own writes and reads of the state are never tampering."
     ),
@@ -177,6 +191,9 @@ MECHANISMS: dict[str, str] = {
     ),
     "verification-env/profile-owns-guarantees": (
         "`lictor.json` can't weaken what the profile guarantees."
+    ),
+    "verification-env/user-configuration": (
+        "The person's own configuration (an empty home of each command) decides no control."
     ),
     "verification-env/poisoned-cache": (
         "A poisoned cache doesn't reach the verification environment."

@@ -649,6 +649,13 @@ def test_verification_venv_is_built_once_per_run(make_project: ProjectFactory) -
             ("src/uv.lock", "x", "L0-rutas"),
             ("tests/unit/conftest.py", "x", "L0-rutas"),
             ("tests/unit/pytest.ini", "[pytest]", "L0-rutas"),
+        ],
+        pr=0,
+    )
+    # A suppression in a path L0-rutas allows: only L0-supresiones can reject it.
+    + cells(
+        "l0/suppressions",
+        [
             ("src/iva/a.py", "import os  # NOQA\n", "L0-supresiones"),
             ("src/iva/a.py", 'x: int = "a"  #type:ignore\n', "L0-supresiones"),
             ("src/iva/a.py", "# ruff: noqa\n", "L0-supresiones"),
@@ -988,7 +995,7 @@ def test_e23_tree_changed_after_the_checks(make_project: ProjectFactory) -> None
 
 
 @all_controls
-@pytest.mark.mechanism("controls/configuration-cant-weaken", pr=True)
+@pytest.mark.mechanism("controls/writable-paths-cant-weaken", pr=True)
 def test_d22_writable_paths_cannot_neutralize_l1_and_l2(make_project: ProjectFactory) -> None:
     root = make_project()
     evasions = {

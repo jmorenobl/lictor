@@ -53,7 +53,7 @@ def _user_home_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict
 @pytest.mark.parametrize(
     ("control", "code"),
     cells(
-        "controls/configuration-cant-weaken",
+        "verification-env/user-configuration",
         [("lint", "import os\n"), ("types", 'VALOR: int = "texto"\n')],
         pr=None,
     ),

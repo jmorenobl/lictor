@@ -130,7 +130,7 @@ jobs:
         with:
           version: "0.12.18"
       - run: uv sync --all-groups --frozen
-      # One cell per mechanism class (tests/integration/repro/mechanisms.py): 141 cases, 35 min in
+      # One cell per mechanism class (tests/integration/repro/mechanisms.py): 145 cases, 35 min in
       # series on the runner, from 403 and 91 min in four parts (2026-12-15); the rest run at night.
       # The parts come from .test_durations, measured; a case missing there counts as the average.
       - run: >-

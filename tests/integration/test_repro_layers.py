@@ -417,6 +417,15 @@ def test_a_smoke_case_is_its_classs_cell_in_a_pr(collected: list[Collected]) -> 
     assert [case.id for case in collected if "smoke" in case.marks and not case.in_a_pr] == []
 
 
+def test_no_pr_cell_outside_the_toolchains_may_skip(collected: list[Collected]) -> None:
+    """A PR cell that skips proves nothing in the PR, and its class would have no cell there."""
+    assert [
+        case.id
+        for case in collected
+        if case.in_a_pr and "toolchain" not in case.marks and case.marks & {"skip", "skipif"}
+    ] == []
+
+
 def test_a_class_runs_in_one_job(collected: list[Collected]) -> None:
     """The toolchain cases have a job of their own: a class across both would split its cells."""
     jobs: dict[str, set[bool]] = {}

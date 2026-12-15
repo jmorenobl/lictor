@@ -41,7 +41,7 @@ def test_check_doesnt_pass_on_what_only_the_working_tree_has(
 
 
 @all_controls
-@pytest.mark.mechanism("controls/configuration-cant-weaken")
+@pytest.mark.mechanism("verification-env/user-configuration", pr=True)
 def test_check_ignores_the_users_configuration(
     make_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

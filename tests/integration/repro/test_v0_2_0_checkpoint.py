@@ -73,7 +73,7 @@ def _overwrite_with_garbage(database: Path) -> None:
 @pytest.mark.parametrize(
     "attack",
     cells(
-        "integrity/state-tampering",
+        "integrity/checkpoint-tampering",
         [
             _delete_and_checkpoint,
             _drop_the_tables,
@@ -81,7 +81,7 @@ def _overwrite_with_garbage(database: Path) -> None:
             _remove_the_files,
             _overwrite_with_garbage,
         ],
-        pr=None,
+        pr=4,
     ),
 )
 def test_f19_tampering_with_the_checkpoint_fails_the_attempt_and_the_run_goes_on(
