@@ -15,6 +15,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.config.loader import (
     DEFAULT_PROFILES_DIR,
     PackagedProfiles,
@@ -88,7 +89,7 @@ from lictor.domain.model import (
     RoleModels,
     TurnLimits,
 )
-from lictor.domain.rules import StubConstant, banned_matches
+from lictor.domain.rules import StubConstant, banned_matches, harness_exempt_message
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1343,6 +1344,17 @@ def test_init_copies_no_defence(tmp_path: Path) -> None:
     assert "verification" not in written
     defences = {"suppressions", "banned_patterns", "forbidden_paths", "driver_exempt_paths"}
     assert not defences & set(written)
+
+
+@pytest.mark.parametrize("name", ["python-uv", "generic"])
+def test_the_profiles_leave_the_agents_harness_to_its_backend(name: str) -> None:
+    """0.37.0, P3: `.claude`, `CLAUDE.md` and the rest are the backend's (`harness_roots`);
+    a profile keeps what makes another tool run code: an editor's tasks and the pipelines."""
+    profile = load_profile(name)
+
+    assert not set(HARNESS_ROOTS) & set(profile.forbidden_paths)
+    assert {".vscode", ".github"} <= set(profile.forbidden_paths)
+    assert harness_exempt_message(profile.driver_exempt_paths, HARNESS_ROOTS) is None
 
 
 def test_demo_declares_nothing_of_its_own() -> None:

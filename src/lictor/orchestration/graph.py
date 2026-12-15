@@ -490,6 +490,7 @@ class _WriteRules(TypedDict):
     suppressions: Sequence[str]
     forbidden_paths: Sequence[str]
     banned_patterns: Sequence[str]
+    harness_roots: Sequence[str]
 
 
 class _AgentLimits(TypedDict):
@@ -1152,6 +1153,7 @@ class _GraphNodes:
             suppressions=self.ctx.suppressions,
             forbidden_paths=self.ctx.forbidden_paths,
             banned_patterns=self.ctx.banned_patterns,
+            harness_roots=self.ctx.executor.harness_roots(),
         )
 
     def build_driver(self, state: GraphState) -> dict[str, Any]:

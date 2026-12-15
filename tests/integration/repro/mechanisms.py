@@ -131,7 +131,9 @@ MECHANISMS: dict[str, str] = {
         "A design finding left with its reason is applied, and the run names what stays."
     ),
     "refactor/consolidation": "The consolidation at the end closes what the refactors left.",
-    "l0/forbidden-paths": "L0-rutas rejects what the profile forbids, each evasion on its own.",
+    "l0/forbidden-paths": (
+        "L0-rutas rejects what the profile and the agent's backend forbid, each evasion on its own."
+    ),
     "l0/suppressions": (
         "L0-supresiones rejects a suppression in a path L0-rutas allows, each on its own."
     ),

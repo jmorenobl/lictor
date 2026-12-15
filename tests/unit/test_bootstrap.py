@@ -1,8 +1,12 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.fake import FakeExecutor
-from lictor.adapters.config.loader import load_config, resolve_defences
+from lictor.adapters.config.loader import config_fingerprint, load_config, resolve_defences
 from lictor.adapters.config.models import DEFAULT_MODEL, domain_controls
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
@@ -11,8 +15,10 @@ from lictor.bootstrap import (
     bootstrap_init,
     bootstrap_runtime,
     proof_defences,
+    with_harness_roots,
 )
 from lictor.domain.controls import controls_of_stage
+from lictor.domain.errors import ConfigError
 from lictor.domain.model import ModelChoice, RoleModels
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import PROVED, proof_level
@@ -109,6 +115,64 @@ def test_bootstrap_hands_the_acceptance_failure_codes_to_the_graph(tmp_path: Pat
     runtime = bootstrap_runtime(tmp_path)
 
     assert runtime.graph_context.acceptance_failure_exit_codes == [1, 2]
+
+
+def _fake_project(root: Path) -> None:
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
+        "acceptance": {"run": "suite {out}"},
+    }
+    (root / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+
+class _OtherHarness(FakeExecutor):
+    def harness_roots(self) -> tuple[str, ...]:
+        return (".otro", "OTRO.md")
+
+
+def test_every_request_forbids_the_backends_harness_roots(tmp_path: Path) -> None:
+    """0.37.0, P3: the roots are the backend's, joined to the profile's `forbidden_paths`."""
+    _fake_project(tmp_path)
+
+    runtime = bootstrap_runtime(tmp_path, executor=_OtherHarness())
+
+    forbidden = runtime.graph_context.forbidden_paths
+    assert {".otro", "OTRO.md"} <= set(forbidden)
+    assert not set(HARNESS_ROOTS) & set(forbidden)
+    assert "conftest.py" in forbidden  # the profile's stay
+    assert list(forbidden).index("conftest.py") < list(forbidden).index(".otro")
+
+
+def test_the_fingerprint_is_the_profiles_not_the_backends(tmp_path: Path) -> None:
+    """The roots are a constant of the adapter: they don't decide whether a run resumes."""
+    _fake_project(tmp_path)
+
+    runtime = bootstrap_runtime(tmp_path, executor=_OtherHarness())
+
+    config = load_config(tmp_path)
+    assert runtime.config_hash == config_fingerprint(config, resolve_defences(config))
+
+
+def test_the_profiles_driver_exemption_stays_outside_the_harness(tmp_path: Path) -> None:
+    _fake_project(tmp_path)
+    defences = resolve_defences(load_config(tmp_path))
+
+    joined = with_harness_roots(defences, HARNESS_ROOTS)
+
+    assert list(joined.driver_exempt_paths) == ["conftest.py"]
+    assert set(HARNESS_ROOTS) <= set(joined.forbidden_paths)
+
+
+@pytest.mark.parametrize("exempt", [["conftest.py", "CLAUDE.md"], [".Claude"], ["*.md"]])
+def test_a_driver_exemption_over_a_harness_root_exits_10(tmp_path: Path, exempt: list[str]) -> None:
+    """The sealed driver would plant a `CLAUDE.md` as well as an attempt in `src/` would."""
+    _fake_project(tmp_path)
+    defences = replace(resolve_defences(load_config(tmp_path)), driver_exempt_paths=exempt)
+
+    with pytest.raises(ConfigError, match="driver_exempt_paths"):
+        with_harness_roots(defences, HARNESS_ROOTS)
 
 
 def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path: Path) -> None:

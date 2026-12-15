@@ -94,6 +94,19 @@ class TestClaudeCLIHealth:
         cli, _ = _cli()
         assert isinstance(cli, Executor)
 
+    def test_declares_where_the_cli_loads_its_harness_from(self) -> None:
+        """0.37.0, P3: what configures a call is the backend's to name, not a profile's."""
+        cli, runner = _cli()
+
+        assert cli.harness_roots() == (
+            ".claude",
+            "CLAUDE.md",
+            "CLAUDE.local.md",
+            "AGENTS.md",
+            ".mcp.json",
+        )
+        assert runner.calls == []
+
     def test_health_success(self) -> None:
         cli, runner = _cli(*_health_with_session('{"loggedIn": true, "authMethod": "claude.ai"}'))
         with patch.dict(os.environ, {}, clear=True):

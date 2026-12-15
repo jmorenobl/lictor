@@ -6,7 +6,7 @@
   "detect": [],
   "controls": [],
   "oracle": {"declared_impostors": true},
-  "forbidden_paths": [".gitignore", ".gitattributes", ".claude", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", ".vscode", ".github"],
+  "forbidden_paths": [".gitignore", ".gitattributes", ".vscode", ".github"],
   "verification": {
     "env": {"HOME": "{home_dir}"},
     "inherit": ["PATH", "TMPDIR"],

@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
 from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.model import (
@@ -210,6 +211,10 @@ class FakeExecutor:
         if scenario_id and scenario_id in self.scenario_modes:
             return self.scenario_modes[scenario_id]
         return self.default_mode
+
+    def harness_roots(self) -> tuple[str, ...]:
+        """Claude Code's: the fake emulates it, so the repro cases prove the defence without it."""
+        return HARNESS_ROOTS
 
     def run(self, task: AgentTask) -> AgentResult:
         """Execute a deterministic fake agent run according to active mode."""

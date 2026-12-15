@@ -8,6 +8,7 @@ or the version that changed it.
 import json
 from pathlib import Path
 
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.config.loader import (
     fingerprint_payload,
     init_config_file,
@@ -84,10 +85,18 @@ def _without_structure(payload: dict[str, object]) -> None:
     verification["files"] = [f for f in verification["files"] if f != "lictor_structure.py"]
 
 
+def _without_harness_roots(payload: dict[str, object]) -> None:
+    """What 0.37.0 moved from the profile to the agent's backend: the harness roots (P3)."""
+    defences = payload["defences"]
+    assert isinstance(defences, dict)
+    defences["forbidden_paths"] = [p for p in defences["forbidden_paths"] if p not in HARNESS_ROOTS]
+
+
 def test_a_project_without_a_workspace_resolves_what_0_3_did(tmp_path: Path) -> None:
     now = resolved_without_workspace(tmp_path / "demo")
     _without_structure(now)
     before = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    _without_harness_roots(before)
     for dotted in _ALLOWED:
         _drop(now, dotted)
         _drop(before, dotted)

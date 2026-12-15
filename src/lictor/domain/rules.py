@@ -1207,6 +1207,32 @@ def forbidden_paths(paths: Sequence[str], patterns: Sequence[str]) -> list[str]:
     ]
 
 
+def harness_exempt_message(exempt: Sequence[str], roots: Sequence[str]) -> str | None:
+    """Why a profile can't exempt the driver from a root of the backend's harness, if it tries.
+
+    The driver is sealed and committed, so a `CLAUDE.md` it planted would configure every call
+    after the seal as one in `src/` would (0.37.0, P3). A pattern of `driver_exempt_paths` that
+    matches a root, ignoring case, would let it through: the profile doesn't load.
+    """
+    folded = [root.casefold() for root in roots]
+    exempting = [
+        pattern
+        for pattern in exempt
+        if any(
+            fnmatch.fnmatchcase(root, pattern.casefold())
+            or fnmatch.fnmatchcase(pattern.casefold(), root)
+            for root in folded
+        )
+    ]
+    if not exempting:
+        return None
+    return (
+        f"El perfil exime al driver de {', '.join(exempting)} en `driver_exempt_paths`, que es "
+        "una ruta del arnés del agente: las instrucciones y la configuración del agente las cambia "
+        "solo una persona, también en los tests del driver. Quítalo de `driver_exempt_paths`."
+    )
+
+
 def banned_matches(lines: Sequence[str], patterns: Sequence[str]) -> list[str]:
     """Return the regular expressions, ignoring case, that some line matches."""
     return sorted(
@@ -1399,6 +1425,10 @@ ROUTES_GUIDANCE = (
     "cumplir sin ellos, repite exactamente el mismo cambio y Lictor parará para pedírselo a una "
     "persona; si no hacen falta, no los toques."
 )
+HARNESS_GUIDANCE = (
+    "Las instrucciones y la configuración del agente las cambia solo una persona ({files}). Si lo "
+    "deja una herramienta de tu arnés y no el agente, ignóralo en el `.gitignore` del proyecto."
+)
 ORACLE_GUIDANCE = (
     "Los tests de aceptación y los features no se tocan nunca: si contradicen el escenario, "
     "declara el conflicto como se indica al final."
@@ -1419,16 +1449,25 @@ def _generated_guidance(generated: Sequence[str]) -> list[str]:
 
 
 def routes_rejected(
-    paths: Sequence[str], paths_driver: Sequence[str] = (), generated: Sequence[str] = ()
+    paths: Sequence[str],
+    paths_driver: Sequence[str] = (),
+    generated: Sequence[str] = (),
+    harness: Sequence[str] = (),
 ) -> str:
     """What `L0-rutas` says of an attempt: what it discarded, and what the agent may do next.
 
     Only a change outside the oracle may be asked of a person; one to the oracle is never needed
     to meet a scenario, and a test that contradicts it is a conflict to declare. A generated file
-    HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024).
+    HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024). A path
+    under a root of the backend's harness (`harness`, patterns as `forbidden_paths`) gets a line
+    of its own: what configures the agent is a person's, and what a tool of the harness leaves
+    there goes away by ignoring it (0.37.0, P3).
     """
     oracle = _oracle(paths_driver)
     guidance = _generated_guidance(generated)
+    configures = forbidden_paths(paths, harness)
+    if configures:
+        guidance.append(HARNESS_GUIDANCE.format(files=", ".join(configures)))
     if any(not path_within(path, oracle) for path in paths):
         guidance.append(ROUTES_GUIDANCE)
     if any(path_within(path, oracle) for path in paths):
