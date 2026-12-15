@@ -249,7 +249,6 @@
   "tests/integration/repro/test_phase7_retention.py::test_a_new_run_keeps_the_most_recent_and_the_last_runs_evidence": 14.994,
   "tests/integration/repro/test_phase7_retention.py::test_a_resume_retires_nothing": 15.119,
   "tests/integration/repro/test_phase7_spec_edit.py::test_an_uncommitted_feature_edit_stops_the_run_with_10_and_survives": 10.925,
-  "tests/integration/repro/test_v0_10_0_rule_b.py::test_a_check_in_a_when_is_another_try_that_says_where_the_check_goes": 20.713,
   "tests/integration/repro/test_v0_10_0_rule_b.py::test_what_can_t_be_altered_from_the_when_on_is_sealed_without_for_a_person": 21.684,
   "tests/integration/repro/test_v0_12_0_stub_impostors.py::test_a_test_that_reads_an_attribute_of_what_a_stub_returns_is_accepted": 13.467,
   "tests/integration/repro/test_v0_12_0_stub_impostors.py::test_a_test_that_reads_without_asserting_is_rejected": 18.227,
