@@ -895,6 +895,20 @@ def test_the_heavy_jobs_of_the_ci_depend_on_the_changes_and_ci_passed_on_all() -
     assert jobs["changes"]["steps"][0]["with"]["fetch-depth"] == 0
 
 
+def test_the_full_suite_audits_dependencies_and_secrets_as_a_pull_request_does() -> None:
+    """Master doesn't repeat the audit, so the nightly and each release run it: an advisory
+    published after the last pull request shows the next morning, and blocks a release."""
+    workflows = REPO_ROOT / ".github" / "workflows"
+    ci = yaml.safe_load((workflows / "ci.yml").read_text("utf-8"))["jobs"]["supply-chain"]
+    full = yaml.safe_load((workflows / "suite-completa.yml").read_text("utf-8"))["jobs"]
+
+    assert full["supply-chain"]["steps"] == ci["steps"]
+    assert full["supply-chain"]["name"] == ci["name"]
+    assert "if" not in full["supply-chain"]
+    assert "continue-on-error" not in full["supply-chain"]
+    assert "supply-chain" in full["budget"]["needs"]
+
+
 def test_macos_runs_on_master_alone_and_master_repeats_no_linux_job() -> None:
     """macOS holds no pull request; and master, whose branch was up to date with it before the
     merge, runs only what the pull request didn't."""

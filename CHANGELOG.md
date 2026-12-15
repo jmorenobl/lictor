@@ -18,7 +18,9 @@ en su significado se anota en «Cambiado».
   capa rápida (puertas de Linux con Python 3.12 y dependencias, unos 3 min), y la entera corre al
   marcarla lista (`ready_for_review`). «CI passed» exige a cada capa sus jobs y que el resto se
   salte; en `master`, un fallo de macOS la hace fallar. `ci_budget.py full-suite-jobs` pasa a
-  llamarse `apart-jobs`, porque también mide los jobs de macOS de `master`.
+  llamarse `apart-jobs`, porque también mide los jobs de macOS de `master`. «Dependencias y
+  secretos» deja `master` y entra en la suite completa: una alerta publicada tras la última pull
+  request se ve a la mañana siguiente, y una release no publica sobre ella.
 
 ## [0.35.0] - 2026-12-11
 
