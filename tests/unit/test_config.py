@@ -98,6 +98,7 @@ def test_load_python_uv_profile() -> None:
         "complexity",
         "duplication",
         "api",
+        "suite",
     ]
 
 

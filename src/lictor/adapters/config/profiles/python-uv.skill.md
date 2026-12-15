@@ -108,7 +108,11 @@ solo lo ve:
 `--cov=src --cov-branch --cov-fail-under=0 --cov-report=json:{out}` (un `--cov` por raíz), así que los unitarios corren
 una sola vez. Solo mide si el proyecto tiene `pytest-cov`; sin él, `unit` corre tal cual y cada run
 muestra `coverage` como omitido, no como fallido. Si la persona quiere medir cobertura, o un
-mínimo, que lo añada antes del run con `uv add --dev pytest-cov`.
+mínimo, que lo añada antes del run con `uv add --dev pytest-cov`. Y `suite` (`"stage": "check"`):
+`pytest` sin ruta, todo junto, como lo lanza la persona; un run no lo ejecuta, y `lictor check`
+falla (bloquea) si un test solo falla al correr con los demás, por estado que deja una suite a
+otra. Para solo verlo, `{"id": "suite", "mode": "measure"}`; si la CI ya corre `pytest` entero,
+`{"id": "suite", "enabled": false}`.
 
 **El agente comprueba su escenario mientras trabaja.** El perfil acota la aceptación con
 `acceptance.agent_select` (`-k test_{scenario_name}`), que va detrás de la orden de aceptación que

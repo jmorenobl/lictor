@@ -73,5 +73,9 @@ def test_a_project_without_a_workspace_resolves_what_0_3_did(tmp_path: Path) -> 
     for dotted in _ALLOWED:
         _drop(now, dotted)
         _drop(before, dotted)
+    # 0.36.0 adds `suite`, which only `lictor check` runs: not about code roots.
+    config = now["config"]
+    assert isinstance(config, dict)
+    config["controls"] = [c for c in config["controls"] if c["id"] != "suite"]
 
     assert now == before

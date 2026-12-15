@@ -110,3 +110,25 @@ El plan aprobado (decisión 8) fija la primera versión: un campo `stage: attemp
 - **Que `doctor` detecte si la CI ejecuta `lictor check`.** Es una heurística que solo vería algunos sistemas de CI, y su silencio se leería como una garantía.
 - **Comprobar en el `preflight` del run, o en la reanudación, los programas de los controles `check`.** Pararía un run por un programa que no va a usar.
 - **La frase del motivo en cualquier salida.** Con una salida sin commits no queda nada que comprobar, y la frase sería ruido.
+
+## Amendment for 0.36.0 (2026-12-15): `python-uv` declares a `check` control, `suite`
+
+**Status.** Proposed (2026-12-15), in the PR of package P5 of 0.36.0; pending review.
+
+**Context.** In plantilla-django (`MEDICION.md`) `uv run pytest` failed 5 tests that depend on the
+order (one suite leaves state another needs clean), while `unit` and the acceptance, run apart,
+both passed: no control of the profile runs everything together.
+
+**Decision.** Point 1 foresaw it («un perfil puede declarar un control `check`») and point 8 no
+longer holds as written: `python-uv` adds `suite`, `uv run pytest -q --junitxml {out}` (what the
+runner collects without a path, by the project's configuration), level L2, `report: "junit"`,
+`mode: "block"`, `"stage": "check"`, `empty_exit_codes: [5]`, `timeout_s: 1800`. By the criterion
+of point 1 it belongs in `check`: it repeats what the attempt already runs (`unit` and the
+acceptance), so it doesn't fit the attempt's budget, and what it adds (an order dependence between
+suites) is not a failure the agent of one scenario needs to see to correct its work. It blocks
+`lictor check` (exit 10) and nothing in a run; a person writes `"mode": "measure"` or
+`"enabled": false` by `id`. The profile keeps its version, as with `lictor_module_names`: it only
+fails what `pytest` without arguments already fails. The other points stand: every run of a
+`python-uv` project now names `suite` in `report.md` and in its final reason, and `doctor` warns
+of it; Lictor's own `lictor.json` drops it (its `coverage` already runs every test but `repro`
+together). The `python-uv.skill.md` of point 7 lists it.

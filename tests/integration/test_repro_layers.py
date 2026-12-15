@@ -62,7 +62,10 @@ ALL_CONTROLS = {
         "test_a_control_the_person_exempts_is_not_passed_by_the_driver_and_the_report_says_so",
     ),
     "test_phase6_robustness": ("test_e20_non_utf8_output_does_not_crash_the_run",),
-    "test_phase7_check": ("test_check_ignores_the_users_configuration",),
+    "test_phase7_check": (
+        "test_check_ignores_the_users_configuration",
+        "test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together",
+    ),
     "test_v0_4_0_coverage_reads_unit": (
         "test_unit_runs_once_and_coverage_scores_that_run",
         "test_the_projects_fail_under_doesnt_fail_unit",

@@ -118,3 +118,26 @@ def test_check_waits_for_no_run(make_project: ProjectFactory) -> None:
 
     assert code == 10
     assert "lictor check" in output
+
+
+# A test that leaves state behind, run before another suite's test that needs it clean: each suite
+# passes alone, and `pytest` without arguments fails (plantilla-django, 0.36.0).
+_POLLUTER = "import iva\n\n\ndef test_leaves_a_mark() -> None:\n    iva.MARK = True\n"
+_VICTIM = "import iva\n\n\ndef test_finds_no_mark() -> None:\n    assert not hasattr(iva, 'MARK')\n"
+
+
+@all_controls
+def test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together(
+    make_project: ProjectFactory,
+) -> None:
+    root = make_project()
+    write(root, "tests/integration/test_polluter.py", _POLLUTER)
+    write(root, "tests/unit/test_victim.py", _VICTIM)
+
+    unit = _check(root, "--control", "unit")
+    suite = _check(root, "--control", "suite")
+
+    assert unit[0] == 0, unit[1]
+    assert suite[0] == 10, suite[1]
+    assert "✗ suite (solo en check)" in suite[1]
+    assert "test_finds_no_mark" in suite[1]

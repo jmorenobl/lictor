@@ -7,6 +7,18 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`lictor check` corre la suite entera, todo junto: control `suite` de `python-uv`.** Ejecuta
+  `uv run pytest` sin ruta, lo que recoge la configuración del proyecto, con su informe JUnit.
+  Un test que pasa en `unit` y en la aceptación por separado pero falla al correr con los demás
+  (estado que deja una suite a otra) hace fallar `lictor check` con 10. Es el primer control con
+  `"stage": "check"` que declara un perfil (enmienda de ADR-0007): un run no lo ejecuta y el
+  agente no lo recibe, pero todo run de `python-uv` que commitea un verde lo nombra en su motivo
+  final y en `report.md`, y `doctor` avisa de él. Nivel L2, modo `block`; para solo verlo,
+  `{"id": "suite", "mode": "measure"}`, y para quitarlo, `{"id": "suite", "enabled": false}`. El
+  perfil sigue siendo `python-uv@0.4`; la huella de la configuración cambia.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido

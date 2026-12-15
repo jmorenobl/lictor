@@ -10,6 +10,7 @@
     {"id": "complexity"},
     {"id": "duplication"},
     {"id": "api"},
+    {"id": "suite", "enabled": false},
     {"id": "coverage-domain", "level": "L4", "run": "uv run coverage report --include=*/lictor/domain/* --fail-under=95", "report": "exit-code", "mode": "block", "driver": false, "agent": false},
     {"id": "audit",           "level": "L4", "run": "uv run python scripts/audit_dependencies.py", "report": "exit-code", "mode": "block", "stage": "check"},
     {"id": "secrets",         "level": "L4", "run": "gitleaks detect --no-banner",        "report": "exit-code", "mode": "block", "agent": false},
