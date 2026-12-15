@@ -64,6 +64,7 @@ _ALLOWED = (
     "defences.driver_hints",  # point 7: reworded around the roots
     "defences.verification.prepare",  # point 5: one command for both shapes
     "defences.verification.env.LICTOR_SOURCES",  # point 3: the roots, for the modules
+    "defences.verification.env.LICTOR_DRIVER",  # 0.36.0: the driver's tests, told by path
 )
 
 
@@ -73,5 +74,9 @@ def test_a_project_without_a_workspace_resolves_what_0_3_did(tmp_path: Path) -> 
     for dotted in _ALLOWED:
         _drop(now, dotted)
         _drop(before, dotted)
+    # 0.36.0 adds `suite`, which only `lictor check` runs: not about code roots.
+    config = now["config"]
+    assert isinstance(config, dict)
+    config["controls"] = [c for c in config["controls"] if c["id"] != "suite"]
 
     assert now == before

@@ -6,7 +6,7 @@ would record. The environment is built for that same commit, apart from any run'
 """
 
 import shutil
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,10 +28,11 @@ from lictor.application.usecases.check_project import (
 )
 from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
 from lictor.domain.api import ApiBase, UnresolvedBase
-from lictor.domain.controls import Control, check_selection
+from lictor.domain.controls import ACCEPTANCE_ID, Control, check_selection
 from lictor.domain.errors import PreconditionError, SpecError
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import SHALLOW_DUE, UNLOADED_DUE, WaitRules
+from lictor.domain.results import Executed
 from lictor.domain.rules import (
     NO_COMMITS,
     NO_DRIVER_YET,
@@ -149,7 +150,7 @@ class CheckWorkingTree:
                         waits=waits,
                     )
                 )
-            unexecuted = self._unexecuted(environment, base, subject.rev)
+            unexecuted = self._unexecuted(environment, base, subject.rev, _executed(result))
             tampered = environment.ensure(req.run_id)
         uncompared = base is not None and self.api is None
         return CheckWorkingTreeResult(
@@ -212,7 +213,11 @@ class CheckWorkingTree:
         return pending, SHALLOW_HISTORY if unknown else None
 
     def _unexecuted(
-        self, environment: VerificationCommands, base: str | None, rev: str
+        self,
+        environment: VerificationCommands,
+        base: str | None,
+        rev: str,
+        executed: Collection[str],
     ) -> UnexecutedChanges | str | None:
         """From the base to what was checked, what no control executed, by this check's JUnit."""
         if base is None or self.unexecuted is None:
@@ -222,7 +227,9 @@ class CheckWorkingTree:
         def reports(command: str) -> Path:
             return evidence / f"{command}.xml"
 
-        return self.unexecuted.execute(environment, (base, rev), evidence / "sin-ejecutar", reports)
+        return self.unexecuted.execute(
+            environment, (base, rev), evidence / "sin-ejecutar", reports, executed
+        )
 
     def _base(self, req: CheckWorkingTreeRequest, rev: str) -> str | None:
         """Where what is checked left `--base`, or `api.base` as a run compares (H4 of 0.20.0).
@@ -269,6 +276,12 @@ class CheckWorkingTree:
             f"árbol de trabajo ({len(changes)} ficheros sin confirmar) sobre HEAD {head[:12]}",
             tuple(change.path for change in changes if change.is_deleted),
         )
+
+
+def _executed(result: CheckProjectResult) -> tuple[str, ...]:
+    """The commands this check ran: the controls that executed theirs, and the acceptance."""
+    ran = [e.control.id for e in result.controls if isinstance(e.outcome, Executed)]
+    return (*ran, ACCEPTANCE_ID) if result.acceptance is not None else tuple(ran)
 
 
 def _runs_acceptance(req: CheckWorkingTreeRequest) -> bool:

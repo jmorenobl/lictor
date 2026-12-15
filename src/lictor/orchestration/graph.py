@@ -599,7 +599,9 @@ class _GraphNodes:
             return verified / name
 
         evidence = self.ctx.project_root / ".lictor" / "runs" / state["run_id"] / "unexecuted"
-        found = finder.execute(environment, (started, head), evidence, reports)
+        # What this run verified with: its `attempt` controls and the acceptance, never `check`'s.
+        executed = (*(c.id for c in self.ctx.controls), ACCEPTANCE_ID)
+        found = finder.execute(environment, (started, head), evidence, reports, executed)
         self.ctx.event_log.append(
             new_event(
                 self.ctx.clock,

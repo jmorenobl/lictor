@@ -142,16 +142,35 @@ def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path:
         "duplication",
         "api",
     ]
-    assert [c.id for c in context.check_controls] == ["unit", "coverage", "mutation"]
+    assert [c.id for c in context.check_controls] == ["unit", "coverage", "mutation", "suite"]
     checks = runtime.preconditions
     assert "del control 'unit'" not in checks.commands
     assert "del control 'audit'" in checks.commands
     # A reader runs nothing: it names no program to look for.
     # A reader runs nothing: it names no program to look for, and doctor still warns of it.
     assert "coverage" not in checks.check_stage_commands
-    assert list(checks.check_stage_ids) == ["unit", "coverage", "mutation"]
-    assert list(checks.check_stage_commands) == ["unit", "mutation"]
+    assert list(checks.check_stage_ids) == ["unit", "coverage", "mutation", "suite"]
+    assert list(checks.check_stage_commands) == ["unit", "mutation", "suite"]
     assert checks.check_stage_commands["mutation"] == "mutar {out}"
+
+
+def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) -> None:
+    """`python-uv`'s `suite` only runs in `lictor check`: no attempt of a run pays for it."""
+    config = {
+        "profile": "python-uv@0.4",
+        "backend": {"kind": "fake", "model": "claude-sonnet-4-5-20250929"},
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+    runtime = bootstrap_runtime(tmp_path)
+    context = runtime.graph_context
+
+    assert "suite" not in [c.id for c in context.controls]
+    assert [c.id for c in context.check_controls] == ["suite"]
+    # Nor HEAD before the run, nor the driver's commit.
+    assert "suite" not in [c.id for c in runtime.preconditions.head_controls]
+    assert "suite" not in runtime.preconditions.stub_checked_controls
+    assert list(runtime.preconditions.profile_check_ids) == ["suite"]
 
 
 def test_python_uv_resolves_to_the_proved_level(tmp_path: Path) -> None:

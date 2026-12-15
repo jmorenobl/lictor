@@ -108,6 +108,7 @@ def test_load_python_uv_profile() -> None:
         "complexity",
         "duplication",
         "api",
+        "suite",
     ]
 
 
@@ -1233,7 +1234,11 @@ def test_a_project_adds_what_it_needs_on_top_of_the_profile(tmp_path: Path) -> N
 
     spec = resolve_defences(config).verification
 
-    assert spec.env == profile.env | {"MI_BASE": "sqlite://", "LICTOR_SOURCES": "src"}
+    assert spec.env == profile.env | {
+        "MI_BASE": "sqlite://",
+        "LICTOR_SOURCES": "src",
+        "LICTOR_DRIVER": "tests/acceptance/",
+    }
     assert list(spec.inherit) == [*profile.inherit, "MI_TOKEN"]
     assert list(spec.prepare_inherit) == [*profile.prepare_inherit, "MI_ESPEJO"]
     assert spec.prepare == profile.prepare

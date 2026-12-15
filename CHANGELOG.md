@@ -21,6 +21,15 @@ en su significado se anota en «Cambiado».
   y coste de cada papel por modelo y esfuerzo, para comparar ejecuciones con modelos distintos.
   «Versiones» da los modelos que usó la ejecución, y `agent.finished` guarda el esfuerzo de cada
   llamada.
+- **`lictor check` corre la suite entera, todo junto: control `suite` de `python-uv`.** Ejecuta
+  `uv run pytest` sin ruta, lo que recoge la configuración del proyecto, con su informe JUnit.
+  Un test que pasa en `unit` y en la aceptación por separado pero falla al correr con los demás
+  (estado que deja una suite a otra) hace fallar `lictor check` con 10. Es el primer control con
+  `"stage": "check"` que declara un perfil (enmienda de ADR-0007): un run no lo ejecuta y el
+  agente no lo recibe. Nivel L2, modo `block`; para solo verlo, `{"id": "suite", "mode":
+  "measure"}`, y para quitarlo, `{"id": "suite", "enabled": false}`. Corre en el entorno vacío de
+  la verificación: si recoge tests que necesitan un servicio, acota su `run` o quítalo. El perfil
+  sigue siendo `python-uv@0.4`.
 
 ### Cambiado
 
@@ -31,6 +40,23 @@ en su significado se anota en «Cambiado».
   cambio que hacía los tests más lentos llevó una a 807 s y cortó la otra en sus 900 s. La tercera
   parte (`mutation-3`, «Mutación (parte 3 de 3)») las deja holgadas sin subir el corte, con el
   mismo 95 % sobre los mutantes de cada una; se añade otra cuando una pase de unos 600 s.
+- **`lictor check` sale con 10 en un proyecto de `python-uv` cuyo `pytest` a secas falla**, donde
+  antes salía con 0.
+- **El motivo final de todo run de `python-uv` que commitea un verde** añade «Queda sin comprobar
+  suite, que solo corre en `lictor check`…», y `report.md` lo nombra en «Controles solo en
+  `lictor check`». `doctor` lo dice con ✓ («Momento de los controles») mientras los únicos
+  controles `check` sean los del perfil; con otro, sigue el ⚠.
+- **Solo lo que ejecutó una verificación responde de un fichero.** «Cambios que ningún control
+  ejecutó» ya no da por ejecutado un test, ni por leído un fichero, por un control que esa
+  verificación no corrió (un control `check` en un run, o lo que `check` no eligió).
+- **«Tests de la CI» cuenta los tests que un run no ejecuta y la CI sí**, también los que solo
+  ejecuta además `lictor check` («Tests que solo ejecutan la CI y `lictor check`»), y el agente
+  sigue oyendo que no puede ejecutarlos. Un test que ejecuta la CI ya no sale como «Tests que solo
+  ejecuta `lictor check`».
+- **Los tests del driver se reconocen por su ruta, no por el proceso:** cada orden recibe
+  `paths.driver` en `LICTOR_DRIVER`, y lo que la próxima versión mayor de pytest quitará deja de
+  fallar en ellos fuera de la aceptación, como en ella.
+- **Un run a medias de la 0.35.0 no se reanuda:** la huella de la configuración cambia.
 
 ## [0.35.0] - 2026-12-11
 

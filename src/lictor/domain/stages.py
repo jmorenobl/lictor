@@ -72,6 +72,23 @@ def check_controls_warning(check_ids: Sequence[str]) -> str:
     )
 
 
+def profile_check_controls_note(check_ids: Sequence[str]) -> str:
+    """What `doctor` says, with ✓, when only the profile's own controls run in `lictor check`.
+
+    The profile decided their moment (as a control that runs the whole suite), not the person,
+    so it is no warning: a fact of every project of the profile.
+    """
+    if len(check_ids) == 1:
+        return (
+            f"{spoken_list(check_ids)} solo corre en `lictor check`, como lo declara el perfil: "
+            "un run no lo ejecuta, y protege lo que integras si tu CI ejecuta `lictor check`."
+        )
+    return (
+        f"{spoken_list(check_ids)} solo corren en `lictor check`, como lo declara el perfil: un "
+        "run no los ejecuta, y protegen lo que integras si tu CI ejecuta `lictor check`."
+    )
+
+
 def with_sentence(reason: str, sentence: str) -> str:
     """Add a sentence to a reason, which may or may not end with its own full stop.
 

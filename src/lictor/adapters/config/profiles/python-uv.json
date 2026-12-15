@@ -24,7 +24,8 @@
     {"id": "coverage", "level": "L2", "reads": "unit", "adds": "--cov={source} --cov-branch --cov-fail-under=0 --cov-report=json:{out}", "report": "coverage", "mode": "measure", "when_plugin": "pytest_cov.plugin", "agent_run": "uv run python -I -B {lictor_files}/lictor_coverage.py tests/unit -q"},
     {"id": "complexity", "level": "L1", "run": "uv run python -I -B -m lictor_complexity {source} --out {out}", "report": "complexity", "mode": "measure", "limit": 10, "agent_run": "uv run python -I -B {lictor_files}/lictor_complexity.py {source}"},
     {"id": "duplication", "level": "L1", "run": "uv run python -I -B -m lictor_duplication {source} --out {out}", "report": "duplication", "mode": "measure", "agent_run": "uv run python -I -B {lictor_files}/lictor_duplication.py {source}"},
-    {"id": "api", "level": "L1", "run": "uv run python -I -B -m lictor_api {source} --out {out}", "report": "api", "mode": "measure"}
+    {"id": "api", "level": "L1", "run": "uv run python -I -B -m lictor_api {source} --out {out}", "report": "api", "mode": "measure"},
+    {"id": "suite", "level": "L2", "run": "uv run pytest -q --junitxml {out}", "report": "junit", "mode": "block", "stage": "check", "empty_exit_codes": [5], "timeout_s": 1800}
   ],
   "suppressions": ["# noqa", "# type: ignore", "# pragma: no cover"],
   "banned_patterns": [

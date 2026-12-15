@@ -24,7 +24,17 @@ from lictor.domain.errors import ConfigError, ExitCode
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WRITTEN_BY_0_2_0 = REPO_ROOT / "tests" / "fixtures" / "lictor_0_2_0.json"
-PROFILE_IDS = ["lint", "format", "types", "unit", "coverage", "complexity", "duplication", "api"]
+PROFILE_IDS = [
+    "lint",
+    "format",
+    "types",
+    "unit",
+    "coverage",
+    "complexity",
+    "duplication",
+    "api",
+    "suite",
+]
 ADDED = {"id": "audit", "level": "L4", "run": "pip-audit", "report": "exit-code"}
 
 
@@ -123,11 +133,20 @@ def test_a_control_of_the_profile_changes_only_the_fields_written(tmp_path: Path
     assert _ids(path) == PROFILE_IDS
 
 
-def test_every_control_of_the_profile_runs_in_each_attempt(tmp_path: Path) -> None:
+def test_every_control_of_the_profile_runs_in_each_attempt_but_the_whole_suite(
+    tmp_path: Path,
+) -> None:
+    """`suite` runs what pytest without arguments runs, all together, only in `lictor check`."""
     root = _python_project(tmp_path)
     init_config_file(root)
 
-    assert {c.stage for c in load_config(root).controls} == {"attempt"}
+    controls = load_config(root).controls
+    suite = next(c for c in controls if c.id == "suite")
+
+    assert {c.stage for c in controls if c.id != "suite"} == {"attempt"}
+    assert isinstance(suite, CommandControlConfig)
+    assert (suite.stage, suite.mode, suite.level, suite.report) == ("check", "block", "L2", "junit")
+    assert suite.run == "uv run pytest -q --junitxml {out}"
 
 
 def test_the_stage_of_a_profile_control_is_written_by_id(tmp_path: Path) -> None:
@@ -198,7 +217,16 @@ def test_the_stage_of_a_control_enters_the_fingerprint(tmp_path: Path) -> None:
 def test_enabled_false_drops_a_control_of_the_profile(tmp_path: Path) -> None:
     path = _with_controls(tmp_path, [{"id": "types", "enabled": False}])
 
-    assert _ids(path) == ["lint", "format", "unit", "coverage", "complexity", "duplication", "api"]
+    assert _ids(path) == [
+        "lint",
+        "format",
+        "unit",
+        "coverage",
+        "complexity",
+        "duplication",
+        "api",
+        "suite",
+    ]
 
 
 def test_an_id_the_profile_lacks_adds_a_control_at_the_end(tmp_path: Path) -> None:
@@ -221,13 +249,15 @@ def test_an_added_control_goes_after_the_one_written_before_it(tmp_path: Path) -
         "complexity",
         "duplication",
         "api",
+        "suite",
     ]
 
 
 def test_the_repository_resolves_its_controls_in_its_own_order() -> None:
     raw = json.loads((REPO_ROOT / "lictor.json").read_text(encoding="utf-8"))
 
-    assert _ids(REPO_ROOT / "lictor.json") == [control["id"] for control in raw["controls"]]
+    written = [control["id"] for control in raw["controls"] if control.get("enabled") is not False]
+    assert _ids(REPO_ROOT / "lictor.json") == written
 
 
 def test_an_added_control_needs_what_the_profile_cant_give(tmp_path: Path) -> None:

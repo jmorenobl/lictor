@@ -68,8 +68,8 @@ _PRESENT = frozenset(
         "tests/acceptance/test_iva.py",
     }
 )
-# `unit` ran cases of test_a only; `raro` leaves no JUnit to read.
-_RAN = {"unit": frozenset({"tests/unit/test_a.py"}), "raro": None}
+# `unit` ran cases of test_a only; `raro` and `lint` leave no JUnit to read.
+_RAN = {"unit": frozenset({"tests/unit/test_a.py"}), "raro": None, "lint": None}
 
 
 def _kinds(changed: list[str], report: SurveyReport = _REPORT) -> dict[str, str]:
@@ -123,11 +123,112 @@ def test_with_a_command_nobody_understands_no_test_is_judged_unexecuted() -> Non
     )
 
     found = unexecuted_changes(
-        ["tests/integration/test_marcado.py"], FinalTree(report, _SPOTS, _PRESENT), _RULES, _RAN
+        ["tests/integration/test_marcado.py"],
+        FinalTree(report, _SPOTS, _PRESENT),
+        _RULES,
+        {**_RAN, "make": None},
     )
 
     assert found.files == ()
     assert "no se sabe qué ejecutan" in found.notes[-1]
+
+
+def test_a_command_nobody_understands_that_didnt_run_judges_nothing() -> None:
+    report = SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=(*_REPORT.commands, SurveyedCommand("make", False, reason="make")),
+        tests=_REPORT.tests,
+    )
+
+    found = unexecuted_changes(
+        ["tests/integration/test_marcado.py"], FinalTree(report, _SPOTS, _PRESENT), _RULES, _RAN
+    )
+
+    assert found.files == (Unexecuted("tests/integration/test_marcado.py", "sin_ejecutar"),)
+
+
+# `suite` (a `check` control) names every test and loads every helper; in a run it never ran.
+_WITH_SUITE = SurveyReport(
+    code_dirs=("src",),
+    modules=("pkg",),
+    commands=(
+        *_REPORT.commands,
+        SurveyedCommand("suite", True, tests=True, paths=("tests",), covers=("scripts/suite.py",)),
+    ),
+    tests=(
+        SurveyedTests("tests/unit/test_a.py", 3, run_by=("unit", "suite")),
+        SurveyedTests("tests/integration/test_marcado.py", 2, run_by=("unit", "suite")),
+    ),
+    loaded=(LoadedFile("tests/support/ayuda.py", "module", ("suite",)),),
+    code_users=(CodeUser("examples/uso.py", ("suite",), ()),),
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("tests/integration/test_marcado.py", "sin_ejecutar"),
+        ("tests/support/ayuda.py", "sin_leer"),
+        ("examples/uso.py", "sin_leer"),
+        ("scripts/suite.py", "sin_leer"),
+    ],
+)
+def test_a_command_that_didnt_run_vouches_for_nothing(path: str, kind: str) -> None:
+    """H2 with `suite`: a `check` control has no report in a run, and isn't the survey's word."""
+    tree = FinalTree(_WITH_SUITE, BlindSpots(), _PRESENT | {path})
+
+    found = unexecuted_changes([path], tree, _RULES, _RAN)
+
+    assert found.files == (Unexecuted(path, kind),)
+
+
+def test_a_test_check_ran_is_no_blind_spot_of_check() -> None:
+    """`check --base` with `suite`: it ran what a run leaves to `check`, so it isn't told."""
+    spots = BlindSpots(spots=(BlindSpot("solo_check", ("tests/otros/test_e.py",), "m"),))
+    report = SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=_WITH_SUITE.commands,
+        tests=(
+            SurveyedTests("tests/otros/test_e.py", 1, run_by=("suite",)),
+            SurveyedTests("tests/otros/test_f.py", 1, run_by=("suite",)),
+        ),
+    )
+    tree = FinalTree(report, spots, _PRESENT | {"tests/otros/test_e.py", "tests/otros/test_f.py"})
+    changed = ["tests/otros/test_e.py", "tests/otros/test_f.py"]
+
+    ran_it = unexecuted_changes(
+        changed, tree, _RULES, {**_RAN, "suite": frozenset({"tests/otros/test_e.py"})}
+    )
+    left_it = unexecuted_changes(changed, tree, _RULES, _RAN)
+
+    assert ran_it.files == (Unexecuted("tests/otros/test_f.py", "sin_ejecutar"),)
+    assert left_it.files[0] == Unexecuted("tests/otros/test_e.py", "solo_check")
+
+
+def test_the_commands_that_didnt_run_are_named_once_beside_their_tests() -> None:
+    found = unexecuted_changes(
+        ["tests/integration/test_marcado.py", "tests/unit/test_a.py"],
+        FinalTree(_WITH_SUITE, BlindSpots(), _PRESENT),
+        _RULES,
+        {},
+    )
+
+    assert [f.kind for f in found.files] == ["sin_ejecutar", "sin_ejecutar"]
+    assert found.notes[-1] == (
+        "Esta verificación no ejecutó unit y suite, así que sus tests salen como no ejecutados "
+        "si ningún otro control los ejecutó."
+    )
+
+
+def test_where_it_ran_without_a_junit_it_is_trusted() -> None:
+    tree = FinalTree(_WITH_SUITE, BlindSpots(), _PRESENT | {"tests/support/ayuda.py"})
+    changed = ["tests/integration/test_marcado.py", "tests/support/ayuda.py", "examples/uso.py"]
+
+    found = unexecuted_changes(changed, tree, _RULES, {**_RAN, "suite": None})
+
+    assert found.files == ()
 
 
 @pytest.mark.parametrize(

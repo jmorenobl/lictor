@@ -23,6 +23,7 @@ from lictor.application.usecases.check_working_tree import (
     CheckWorkingTree,
     CheckWorkingTreeRequest,
     CheckWorkingTreeResult,
+    _executed,
 )
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.api import ApiBase
@@ -260,6 +261,8 @@ def test_a_base_without_an_api_control_still_resolves_and_says_the_api_isnt_comp
     result = use_case.execute(_request(api_base="main"))
 
     assert unexecuted.execute.call_args.args[1][0] == _git(project, "rev-parse", "HEAD")
+    # Only what this check ran vouches for a file: its controls, no acceptance here.
+    assert unexecuted.execute.call_args.args[4] == ("lint", "unit")
     assert result.unexecuted == "sin survey"
     assert result.api_uncompared
     with pytest.raises(PreconditionError, match="«nada», no es ningún commit"):
@@ -444,3 +447,36 @@ def test_a_project_without_scenarios_has_nothing_due_and_says_nothing(project: P
     assert runner.calls[0]["env"] == {DUE_VARIABLE: ""}
     assert result.due_note is None
     assert "que no es un escenario de features/" in (result.check.condensed_error or "")
+
+
+def _executed_by_check(project: Path, runner: FakeRunner, **changes: object) -> object:
+    """What `check --base` passes as run to «Cambios que ningún control ejecutó»."""
+    unexecuted = MagicMock()
+    unexecuted.execute.return_value = "sin survey"
+    use_case = _use_case(project, runner)
+    use_case.unexecuted = unexecuted
+    use_case.execute(_request(api_base="main", **changes))
+    return unexecuted.execute.call_args.args[4]
+
+
+def test_only_the_controls_check_chose_vouch_for_a_file(project: Path) -> None:
+    assert _executed_by_check(project, FakeRunner(), control_ids=["lint"]) == ("lint",)
+
+
+def test_a_control_that_couldnt_run_vouches_for_nothing(project: Path) -> None:
+    """`unit` is `NotExecuted`: the tree removed the path it needs."""
+    shutil.rmtree(project / "tests")
+
+    assert _executed_by_check(project, FakeRunner()) == ("lint",)
+
+
+def test_what_a_failure_left_unrun_vouches_for_nothing(project: Path) -> None:
+    runner = FakeRunner()
+    runner.set_response("lint", CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0))
+
+    assert _executed_by_check(project, runner) == ("lint",)
+
+
+def test_the_acceptance_vouches_when_check_ran_it() -> None:
+    assert _executed(CheckProjectResult(ok=True, acceptance=MagicMock())) == ("acceptance",)
+    assert _executed(CheckProjectResult(ok=True)) == ()

@@ -8,9 +8,21 @@ from lictor.domain.stages import (
     committed_greens,
     final_reason,
     integration_with_check_stage,
+    profile_check_controls_note,
     spoken_list,
     with_sentence,
 )
+
+
+def test_doctor_tells_the_profiles_check_controls_in_their_number() -> None:
+    assert profile_check_controls_note(["suite"]) == (
+        "suite solo corre en `lictor check`, como lo declara el perfil: un run no lo ejecuta, y "
+        "protege lo que integras si tu CI ejecuta `lictor check`."
+    )
+    assert profile_check_controls_note(["suite", "otro"]) == (
+        "suite y otro solo corren en `lictor check`, como lo declara el perfil: un run no los "
+        "ejecuta, y protegen lo que integras si tu CI ejecuta `lictor check`."
+    )
 
 
 def test_doctor_names_a_single_check_control_in_the_singular() -> None:

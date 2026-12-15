@@ -111,8 +111,8 @@ def test_cli_doctor_exits_40_when_the_executor_is_not_ready(
     assert "⚠ Skill de Lictor:" in result.output
     assert "ejecuta `lictor skill`" in result.output
     assert (
-        "⚠ Momento de los controles: Controles que solo corren en `lictor check`: unit y coverage."
-        in result.output
+        "⚠ Momento de los controles: Controles que solo corren en `lictor check`: "
+        "unit, coverage y suite." in result.output
     )
     # F79: a rule file nobody reviewed is told, and doesn't stop anything.
     assert "⚠ Reglas del proyecto: `AGENTS.md`: sin revisar." in result.output
