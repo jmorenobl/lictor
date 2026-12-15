@@ -147,6 +147,17 @@ AGENT_ROLES: Final[tuple[AgentRole, ...]] = get_args(AgentRole)
 # The effort a role's call asks of the model, the values the backend's `--effort` takes.
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 EFFORTS: Final[tuple[Effort, ...]] = get_args(Effort)
+# How the reports and `doctor` name each role, in Spanish: a key for each of `AGENT_ROLES`.
+ROLE_TEXT: Final[Mapping[AgentRole, str]] = {
+    "driver": "driver",
+    "implement": "implementación",
+    "refactor": "refactor",
+}
+
+
+def role_text(role: str) -> str:
+    """How a role read from the journal is named: its text, or itself if no role has it."""
+    return next((text for known, text in ROLE_TEXT.items() if known == role), role)
 
 
 @dataclass(frozen=True)

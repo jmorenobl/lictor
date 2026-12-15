@@ -10,9 +10,10 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
+from lictor.domain.model import AgentRole
 from lictor.domain.person_tests import WaitingTest
 
-Role = Literal["driver", "implement", "refactor"]
+Role = AgentRole  # the role of the prompt a rule goes to
 
 _KEEP_MOVED: Final = (
     "Mover o juntar las que ya hay no cuenta, aunque sea a otro fichero; cambiar su texto, sí."

@@ -109,6 +109,7 @@ def test_prepare_driver_executes_task_and_emits_event(tmp_path: Path) -> None:
         hints="Python 3.12",
         green_ids=[],
         driver_attempts=0,
+        effort="max",
     )
 
     result = use_case.execute(req)
@@ -116,6 +117,7 @@ def test_prepare_driver_executes_task_and_emits_event(tmp_path: Path) -> None:
     executor.run.assert_called_once()
     task = executor.run.call_args[0][0]
     assert task.role == "driver"
+    assert (task.model, task.effort) == ("claude-3-7-sonnet", "max")
     assert "Feature: Test" in task.prompt
     assert task.prompt_sha.startswith("sha256:")
 

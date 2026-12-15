@@ -186,6 +186,8 @@ ejecutar, y el run lo salta.
    - `backend.model`: el modelo de cada papel (`driver`, `implement`, `refactor`), el mismo
      para los tres al iniciar; basta con escribir los papeles que cambian. `backend.effort`, si
      la persona lo quiere, el esfuerzo de cada papel (`low`, `medium`, `high`, `xhigh` o `max`).
+     Qué esfuerzos admite un modelo, y cuál usa por defecto, depende del modelo: «—» en el
+     informe es el esfuerzo por defecto de ese modelo, que no es el mismo en todos.
      «Por papel y modelo» de `report.md` da el coste de cada uno, para comparar ejecuciones.
    - `hints`: ajústalo al proyecto. Dónde vive el código, la interfaz y cómo se prueba. Lo que la
      persona quiera decirle al agente para esta tarea va aquí; caduca con la tarea.

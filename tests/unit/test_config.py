@@ -78,7 +78,14 @@ from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
 from lictor.domain.controls import AgentCommands, AgentFix, agent_commands
 from lictor.domain.errors import ConfigError, ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
-from lictor.domain.model import AGENT_ROLES, EFFORTS, ModelChoice, RoleModels, TurnLimits
+from lictor.domain.model import (
+    AGENT_ROLES,
+    EFFORTS,
+    ROLE_TEXT,
+    ModelChoice,
+    RoleModels,
+    TurnLimits,
+)
 from lictor.domain.rules import StubConstant, banned_matches
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -491,7 +498,26 @@ def test_one_effort_for_every_role_is_refused_with_the_new_shape() -> None:
     with pytest.raises(ValidationError) as raised:
         BackendConfig.model_validate({"effort": "high"})
 
-    assert "backend.effort ya no es un valor para todos ('high')" in str(raised.value)
+    # It never took one: «no es», not «ya no es».
+    assert "backend.effort no es un valor para todos ('high')" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("effort", "told"),
+    [
+        (
+            {"driver": "huge"},
+            "backend.effort.driver no admite 'huge': puede ser low, medium, high, xhigh, max",
+        ),
+        (
+            {"reviewer": "low"},
+            "backend.effort.reviewer no es un papel: los papeles son driver, implement, refactor",
+        ),
+    ],
+)
+def test_a_wrong_effort_is_told_in_a_sentence(effort: dict[str, object], told: str) -> None:
+    with pytest.raises(ValidationError, match=re.escape(told)):
+        BackendConfig.model_validate({"effort": effort})
 
 
 def test_role_types_list_every_role() -> None:
@@ -502,10 +528,7 @@ def test_role_types_list_every_role() -> None:
     ]
 
     assert all(names == AGENT_ROLES for names in (*domain, *config))
-    assert all(
-        RoleModels(*(ModelChoice(r) for r in AGENT_ROLES)).for_role(r).model == r
-        for r in AGENT_ROLES
-    )
+    assert tuple(ROLE_TEXT) == AGENT_ROLES
 
 
 def test_each_role_has_its_own_turn_limit_by_default() -> None:

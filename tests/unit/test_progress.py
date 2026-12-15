@@ -174,6 +174,34 @@ def test_a_call_that_never_started_is_no_call_of_the_agent() -> None:
     assert lines == ["driver: sellado (1 llamada, 0,03 $)."]
 
 
+def test_the_progress_adds_each_finished_call_by_role_and_model() -> None:
+    progress = RunProgress()
+    _lines(
+        progress,
+        _event("agent.finished", None, role="driver", model="m-d-1", turns=4, cost_usd=0.5),
+        _event("agent.finished", "A", role="implement", model="m-i-1", effort="low", turns=2),
+    )
+
+    assert progress.by_model.record() == [
+        {
+            "role": "driver",
+            "model": "m-d-1",
+            "effort": None,
+            "calls": 1,
+            "turns": 4,
+            "cost_usd": 0.5,
+        },
+        {
+            "role": "implement",
+            "model": "m-i-1",
+            "effort": "low",
+            "calls": 1,
+            "turns": 2,
+            "cost_usd": 0.0,
+        },
+    ]
+
+
 _TIMED = {
     "duration_ms": 75_000,
     "phases": {

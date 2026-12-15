@@ -43,7 +43,7 @@ from lictor.domain.driver_measures import (
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
-from lictor.domain.model import Event, JournalDamage
+from lictor.domain.model import Event, JournalDamage, role_text
 from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
 from lictor.domain.progress import (
     DRIVER_OWNER,
@@ -1814,7 +1814,6 @@ _MODEL_SPEND_HEADER: Final = (
     "| Papel | Modelo | Esfuerzo | Llamadas | Turnos | Coste |",
     "|---|---|---|---|---|---|",
 )
-_ROLE_NAMES: Final = {"driver": "driver", "implement": "implementación", "refactor": "refactor"}
 
 
 def _model_spend_lines(by_model: SpendByModel) -> list[str]:
@@ -1825,7 +1824,7 @@ def _model_spend_lines(by_model: SpendByModel) -> list[str]:
     return [
         *_MODEL_SPEND_HEADER,
         *(
-            f"| {_ROLE_NAMES.get(role, role)} | {model} | {effort or '—'} | {spend.calls} | "
+            f"| {role_text(role)} | {model} | {effort or '—'} | {spend.calls} | "
             f"{spend.turns} | {cost_text(spend.cost_usd, _COST_DECIMALS)} |"
             for (role, model, effort), spend in rows
         ),

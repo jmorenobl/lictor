@@ -86,6 +86,15 @@ def _events(event_log: MagicMock) -> list[Event]:
     return [call.args[0] for call in event_log.append.call_args_list]
 
 
+def test_the_call_takes_the_requests_model_and_effort(tmp_path: Path) -> None:
+    _, executor, _ = _execute(
+        tmp_path, AgentResult(status="ok"), model="model-i-1", effort="medium"
+    )
+
+    task = executor.run.call_args.args[0]
+    assert (task.model, task.effort) == ("model-i-1", "medium")
+
+
 def test_agent_error_keeps_the_attempt_and_counts_the_failure(tmp_path: Path) -> None:
     result, _, _ = _execute(tmp_path, AgentResult(status="error"))
 

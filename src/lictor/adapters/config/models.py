@@ -37,7 +37,7 @@ from lictor.domain.hints import (
     scoped_path_problem,
     scoped_too_long_message,
 )
-from lictor.domain.model import Effort, ModelChoice, RoleModels, TurnLimits
+from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.rules import carved_out
 from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
@@ -1091,12 +1091,31 @@ class RoleEffortsConfig(BaseModel):
         default=None, description=f"Esfuerzo de cada refactor tras un verde. {_EFFORT_TEXT}"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _explain_effort(cls, data: object) -> object:
+        """Each wrong key or value said in a sentence, with what it may be."""
+        if not isinstance(data, dict):
+            return data
+        roles = ", ".join(AGENT_ROLES)
+        efforts = ", ".join(EFFORTS)
+        for role, effort in data.items():
+            if role not in AGENT_ROLES:
+                msg = f"backend.effort.{role} no es un papel: los papeles son {roles}"
+                raise ValueError(msg)
+            if effort is not None and effort not in EFFORTS:
+                msg = f"backend.effort.{role} no admite {effort!r}: puede ser {efforts}"
+                raise ValueError(msg)
+        return data
 
-def _reject_one_for_all(key: str, value: object, example: str) -> object:
-    """A value for every role is no longer taken: the message gives the shape by role."""
+
+def _reject_one_for_all(key: str, value: object, example: str, *, was: bool = True) -> object:
+    """A value for every role isn't taken: the message gives the shape by role. `was`: the key
+    took one before, and the message says it no longer does."""
     if isinstance(value, (int, str)) and not isinstance(value, bool):
+        not_one = "ya no es" if was else "no es"
         msg = (
-            f"backend.{key} ya no es un valor para todos ({value!r}): cada papel tiene "
+            f"backend.{key} {not_one} un valor para todos ({value!r}): cada papel tiene "
             f"el suyo, p. ej. {example}, y basta con dar los que cambian"
         )
         raise ValueError(msg)
@@ -1136,7 +1155,8 @@ class BackendConfig(BaseModel):
     @field_validator("effort", mode="before")
     @classmethod
     def _reject_one_effort_for_all(cls, value: object) -> object:
-        return _reject_one_for_all("effort", value, '{"driver": "high", "refactor": "low"}')
+        example = '{"driver": "high", "refactor": "low"}'
+        return _reject_one_for_all("effort", value, example, was=False)
 
     def models(self) -> RoleModels:
         """Each role's model and effort, as the domain takes them."""
