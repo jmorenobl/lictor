@@ -45,7 +45,7 @@
   ],
   "driver_exempt_paths": ["conftest.py"],
   "verification": {
-    "prepare": "uv sync --frozen --all-packages --no-install-workspace --no-cache",
+    "prepare": "uv sync --frozen --all-packages --no-install-workspace --compile-bytecode --no-cache",
     "prepare_inherit": [
       "PATH", "TMPDIR", "NETRC",
       "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",

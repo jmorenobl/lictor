@@ -177,7 +177,12 @@ class SubprocessRunner(InputCommandRunner):
                 if ended_at is not None and now - ended_at >= DRAIN_GRACE_S:
                     break
                 if not selector.get_map():
-                    time.sleep(_POLL_S)
+                    if ended_at is not None:
+                        break
+                    # Both pipes are closed and the command still runs: wait for it, not for a
+                    # fixed interval, so that the loop goes on the moment it ends.
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=_POLL_S)
                     continue
                 for key, _ in selector.select(_POLL_S):
                     data = os.read(key.fd, _CHUNK)

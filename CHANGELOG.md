@@ -7,6 +7,15 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **Verificar es más rápido.** El runner ya no espera 50 ms después de cada orden que terminó: con
+  las dos tuberías cerradas sale en cuanto la orden acaba, y mientras sigue viva espera al proceso,
+  no un intervalo fijo. El `prepare` de `python-uv` compila el bytecode de lo que instala
+  (`--compile-bytecode`), antes del hash del entorno, así que cada pytest de la verificación ya no
+  recompila pytest y sus plugins; el proyecto, que no se instala, sigue sin bytecode, y verificar
+  sigue sin escribirlo. Un caso de `repro` tarda un 35-40 % menos.
+
 ## [0.35.0] - 2026-12-11
 
 ### Añadido
