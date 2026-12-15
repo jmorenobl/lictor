@@ -2393,7 +2393,7 @@ def test_guidance_that_asks_for_what_the_profile_refuses_is_named() -> None:
     """S51: `hints` asked for a `skipif` the profile's patterns refuse in the agent's lines."""
     texts = {
         "hints": "Marca el test con pytest.mark.skipif(connection.vendor != 'sqlite').",
-        "conventions.text": "Sin supresiones.",
+        "scoped_hints[0]": "Sin supresiones.",
     }
 
     assert guidance_conflicts(texts, ["# noqa"], [r"pytest\.mark\.(skip|skipif|xfail)\b"]) == [

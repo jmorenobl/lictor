@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from lictor.domain.ci import CiSteps
-from lictor.domain.conventions import TreeEntry
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
@@ -20,6 +19,7 @@ from lictor.domain.model import (
     RepoPin,
     Scenario,
     TreeChange,
+    TreeEntry,
 )
 from lictor.domain.reports import (
     ApiReport,
@@ -178,11 +178,6 @@ class Vcs(Protocol):
 
     def added_paths(self, base: str, head: str) -> list[str]:
         """Return the paths `head` has and `base` didn't: the files a range added (0.36.0)."""
-        ...
-
-    def path_history(self, path: str, limit: int) -> list[str]:
-        """Return the commits of HEAD that added or changed `path`, newest first, at most
-        `limit`."""
         ...
 
     def line_origins(self, base: str, head: str) -> list[LineOrigin]:

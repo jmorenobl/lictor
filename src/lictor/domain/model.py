@@ -160,6 +160,26 @@ def role_text(role: str) -> str:
     return next((text for known, text in ROLE_TEXT.items() if known == role), role)
 
 
+_FILE_MODES = ("100644", "100755")
+_LINK_MODE = "120000"
+
+
+@dataclass(frozen=True)
+class TreeEntry:
+    """A path of a commit's tree with its git mode."""
+
+    path: str
+    mode: str
+
+    @property
+    def is_file(self) -> bool:
+        return self.mode in _FILE_MODES
+
+    @property
+    def is_link(self) -> bool:
+        return self.mode == _LINK_MODE
+
+
 @dataclass(frozen=True)
 class ModelChoice:
     """The model a role's calls use, and the effort they ask of it."""

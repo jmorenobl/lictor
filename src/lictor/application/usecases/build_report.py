@@ -33,7 +33,6 @@ from lictor.domain.conflict_pause import (
 )
 from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
 from lictor.domain.controls import ACCEPTANCE_ID
-from lictor.domain.conventions import conventions_report_lines
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
     PROBE_CROWDED,
@@ -1507,7 +1506,6 @@ class BuildReport:
             "check_controls": [],
             "blind_spots": None,
             "proof": None,
-            "conventions": None,
             # What the run changed that no control executed (H2), and whether it reached the end.
             "unexecuted": None,
             "reached_finish": False,
@@ -1608,7 +1606,6 @@ class BuildReport:
         ]
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
-        info["conventions"] = ev.data.get("conventions")
         info["person_tests"].started(ev.data)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
@@ -2008,7 +2005,6 @@ class BuildReport:
                 "",
                 "## Lo que los controles no ven",
                 *_blind_spot_section(info),
-                *conventions_report_lines(info["conventions"]),
                 *["", "## API pública", *_api_section(info["api"], info["api_cited"])],
                 *["", f"## {UNEXECUTED_TITLE}", *_unexecuted_section(info)],
             ]

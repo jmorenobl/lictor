@@ -81,7 +81,6 @@ class ConsolidateRunRequest:
     baseline: Mapping[str, Measure] = field(default_factory=dict)  # what HEAD measured
     agent_files: Sequence[Path] = ()
     baseline_step: Path | None = None
-    conventions: str = ""
     generated: Generated = NO_GENERATED
     ci_only: str = ""
     acceptance_run: str = ""
@@ -92,8 +91,8 @@ class ConsolidateRunRequest:
 
     @property
     def guidance(self) -> Guidance:
-        """What the person tells the agent: the project's rules and the hints."""
-        return Guidance(self.conventions, self.hints, self.scoped_hints)
+        """What the person tells the agent through Lictor: the hints, common and scoped."""
+        return Guidance(self.hints, self.scoped_hints)
 
 
 class ConsolidateRun(RefactorCaller):

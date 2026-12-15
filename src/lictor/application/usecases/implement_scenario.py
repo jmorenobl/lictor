@@ -104,7 +104,6 @@ class ImplementScenarioRequest:
     installed_plugins: Sequence[str] = ()
     # The profile's files, copied next to the call when a control the agent must meet names them.
     agent_files: Sequence[Path] = ()
-    conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
@@ -120,8 +119,8 @@ class ImplementScenarioRequest:
 
     @property
     def guidance(self) -> Guidance:
-        """What the person tells the agent: the project's rules and the hints."""
-        return Guidance(self.conventions, self.hints, self.scoped_hints)
+        """What the person tells the agent through Lictor: the hints, common and scoped."""
+        return Guidance(self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)

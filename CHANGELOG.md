@@ -24,6 +24,26 @@ en su significado se anota en «Cambiado».
   slow-tests`); desde 10 s sigue siendo un aviso. El presupuesto de la nocturna sigue avisando: fallará por tendencia cuando los
   casos que la PR ya no corre bajen de nivel.
 - **`.test_durations` al día**, del artefacto de la suite completa de la release de la v0.36.0.
+- **Cada prompt dice dónde quedan las instrucciones del proyecto.** Una frase fija, la misma en
+  las cuatro peticiones de agente y sin nombrar ningún fichero: las instrucciones que cargue el
+  entorno del agente valen para el código que escribe; si dos indicaciones chocan, mandan las
+  reglas y rutas del mensaje (y, en el driver, las instrucciones del perfil), después los valores
+  literales del escenario, después el contexto de la tarea, después las instrucciones del proyecto
+  y, en el refactor y la consolidación, después los objetivos de calidad, como antes. Las de flujo
+  no se aplican: ni commits, ni ramas, ni ficheros fuera de las rutas, ni preguntar; si falta una
+  decisión, el driver y el implementador declaran el conflicto con su marca, y el refactor y la
+  consolidación dejan ese código como está. El driver conserva la frase de los nombres del código.
+
+### Quitado
+
+- **`conventions` desaparece entero** (0.37.0, P4): `conventions.text`, `conventions.reviewed`,
+  `rule_files` de los perfiles, la orden `lictor conventions` con `--reviewed`, el aviso
+  «Reglas del proyecto» de `doctor`, la sección del mismo nombre de `report.md` y el campo
+  `conventions` de `run.started`. Las reglas de código del proyecto van en su `CLAUDE.md` (o
+  `AGENTS.md`), versionado; las que se pueden comprobar, mejor como test; lo de una tarea, en
+  `hints` o `scoped_hints`. Un `lictor.json` que aún tenga `conventions` sale con 10 y lo dice
+  con un mensaje propio. Lictor no registra qué instrucciones carga el agente. Todas las huellas
+  cambian: un run a medias de una versión anterior empieza de nuevo.
 
 ## [0.36.0] - 2026-12-15
 

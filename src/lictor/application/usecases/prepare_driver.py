@@ -93,7 +93,6 @@ class PrepareDriverRequest:
     check_commands: Sequence[str] = ()  # the only commands Bash admits
     # What leaves done what a control checks: the driver's commit passes them before the seal (G3).
     fixes: Sequence[AgentFix] = ()
-    conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     # Whether the profile proves an already met scenario by altering the interface (ADR-0011).
     interface_impostor: bool = False
@@ -125,8 +124,8 @@ class PrepareDriverRequest:
 
     @property
     def guidance(self) -> Guidance:
-        """What the person tells the agent: the project's rules and the hints."""
-        return Guidance(self.conventions, self.hints, self.scoped_hints)
+        """What the person tells the agent through Lictor: the hints, common and scoped."""
+        return Guidance(self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)

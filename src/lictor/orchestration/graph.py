@@ -1,6 +1,5 @@
 """LangGraph state graph orchestration for Lictor v0.1 execution cycle."""
 
-import hashlib
 import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -572,8 +571,6 @@ class GraphContext:
     consolidation_attempts: int = 0
     # The profile's files, copied next to an agent call whose `agent_run` names them (ADR-0013).
     agent_files: Sequence[Path] = ()
-    # The project's rules of code (F79): every agent gets them, and nothing checks them.
-    conventions: str = ""
     # The project's hints scoped to some feature files: each agent hears those of its scenarios.
     scoped_hints: tuple[ScopedHint, ...] = ()
     # Where the work will be integrated (`api.base`, H4 of 0.20.0): the API is compared with where
@@ -600,13 +597,6 @@ class GraphContext:
             and self.commit_consolidation is not None
             and self.consolidation_attempts > 0
         )
-
-
-def _conventions_record(text: str) -> dict[str, str] | None:
-    """The rules the run's agents get, for `report.md` to say them once, with their hash."""
-    if not text.strip():
-        return None
-    return {"text": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
 
 
 def _verified_step(res: VerifyResult) -> dict[str, Any]:
@@ -941,7 +931,6 @@ class _GraphNodes:
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
                 "driver_prompt": list(report.prompt_warnings),
-                "conventions": _conventions_record(self.ctx.conventions),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
@@ -1152,7 +1141,6 @@ class _GraphNodes:
             hints=self.ctx.hints,
             scoped_hints=self.ctx.scoped_hints,
             pending_files=_pending_files(state),
-            conventions=self.ctx.conventions,
             interface_impostor=self.ctx.interface_impostor is not None,
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
@@ -1448,7 +1436,6 @@ class _GraphNodes:
                     ),
                     hints=self.ctx.hints,
                     scoped_hints=self.ctx.scoped_hints,
-                    conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),
                     failed_at=state.get("last_failed_at"),
                     idle_attempts=state.get("idle_attempts", 0),
@@ -1765,7 +1752,6 @@ class _GraphNodes:
             "fixes": self._agent_commands().fixes,
             "hints": self.ctx.hints,
             "scoped_hints": self.ctx.scoped_hints,
-            "conventions": self.ctx.conventions,
             "refactor_hints": self.ctx.refactor_hints,
             "forbidden_paths": self.ctx.forbidden_paths,
             "controls": self.ctx.controls,

@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
-from lictor.application.conventions import rule_files_warnings
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
@@ -48,7 +47,6 @@ from lictor.domain.controls import (
     granted_tools,
     unrunnable_by_agent,
 )
-from lictor.domain.conventions import CONVENTIONS_CHECK
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.head_controls import (
@@ -172,8 +170,6 @@ class PreconditionsRequest:
     # Where the survey of the start contract leaves its evidence (ADR-0015); without it, what
     # the project needs and what its controls don't see aren't checked.
     survey_dir: Path | None = None
-    # `doctor` tells the rule files whose content the person hasn't reviewed (F79).
-    conventions: bool = False
     # With `kept`, where `doctor`'s environment stays between runs of it, and the key it is
     # rebuilt for when it changes: the configuration's and HEAD's tree (G5).
     kept_dir: Path | None = None
@@ -261,9 +257,6 @@ class CheckPreconditions:
     readers: ReportReaders | None = None
     # How the base of the public API is measured, and `api.base` (H4 of 0.20.0).
     api: ApiBaseline | None = None
-    # The profile's rule files, and the hash of each one the person reviewed (F79).
-    rule_files: Sequence[str] = ()
-    reviewed: Mapping[str, str] = field(default_factory=dict)
     # Where the code is, with what the project excludes from it (ADR-0010, amendment of 0.23.0).
     code_paths: CodePaths = NO_CODE
     # The level of proof the defences give (ADR-0020), whether the profile or the project builds
@@ -278,8 +271,7 @@ class CheckPreconditions:
     prompt_budget: PromptBudget | None = None
     # The person's blocking controls the driver's commit passes, which meet its stubs (S39).
     stub_checked_controls: Sequence[str] = ()
-    # What the agent is told (`hints`, `conventions.text`, `scoped_hints`) and what it may not
-    # write (S51).
+    # What the agent is told (`hints`, `scoped_hints`) and what it may not write (S51).
     guidance: Mapping[str, str] = field(default_factory=dict)
     # The hints themselves: `doctor` tells each text's size, and each scope that holds no feature.
     hints: str = ""
@@ -334,15 +326,14 @@ class CheckPreconditions:
             checks.append(self._clean_tree(warn=req.uncommitted_warns))
         if req.features:
             checks.extend(self._features())
-        return [*checks, *self._advice(req, has_commits)]
+        return [*checks, *self._advice(req)]
 
-    def _advice(self, req: PreconditionsRequest, has_commits: bool) -> list[PreconditionCheck]:
-        """What `doctor` warns of and never stops for: the skill, the rules, the `check` stage."""
+    def _advice(self, req: PreconditionsRequest) -> list[PreconditionCheck]:
+        """What `doctor` warns of and never stops for: the skill, the `check` stage, the
+        configuration."""
         checks: list[PreconditionCheck] = []
         if req.skill and (warning := skill_stub_warning(self.project_root)):
             checks.append(PreconditionCheck("Skill de Lictor", warnings=(warning,)))
-        if req.conventions and has_commits and (rules := self._conventions()) is not None:
-            checks.append(rules)
         if req.check_stage and self.check_stage_ids:
             checks.append(self._check_stage())
         if req.config_advice:
@@ -487,11 +478,6 @@ class CheckPreconditions:
         pending = [s.file for s in scenarios if classes.get(s.id.value) != "green"]
         told = (retired_text(retired),) if retired else ()
         return told, pending_order(list(dict.fromkeys(pending)))
-
-    def _conventions(self) -> PreconditionCheck | None:
-        """The rule files of HEAD not reviewed as they are now; nothing without any (F79)."""
-        warnings = rule_files_warnings(self.vcs, self.rule_files, self.reviewed)
-        return None if warnings is None else PreconditionCheck(CONVENTIONS_CHECK, warnings=warnings)
 
     def _check_stage(self) -> PreconditionCheck:
         """Warn, without stopping anything, that a run leaves some controls to `lictor check`.

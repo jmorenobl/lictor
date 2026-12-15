@@ -63,6 +63,7 @@ _ALLOWED = (
     "config.profile",  # point 11: python-uv@0.5
     "config.sources",  # point 1: the resolved roots
     "config.refactor.consolidation",  # 0.36.0: the consolidation at the end of the run
+    "config.conventions",  # 0.37.0: the project's rules are its harness's, not lictor.json's
     "defences.driver_hints",  # point 7: reworded around the roots
     "defences.verification.prepare",  # point 5: one command for both shapes
     "defences.verification.env.LICTOR_SOURCES",  # point 3: the roots, for the modules

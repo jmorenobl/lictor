@@ -27,7 +27,7 @@ from lictor.domain.driver_repair import (
 from lictor.domain.driver_verdict import RED_RULE, RESPECIFIED
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import Generated
-from lictor.domain.hints import ScopedHint
+from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.model import (
     DELETED_MODE,
     AgentResult,
@@ -763,23 +763,19 @@ def test_the_driver_hears_the_form_of_the_stubs_only_with_declared_impostors(
     assert "su traza.\n- Un test cuyo escenario espera un error" in _prompt(plain)
 
 
-def test_the_driver_hears_the_projects_rules_and_names_the_code_by_them(tmp_path: Path) -> None:
-    # F79: the driver fixes the names of the interface before anything is implemented.
-    _, executor, _ = _execute_driver(
-        tmp_path, AgentResult(status="ok"), conventions="Identificadores en inglés."
-    )
-
-    prompt = _prompt(executor)
-    assert "Reglas del proyecto:\nIdentificadores en inglés." in prompt
-    assert "no el idioma del Gherkin" in prompt
-    assert "y las instrucciones del perfil, después los valores literales" in prompt
-
-
-def test_the_driver_prompt_has_no_rules_block_without_rules(tmp_path: Path) -> None:
+def test_the_driver_ranks_the_projects_instructions_and_names_the_code_by_them(
+    tmp_path: Path,
+) -> None:
+    # F79, 0.37.0: the driver fixes the names of the interface before anything is implemented.
     _, executor, _ = _execute_driver(tmp_path, AgentResult(status="ok"))
 
-    assert "Reglas del proyecto" not in _prompt(executor)
-    assert "{conventions}" not in _prompt(executor)
+    prompt = _prompt(executor)
+    assert precedence_block("driver") in prompt
+    assert "no el idioma del Gherkin" in prompt
+    assert "y las instrucciones del perfil, después los valores literales" in prompt
+    assert "declara el conflicto con tu marca `LICTOR: SPEC_CONFLICT`)" in prompt
+    assert "{precedencia}" not in prompt
+    assert "{conventions}" not in prompt
 
 
 def test_the_stubs_fail_never_return_and_only_fail_their_test_in_any_profile(
@@ -828,7 +824,7 @@ def test_the_forbidden_paths_name_their_exception_only_when_there_is_one(tmp_pat
     )
 
     assert "en ninguna carpeta: conftest.py. Se descartan" in " ".join(_prompt(executor).split())
-    assert "salvo" not in _prompt(executor)
+    assert "conftest.py, salvo" not in " ".join(_prompt(executor).split())
     assert "conftest.py, salvo conftest.py dentro de tests/acceptance/." in " ".join(
         _prompt(exempt).split()
     )

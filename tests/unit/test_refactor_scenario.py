@@ -18,7 +18,7 @@ from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CODE_REPORTS, GREEN_COVERAGE, CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication
 from lictor.domain.errors import SealTamperedError
-from lictor.domain.hints import ScopedHint
+from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
     AgentResult,
@@ -423,14 +423,17 @@ def test_without_the_profiles_files_a_measure_that_needs_them_is_not_offered(
     assert "  - coverage:" not in _task(executor).prompt
 
 
-def test_the_refactor_puts_the_projects_rules_above_the_profiles_goals(tmp_path: Path) -> None:
-    # F79, Fable #11: the profile's style yields to a convention of the project.
-    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"), conventions="Sin clases.")
+def test_the_refactor_puts_the_projects_instructions_above_the_profiles_goals(
+    tmp_path: Path,
+) -> None:
+    # F79, Fable #11, C4 of 0.37.0: the profile's style yields to the project's instructions.
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"))
 
     prompt = _task(executor).prompt
-    assert "Reglas del proyecto:\nSin clases." in prompt
-    assert "estas reglas del proyecto, después los objetivos de calidad" in prompt
-    assert prompt.index("Sin clases.") < prompt.index("Contexto del proyecto: Contexto.")
+    assert precedence_block("refactor") in prompt
+    assert "las instrucciones del proyecto, después los objetivos de calidad" in prompt
+    assert "(si falta una decisión, deja ese código como está)" in prompt
+    assert "{precedencia}" not in prompt
 
 
 def test_a_green_measured_against_its_base_tells_the_refactor_not_to_break_the_api(

@@ -204,19 +204,17 @@ ejecutar, y el run lo salta.
      el común y las entradas de su `.feature`; el driver, las de los ficheros que escribe; si
      chocan, gana la entrada. `lictor doctor` dice en «Indicaciones» cuánto ocupa cada texto y
      avisa de una ruta que no contiene ningún `.feature`.
-   - **Reglas del proyecto** (`conventions.text`), que duran. Al adoptar, o cuando `lictor doctor`
-     avisa en «Reglas del proyecto», lee con la persona cada fichero que nombra (`AGENTS.md`,
-     `CLAUDE.md`, `CONTRIBUTING.md`…) y propón solo las reglas de código: el idioma de
-     identificadores, mensajes y docstrings; las bibliotecas y patrones que el código usa
-     (excepciones propias, validación, cómo se obtiene una dependencia); lo que una capa no
-     importa; lo que es contrato público. Deja fuera el flujo (git, ramas, revisiones, Spec Kit,
-     «sin flujos autónomos»), el entorno (qué comandos lanzar y con qué opciones) y la descripción
-     del proyecto: el agente de Lictor no debe seguirlos. Si dos ficheros se contradicen o uno
-     está desfasado, pregunta cuál vale. Hasta 4000 caracteres; llegan a los tres agentes y Lictor
-     no comprueba que se sigan: lo que importa de verdad, como escenario o control. Con el texto
-     aprobado, `lictor conventions --reviewed` guarda el hash de cada fichero como está en HEAD y
-     el aviso calla hasta que cambie; revisado y sin nada que cambiar, la misma orden.
-     `lictor conventions` enseña el texto y el estado de cada fichero.
+   - **Las instrucciones del proyecto** (su `CLAUDE.md` o `AGENTS.md`, versionados) las carga el
+     entorno del agente desde HEAD en cada llamada: Lictor no las copia ni las lee para el prompt.
+     Al adoptar, repásalas con la persona: qué reglas de código faltan (el idioma de
+     identificadores, mensajes y docstrings; las bibliotecas y patrones que el código usa; lo que
+     una capa no importa; lo que es contrato público), cuáles se pueden escribir como test, que
+     bloquea sin modelo, y cuáles son de una tarea o de unos escenarios, que van en `hints` o
+     `scoped_hints`, en imperativo. Las de flujo (git, ramas, revisiones, «actualiza el
+     CHANGELOG») pueden quedarse: el prompt de cada agente dice que no se aplican, y una que lleve
+     al agente a escribir donde no puede la descartan las rutas. Si dos ficheros se contradicen o
+     uno está desfasado, pregunta cuál vale. Lictor no comprueba que el agente siga esas
+     instrucciones: lo que importa de verdad, como escenario, test o control.
    - **La rama a la que se integra** (`api.base`). Pregunta adónde va el trabajo (`origin/main`, de
      ordinario) y escríbelo: `"api": {"base": "origin/main"}`. Cada run compara la API pública con
      el punto en que el trabajo salió de esa rama, no con su propio arranque, así que la segunda
@@ -281,9 +279,10 @@ ejecutar, y el run lo salta.
    fuera de un run, pero solo con un test del escenario ya en HEAD y con el entorno de
    verificación: registra lo que la interfaz prueba y pide afirmar el resto; sin test, o con uno
    que falla o no comprueba el resultado, no registra nada.
-5. Antes de dar el comando, compara `features/` y `hints` con `conventions`, y dile a la persona
-   cada choque: en el prompt gana un valor literal del escenario (claves en español de una salida),
-   y después `hints`, sobre las reglas del proyecto. Que decida qué cambia.
+5. Antes de dar el comando, compara `features/` y `hints` con las instrucciones del proyecto, y
+   dile a la persona cada choque: en el prompt gana un valor literal del escenario (claves en
+   español de una salida), y después `hints`, sobre las instrucciones del proyecto. Que decida qué
+   cambia.
 6. Dale el comando: `lictor run`, o `lictor run --branch <nombre>`.
    Va en su propio worktree y rama, `lictor/<nombre>`: la persona puede seguir haciendo commits.
    `lictor status`, en otra terminal, dice por dónde va. Tras cada verde que implementa, si las
@@ -294,7 +293,7 @@ ejecutar, y el run lo salta.
    `refactor(<ID>)` propio o se descarta, y el verde se queda; `"refactor": {"enabled": false}` lo
    apaga. Sin hallazgos no se llama («omitido» en el informe); un perfil sin controles que midan el
    código solo refactoriza por un nombre provisional, salvo que el proyecto declare uno: las
-   reglas de refactor del proyecto (`hints`, `conventions`) solo llegan al agente junto a un
+   reglas de refactor del proyecto (en `hints` o en sus instrucciones) solo llegan al agente junto a un
    hallazgo. La última línea del run dice lo que queda por cerrar del diseño del trabajo, que
    nunca bloquea un verde, o que no se midió. Al acabar, la persona integra la rama (un merge o una pull request) y
    `lictor retire <nombre>` retira el worktree. Retira antes de borrar la rama: una pull

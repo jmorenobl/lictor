@@ -127,7 +127,6 @@ class RefactorScenarioRequest:
     # The directory of that verification: the refactor's coverage measure compares with the
     # green's report there (F71). None leaves it to the counts in the prompt.
     baseline_step: Path | None = None
-    conventions: str = ""  # the project's rules of code, from `lictor.json` (F79)
     generated: Generated = NO_GENERATED  # new files only, with their generators (ADR-0024)
     ci_only: str = ""  # the rule on the tests only the CI runs (S58), or nothing
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
@@ -150,8 +149,8 @@ class RefactorScenarioRequest:
 
     @property
     def guidance(self) -> Guidance:
-        """What the person tells the agent: the project's rules and the hints."""
-        return Guidance(self.conventions, self.hints, self.scoped_hints)
+        """What the person tells the agent through Lictor: the hints, common and scoped."""
+        return Guidance(self.hints, self.scoped_hints)
 
 
 @dataclass(frozen=True)

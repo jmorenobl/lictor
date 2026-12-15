@@ -1221,7 +1221,7 @@ def guidance_conflicts(
 ) -> list[str]:
     """What the guidance the agent reads asks for that `L0-supresiones` refuses (S51).
 
-    `texts` maps each field (`hints`, `conventions.text`) to its text. An attempt that follows it
+    `texts` maps each field (`hints`, `scoped_hints[i]`) to its text. An attempt that follows it
     is rejected, so the clash costs attempts; it is told before any is spent.
     """
     found = [

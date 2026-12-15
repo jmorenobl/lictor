@@ -26,11 +26,17 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.complexity import OverLimit
 from lictor.domain.consolidation import RefactorTarget, green_target, run_target
 from lictor.domain.controls import CommandControl, Control, ReaderControl
-from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import AmbiguousMappingError, InternalLictorError
 from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
-from lictor.domain.model import Candidate, CommandOutput, RepoPin, TestCaseResult, TreeChange
+from lictor.domain.model import (
+    Candidate,
+    CommandOutput,
+    RepoPin,
+    TestCaseResult,
+    TreeChange,
+    TreeEntry,
+)
 from lictor.domain.person_tests import (
     DUE_VARIABLE,
     HELD_FAILED,

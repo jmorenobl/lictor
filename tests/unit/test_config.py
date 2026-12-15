@@ -52,6 +52,7 @@ from lictor.adapters.config.models import (
     SurveyConfig,
     TurnLimitsConfig,
     agent_run_problems,
+    conventions_message,
     domain_control,
     domain_controls,
 )
@@ -1632,6 +1633,34 @@ def test_a_lictor_json_with_agent_commands_is_refused_naming_where_they_go(tmp_p
     assert exc_info.value.exit_code == ExitCode.PRECONDITION
     assert "agent_commands" in str(exc_info.value)
     assert "agent_run o el agent_fix" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("conventions", [{"text": "Todo en inglés."}, {}, None])
+def test_a_lictor_json_with_conventions_is_refused_naming_where_the_rules_go(
+    tmp_path: Path, conventions: object
+) -> None:
+    """0.37.0, P4: a key that no longer exists, in its own words, not pydantic's."""
+    path = _project(tmp_path, conventions=conventions)
+
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(path)
+
+    assert exc_info.value.exit_code == ExitCode.PRECONDITION
+    assert str(exc_info.value) == conventions_message()
+    assert "CLAUDE.md" in str(exc_info.value)
+    assert "Extra inputs" not in str(exc_info.value)
+
+
+def test_a_profile_with_rule_files_does_not_load(tmp_path: Path) -> None:
+    """0.37.0, P4: the rule files left the profiles; one that still names them is an old one."""
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    data = load_profile("python-uv").model_dump(mode="json")
+    data["rule_files"] = ["AGENTS.md"]
+    (profiles / "python-uv.json").write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="rule_files"):
+        load_profile("python-uv", profiles)
 
 
 @pytest.mark.parametrize(

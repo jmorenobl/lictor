@@ -16,7 +16,7 @@ from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.controls import AgentFix, CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
-from lictor.domain.hints import ScopedHint
+from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.idle import IDLE_RETRY
 from lictor.domain.model import (
     AgentResult,
@@ -972,28 +972,19 @@ def test_the_implementer_hears_of_duplication_only_when_it_blocks(
     assert ("/repetido.py src`, que dice en su primera línea" in prompt) is told
 
 
-def test_the_projects_rules_reach_the_prompt_before_the_task_with_their_order(
-    tmp_path: Path,
-) -> None:
-    # F79: the rules of code of the project, apart from the task's hints, which win over them.
-    _, executor, _ = _execute(
-        tmp_path, AgentResult(status="ok"), hints="Tarea.", conventions="Todo en inglés."
+def test_the_prompt_ranks_the_projects_instructions_below_the_task(tmp_path: Path) -> None:
+    # 0.37.0, P4: the harness loads the project's instructions; the prompt says where they stand.
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), hints="Tarea.")
+
+    prompt = executor.run.call_args.args[0].prompt
+    assert precedence_block("implement") in prompt
+    assert prompt.index("Las instrucciones del proyecto que cargue") < prompt.index(
+        "Contexto del proyecto: Tarea."
     )
-
-    prompt = executor.run.call_args.args[0].prompt
-    assert "Reglas del proyecto:\nTodo en inglés.\n" in prompt
-    assert prompt.index("Todo en inglés.") < prompt.index("Contexto del proyecto: Tarea.")
-    assert "los valores literales del escenario" in prompt
-    assert "contradice una regla del proyecto, sigue la indicación" in prompt
-    assert "idioma del Gherkin" not in prompt
-
-
-def test_without_rules_of_the_project_the_prompt_has_no_block(tmp_path: Path) -> None:
-    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), conventions="  ")
-
-    prompt = executor.run.call_args.args[0].prompt
-    assert "Reglas del proyecto" not in prompt
+    assert "declara el conflicto con tu marca `LICTOR: SPEC_CONFLICT`)" in prompt
+    assert "{precedencia}" not in prompt
     assert "{conventions}" not in prompt
+    assert "Reglas del proyecto" not in prompt
 
 
 _API_CONTROL = CommandControl(

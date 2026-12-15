@@ -20,8 +20,6 @@ from lictor.adapters.config.loader import (
     load_profile,
     project_root_of,
     resolve_defences,
-    rule_files,
-    write_reviewed_conventions,
 )
 from lictor.adapters.config.models import (
     LictorConfig,
@@ -46,7 +44,6 @@ from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.control_reports import measuring_without
-from lictor.application.conventions import rule_files_at
 from lictor.application.events import ObservedEventLog
 from lictor.application.ports import (
     AuditSink,
@@ -88,12 +85,6 @@ from lictor.application.verification_env import VerificationEnvironment, Verific
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.budget import Budget
 from lictor.domain.controls import ACCEPTANCE_ID, Control, command_controls, controls_of_stage
-from lictor.domain.conventions import (
-    RuleFile,
-    describe_conventions,
-    describe_recorded,
-    reviewed_record,
-)
 from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
@@ -102,7 +93,7 @@ from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.rules import NO_COMMITS, RedOracle, control_label
+from lictor.domain.rules import RedOracle, control_label
 from lictor.domain.run_standing import WorktreeFacts
 from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
 from lictor.domain.stages import ATTEMPT, CHECK, ResultBranch
@@ -217,29 +208,6 @@ def retired_runs_kept(project_root: Path) -> int:
         return load_config(project_root).retention.keep_retired
     except ConfigError:
         return RetentionConfig().keep_retired
-
-
-def project_conventions(project_root: Path) -> str:
-    """What `lictor conventions` prints: the project's rules and each rule file's state (F79)."""
-    root = project_root.resolve()
-    config = load_config(root)
-    files = _head_rule_files(root, config)
-    return describe_conventions(config.conventions.text, files, config.conventions.reviewed)
-
-
-def record_reviewed_conventions(project_root: Path) -> str:
-    """Take HEAD's rule files as reviewed, as they are now, in `lictor.json` (F79)."""
-    root = project_root.resolve()
-    files = _head_rule_files(root, load_config(root))
-    write_reviewed_conventions(root, reviewed_record(files))
-    return describe_recorded(files)
-
-
-def _head_rule_files(root: Path, config: LictorConfig) -> tuple[RuleFile, ...]:
-    vcs = GitCli(root)
-    if not vcs.has_commits():
-        raise ConfigError(f"Los ficheros de reglas se leen de HEAD. {NO_COMMITS}")
-    return rule_files_at(vcs, "HEAD", rule_files(config))
 
 
 def _source_facts(config: LictorConfig, root: Path) -> SourcesFacts | None:
@@ -579,8 +547,6 @@ def bootstrap_runtime(
         head_controls=attempt_controls,
         readers=readers,
         api=_api_baseline(active_config, readers),
-        rule_files=rule_files(active_config),
-        reviewed=active_config.conventions.reviewed,
         proof=proof_defences(defences, attempt_controls),
         env_prepared=bool(defences.verification.prepare),
         acceptance_run=active_config.acceptance.run,
@@ -596,9 +562,7 @@ def bootstrap_runtime(
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
-        guidance=guidance_texts(
-            active_config.hints, active_config.conventions.text, domain_scoped_hints(active_config)
-        ),
+        guidance=guidance_texts(active_config.hints, domain_scoped_hints(active_config)),
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
         generated=_generated(active_config),
@@ -615,7 +579,6 @@ def bootstrap_runtime(
         driver_hints=defences.driver_hints,
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
-        conventions=active_config.conventions.text,
         api_base_ref=active_config.api.base,
         unexecuted=unexecuted,
         budget=Budget(active_config.limits.budget.cost_usd, active_config.limits.budget.minutes),

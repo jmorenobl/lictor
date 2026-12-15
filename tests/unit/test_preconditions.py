@@ -25,7 +25,6 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.api import ApiBase
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
-from lictor.domain.conventions import TreeEntry
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
 from lictor.domain.hints import ScopedHint, guidance_texts
@@ -35,6 +34,7 @@ from lictor.domain.model import (
     PreconditionProblem,
     Scenario,
     ScenarioId,
+    TreeEntry,
     TurnLimits,
 )
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
@@ -579,7 +579,7 @@ def test_doctor_tells_the_size_of_each_hint_and_each_scope_that_holds_no_feature
         parts.use_case,
         hints="Común.",
         scoped_hints=scoped,
-        guidance=guidance_texts("Común.", "", scoped),
+        guidance=guidance_texts("Común.", scoped),
     )
 
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
@@ -604,7 +604,7 @@ def test_doctor_tells_what_a_scoped_hint_asks_that_the_profile_refuses(
     parts.use_case = replace(
         parts.use_case,
         scoped_hints=scoped,
-        guidance=guidance_texts("", "", scoped),
+        guidance=guidance_texts("", scoped),
         banned_patterns=(r"pytest\.mark\.(skip|skipif|xfail)\b",),
     )
 

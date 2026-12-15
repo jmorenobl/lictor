@@ -2,17 +2,19 @@
 
 import pytest
 
-from lictor.domain.conventions import PromptRole
+from lictor.domain.declared_conflict import CONFLICT_MARK
 from lictor.domain.hints import (
     HINT_ROLES,
     MAX_HINTS_CHARS,
     Guidance,
+    PromptRole,
     ScopedHint,
     guidance_placeholders,
     guidance_texts,
     hints_detail,
     hints_for,
     hints_too_long_message,
+    precedence_block,
     scoped_hints_block,
     scoped_path_problem,
     scoped_too_long_message,
@@ -125,38 +127,90 @@ def test_the_cap_is_ten_thousand() -> None:
 
 
 def test_the_guidance_names_each_entry_by_its_index() -> None:
-    texts = guidance_texts("común", "reglas", (PHASE_2, TEMPLATE))
+    texts = guidance_texts("común", (PHASE_2, TEMPLATE))
 
     assert texts == {
         "hints": "común",
-        "conventions.text": "reglas",
         "scoped_hints[0]": "Fase 2.",
         "scoped_hints[1]": "Plantilla.",
     }
 
 
-def test_the_placeholders_carry_the_rules_the_common_hints_and_the_scoped_ones_of_the_role() -> (
-    None
-):
-    guidance = Guidance("Inglés.", "Común.", SCOPED)
+def test_the_placeholders_carry_the_precedence_and_the_hints_of_the_role() -> None:
+    guidance = Guidance("Común.", SCOPED)
 
     filled = guidance_placeholders(guidance, ("features/fase2/alta.feature",), "refactor")
 
     assert filled["{hints}"] == "Común."
-    assert filled["{conventions}"].startswith("Reglas del proyecto:\nInglés.\n")
-    assert "los objetivos de calidad" in filled["{conventions}"]
+    assert filled["{precedencia}"] == precedence_block("refactor")
     assert filled["{contexto_con_alcance}"] == (
         "Contexto de estos escenarios:\nFase 2.\n\nFase 7, que cita la 2.\n"
     )
-    bare = guidance_placeholders(Guidance("", "", ()), (), "driver")
-    assert bare == {"{hints}": "", "{conventions}": "", "{contexto_con_alcance}": ""}
+    bare = guidance_placeholders(Guidance("", ()), (), "driver")
+    assert bare == {
+        "{hints}": "",
+        "{precedencia}": precedence_block("driver"),
+        "{contexto_con_alcance}": "",
+    }
 
 
-@pytest.mark.parametrize("placeholder", ["{conventions}", "{contexto_con_alcance}", "{bucle}"])
+ORDER = (
+    "mandan las reglas y rutas de este mensaje, después los valores literales del escenario, "
+    "después el contexto de esta tarea (el contexto del proyecto y el de estos escenarios), "
+    "después las instrucciones del proyecto"
+)
+
+
+def test_the_implementer_hears_the_project_instructions_below_the_task_and_no_flow() -> None:
+    """0.37.0, P4: the project's instructions come from the harness; the order is the old one."""
+    block = precedence_block("implement")
+
+    assert block.startswith("Las instrucciones del proyecto que cargue tu entorno")
+    assert f"{ORDER}." in block
+    assert "objetivos de calidad" not in block
+    assert "no hagas commits, ramas ni PR" in block
+    assert (
+        "no preguntes ni esperes a nadie (si falta una decisión, declara el conflicto con tu "
+        f"marca `{CONFLICT_MARK}`)"
+    ) in block
+    assert "Los nombres del código" not in block
+    assert block.endswith(".\n\n")
+
+
+def test_the_refactor_keeps_its_quality_goals_below_the_project_instructions() -> None:
+    """C4: a refactor doesn't break a project's instruction to lower a measure."""
+    block = precedence_block("refactor")
+
+    assert f"{ORDER}, después los objetivos de calidad." in block
+    # Nothing reads a refactor's answer for a conflict: it leaves the code as it is.
+    assert "(si falta una decisión, deja ese código como está)" in block
+    assert CONFLICT_MARK not in block
+
+
+def test_the_driver_ranks_the_profile_with_the_message_and_keeps_the_sentence_on_names() -> None:
+    block = precedence_block("driver")
+
+    assert "mandan las reglas y rutas de este mensaje y las instrucciones del perfil, " in block
+    assert "objetivos de calidad" not in block
+    assert f"declara el conflicto con tu marca `{CONFLICT_MARK}`" in block
+    assert (
+        "Los nombres del código que llaman los pasos (módulos, funciones, parámetros) siguen las "
+        "instrucciones del proyecto y el código que ya existe, no el idioma del Gherkin, salvo un "
+        "valor literal que fije el escenario.\n\n"
+    ) in block
+
+
+def test_no_text_names_a_file_of_a_backend() -> None:
+    for role in HINT_ROLES:
+        assert "CLAUDE" not in precedence_block(role)
+        assert "AGENTS" not in precedence_block(role)
+
+
+@pytest.mark.parametrize("placeholder", ["{precedencia}", "{contexto_con_alcance}", "{bucle}"])
 def test_a_persons_text_that_names_a_placeholder_gets_nothing_injected(placeholder: str) -> None:
     """Review A of 0.34.0: `{hints}` was filled before the other two, which then filled it."""
-    template = "{bucle}\n{hints}\n{conventions}{contexto_con_alcance}"
-    guidance = Guidance("Inglés.", f"Escribe {placeholder} tal cual.", SCOPED)
+    template = "{bucle}\n{precedencia}{hints}\n{contexto_con_alcance}"
+    guidance = Guidance(f"Escribe {placeholder} tal cual.", SCOPED)
     replacements = {
         "{bucle}": "Bucle.",
         **guidance_placeholders(guidance, ("features/fase2/alta.feature",), "implement"),
@@ -166,7 +220,7 @@ def test_a_persons_text_that_names_a_placeholder_gets_nothing_injected(placehold
 
     assert f"Escribe {placeholder} tal cual." in prompt
     assert prompt.count("Contexto de estos escenarios:") == 1
-    assert prompt.count("Reglas del proyecto:") == 1
+    assert prompt.count("Las instrucciones del proyecto que cargue tu entorno") == 1
     assert prompt.count("Bucle.") == 1
 
 
