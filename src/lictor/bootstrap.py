@@ -309,6 +309,12 @@ def proof_defences(defences: Defences, controls: Sequence[Control]) -> ProofDefe
     )
 
 
+def _profile_check_ids(config: LictorConfig) -> tuple[str, ...]:
+    """The controls the profile itself leaves to `lictor check`, as the whole suite."""
+    profile = load_profile(config.profile)
+    return tuple(control.id for control in profile.controls if control.stage == CHECK)
+
+
 def _added_driver_controls(config: LictorConfig, controls: Sequence[Control]) -> tuple[str, ...]:
     """The blocking controls the project added that the driver's commit passes (S39): the
     profile's own are written to tolerate its stubs; a person's may not be."""
@@ -533,6 +539,7 @@ def bootstrap_runtime(
         commands=commands,
         check_stage_ids=[c.id for c in check_controls],
         check_stage_commands={c.id: c.run for c in command_controls(check_controls)},
+        profile_check_ids=_profile_check_ids(active_config),
         aside=VerificationEnvironment(
             vcs, runner, doctor_audit, resolved_root, defences.verification
         ),

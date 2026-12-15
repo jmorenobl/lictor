@@ -344,6 +344,36 @@ def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
     assert commands.warnings == ()
 
 
+@pytest.mark.parametrize(
+    ("profile_ids", "told"),
+    [
+        (
+            ["suite"],
+            "suite solo corre en `lictor check`, como lo declara el perfil: un run no lo "
+            "ejecuta, y protege lo que integras si tu CI ejecuta `lictor check`.",
+        ),
+        ([], None),
+    ],
+)
+def test_doctor_tells_the_profiles_own_check_controls_without_a_warning(
+    tmp_path: Path, bin_dir: Path, profile_ids: list[str], told: str | None
+) -> None:
+    """The profile decided `suite`'s moment, not the person: ✓ with what it means."""
+    parts = _Parts(
+        tmp_path,
+        bin_dir,
+        {"del control 'a'": "herramienta"},
+        check_stage_ids=["suite"],
+    )
+    parts.use_case.profile_check_ids = profile_ids
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
+
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.detail == told
+    assert bool(moment.warnings) is (told is None)
+
+
 def test_doctor_still_fails_on_an_empty_command_of_a_check_control(
     tmp_path: Path, bin_dir: Path
 ) -> None:

@@ -153,10 +153,15 @@ def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) ->
     }
     (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
 
-    context = bootstrap_runtime(tmp_path).graph_context
+    runtime = bootstrap_runtime(tmp_path)
+    context = runtime.graph_context
 
     assert "suite" not in [c.id for c in context.controls]
     assert [c.id for c in context.check_controls] == ["suite"]
+    # Nor HEAD before the run, nor the driver's commit.
+    assert "suite" not in [c.id for c in runtime.preconditions.head_controls]
+    assert "suite" not in runtime.preconditions.stub_checked_controls
+    assert list(runtime.preconditions.profile_check_ids) == ["suite"]
 
 
 def test_python_uv_resolves_to_the_proved_level(tmp_path: Path) -> None:
