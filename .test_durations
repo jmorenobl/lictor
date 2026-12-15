@@ -139,7 +139,6 @@
   "tests/integration/repro/test_phase4_pending.py::test_nothing_planted_during_the_build_is_trusted": 3.334,
   "tests/integration/repro/test_phase4_recovery.py::test_a_lock_left_by_a_killed_git_stops_and_explains": 12.816,
   "tests/integration/repro/test_phase4_recovery.py::test_a_second_run_is_refused_without_touching_the_first": 16.065,
-  "tests/integration/repro/test_phase4_recovery.py::test_every_point_has_a_class_and_every_class_a_cell_in_the_pr": 0.002,
   "tests/integration/repro/test_phase4_recovery.py::test_kill_9_at_every_node_loses_nothing_and_invents_nothing[assert_scenarios:despues]": 26.719,
   "tests/integration/repro/test_phase4_recovery.py::test_kill_9_at_every_node_loses_nothing_and_invents_nothing[assert_scenarios:segunda_pasada]": 25.65,
   "tests/integration/repro/test_phase4_recovery.py::test_kill_9_at_every_node_loses_nothing_and_invents_nothing[build_driver:antes]": 18.843,
