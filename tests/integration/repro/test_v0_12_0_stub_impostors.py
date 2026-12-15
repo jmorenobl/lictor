@@ -6,6 +6,12 @@ failed by `AttributeError` and was sealed. And a right test whose stub is an ord
 Given passed with both and rejected the driver (F64). Now some constant has to make an assertion
 of the driver fail in a Then; the doubles let a test that reads an attribute reach it, and a test
 that doesn't depend on the stubs goes to the impostor of the interface.
+
+The double that lets a test reading `.total` reach its assertion is a row of the doubles' table
+(`test_lictor_doubles.py`, `r.total == D(...)`) and of the red check
+(`test_check_red_a_double_lets_a_test_reach_its_assertion`); an order a Given calls, which passes
+with every constant and goes to the interface, sealed unchecked (F64, S60), is
+`test_check_red_a_test_that_doesn_t_depend_on_the_stubs_goes_to_the_interface`.
 """
 
 from collections.abc import Callable
@@ -17,7 +23,6 @@ from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     DRIVER,
     DRIVER_PATH,
-    GOOD_3,
     MODULE_PATH,
     STUB,
     TOTAL_CHECK,
@@ -26,13 +31,8 @@ from tests.integration.repro.harness import (
     Outcome,
     events_of,
     false_greens,
-    green_ids,
     run_lictor,
     write,
-)
-from tests.integration.repro.test_v0_8_0_interface_impostor import (
-    _code_already_meets,
-    _driver_over_the_code,
 )
 
 # The interface returns an invoice, and the Then reads its total.
@@ -67,29 +67,6 @@ def _object_impl(task: AgentTask, _scenario_id: str, _attempt: int) -> None:
     write(task.cwd, MODULE_PATH, _OBJECT_GOOD)
 
 
-@pytest.mark.mechanism("oracle/stub-impostors")
-def test_a_test_that_reads_an_attribute_of_what_a_stub_returns_is_accepted(
-    make_project: ProjectFactory,
-) -> None:
-    """`None.total` fails by an error: a double lets the Then's assertion fail instead."""
-    root = make_project()
-    agent = Agent(driver=_object_driver("assert calculo().total == esperado"), impl=_object_impl)
-
-    outcome = run_lictor(root, agent)
-
-    assert outcome == Outcome(0), agent.calls
-    assert agent.calls[0] == "driver"
-    assert "driver" not in agent.calls[1:]
-    assert events_of(root, "driver.rejected") == []
-    [measured] = events_of(root, "driver.measured")
-    stub = measured["data"]["stubs"]["IVA-001"]
-    assert stub["by_constant"]["None"] == "no_aserta"
-    assert stub["by_constant"]["un doble de Lictor"] == "entonces"
-    assert (stub["outcome"], stub["verdict"]) == ("probado", "aceptado")
-    assert set(green_ids(root)) == {"IVA-001", "IVA-002", "IVA-003"}
-    assert false_greens(root, _OBJECT_ORACLE) == []
-
-
 @pytest.mark.mechanism("oracle/stub-impostors", pr=True)
 def test_a_test_that_reads_without_asserting_is_rejected(make_project: ProjectFactory) -> None:
     """It failed with None and True by an error, and was sealed: it passes with any value."""
@@ -116,54 +93,3 @@ def test_a_test_that_reads_without_asserting_is_rejected(make_project: ProjectFa
     ) in error
     assert "en los Dados" not in error
     assert false_greens(root, _OBJECT_ORACLE) == []
-
-
-# An order: it records the invoice and returns nothing. The Given calls it; what the scenario
-# checks is the total, which the code already computes.
-_ORDER = (
-    "\n\ndef registrar(importe: float) -> None:\n"
-    '    """Registrar."""\n'
-    "    raise NotImplementedError\n"
-)
-_ORDER_DONE = _ORDER.replace("raise NotImplementedError", "return None")
-_GIVEN = "def factura(importe):\n    return importe\n"
-
-
-@pytest.mark.mechanism("oracle/stub-impostors")
-def test_a_test_whose_stub_is_an_order_in_a_given_goes_to_the_interface(
-    make_project: ProjectFactory,
-) -> None:
-    """It passes with every constant, as a right one would, and is not rejected (F64). But the
-    order does nothing the scenario checks: an implementation that does nothing meets it, so what
-    the interface proves of the code that already existed leaves it sealed unchecked (S60)."""
-    root = make_project()
-    _code_already_meets(
-        root, GOOD_3.replace("return importe < 0", "raise NotImplementedError") + _ORDER
-    )
-    driver = DRIVER.replace(
-        _GIVEN, "def factura(importe):\n    iva.registrar(importe)\n    return importe\n"
-    )
-    assert driver != DRIVER
-
-    def implement(task: AgentTask, _scenario_id: str, _attempt: int) -> None:
-        write(task.cwd, MODULE_PATH, GOOD_3 + _ORDER_DONE)
-
-    agent = Agent(driver=_driver_over_the_code(driver), impl=implement)
-
-    outcome = run_lictor(root, agent)
-
-    assert outcome == Outcome(0), agent.calls
-    assert events_of(root, "driver.rejected") == []
-    [measured] = events_of(root, "driver.measured")
-    stub = measured["data"]["stubs"]["IVA-001"]
-    assert (stub["outcome"], stub["interface"], stub["verdict"]) == (
-        "a_la_interfaz",
-        "probado",
-        "sin_comprobar",
-    )
-    [red] = [p for p in (root / ".lictor" / "runs").glob("*/driver/*-red") if p.is_dir()]
-    assert (red / "stubs-interfaz-menos" / "acceptance.xml").is_file()
-    [sealed] = events_of(root, "driver.sealed")
-    assert sealed["data"]["stub_unchecked"] == ["IVA-001", "IVA-002"]
-    assert set(green_ids(root)) == {"IVA-001", "IVA-002", "IVA-003"}
-    assert false_greens(root) == []

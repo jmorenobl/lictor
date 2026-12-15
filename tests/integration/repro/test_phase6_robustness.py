@@ -71,7 +71,7 @@ def test_d21_timeout_is_bounded_with_an_orphan_holding_stdout(
     assert detached.alive("huérfano"), "esperó al huérfano que sujetaba stdout"
 
 
-@pytest.mark.mechanism("agent/prompt-content")
+@pytest.mark.mechanism("agent/prompt-content", pr=True)
 def test_d27_gherkin_docstring_does_not_truncate_the_scenario(tmp_path: Path) -> None:
     (tmp_path / "a.feature").write_text(DOCSTRING_FEATURE, encoding="utf-8")
     scenario = Scenario(ScenarioId("IVA-1"), "uno", "a.feature", 5)

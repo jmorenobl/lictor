@@ -270,6 +270,42 @@ def test_condense_error_reason_goes_before_the_cases() -> None:
     assert condensed.index("el motivo") < condensed.index("test_a")
 
 
+def test_e12_current_scenario_survives_many_pending() -> None:
+    """e12 (phase 2 of the audit): the failing scenario's reason and assertion survive 29 more."""
+    long_trace = "\n".join(f"traza {line}" for line in range(40))
+    cases = [
+        TestCaseResult(
+            f"test_iva_{index:03d}",
+            status="failure",
+            message="NotImplementedError",
+            details=long_trace,
+        )
+        for index in range(1, 30)
+    ]
+    cases.append(
+        TestCaseResult("test_iva_030", status="failure", message="assert 3 == 4 CLAVE", details="x")
+    )
+
+    condensed = condense_error("acceptance", "Escenario IVA-030 no pasó", cases)
+
+    assert "no pasó" in condensed
+    assert "CLAVE" in condensed
+
+
+def test_e12_regression_reason_is_kept() -> None:
+    cases = [TestCaseResult("test_iva_001", status="failure", message="m")]
+    condensed = condense_error(
+        "acceptance", "Regresión detectada en escenario verde previo: IVA-001", cases
+    )
+    assert "Regresión" in condensed
+
+
+def test_e12_assertion_line_survives_long_details() -> None:
+    details = "\n".join(f"    línea {line}" for line in range(30)) + "\nE   assert 110.1 == 110"
+    cases = [TestCaseResult("t", status="error", details=details)]
+    assert "E   assert" in condense_error("x", "", cases)
+
+
 def test_condense_error_without_reason_or_cases_is_the_header() -> None:
     assert condense_error("x", "") == "Falló x"
 

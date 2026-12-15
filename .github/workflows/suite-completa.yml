@@ -151,10 +151,34 @@ jobs:
         with:
           version: "0.12.18"
       # Each job against its budget, without the critical path of a pull request: these run apart.
-      # It only warns. Failing when the median of the last five nights passes a budget turns on
-      # with step 3 of the CI's plan, once the repro cases a PR leaves out come down a level:
-      # macOS takes 75-80 min against 60 today (docs/internals/testing.md).
+      # It only warns, as the trend below does for now.
       - env:
           GH_TOKEN: ${{ github.token }}
           JOBS_ENDPOINT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
         run: uv run --no-project --with defusedxml python scripts/ci_budget.py apart-jobs "$JOBS_ENDPOINT"
+
+  # The nightly's trend: the median of a job's last five nights against its budget
+  # (docs/internals/testing.md). It warns until `TREND_FAILS` in ci_budget.py turns on; then it
+  # fails the night. Only the scheduled night: called by release.yml the event is the tag's push
+  # and this skips, so a slow week never stops a release; one slow night means nothing.
+  trend:
+    name: Tendencia del presupuesto
+    needs: [full, toolchains, supply-chain]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.18"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: uv run --no-project --with defusedxml python scripts/ci_budget.py trend "$REPO" "$RUN_ID"

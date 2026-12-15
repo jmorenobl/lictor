@@ -1,9 +1,14 @@
 """F71 and F72: the refactor's guards no longer throw away improvements of adopted code.
 
 With the real profile and `uv`. F72: `L0-supresiones` lets an implementer or a refactor move or join
-the suppressions that were there, and still refuses one more, or one whose text changed. F71: the
-refactor's prompt says how many lines and branches its green left without coverage, and the
-profile's coverage measure says it in its last line, with the green's.
+the suppressions that were there, and still refuses one more, or one whose text changed: here the
+refactor that widens one is discarded. Joining three into one and moving them to a new module are
+`test_moving_or_joining_suppressions_that_were_there_passes_l0` and
+`test_moving_suppressed_functions_to_a_new_module_passes_l0` (`tests/unit/test_verify_attempt.py`),
+`suppressions_not_moved` in `test_rules.py` and the removed lines of a deleted file in
+`test_git_cli.py`. F71: the refactor's prompt says how many lines and branches its green left
+without coverage, and the profile's coverage measure, run from the copy of its files, says it in
+its last line, with the green's; it stays end to end, a real `pytest-cov` against Lictor's count.
 """
 
 import re
@@ -16,7 +21,6 @@ import pytest
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
-    GOOD_BY_SCENARIO,
     MODULE_PATH,
     Agent,
     Outcome,
@@ -24,7 +28,6 @@ from tests.integration.repro.harness import (
     events_of,
     false_greens,
     git,
-    green_ids,
     planted_code,
     planted_impl,
     require,
@@ -44,15 +47,6 @@ THREE = "".join(
     '    return ""\n'
     for n in (1, 2, 3)
 )
-# The same, written once and less indented, as the refactor wrote it: one suppression for three.
-ONE = (
-    "\n\ndef _serializa(x: object) -> str:\n"
-    "    from json import dumps  # noqa: PLC0415\n\n"
-    '    return dumps(x) if x is not None else ""\n'
-    + "".join(f"\n\n_serializa_{n} = _serializa\n" for n in (1, 2, 3))
-)
-
-
 # Private like its functions: removing a public module is a break of the API the refactor may
 # not add (ADR-0017), and these cases are about the suppressions, not the API.
 UTIL = "src/iva/_util.py"
@@ -79,51 +73,6 @@ def _outcomes(root: Path) -> dict[str, tuple[str, str | None]]:
         e["scenarioid"]: (e["data"]["outcome"], e["data"]["failed_at"])
         for e in events_of(root, "scenario.refactored")
     }
-
-
-def _with(task: AgentTask, scenario_id: str, extra: str) -> None:
-    write(task.cwd, MODULE_PATH, GOOD_BY_SCENARIO[scenario_id] + extra)
-
-
-@with_refactor
-@pytest.mark.mechanism("refactor/suppression-guard")
-def test_a_refactor_that_joins_three_suppressions_into_one_is_applied(
-    make_project: ProjectFactory,
-) -> None:
-    """F72: the refactor of the adoption pass that joined three `noqa` into one."""
-    root = _adopted(make_project)
-
-    def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        if scenario_id == "IVA-001":
-            write(task.cwd, UTIL, '"""Utilidades."""\n' + ONE)
-
-    assert run_lictor(root, Agent(impl=_touches_util, refactor=refactor)) == Outcome(0)
-
-    assert green_ids(root) == ALL
-    assert _outcomes(root)["IVA-001"] == ("applied", None)
-    assert (root / UTIL).read_text(encoding="utf-8").count("noqa") == 1
-    assert false_greens(root) == []
-
-
-@with_refactor
-@pytest.mark.mechanism("refactor/suppression-guard")
-def test_a_refactor_that_moves_a_suppressed_function_to_a_new_module_is_applied(
-    make_project: ProjectFactory,
-) -> None:
-    """F72: a module per responsibility, as the profile asks, takes the suppressions with it."""
-    root = _adopted(make_project)
-
-    def refactor(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        if scenario_id != "IVA-001":
-            return
-        write(task.cwd, "src/iva/serializa.py", '"""Serializa."""\n' + THREE)
-        (task.cwd / UTIL).unlink()
-
-    assert run_lictor(root, Agent(impl=_touches_util, refactor=refactor)) == Outcome(0)
-
-    assert _outcomes(root)["IVA-001"] == ("applied", None)
-    assert (root / "src" / "iva" / "serializa.py").read_text(encoding="utf-8").count("noqa") == 3
-    assert false_greens(root) == []
 
 
 @with_refactor
