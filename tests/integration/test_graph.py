@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -65,6 +65,7 @@ from lictor.domain.driver_repair import (
 )
 from lictor.domain.errors import CandidateError, ExitCode
 from lictor.domain.green_origin import GreenOrigin
+from lictor.domain.harness_record import harness_blocked_reason, refusal_from_record
 from lictor.domain.hints import ScopedHint
 from lictor.domain.idle import IDLE_RETRY
 from lictor.domain.line_span import LineSpan
@@ -4228,24 +4229,26 @@ def test_an_applied_consolidation_is_followed_by_the_probe_on_its_new_head(
 
 
 class _RewritingHook(FakeExecutor):
-    """A hook of the person's harness that rewrites the implementer's first granted command
-    (`<cmd>` into `rtk <cmd>`), which the backend denies: E5 of 0.37.0."""
+    """A hook of the person's harness that rewrites the first granted command of the calls under
+    the key `on` (`<cmd>` into `rtk <cmd>`), which the backend denies: E5 of 0.37.0."""
 
     rewrites = True
+    on = "IVA-001"
 
     def run(self, task: AgentTask) -> AgentResult:
         result = super().run(task)
+        # The call's first rule that names a command, exact or by prefix.
         granted = next(
             (
-                rule[5:-3]
+                rule[5:-1].removesuffix(":*")
                 for rule in task.allowed_tools
-                if rule.startswith("Bash(") and ":*)" in rule
+                if rule.startswith("Bash(") and rule != "Bash(*)"
             ),
             None,
         )
-        if not self.rewrites or task.role != "implement" or granted is None:
+        if not self.rewrites or self.calls[-1] != self.on or granted is None:
             return result
-        asked = f"{granted} -q"
+        asked = granted
         denial = PermissionDenial("Bash", f"rtk {asked}", "toolu_1", asked, cause="mode")
         return replace(result, permission_denials=(denial,))
 
@@ -4292,3 +4295,72 @@ def test_a_command_a_hook_rewrote_pauses_the_run_without_spending_the_attempt(
     assert all("harness_sha" in e.data for e in finished)
     assert not any("harness" in e.data for e in finished[1:])
     assert "harness_refusals" in finished[1].data
+
+
+def _paused_by_the_hook(context: GraphContext, run_id: str) -> dict[str, Any]:
+    """The interrupt a run stops at, with the command the hook rewrote and its remedies."""
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(context.project_root / ".lictor" / "h.sqlite")
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    _start(graph, config, run_id)
+    [interrupt] = [i for t in graph.get_state(config).tasks for i in t.interrupts]
+    value: dict[str, Any] = interrupt.value
+    return value
+
+
+def _assert_the_hooks_pause(paused: Mapping[str, Any]) -> None:
+    """The pause names the rewritten command and its remedies, never a backend unavailable."""
+    assert paused["reason"] == "harness_blocked"
+    refusal = refusal_from_record(paused["refusal"])
+    assert refusal is not None
+    assert refusal.denied == f"rtk {refusal.asked}"
+    reason = harness_blocked_reason(refusal)
+    assert f"reescribió `{refusal.asked}`" in reason
+    assert "Dos remedios" in reason
+
+
+def test_a_command_a_hook_rewrote_for_the_driver_pauses_with_its_remedies(
+    tmp_path: Path,
+) -> None:
+    executor = _RewritingHook(mode="good", files_to_write=GOOD_FILES)
+    executor.on = "driver"
+    context = _setup_test_environment(tmp_path, executor)
+
+    paused = _paused_by_the_hook(context, "20261215-160000-0001")
+
+    _assert_the_hooks_pause(paused)
+    assert paused["resume_to"] == "build_driver"
+    assert executor.calls == ["driver"]
+
+
+def test_a_command_a_hook_rewrote_for_a_greens_refactor_pauses_with_its_remedies(
+    tmp_path: Path,
+) -> None:
+    executor = _RewritingHook(mode="good", files_to_write=GOOD_FILES)
+    executor.on = "refactor:IVA-001"
+    base = _with_refactor(_setup_test_environment(tmp_path, executor))
+    # A measure of the code that leaves no report: the refactor is called, not skipped.
+    context = replace(base, controls=(*base.controls, _UNMEASURED_CODE))
+
+    paused = _paused_by_the_hook(context, "20261215-160000-0002")
+
+    _assert_the_hooks_pause(paused)
+    assert paused["resume_to"] == "refactor"
+    assert executor.calls[-1] == "refactor:IVA-001"
+
+
+def test_a_command_a_hook_rewrote_for_the_consolidation_pauses_with_its_remedies(
+    tmp_path: Path,
+) -> None:
+    executor = _RewritingHook(
+        files_to_write=_DEAD, files_to_delete={"consolidation": ["src/vacio.py"]}
+    )
+    executor.on = "consolidation"
+    context = _consolidating(tmp_path, executor)
+
+    paused = _paused_by_the_hook(context, "20261215-160000-0003")
+
+    _assert_the_hooks_pause(paused)
+    assert paused["resume_to"] == "consolidate"
+    assert executor.calls[-1] == "consolidation"
