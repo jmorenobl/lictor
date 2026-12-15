@@ -126,4 +126,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           JOBS_ENDPOINT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
-        run: uv run --no-project --with defusedxml python scripts/ci_budget.py full-suite-jobs "$JOBS_ENDPOINT"
+        run: uv run --no-project --with defusedxml python scripts/ci_budget.py apart-jobs "$JOBS_ENDPOINT"
