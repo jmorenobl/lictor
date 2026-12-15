@@ -23,6 +23,17 @@ en su significado se anota en «Cambiado».
   el primero ya no cuenta lo que ya se cumplía. Solo lo que prueba la interfaz al final del run o
   `lictor register` va sin `origin`: su `moment` ya dice cuándo. El evento deja de llevar `with`
   y `after_refactor`, que `origin` sustituye.
+- **Un intento que no cambia nada para su escenario con su motivo** (enmienda de la ADR-0004).
+  En encina, 23 de 27 intentos fallidos acabaron en `L0-sin-cambios`, y 15 eran preguntas a una
+  persona escritas en la respuesta, que Lictor no lee: cada una gastó un intento. Ahora un
+  intento que termina su turno sin cambiar nada ni declarar un conflicto se reintenta una vez,
+  con un aviso que pide implementar y, si falta una decisión, declararla con la marca; el segundo
+  seguido deja el escenario en cuarentena `sin_cambios` sin gastar los intentos que quedan. Una
+  llamada cortada (`max_turns`) no cuenta. Toda cuarentena cuyo último intento no cambió nada
+  enseña en `report.md` el final de lo que respondió el agente. `implement.md` dice que una
+  decisión que la especificación no fija se declara con la marca, en `reason`, y el código 11
+  cubre también ese hueco. La skill avisa de no poner en `hints` reglas como «para y di qué falta
+  decidir».
 
 ## [0.35.0] - 2026-12-11
 

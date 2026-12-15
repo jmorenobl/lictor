@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from lictor.domain.errors import SpecError
 
@@ -191,6 +191,10 @@ class AgentTask:
 
 # `not_started`: the backend's process couldn't be launched, so no model was ever called.
 AgentStatus = Literal["ok", "error", "auth", "max_turns", "rate_limited", "timeout", "not_started"]
+# The statuses of a call whose agent finished its turn: only then did it stop of its own accord.
+# A refactor that finished and changed nothing had nothing to improve (ADR-0010), and an attempt
+# that finished, changed nothing and declared nothing is idle (amendment of ADR-0004, 0.36.0).
+FINISHED_TURN: Final[frozenset[str]] = frozenset({"ok"})
 # What a call means for the run, once its status and what it left in the copy are read.
 AgentSignal = Literal["ok", "spec_conflict", "rate_limited", "unavailable", "error", "rejected"]
 CostKind = Literal["notional_subscription", "estimated"]

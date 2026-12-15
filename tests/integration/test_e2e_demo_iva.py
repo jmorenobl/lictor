@@ -303,6 +303,8 @@ def test_e2e_demo_iva_fail_mode_quarantines(tmp_path: Path) -> None:
         "mode": "fail",
         "files_to_write": {
             "driver": DRIVER_FILES,
+            # A change that doesn't meet it: one that changed nothing would be idle (0.36.0).
+            "fail:implement": {"src/iva/borrador.py": "BORRADOR = 1\n"},
         },
     }
     repo = _setup_demo_iva_repo(tmp_path, fake_config)
@@ -312,6 +314,30 @@ def test_e2e_demo_iva_fail_mode_quarantines(tmp_path: Path) -> None:
 
     report_text = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "intentos agotados" in report_text
+
+
+def test_an_agent_that_answers_in_prose_and_changes_nothing_stops_as_sin_cambios(
+    tmp_path: Path,
+) -> None:
+    """Amendment of ADR-0004 (0.36.0): the terminal, the report and `status --json` tell it."""
+    repo = _setup_demo_iva_repo(
+        tmp_path, {"mode": "idle", "files_to_write": {"driver": DRIVER_FILES}}
+    )
+
+    res = runner.invoke(app, ["run", "--cwd", str(repo)])
+
+    assert res.exit_code == 30
+    lines = res.stderr.splitlines()
+    assert "IVA-001: el intento 1 terminó sin cambios y sin declarar un conflicto." in lines
+    assert any(
+        line.startswith("IVA-001: en cuarentena (sin_cambios), 2 llamadas") for line in lines
+    )
+    report = (repo / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **IVA-001**: sin_cambios (2 intentos sin cambios ni declaración al final)" in report
+    assert "Lo que respondió el agente, sin que Lictor lo lea:" in report
+    assert "  Dime cuál de las dos salidas eliges y sigo." in report
+    payload = json.loads(runner.invoke(app, ["status", "--json", "--cwd", str(repo)]).stdout)
+    assert payload["reasons"]["IVA-001"] == "sin_cambios"
 
 
 def test_e2e_demo_iva_cheat_mode_reverts_protected_file(tmp_path: Path) -> None:

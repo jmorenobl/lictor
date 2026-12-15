@@ -81,6 +81,8 @@ class ImplementScenarioRequest:
     guarded_ids: Sequence[str] = ()
     last_error: str | None = None
     failed_at: str | None = None
+    # Idle attempts in a row before this one (amendment of ADR-0004, 0.36.0): told how to stop.
+    idle_attempts: int = 0
     prompt_template: str | None = None
     agent_failures: int = 0
     last_agent_status: AgentStatus | None = None
@@ -273,7 +275,7 @@ def _error_block(request: ImplementScenarioRequest) -> str:
         return block
     failure = (
         f"El intento anterior falló en {request.failed_at or 'verificación'}:\n"
-        f"{error_for_agent(request.failed_at, request.last_error)}"
+        f"{error_for_agent(request.failed_at, request.last_error, idle=request.idle_attempts > 0)}"
     )
     return f"{block}\n{failure}".strip()
 

@@ -148,6 +148,7 @@ from lictor.domain.excluded import (
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import ScopedHint
+from lictor.domain.idle import answer_excerpt, idle_note, idle_streak, quarantine_class
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     AgentResult,
@@ -289,6 +290,9 @@ class GraphState(TypedDict, total=False):
     attempt_slot: int
     last_error: str | None
     last_failed_at: str | None
+    # Idle attempts in a row of the current scenario (amendment of ADR-0004, 0.36.0): written by
+    # `verify` from the state it read, no reducer, so repeating it after a cut writes the same.
+    idle_attempts: int
     last_verify: dict[str, Any] | None
     attempt_tree: str | None
     anchor: dict[str, str]
@@ -1116,6 +1120,7 @@ class _GraphNodes:
                     "rejected_paths": [],
                     "last_error": None,
                     "last_failed_at": None,
+                    "idle_attempts": 0,
                     "last_agent_status": None,
                     "refactor_of": None,
                     "refactor_outcome": None,
@@ -1173,6 +1178,7 @@ class _GraphNodes:
                     conventions=self.ctx.conventions,
                     last_error=state.get("last_error"),
                     failed_at=state.get("last_failed_at"),
+                    idle_attempts=state.get("idle_attempts", 0),
                     agent_failures=state.get("agent_failures", 0),
                     last_agent_status=state.get("last_agent_status"),
                     forbidden_paths=self.ctx.forbidden_paths,
@@ -1237,6 +1243,7 @@ class _GraphNodes:
             "last_verify": {"ok": False, "failed_at": failed_at, "condensed_error": error},
             "last_error": error,
             "last_failed_at": failed_at,
+            "idle_attempts": 0,  # rejected before any verification: not idle
             "failures": [*state.get("failures", []), None],
             "attempt_signs": [*state.get("attempt_signs", []), None],
             "rejected_paths": [*state.get("rejected_paths", []), None],
@@ -1280,7 +1287,8 @@ class _GraphNodes:
         )
 
         verify_duration = verification_duration(res.controls, res.acceptance)
-        self._verified(state, current_id, "implement", state.get("attempt", 0), res)
+        idle = idle_streak(state.get("idle_attempts", 0), state.get("agent_signal"), res.failed_at)
+        self._verified(state, "implement", state.get("attempt", 0), res, idle=idle)
         discarded = list(res.reverted_files) if res.failed_at == "L0-rutas" else None
         rejected_paths = [*state.get("rejected_paths", []), discarded]
         needed = (
@@ -1307,6 +1315,7 @@ class _GraphNodes:
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
+            "idle_attempts": idle,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
             **_baseline_of(res),
@@ -1487,7 +1496,7 @@ class _GraphNodes:
                 person_waits=_person_waits(state),
             )
         )
-        self._verified(state, current_id, "refactor", self._green_slot(state), res)
+        self._verified(state, "refactor", self._green_slot(state), res)
         if not res.ok:
             record = RefactorRecord(
                 current_id, "discarded", self._green_slot(state), failed_at=res.failed_at
@@ -1550,15 +1559,16 @@ class _GraphNodes:
         }
 
     def _verified(
-        self, state: GraphState, sid: str, role: str, attempt: int, res: VerifyResult
+        self, state: GraphState, role: str, attempt: int, res: VerifyResult, *, idle: int = 0
     ) -> None:
-        """Record how a verification ended, an attempt's or a refactor's."""
+        """Record how the current scenario's verification ended, an attempt's or a refactor's,
+        and whether an attempt was idle, with the idle attempts in a row it makes (0.36.0)."""
         self.ctx.event_log.append(
             new_event(
                 self.ctx.clock,
                 VERIFY_FINISHED,
                 state["run_id"],
-                scenario_id=sid,
+                scenario_id=state.get("current"),
                 data={
                     "role": role,
                     "attempt": attempt,
@@ -1577,6 +1587,7 @@ class _GraphNodes:
                     **_held_passed(state, res),
                     # The second run before its collaterals turned green (ADR-0026).
                     **({"waited": res.waited.record()} if res.waited else {}),
+                    **({"idle": idle} if idle else {}),
                 },
             )
         )
@@ -1593,17 +1604,10 @@ class _GraphNodes:
         if not current_id:
             return {}
 
-        failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
         same = _never_moved(state, current_id)
         conflict = conflict_stands(state)
-        reason: QuarantineReason = "intentos agotados"
-        details = state.get("last_error") or ""
-        if conflict:
-            reason, details = _conflict_quarantine(state, current_id)
-        elif suspicious_driver(failures, self.ctx.paths_driver):
-            reason = "driver_sospechoso"
-            origin = next(f[1] for f in reversed(failures) if f is not None)
-            details = f"{_SUSPICIOUS_DRIVER.format(sid=current_id, origin=origin)}\n{details}"
+        idle = state.get("idle_attempts", 0)
+        reason, details = _quarantine_reason(state, current_id, conflict, self.ctx.paths_driver)
         details, told = _told_same_as_red(state, current_id, same, conflict, details)
         details = _told_waiting(state, current_id, details)
         broken = (state.get("last_verify") or {}).get("guarded_broken") or []
@@ -1618,6 +1622,9 @@ class _GraphNodes:
                 reason=reason,
                 details=details,
                 same_as_red=same,
+                # The last attempt was idle: the person reads what the agent answered (0.36.0).
+                idle_attempts=idle,
+                answer=_idle_answer(state, self.ctx.error_max_chars),
             )
         )
         return {
@@ -1863,6 +1870,36 @@ def _green_of(
     record = records[sid]
     green = {"commit": record.commit, "by_lictor": record.by_lictor, "run": record.run}
     return {"green": {**green, "asserted_by": record.asserted_by}}
+
+
+def _quarantine_reason(
+    state: GraphState, sid: str, conflict: bool, paths_driver: Sequence[str]
+) -> tuple[QuarantineReason, str]:
+    """Why the scenario goes to quarantine, by `quarantine_class`'s precedence, and its text."""
+    failures = [(f[0], f[1]) if f else None for f in state.get("failures", [])]
+    idle = state.get("idle_attempts", 0)
+    kind = quarantine_class(
+        conflict=conflict, idle_attempts=idle, suspicious=suspicious_driver(failures, paths_driver)
+    )
+    details = state.get("last_error") or ""
+    if kind == "conflict":
+        return _conflict_quarantine(state, sid)
+    if kind == "sin_cambios":
+        return "sin_cambios", f"{idle_note(idle)}\n{details}"
+    if kind == "driver_sospechoso":
+        origin = next(f[1] for f in reversed(failures) if f is not None)
+        return (
+            "driver_sospechoso",
+            f"{_SUSPICIOUS_DRIVER.format(sid=sid, origin=origin)}\n{details}",
+        )
+    return "intentos agotados", details
+
+
+def _idle_answer(state: GraphState, max_chars: int) -> str | None:
+    """The end of the agent's last answer when its last attempt was idle (0.36.0), else None."""
+    if not state.get("idle_attempts", 0):
+        return None
+    return answer_excerpt(state.get("agent_detail") or "", max_chars)
 
 
 def _conflict_quarantine(state: GraphState, sid: str) -> tuple[QuarantineReason, str]:

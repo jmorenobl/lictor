@@ -1546,3 +1546,14 @@ def test_status_tells_what_the_person_did_not_assert() -> None:
     lines = _status([], values, progress)
 
     assert "Verdes: 1 de 2. En cuarentena: 0. Pendientes: 1 (1 sin afirmar)." in lines
+
+
+def test_an_idle_attempt_is_told_as_one_not_as_a_failure() -> None:
+    """0.36.0: it changed nothing and declared nothing; the quarantine says the rest."""
+    event = _verified("A-001", 1, ok=False, failed_at="L0-sin-cambios")
+    idle = replace(event, data={**event.data, "idle": 1})
+
+    assert RunProgress().observe(idle) == [
+        "A-001: el intento 1 terminó sin cambios y sin declarar un conflicto."
+    ]
+    assert RunProgress().observe(event) == ["A-001: el intento 1 falló en L0-sin-cambios."]

@@ -17,6 +17,7 @@ from lictor.domain.controls import AgentFix, CommandControl, ControlMode, Reader
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
 from lictor.domain.hints import ScopedHint
+from lictor.domain.idle import IDLE_RETRY
 from lictor.domain.model import (
     AgentResult,
     AgentStatus,
@@ -230,6 +231,27 @@ def test_retry_prompt_says_the_agent_ran_out(
     prompt = executor.run.call_args.args[0].prompt
     assert note in prompt
     assert "fallo de L2" in prompt
+
+
+def test_the_retry_after_an_idle_attempt_hears_how_to_stop(tmp_path: Path) -> None:
+    """0.36.0: «no cambia nada» told an agent that asked in prose nothing it could use."""
+    _, executor, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        last_error="Falló L0-sin-cambios\n\nEl intento no cambia nada",
+        failed_at="L0-sin-cambios",
+        idle_attempts=1,
+    )
+    _, plain, _ = _execute(
+        tmp_path / "otro",
+        AgentResult(status="ok"),
+        last_error="Falló L0-sin-cambios\n\nEl intento no cambia nada",
+        failed_at="L0-sin-cambios",
+    )
+
+    assert IDLE_RETRY in executor.run.call_args.args[0].prompt
+    assert "El intento no cambia nada" not in executor.run.call_args.args[0].prompt
+    assert IDLE_RETRY not in plain.run.call_args.args[0].prompt
 
 
 def test_error_block_is_shown_even_if_a_failed_call_kept_the_attempt_at_zero(

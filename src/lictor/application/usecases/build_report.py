@@ -385,13 +385,29 @@ def _quarantine_lines(info: dict[str, Any]) -> list[str]:
         return ["- *Ningún escenario en cuarentena.*"]
     lines: list[str] = []
     for q_id, q_data in sorted(info["quarantines"].items()):
-        lines.append(f"- **{q_id}**: {q_data['reason']}")
+        lines.append(f"- **{q_id}**: {q_data['reason']}{_idle_count(q_data.get('idle_attempts'))}")
         if q_data.get("last_error"):
             lines.extend(["  ```", f"  {q_data['last_error']}", "  ```"])
+        lines.extend(_answer_lines(q_data.get("answer")))
     if any(m.declared for *_, m in info["driver_measures"]):
         # The stubs a quarantined scenario still has carry Lictor's mark in the branch (ADR-0021).
         lines.append(f"- *{QUARANTINED_STUBS_NOTE}*")
     return lines
+
+
+def _idle_count(idle: object) -> str:
+    """How many attempts in a row ended idle, as the quarantine's event counted them (0.36.0)."""
+    if not isinstance(idle, int) or isinstance(idle, bool) or idle < 1:
+        return ""
+    return f" ({idle} {'intento' if idle == 1 else 'intentos'} sin cambios ni declaración al final)"
+
+
+def _answer_lines(answer: object) -> list[str]:
+    """The end of the agent's last answer, when its last attempt was idle: for the person only."""
+    if not isinstance(answer, str) or not answer.strip():
+        return []
+    body = [f"  {line}" for line in answer.splitlines()]
+    return ["  Lo que respondió el agente, sin que Lictor lo lea:", "  ```", *body, "  ```"]
 
 
 def _red_check_lines(info: dict[str, Any]) -> list[str]:
@@ -1499,6 +1515,9 @@ class BuildReport:
             info["quarantines"][sid] = {
                 "reason": str(ev.data.get("reason", "cuarentena")),
                 "last_error": str(ev.data.get("last_error") or ev.data.get("details") or ""),
+                # The idle attempts in a row, and what the agent answered last (0.36.0).
+                "idle_attempts": ev.data.get("idle_attempts"),
+                "answer": ev.data.get("answer"),
             }
 
     @staticmethod

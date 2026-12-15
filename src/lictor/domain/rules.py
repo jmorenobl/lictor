@@ -11,7 +11,9 @@ from typing import Any, Final, Literal
 
 from lictor.domain.errors import AmbiguousMappingError, DriverError, ExitCode
 from lictor.domain.excluded import excluded_for, to_assert_left, to_assert_outcome
+from lictor.domain.idle import IDLE_RETRY
 from lictor.domain.model import (
+    FINISHED_TURN,
     AgentSignal,
     AgentStatus,
     CoverageScore,
@@ -761,13 +763,18 @@ IMPLEMENT_AGAIN = "Implementa el escenario de nuevo."
 NO_COMMITS = "El repositorio no tiene commits: haz el primero."
 
 
-def error_for_agent(failed_at: str | None, error: str, then: str = IMPLEMENT_AGAIN) -> str:
+def error_for_agent(
+    failed_at: str | None, error: str, then: str = IMPLEMENT_AGAIN, *, idle: bool = False
+) -> str:
     """What the next prompt says of a failed attempt, and after it `then`, what to do.
 
     A failure at `L0-estado` names files the agent never sees, in `.lictor/` and `.git`: the list
     would accuse it of something it can't do, and anything that reads the checkpoint while it works
-    can cause one. The journal (`state.tampered`) and the evidence keep the names.
+    can cause one. The journal (`state.tampered`) and the evidence keep the names. An `idle`
+    attempt (amendment of ADR-0004, 0.36.0) hears how to stop instead of «no cambia nada».
     """
+    if idle:
+        return IDLE_RETRY
     if failed_at != "L0-estado":
         return error
     return f"{STATE_CHANGED_OUTSIDE_COPY} {then}" if then else STATE_CHANGED_OUTSIDE_COPY
@@ -1210,7 +1217,7 @@ def classify_agent(
         return "spec_conflict"
     if unreadable:
         return "rejected"
-    return "ok" if status == "ok" else "error"
+    return "ok" if status in FINISHED_TURN else "error"
 
 
 def keeps_attempt(signal: AgentSignal, failures: int) -> bool:

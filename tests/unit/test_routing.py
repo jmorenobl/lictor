@@ -379,3 +379,32 @@ def test_only_a_verification_can_be_ok() -> None:
 
 def test_an_empty_resume_target_resumes_the_implementation() -> None:
     assert route_pause({"resume_to": ""}) == "implement"
+
+
+_IDLE_VERIFY = {"ok": False, "failed_at": "L0-sin-cambios", "judged": True}
+
+
+@pytest.mark.parametrize(
+    ("idle", "attempt", "max_attempts", "route"),
+    [
+        (0, 1, 1, "quarantine"),
+        (1, 1, 1, "quarantine"),  # one attempt only: out of attempts, not `sin_cambios`
+        (1, 1, 2, "implement"),  # the first idle attempt is retried once
+        (2, 2, 2, "quarantine"),
+        (1, 1, 5, "implement"),
+        (2, 2, 5, "quarantine"),  # the second in a row stops, with three attempts left
+        (0, 3, 5, "implement"),  # real work in between broke the streak
+        (1, 4, 5, "implement"),
+    ],
+)
+def test_route_verify_stops_after_idle_attempts_in_a_row(
+    idle: int, attempt: int, max_attempts: int, route: str
+) -> None:
+    """Amendment of ADR-0004 (0.36.0): two idle attempts in a row stop, whatever is left."""
+    state = {
+        "agent_signal": "ok",
+        "last_verify": _IDLE_VERIFY,
+        "attempt": attempt,
+        "idle_attempts": idle,
+    }
+    assert route_verify(state, max_attempts=max_attempts) == route

@@ -30,7 +30,10 @@ FakeMode = Literal[
     "conflict_unformed",  # the mark followed by prose, without the shape
     "rate_limit",
     "crash",
+    "idle",  # ends its turn asking a person in prose: no change, no mark (0.36.0)
 ]
+# What the mode `idle` answers: a question no one reads, as in encina's first run.
+IDLE_ANSWER = "No he cambiado nada.\nDime cuál de las dos salidas eliges y sigo."
 FakeEffect = Callable[[AgentTask, str | None, int], AgentStatus | None]
 _SCENARIO_TAG_RE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)")
 _CONFLICT_REASON = "Escenario imposible o contradictorio con la especificación"
@@ -147,6 +150,8 @@ class FakeExecutor:
             return "ok", declaration_in(answer), answer
         if mode == "rate_limit":
             return "rate_limited", None, "API rate limit reached"
+        if mode == "idle":
+            return "ok", None, IDLE_ANSWER
         return "ok", None, "Fake execution completed"
 
     def _mode_of(self, role: AgentRole, scenario_id: str | None) -> FakeMode:
