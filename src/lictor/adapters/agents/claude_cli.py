@@ -57,6 +57,11 @@ _NO_BACKGROUND_TASKS = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 _KEPT_CLAUDE_VARIABLES = frozenset({"CLAUDE_CONFIG_DIR"})
 # What the caller's virtual environment says, which is Lictor's and not the project's.
 _CALLER_VENV_VARIABLES = ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT")
+# Where the CLI loads the harness of a call from, in any folder of the copy (0.37.0, P3): the
+# project's settings, hooks, subagents, skills and commands (`.claude`), its instructions
+# (`CLAUDE.md`, `CLAUDE.local.md`, and `AGENTS.md` through the built-in `cc-plugin-agents-md`)
+# and its MCP servers, which start under `-p` (`.mcp.json`).
+HARNESS_ROOTS: Final = (".claude", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json")
 
 
 def _parsed_events(stdout: str) -> Iterator[dict[str, Any]]:
@@ -491,6 +496,10 @@ class ClaudeCLI:
         stderr_path = raw_path.with_suffix(".stderr.log")
         stderr_path.write_text(stderr, encoding="utf-8", errors="replace")
         return stderr_path
+
+    def harness_roots(self) -> tuple[str, ...]:
+        """The paths the CLI loads the harness from: only a person changes them."""
+        return HARNESS_ROOTS
 
     def run(self, task: AgentTask) -> AgentResult:
         """Run claude -p for the given task and map the output to AgentResult."""

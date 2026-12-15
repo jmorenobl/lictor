@@ -51,6 +51,7 @@ from lictor.domain.rules import (
     guarded_quarantine_note,
     guarded_regression,
     guidance_conflicts,
+    harness_exempt_message,
     impostor_problem,
     impostor_source,
     integrated_files,
@@ -2010,6 +2011,88 @@ def test_routes_rejected_lists_the_paths_and_says_what_to_do() -> None:
         "cumplir sin ellos, repite exactamente el mismo cambio y Lictor parará para pedírselo a "
         "una persona; si no hacen falta, no los toques."
     )
+
+
+_ROOTS = (".claude", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json")
+
+
+def test_routes_rejected_on_the_harness_says_only_a_person_configures_the_agent() -> None:
+    message = routes_rejected([".claude/settings.json", "uv.lock"], harness=_ROOTS)
+
+    assert message == (
+        "Archivos modificados fuera de las rutas permitidas: .claude/settings.json, uv.lock. "
+        "Las instrucciones y la configuración del agente las cambia solo una persona "
+        "(.claude/settings.json). Si lo deja una herramienta de tu arnés y no el agente, "
+        "ignóralo en el `.gitignore` del proyecto. Esos cambios se han descartado: solo una "
+        "persona puede hacerlos. Si el escenario no se puede cumplir sin ellos, repite "
+        "exactamente el mismo cambio y Lictor parará para pedírselo a una persona; si no hacen "
+        "falta, no los toques."
+    )
+
+
+@pytest.mark.parametrize(
+    ("paths", "named"),
+    [
+        (["src/iva/claude.md"], "src/iva/claude.md"),  # what macOS opens as CLAUDE.md
+        (["src/.Claude/agents/x.md", "src/a.py"], "src/.Claude/agents/x.md"),
+        (["tests/acceptance/AGENTS.md"], "tests/acceptance/AGENTS.md"),
+        ([".mcp.json", "docs/CLAUDE.local.md"], ".mcp.json, docs/CLAUDE.local.md"),
+    ],
+)
+def test_routes_rejected_names_each_path_of_the_harness(paths: list[str], named: str) -> None:
+    assert f"solo una persona ({named})." in routes_rejected(paths, harness=_ROOTS)
+
+
+@pytest.mark.parametrize("path", ["src/claude.py", "docs/MCP.json", "src/CLAUDE.mdx"])
+def test_routes_rejected_outside_the_harness_says_nothing_of_it(path: str) -> None:
+    assert "configuración del agente" not in routes_rejected([path], harness=_ROOTS)
+
+
+def test_insisting_on_a_harness_root_is_a_persons_change() -> None:
+    rejected: list[list[str] | None] = [[".claude/settings.json"], [".claude/settings.json"]]
+
+    assert paths_only_a_person_can_change(rejected, ["tests/acceptance"]) == [
+        ".claude/settings.json"
+    ]
+
+
+@pytest.mark.parametrize(
+    "exempt", [["CLAUDE.md"], ["conftest.py", "claude.md"], ["*.md"], [".claude"], ["*"]]
+)
+def test_a_driver_exemption_over_a_harness_root_is_refused(exempt: list[str]) -> None:
+    message = harness_exempt_message(exempt, _ROOTS)
+
+    assert message is not None
+    assert "`driver_exempt_paths`" in message
+    assert "solo una persona" in message
+
+
+def test_the_refusal_names_only_the_exemptions_over_a_root() -> None:
+    message = harness_exempt_message(["conftest.py", "AGENTS.md"], _ROOTS)
+
+    assert message is not None
+    assert message.startswith("El perfil exime al driver de AGENTS.md en")
+
+
+@pytest.mark.parametrize(
+    ("exempt", "roots"),
+    [
+        (["conftest.py"], _ROOTS),
+        ([], _ROOTS),
+        (["CLAUDE.md"], ()),
+        (["claude.py", "mcp.json"], _ROOTS),
+        # A root that is a pattern: what an exemption names may match it from either side.
+        (["conftest.py"], ("*.md",)),
+    ],
+)
+def test_a_driver_exemption_outside_the_harness_loads(
+    exempt: list[str], roots: tuple[str, ...]
+) -> None:
+    assert harness_exempt_message(exempt, roots) is None
+
+
+def test_a_root_given_as_a_pattern_refuses_what_it_matches() -> None:
+    assert harness_exempt_message(["NOTES.md"], ("*.md",)) is not None
 
 
 @pytest.mark.parametrize(

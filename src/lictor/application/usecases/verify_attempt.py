@@ -171,6 +171,9 @@ class VerifyAttemptRequest:
     attempt: int = 1
     acceptance_failure_exit_codes: Sequence[int] = (1,)
     forbidden_paths: Sequence[str] = ()
+    # The backend's harness roots, already among `forbidden_paths`: here only for `L0-rutas` to
+    # tell the agent that a rejected path configures it (0.37.0, P3).
+    harness_roots: Sequence[str] = ()
     banned_patterns: Sequence[str] = ()
     tree: str | None = None
     link: MapLink = "name"
@@ -670,7 +673,7 @@ class VerifyAttempt:
         ]
 
         if forbidden:
-            err = routes_rejected(forbidden, req.paths_driver, generated)
+            err = routes_rejected(forbidden, req.paths_driver, generated, req.harness_roots)
             return self._fail(req, _Failure("L0-rutas", err, reverted_files=tuple(forbidden)))
         return VerifyResult(ok=True)
 

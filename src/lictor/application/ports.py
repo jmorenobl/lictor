@@ -48,6 +48,16 @@ class Executor(Protocol):
         """Execute an agent task and return the result."""
         ...
 
+    def harness_roots(self) -> tuple[str, ...]:
+        """The paths the backend loads its harness from: instructions, settings, MCP servers.
+
+        Patterns with the meaning of `forbidden_paths` (each path component, ignoring case). An
+        attempt that changed them would reconfigure every call after its commit, which no gate
+        judges, so no role may write them (0.37.0, P3). A backend that declares none protects
+        none of its harness.
+        """
+        ...
+
 
 @runtime_checkable
 class EventLog(Protocol):

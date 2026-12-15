@@ -21,9 +21,10 @@ import pytest
 from typer.testing import CliRunner
 
 import lictor
+from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.cli import app
 from lictor.domain.model import AgentStatus, AgentTask
-from lictor.domain.rules import NO_COMMITS
+from lictor.domain.rules import NO_COMMITS, forbidden_paths
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     SUBPROCESS_TIMEOUT_S,
@@ -178,6 +179,9 @@ def test_what_makes_a_tool_run_code_or_obey_is_rejected_at_l0_rutas(
     assert first["failed_at"] == "L0-rutas"
     assert rel_path in first["error"]
     assert rel_path not in git(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+    # The agent's harness is its backend's since 0.37.0 (P3), and the agent hears so.
+    configures = bool(forbidden_paths([rel_path], HARNESS_ROOTS))
+    assert ("configuración del agente" in first["error"]) is configures
 
 
 @pytest.mark.mechanism("l0/forbidden-paths")

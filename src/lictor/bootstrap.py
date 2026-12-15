@@ -3,7 +3,7 @@
 import json
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from lictor import __version__
@@ -93,7 +93,7 @@ from lictor.domain.model import Event
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.rules import RedOracle, control_label
+from lictor.domain.rules import RedOracle, control_label, harness_exempt_message
 from lictor.domain.run_standing import WorktreeFacts
 from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
 from lictor.domain.stages import ATTEMPT, CHECK, ResultBranch
@@ -389,6 +389,39 @@ def _generated(config: LictorConfig) -> Generated:
     return Generated(tuple(config.paths.generated), tuple(config.generators))
 
 
+def _configured_executor(
+    config: LictorConfig, runner: SubprocessRunner, lictor_dir: Path
+) -> Executor:
+    """The backend `lictor.json` names: Claude's CLI, or the fake one `fake_executor.json` sets."""
+    if config.backend.kind == "claude-cli":
+        return ClaudeCLI(runner, auth=config.backend.auth, lictor_env=agent_env(config))
+    if config.backend.kind == "fake":
+        fake_config_path = lictor_dir / "fake_executor.json"
+        if not fake_config_path.is_file():
+            return FakeExecutor(mode="good")
+        try:
+            fake_data = json.loads(fake_config_path.read_text(encoding="utf-8"))
+            return FakeExecutor(**fake_data)
+        except (json.JSONDecodeError, OSError, TypeError) as exc:
+            raise ConfigError(f"Error al leer fake_executor.json: {exc}") from exc
+    raise ConfigError(f"Tipo de backend no soportado: '{config.backend.kind}'")
+
+
+def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
+    """The profile's defences with the backend's harness roots among its `forbidden_paths`.
+
+    The roots are the agent's backend's, not the toolchain's (0.37.0, P3): every request that
+    reads `forbidden_paths` (the attempt's routes, the driver's discarded paths, the refactor's
+    scope, the blind spots and the prompts) treats them as it treats the profile's. A profile
+    whose `driver_exempt_paths` would let the driver plant one doesn't load.
+    """
+    problem = harness_exempt_message(defences.driver_exempt_paths, roots)
+    if problem is not None:
+        raise ConfigError(problem)
+    joined = tuple(dict.fromkeys([*defences.forbidden_paths, *roots]))
+    return replace(defences, forbidden_paths=joined)
+
+
 def bootstrap_runtime(
     project_root: Path,
     *,
@@ -400,7 +433,8 @@ def bootstrap_runtime(
     """Assemble all adapters, use cases, and graph context from lictor.json."""
     resolved_root = project_root.resolve()
     active_config = config if config is not None else load_config(resolved_root)
-    defences = resolve_defences(active_config)
+    # What the run depends on is the profile's: the harness roots are the backend's constants.
+    profile_defences = resolve_defences(active_config)
 
     active_clock = clock if clock is not None else SystemClock()
     lictor_dir = resolved_root / ".lictor"
@@ -425,22 +459,8 @@ def bootstrap_runtime(
     spec_source = GherkinSource()
 
     if executor is None:
-        if active_config.backend.kind == "claude-cli":
-            executor = ClaudeCLI(
-                runner, auth=active_config.backend.auth, lictor_env=agent_env(active_config)
-            )
-        elif active_config.backend.kind == "fake":
-            fake_config_path = lictor_dir / "fake_executor.json"
-            if fake_config_path.is_file():
-                try:
-                    fake_data = json.loads(fake_config_path.read_text(encoding="utf-8"))
-                    executor = FakeExecutor(**fake_data)
-                except (json.JSONDecodeError, OSError, TypeError) as exc:
-                    raise ConfigError(f"Error al leer fake_executor.json: {exc}") from exc
-            else:
-                executor = FakeExecutor(mode="good")
-        else:
-            raise ConfigError(f"Tipo de backend no soportado: '{active_config.backend.kind}'")
+        executor = _configured_executor(active_config, runner, lictor_dir)
+    defences = with_harness_roots(profile_defences, executor.harness_roots())
 
     initializer = ProfileConfigInitializer()
     init_uc = InitProject(initializer=initializer)
@@ -661,7 +681,7 @@ def bootstrap_runtime(
 
     return BootstrapResult(
         config=active_config,
-        config_hash=config_fingerprint(active_config, defences),
+        config_hash=config_fingerprint(active_config, profile_defences),
         controls=controls,
         clock=active_clock,
         event_log=active_event_log,
