@@ -8,12 +8,14 @@ from lictor.domain.head_controls import (
     driver_control_problem,
     driver_controls,
     driver_controls_note,
+    head_api_broken,
     head_control_problem,
     head_not_started,
     head_tampered,
     not_measured_yet,
     stub_tolerance_warning,
 )
+from lictor.domain.reports import ApiBreak, ApiComparison, ApiReport
 
 
 def test_a_control_failing_on_head_is_named_with_its_error_and_where_its_output_is() -> None:
@@ -104,4 +106,33 @@ def test_a_persons_control_on_the_drivers_commit_is_told_to_tolerate_stubs() -> 
     )
     assert stub_tolerance_warning(["arquitectura"]).startswith(
         "'arquitectura' bloquea cada intento y corre también"
+    )
+
+
+_BROKEN = ApiComparison(
+    ApiReport(()),
+    "0123456789abcdef",
+    broken=(
+        ApiBreak("p.prestar", "removed", detail="ya no existe"),
+        ApiBreak("p.Socio.alta", "removed", detail="ya no existe"),
+    ),
+)
+
+
+def test_what_head_breaks_of_the_api_blocks_every_attempt_and_says_how_to_go_on() -> None:
+    """H4 of 0.20.0: when `api` blocks, only the person can accept the breaks or change it."""
+    assert head_api_broken(_BROKEN, "v1.0", blocks=True) == (
+        "HEAD ya rompe 2 nombres de la API pública respecto a «v1.0» (0123456789ab), sin "
+        "aceptar:\n- `p.prestar`: ya no existe\n- `p.Socio.alta`: ya no existe\n"
+        "Con el control 'api' en block, cada intento fallaría haga lo que haga el agente: "
+        "acepta esas roturas en `api.accepted` de lictor.json, o pon 'api' en measure."
+    )
+
+
+def test_what_head_breaks_of_a_measured_api_only_warns_of_new_breaks() -> None:
+    one = replace(_BROKEN, broken=_BROKEN.broken[:1])
+
+    assert head_api_broken(one, "main", blocks=False) == (
+        "HEAD ya rompe 1 nombre de la API pública respecto a «main» (0123456789ab), sin "
+        "aceptar:\n- `p.prestar`: ya no existe\nEl run solo avisará de lo que rompa de nuevo."
     )

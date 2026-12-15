@@ -4,11 +4,15 @@ import pytest
 
 from lictor.domain.basic_stub_proof import VariantFact
 from lictor.domain.driver_measures import (
+    Crowded,
     DeclaredMeasure,
     DriverMeasures,
     InterfaceMeasure,
     RedMeasure,
     StubMeasure,
+    crowded_from_record,
+    crowded_record,
+    crowded_text,
     interface_measures,
     lone_catches,
     measures_from_record,
@@ -483,3 +487,61 @@ def test_the_tests_that_ended_otherwise_alone_are_recorded_in_order() -> None:
     assert measures_record(measured)["apart"] == ["B-2", "B-1"]
     assert measures_record(DriverMeasures(red={}, apart=()))["apart"] == []
     assert measures_record(DriverMeasures(red={}))["apart"] is None
+
+
+_CROWDED = (Crowded("impostor-1-solos", 1, 17), Crowded("interfaz-mas", 2, 17))
+
+
+def test_the_runs_that_weren_t_alone_read_back_as_they_were_written() -> None:
+    measures = DriverMeasures(red={}, crowded=_CROWDED)
+    record = measures_record(measures)
+
+    assert record["crowded"] == [
+        {"run": "impostor-1-solos", "told": 1, "ran": 17},
+        {"run": "interfaz-mas", "told": 2, "ran": 17},
+    ]
+    assert measures_from_record(record) == measures
+    assert crowded_from_record(crowded_record(_CROWDED)) == _CROWDED
+
+
+def test_a_record_without_the_runs_that_weren_t_alone_reads_as_none_crowded() -> None:
+    record = measures_record(DriverMeasures(red={}))
+    del record["crowded"]
+
+    found = measures_from_record(record)
+
+    assert found is not None
+    assert found.crowded == ()
+    assert crowded_from_record(None) == ()
+
+
+@pytest.mark.parametrize(
+    "crowded",
+    [
+        "impostor-1-solos",
+        ["impostor-1-solos"],
+        [{"run": 1, "told": 1, "ran": 17}],
+        [{"run": "r", "told": "1", "ran": 17}],
+        [{"run": "r", "told": 1, "ran": None}],
+        [{"run": "r", "told": 1}],
+    ],
+)
+def test_a_record_of_the_runs_that_weren_t_alone_off_its_schema_reads_as_none(
+    crowded: object,
+) -> None:
+    record = {**measures_record(DriverMeasures(red={})), "crowded": crowded}
+
+    assert measures_from_record(record) is None
+    assert crowded_from_record(crowded) is None
+
+
+def test_the_runs_that_weren_t_alone_are_told_as_a_fact() -> None:
+    assert crowded_text(()) is None
+    assert crowded_text(_CROWDED[:1]) == (
+        "Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: "
+        "`impostor-1-solos` corrió 17 tests de 1."
+    )
+    assert crowded_text(_CROWDED) == (
+        "Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: "
+        "`impostor-1-solos` corrió 17 tests de 1, `interfaz-mas` corrió 17 tests de 2."
+    )

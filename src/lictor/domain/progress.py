@@ -33,6 +33,12 @@ from lictor.domain.declared_conflict import (
     finished_line,
     sealed_line,
 )
+from lictor.domain.driver_measures import (
+    PROBE_CROWDED,
+    crowded_from_record,
+    crowded_text,
+    measures_from_record,
+)
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.model import Event
@@ -441,6 +447,8 @@ class RunProgress:
             "lictor.agent.started.v1": self._agent_started,
             "lictor.agent.finished.v1": self._agent_finished,
             VERIFY_FINISHED: self._verify_finished,
+            "lictor.driver.measured.v1": self._driver_measured,
+            PROBE_CROWDED: self._probe_crowded,
             "lictor.driver.rejected.v1": self._driver_rejected,
             "lictor.driver.sealed.v1": self._driver_sealed,
             "lictor.scenario.reopened.v1": lambda event: [
@@ -554,6 +562,19 @@ class RunProgress:
         failed_at = event.data.get("failed_at")
         where = f" en {failed_at}" if failed_at else ""
         return [*fixed, f"{attempt} falló{where}."]
+
+    @staticmethod
+    def _driver_measured(event: Event) -> list[str]:
+        """The runs told to judge tests alone that ran more of them (0.36.0); nothing else."""
+        measures = measures_from_record(event.data)
+        told = crowded_text(measures.crowded) if measures is not None else None
+        return [f"⚠ driver: {told}"] if told else []
+
+    @staticmethod
+    def _probe_crowded(event: Event) -> list[str]:
+        """The same of the probe at the end of the run (0.36.0)."""
+        told = crowded_text(crowded_from_record(event.data.get("crowded")) or ())
+        return [f"⚠ prueba del final: {told}"] if told else []
 
     def _driver_rejected(self, event: Event) -> list[str]:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")

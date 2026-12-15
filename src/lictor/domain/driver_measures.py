@@ -9,7 +9,7 @@ and the proof of the interface. They decide nothing themselves.
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
-from typing import Literal, TypeGuard, get_args
+from typing import Final, Literal, TypeGuard, get_args
 
 from lictor.domain.basic_stub_proof import (
     BasicOutcome,
@@ -112,6 +112,16 @@ class InterfaceMeasure:
 
 
 @dataclass(frozen=True)
+class Crowded:
+    """A run told to judge some tests alone whose report had more (0.36.0): the plugin couldn't
+    tell those tests apart, and the whole acceptance ran, as long as a whole run."""
+
+    run: str  # its evidence directory, as `impostor-1-solos`
+    told: int  # the tests it was told to run
+    ran: int  # the cases its report had
+
+
+@dataclass(frozen=True)
 class DriverMeasures:
     """Every measure of one red check of a fresh driver; None where its impostor didn't run."""
 
@@ -126,6 +136,9 @@ class DriverMeasures:
     # The new tests that failed with their red's signature under every constant (S69): a warning
     # at the seal would fire on each of them. None: no constant ran. Recorded, never judged.
     same_as_red: tuple[str, ...] | None = None
+    # The runs told to judge tests alone that ran more of them. Empty: each was alone, or none
+    # was told to.
+    crowded: tuple[Crowded, ...] = ()
 
 
 def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
@@ -248,6 +261,7 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "given": _section(measures.given, _given_record),
         "apart": None if measures.apart is None else list(measures.apart),
         "same_as_red": None if measures.same_as_red is None else list(measures.same_as_red),
+        "crowded": crowded_record(measures.crowded),
     }
 
 
@@ -325,9 +339,51 @@ def measures_from_record(raw: object) -> DriverMeasures | None:
             _optional(raw.get("interface"), _interface_from),
             _optional(raw.get("declared"), _declared_from),
             _optional(raw.get("given"), _given_from),
+            crowded=_crowded_from(raw.get("crowded")),
         )
     except _UnreadableSectionError:
         return None
+
+
+def _crowded_from(raw: object) -> tuple[Crowded, ...]:
+    """The runs that weren't alone, as `measures_record` wrote them; none if absent."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise _UnreadableSectionError
+    found: list[Crowded] = []
+    for entry in raw:
+        run, told, ran = (entry.get(k) if isinstance(entry, dict) else None for k in _CROWDED)
+        if not (isinstance(run, str) and isinstance(told, int) and isinstance(ran, int)):
+            raise _UnreadableSectionError
+        found.append(Crowded(run, told, ran))
+    return tuple(found)
+
+
+_CROWDED: Final = ("run", "told", "ran")
+# The probe at the end of a run that ran more than the tests it was told to (0.36.0).
+PROBE_CROWDED: Final = "lictor.assertion.crowded.v1"
+
+
+def crowded_record(crowded: Sequence[Crowded]) -> list[dict[str, object]]:
+    """The runs that weren't alone, as the journal keeps them."""
+    return [{"run": c.run, "told": c.told, "ran": c.ran} for c in crowded]
+
+
+def crowded_from_record(raw: object) -> tuple[Crowded, ...] | None:
+    """Read back what `crowded_record` wrote; None if it doesn't follow its schema."""
+    try:
+        return _crowded_from(raw)
+    except _UnreadableSectionError:
+        return None
+
+
+def crowded_text(crowded: Sequence[Crowded]) -> str | None:
+    """What the report and the terminal say of the runs that weren't alone, if any (0.36.0)."""
+    if not crowded:
+        return None
+    runs = ", ".join(f"`{c.run}` corrió {c.ran} tests de {c.told}" for c in crowded)
+    return f"Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: {runs}."
 
 
 class _UnreadableSectionError(Exception):

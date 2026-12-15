@@ -7,6 +7,7 @@ import pytest
 
 from lictor import cli
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
+from lictor.domain.driver_measures import Crowded, DriverMeasures, measures_record
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import ConflictDeclaration, Event
 from lictor.domain.progress import (
@@ -19,6 +20,7 @@ from lictor.domain.progress import (
     duration_text,
     id_ranges,
     node_text,
+    person_tests_of,
     status_text,
     to_assert_line,
 )
@@ -228,6 +230,26 @@ def test_a_rejected_driver_says_how_long_its_red_took() -> None:
         "driver: el intento 1 se rechazó (sobrevive; rojo en 1 min 15 s: aceptación 9 s; "
         "interfaz 16 s en 2 ejecuciones)."
     ]
+
+
+def test_the_terminal_warns_of_runs_told_to_be_alone_that_ran_more() -> None:
+    """0.36.0: what the report says, also as it happens, of the red check and the probe."""
+    crowded = DriverMeasures(red={}, crowded=(Crowded("impostor-1-solos", 1, 17),))
+    measured = _event("driver.measured", attempt=1, **measures_record(crowded))
+    alone = _event("driver.measured", attempt=1, **measures_record(DriverMeasures(red={})))
+    probe = _event("assertion.crowded", crowded=[{"run": "interfaz-mas", "told": 1, "ran": 3}])
+
+    assert RunProgress().observe(measured) == [
+        "⚠ driver: Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: "
+        "`impostor-1-solos` corrió 17 tests de 1."
+    ]
+    assert RunProgress().observe(alone) == []
+    assert RunProgress().observe(_event("driver.measured", attempt=1)) == []
+    assert RunProgress().observe(probe) == [
+        "⚠ prueba del final: Ejecuciones que debían juzgar solos los tests nuevos y corrieron "
+        "más: `interfaz-mas` corrió 3 tests de 1."
+    ]
+    assert RunProgress().observe(_event("assertion.crowded", crowded="x")) == []
 
 
 def test_a_green_says_its_attempt_time_and_cost() -> None:
@@ -1452,6 +1474,34 @@ def test_status_of_a_run_waiting_for_an_assertion() -> None:
     )
     assert any("`lictor run --branch f10 --assert <ID>`" in line for line in lines)
     assert any("`lictor run --branch f10 --no-assert`" in line for line in lines)
+
+
+def test_the_persons_tests_that_wait_come_from_the_state() -> None:
+    """ADR-0026: by class name, those whose scenario isn't green yet, with what held them."""
+    waits = {
+        "B": [{"control": "people", "classname": "tests.b", "name": "test_b"}],
+        "A": [{"control": "people", "classname": "tests.a", "name": "test_a"}],
+    }
+
+    def view(values: dict[str, Any]) -> StatusView:
+        return StatusView(
+            run_id="R1",
+            next_nodes=[],
+            values=values,
+            progress=RunProgress(),
+            by_hand=frozenset(),
+            max_attempts=3,
+            max_driver_attempts=2,
+        )
+
+    found = person_tests_of(
+        view({"person_waits": waits, "person_held": {"B": "falla"}}), {"A": "green"}
+    )
+
+    assert found == [{"classname": "tests.b", "control": "people", "waits": "B", "held": "falla"}]
+    held_badly = view({"person_waits": waits, "person_held": ["B"]})
+    assert person_tests_of(held_badly, {})[1]["held"] is None
+    assert person_tests_of(view({}), {}) == []
 
 
 def test_status_tells_an_asserted_green_apart() -> None:

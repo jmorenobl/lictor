@@ -987,7 +987,7 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
             },
         ),
         (lictor_doubles.__file__, {"collections", "math", "pytest", "sys"}),
-        (lictor_targets.__file__, {"collections", "json", "os", "pytest", "typing"}),
+        (lictor_targets.__file__, {"collections", "json", "os", "pytest", "re", "typing"}),
         (lictor_complexity.__file__, {"ast", "collections", "json", "pathlib", "sys"}),
         (
             lictor_api.__file__,
