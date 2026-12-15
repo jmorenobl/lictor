@@ -1183,7 +1183,15 @@ def test_check_red_sealed_driver_registers_a_collateral_green_in_the_baseline(
     assert (call.kwargs["parent"], call.kwargs["empty"]) == ("head", True)
     vcs.advance_head.assert_called_once_with("registro", expected="head")
     [green] = _events(event_log, "lictor.scenario.green.v1")
-    assert (green.scenarioid, green.data) == ("IVA-002", {"commit": "registro", "collateral": True})
+    # The code the red check found already met it: no work of the run did (0.36.0).
+    assert (green.scenarioid, green.data) == (
+        "IVA-002",
+        {
+            "commit": "registro",
+            "collateral": True,
+            "origin": {"kind": "before_run", "commit": "head"},
+        },
+    )
     assert _events(event_log, "lictor.driver.rejected.v1") == []
 
 
@@ -2103,7 +2111,12 @@ def test_check_red_a_new_scenario_the_code_already_met_is_a_proved_collateral(
     [green] = _events(event_log, "lictor.scenario.green.v1")
     assert (green.scenarioid, green.data) == (
         "IVA-002",
-        {"commit": "registro", "collateral": True, "proof": "interface"},
+        {
+            "commit": "registro",
+            "collateral": True,
+            "proof": "interface",
+            "origin": {"kind": "before_run", "commit": "driver"},
+        },
     )
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
     assert sealed.data["already_met"] == ["IVA-002"]

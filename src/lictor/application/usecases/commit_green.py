@@ -13,6 +13,7 @@ from lictor.application.ports import Clock, EventLog, Vcs
 from lictor.domain.declared_conflict import conflict_owners
 from lictor.domain.errors import CandidateError
 from lictor.domain.generated import is_generated
+from lictor.domain.green_origin import implemented_by
 from lictor.domain.model import Candidate, ScenarioId
 from lictor.domain.rewritten import (
     DRIVER_COMMIT_MESSAGE,
@@ -84,6 +85,7 @@ class CommitGreen:
 
         # With collaterals the candidate is the empty commit chained on top of the scenario's own,
         # and each green names the commit whose `Scenario:` trailer names it, as git history does.
+        # A collateral also names the scenario's own commit, whose tree turned it green (0.36.0).
         own = self.vcs.parent_of(candidate.sha) if request.collateral else candidate.sha
         attempts: dict[str, object] = {"attempt": request.attempt, "attempts": request.attempt}
         if request.fixed:
@@ -91,9 +93,13 @@ class CommitGreen:
         attempts |= self._rewritten_data(request, candidate.parent, own)
         self._green(request, own, candidate.tree, sid_str, attempts)
         for collateral in request.collateral:
-            data: dict[str, object] = {"attempt": 0, "collateral": True}
+            data: dict[str, object] = {
+                "attempt": 0,
+                "collateral": True,
+                "origin": implemented_by(own, sid_str).record(),
+            }
             if collateral in request.released:
-                data |= {"quarantined": request.released[collateral], "with": sid_str}
+                data["quarantined"] = request.released[collateral]
             self._green(request, candidate.sha, candidate.tree, collateral, data)
 
         return CommitGreenResult(commit_sha=candidate.sha, scenario_commit=own)

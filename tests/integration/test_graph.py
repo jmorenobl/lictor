@@ -60,6 +60,7 @@ from lictor.domain.driver_repair import (
     RepairBase,
 )
 from lictor.domain.errors import ExitCode
+from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.hints import ScopedHint
 from lictor.domain.model import (
     AgentResult,
@@ -429,7 +430,7 @@ def _run_to_the_end(context: GraphContext, run_id: str) -> dict[str, Any]:
     graph = create_graph(
         context, checkpointer=get_sqlite_saver(context.project_root / ".lictor" / "c.sqlite")
     )
-    return cast(
+    final = cast(
         dict[str, Any],
         graph.invoke(
             {"run_id": run_id, "config_hash": "h", "driver_attempts": 0, "status": {}},
@@ -437,6 +438,25 @@ def _run_to_the_end(context: GraphContext, run_id: str) -> dict[str, Any]:
             durability=DURABILITY,
         ),
     )
+    _collaterals_name_their_origin(context.project_root)
+    return final
+
+
+def _collaterals_name_their_origin(root: Path) -> None:
+    """0.36.0: every collateral green of the run's own steps names a readable origin; only a
+    proof at the end of the run or by `lictor register` (`moment`) has none."""
+    journal = root / ".lictor" / "journal.jsonl"
+    if not journal.exists():
+        return
+    events = [json.loads(line) for line in journal.read_text("utf-8").splitlines() if line]
+    for event in events:
+        data = event.get("data") or {}
+        if event["type"] != "lictor.scenario.green.v1" or not data.get("collateral"):
+            continue
+        if "moment" in data:
+            assert "origin" not in data, event
+        else:
+            assert GreenOrigin.of(data.get("origin")) is not None, event
 
 
 def test_the_implementer_hears_the_acceptance_narrowed_to_its_scenario(tmp_path: Path) -> None:
@@ -678,9 +698,49 @@ def test_a_quarantine_a_later_greens_tree_makes_pass_leaves_it_and_the_run_exits
             "attempt": 0,
             "collateral": True,
             "quarantined": "intentos agotados",
-            "with": "IVA-002",
+            # IVA-002's own commit, under the empty one that registers IVA-001 (0.36.0).
+            "origin": {
+                "kind": "implementation",
+                "commit": context.vcs.parent_of(context.vcs.get_head_sha()),
+                "scenario": "IVA-002",
+            },
         }
     ]
+
+
+def test_a_scenario_a_sealed_drivers_red_check_finds_met_is_green_before_the_run(
+    tmp_path: Path,
+) -> None:
+    """0.36.0: a second run, with the driver sealed, finds IVA-002 met by code a person committed
+    between runs: green at the red check, `origin` before the run, never a sibling's collateral."""
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-002": "fail"},
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "fail": {"src/iva.py": "# IVA-001: OK\n"},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+        },
+    )
+    context = _setup_test_environment(tmp_path, executor)
+    first = _run_to_the_end(context, "20261215-100000-0001")
+    assert first["status"] == {"IVA-001": "green", "IVA-002": "quarantined"}
+    (tmp_path / "src" / "iva.py").write_text("# IVA-001: OK\n# IVA-002: OK\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "fix: a mano"], cwd=tmp_path, check=True)
+    head = context.vcs.get_head_sha()
+    calls = len(executor.calls)
+
+    second_run = "20261215-110000-0002"
+    second = _run_to_the_end(context, second_run)
+
+    assert second["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    assert executor.calls[calls:] == [], "neither the sealed driver nor IVA-002 is called"
+    [green] = [
+        e.data
+        for e in context.event_log.events(run_id=second_run)
+        if e.type == "lictor.scenario.green.v1"
+    ]
+    assert green["origin"] == {"kind": "before_run", "commit": head}
 
 
 class _FormattingRunner(DynamicTestRunner):

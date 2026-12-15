@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from lictor import cli
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import ConflictDeclaration, Event
@@ -275,6 +276,112 @@ def test_collateral_greens_go_on_one_line_once_they_end() -> None:
     assert progress.collateral == ["A-002", "A-003"]
 
 
+def _by(kind: str, commit: str, scenario: str) -> dict[str, str]:
+    return {"kind": kind, "commit": commit, "scenario": scenario}
+
+
+def test_each_collateral_names_the_commit_that_turned_it_green_and_its_scenario() -> None:
+    """0.36.0: a line per commit, so the person reads whose work each collateral was."""
+    progress = RunProgress()
+
+    held = _lines(
+        progress,
+        _event(
+            "scenario.green",
+            "A-003",
+            collateral=True,
+            origin=_by("implementation", "db4787d0", "A-002"),
+        ),
+        _event(
+            "scenario.green",
+            "A-004",
+            collateral=True,
+            origin=_by("implementation", "db4787d0", "A-002"),
+        ),
+        _event(
+            "scenario.green", "A-005", collateral=True, origin=_by("refactor", "fe12abc9", "A-002")
+        ),
+    )
+
+    assert held == []
+    assert progress.flush() == [
+        "A-003, A-004: verdes colaterales por db4787d, de A-002, sin llamar al agente.",
+        "A-005: verde colateral por fe12abc, del refactor de A-002, sin llamar al agente.",
+    ]
+    assert progress.collateral == ["A-003", "A-004", "A-005"]
+    assert progress.origins["A-005"].kind == "refactor"
+
+
+def test_a_green_the_code_met_before_the_run_is_no_collateral() -> None:
+    """0.36.0: a sealed driver's test passing at the red check is a weak scenario, not a
+    sibling's work: it counts with those already met."""
+    progress = RunProgress()
+    before = {"kind": "before_run", "commit": "aaaaaaa1"}
+
+    _lines(
+        progress,
+        _event("scenario.green", "A-002", collateral=True, origin=before),
+        _event("scenario.green", "A-003", collateral=True, origin=before),
+        _event("scenario.green", "A-004", collateral=True, proof="interface", origin=before),
+    )
+
+    assert progress.flush() == [
+        "A-002, A-003: ya se cumplían antes del run: sus tests, del driver sellado, ya pasaban, "
+        "sin llamar al agente.",
+        "A-004: ya se cumplía; su test comprueba el resultado, sin llamar al agente.",
+    ]
+    assert (progress.collateral, progress.already_met) == ([], ["A-002", "A-003", "A-004"])
+
+
+def test_a_single_green_the_code_met_before_the_run_is_singular() -> None:
+    progress = RunProgress()
+    progress.observe(
+        _event(
+            "scenario.green",
+            "A-002",
+            collateral=True,
+            origin={"kind": "before_run", "commit": "aaaaaaa1"},
+        )
+    )
+
+    assert progress.flush() == [
+        "A-002: ya se cumplía antes del run: su test, del driver sellado, ya pasaba, sin llamar "
+        "al agente."
+    ]
+    assert progress.already_met_sealed == ["A-002"]
+
+
+def test_status_tells_a_green_the_code_met_before_the_run_from_one_the_interface_proved() -> None:
+    """0.36.0: both are «ya se cumplía»; only the interface's was proved by an impostor."""
+    before = {"kind": "before_run", "commit": "aaaaaaa1"}
+    progress = _folded(
+        _spec("A-001", "A-002"),
+        _event("scenario.green", "A-001", collateral=True, origin=before),
+        _event("scenario.green", "A-002", collateral=True, proof="interface", origin=before),
+    )
+    status = {"A-001": "green", "A-002": "green"}
+    view = StatusView(
+        run_id="R1",
+        next_nodes=[],
+        values={"status": status},
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+
+    lines = describe_status(view)
+    payload = cli._status_payload(view, [])
+
+    assert lines[lines.index("Escenarios:") + 1 :] == [
+        "  - A-001: verde (ya se cumplía antes del run)",
+        "  - A-002: verde (ya se cumplía)",
+    ]
+    assert payload["greens"]["already_met"] == ["A-001", "A-002"]
+    assert payload["greens"]["already_met_sealed"] == ["A-001"]
+    assert payload["greens"]["origins"]["A-001"] == {"kind": "before_run", "commit": "aaaaaaa1"}
+
+
 def test_a_single_collateral_green_is_singular_and_flush_releases_it() -> None:
     progress = RunProgress()
     progress.observe(_event("scenario.green", "A-002", collateral=True))
@@ -389,13 +496,13 @@ def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_o
             "A-001",
             collateral=True,
             quarantined="intentos agotados",
-            **{"with": "A-002"},
+            origin={"kind": "implementation", "commit": "db4787d1", "scenario": "A-002"},
         ),
         _event("run.finished", exit_code=0),
     )
 
     assert lines[-2:] == [
-        "A-001: sale de cuarentena (intentos agotados): pasa con el código de A-002.",
+        "A-001: sale de cuarentena (intentos agotados): en verde por db4787d, de A-002.",
         "Total: 0 llamadas, 0,00 $; 2 en verde, 0 en cuarentena, 1 pendiente.",
     ]
     assert progress.quarantined == []
@@ -412,11 +519,13 @@ def test_a_quarantine_a_refactor_makes_pass_says_so() -> None:
             "A-001",
             collateral=True,
             quarantined="spec_conflict",
-            after_refactor="A-002",
+            origin={"kind": "refactor", "commit": "1a2b3c4d", "scenario": "A-002"},
         )
     )
 
-    assert lines == ["A-001: sale de cuarentena (spec_conflict): pasa tras el refactor de A-002."]
+    assert lines == [
+        "A-001: sale de cuarentena (spec_conflict): en verde por 1a2b3c4, del refactor de A-002."
+    ]
 
 
 def test_lictors_fix_of_an_attempt_is_told_with_its_verification() -> None:
@@ -532,7 +641,12 @@ def test_status_of_a_run_in_progress_names_the_scenario_and_its_attempt() -> Non
         _finished(None, 0.07, 10),
         _finished("A-001", 0.05, 10),
         _event("scenario.green", "A-001", attempt=1),
-        _event("scenario.green", "A-002", collateral=True),
+        _event(
+            "scenario.green",
+            "A-002",
+            collateral=True,
+            origin={"kind": "implementation", "commit": "db4787d0", "scenario": "A-001"},
+        ),
         _finished("A-003", 0.01, 10),
     )
     values = {
@@ -551,7 +665,7 @@ def test_status_of_a_run_in_progress_names_the_scenario_and_its_attempt() -> Non
         "Agente: 3 llamadas, 0,13 $ (driver: 1 llamada, 0,07 $).",
         "Escenarios:",
         "  - A-001: verde (implementado)",
-        "  - A-002: verde (colateral)",
+        "  - A-002: verde (colateral por db4787d, de A-001)",
         "  - A-003: pendiente (en curso)",
         "  - A-004: pendiente",
     ]

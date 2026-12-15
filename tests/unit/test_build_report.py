@@ -736,17 +736,40 @@ def test_report_says_when_nothing_was_reopened_or_reregistered(tmp_path: Path) -
 
 
 def test_report_lists_collateral_greens(tmp_path: Path) -> None:
-    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "IVA-002", "name": "R"}]})
+    """0.36.0: each names the commit that turned it green and its scenario, or its refactor."""
+    ids = ["IVA-001", "IVA-002", "IVA-003"]
+    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": i, "name": "R"} for i in ids]})
     green = _event(
         "lictor.scenario.green.v1",
-        {"commit": "c" * 40, "attempt": 0, "collateral": True},
+        {
+            "commit": "c" * 40,
+            "attempt": 0,
+            "collateral": True,
+            "origin": {"kind": "implementation", "commit": "db4787d" + "0" * 33, "scenario": "X-1"},
+        },
         "IVA-002",
     )
+    after_refactor = _event(
+        "lictor.scenario.green.v1",
+        {
+            "commit": "e" * 40,
+            "collateral": True,
+            "origin": {"kind": "refactor", "commit": "f" * 40, "scenario": "X-1"},
+        },
+        "IVA-003",
+    )
 
-    report = _report(tmp_path, [loaded, green])
+    report = _report(tmp_path, [loaded, green, after_refactor])
 
     section = report.split("## Verdes colaterales")[1].split("##")[0]
-    assert f"- **IVA-002**: pasó sin llamar al agente en `{'c' * 12}`" in section
+    assert (
+        f"- **IVA-002**: en verde por db4787d, de X-1, sin llamar al agente; registrado en "
+        f"`{'c' * 12}`"
+    ) in section
+    assert (
+        f"- **IVA-003**: en verde por fffffff, del refactor de X-1, sin llamar al agente; "
+        f"registrado en `{'e' * 12}`"
+    ) in section
     assert f"| IVA-002 | R | verde (colateral) | - | - | - | - | - | - | - | {'c' * 12} |" in report
     assert "*Ningún verde colateral.*" in _report(tmp_path, [])
 
@@ -764,6 +787,29 @@ def test_collateral_greens_are_listed_by_id_not_by_commit(tmp_path: Path) -> Non
 
     listed = [line.split("**")[1] for line in section.splitlines() if line.startswith("- **")]
     assert listed == ["DNI-005", "DNI-014", "DNI-024"]
+
+
+def test_a_green_the_code_met_before_the_run_is_no_collateral(tmp_path: Path) -> None:
+    """0.36.0: a sealed driver's test passing at the red check is no sibling's work."""
+    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "IVA-002", "name": "R"}]})
+    green = _event(
+        "lictor.scenario.green.v1",
+        {
+            "commit": "c" * 40,
+            "collateral": True,
+            "origin": {"kind": "before_run", "commit": "a" * 40},
+        },
+        "IVA-002",
+    )
+
+    report = _report(tmp_path, [loaded, green])
+
+    assert "*Ningún verde colateral.*" in _section(report, "Verdes colaterales")
+    assert _section(report, "Ya se cumplían") == (
+        "- **IVA-002**: ya se cumplía antes del run: el test del driver sellado ya pasaba en "
+        f"`{'a' * 12}`, y se registró sin llamar al agente en `{'c' * 12}`"
+    )
+    assert "| IVA-002 | R | verde (ya se cumplía) |" in report
 
 
 def _verification(path: str, ok: bool, failed_at: str | None = None) -> Event:
@@ -1038,6 +1084,9 @@ def test_report_counts_apart_the_calls_that_never_started(tmp_path: Path) -> Non
     assert "- **Llamadas al agente**: 1 (driver: 1), más 2 que no arrancaron" in report
 
 
+_BEFORE_RUN = {"kind": "before_run", "commit": "a" * 40}
+
+
 def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along(
     tmp_path: Path,
 ) -> None:
@@ -1047,6 +1096,7 @@ def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along
         {"id": "A-002", "name": "Dos", "file": "features/a.feature"},
         {"id": "A-003", "name": "Tres", "file": "features/a.feature"},
         {"id": "B-001", "name": "Otra", "file": "features/b.feature"},
+        *({"id": f"C-00{n}", "name": "C", "file": "features/c.feature"} for n in (1, 2, 3)),
         {
             "id": "V-001",
             "name": "Vieja",
@@ -1062,18 +1112,30 @@ def test_report_tells_each_feature_file_what_was_implemented_and_what_came_along
         _event("lictor.scenario.green.v1", {"commit": "b" * 40, "collateral": True}, "A-002"),
         _event("lictor.scenario.green.v1", {"commit": "c" * 40, "collateral": True}, "A-003"),
         _call("B-001", 1, 0.25, tokens),
+        _event("lictor.scenario.green.v1", {"commit": "d" * 40, "attempt": 1}, "C-001"),
+        # The code met these before the run (0.36.0): no sibling's work, no warning.
+        *(
+            _event(
+                "lictor.scenario.green.v1",
+                {"commit": "f" * 40, "collateral": True, "origin": _BEFORE_RUN},
+                sid,
+            )
+            for sid in ("C-002", "C-003")
+        ),
     ]
 
     section = _report(tmp_path, events).split("## Por fichero")[1].split("\n## ")[0]
 
-    assert "| features/a.feature | 1 | 2 | 0 | 0 | 0,5000 $ |" in section
-    assert "| features/b.feature | 0 | 0 | 0 | 1 | 0,2500 $ |" in section
+    assert "| features/a.feature | 1 | 2 | 0 | 0 | 0 | 0,5000 $ |" in section
+    assert "| features/b.feature | 0 | 0 | 0 | 0 | 1 | 0,2500 $ |" in section
+    assert "| features/c.feature | 1 | 0 | 2 | 0 | 0 | 0,0000 $ |" in section
+    assert "features/c.feature: " not in section
     assert "v.feature" not in section
     assert (
         "⚠ features/a.feature: 2 de sus 3 escenarios salieron en verde colateral tras el "
         "primero, sin rojo ni refactor propios."
     ) in section
-    assert "- **Coste por escenario implementado**: 0,7500 $" in section
+    assert "- **Coste por escenario implementado**: 0,3750 $" in section  # 0,75 $ over 2
 
 
 def test_report_has_a_row_for_the_driver_and_one_for_the_total(tmp_path: Path) -> None:
@@ -1893,7 +1955,7 @@ def _quarantined_then_released(reason: str, details: str) -> list[Event]:
             "attempt": 0,
             "collateral": True,
             "quarantined": reason,
-            "with": "RED-002",
+            "origin": {"kind": "implementation", "commit": "b" * 40, "scenario": "RED-002"},
         },
         "RED-001",
     )
@@ -1909,8 +1971,8 @@ def test_a_released_quarantine_leaves_the_count_and_is_told_apart(tmp_path: Path
     assert "**Salieron de cuarentena**: 1" in report
     assert "*Ningún escenario en cuarentena.*" in _section(report, "Cuarentenas")
     assert _section(report, "Salieron de cuarentena") == (
-        "- **RED-001**: estaba en cuarentena (intentos agotados); pasa con el código de RED-002 "
-        f"en `{'c' * 12}`"
+        "- **RED-001**: estaba en cuarentena (intentos agotados); en verde por bbbbbbb, de "
+        f"RED-002, registrado en `{'c' * 12}`"
     )
     assert "RED-001" not in _section(report, "Verdes colaterales")
 
@@ -1919,8 +1981,8 @@ def test_a_released_conflict_says_the_tree_refuted_it(tmp_path: Path) -> None:
     report = _report(tmp_path, _quarantined_then_released("spec_conflict", "El driver no guarda"))
 
     assert _section(report, "Salieron de cuarentena") == (
-        "- **RED-001**: estaba en cuarentena (spec_conflict); pasa con el código de RED-002 en "
-        f"`{'c' * 12}`. El conflicto que declaró quedó refutado por ese árbol:\n"
+        "- **RED-001**: estaba en cuarentena (spec_conflict); en verde por bbbbbbb, de RED-002, "
+        f"registrado en `{'c' * 12}`. El conflicto que declaró quedó refutado por ese árbol:\n"
         "  ```\n  El driver no guarda\n  ```"
     )
 

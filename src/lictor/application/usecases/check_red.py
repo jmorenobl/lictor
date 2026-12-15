@@ -117,6 +117,7 @@ from lictor.domain.driver_verdict import (
 from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
 from lictor.domain.failure_sign import failure_sign, same_under_every_constant
 from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
+from lictor.domain.green_origin import met_before_run
 from lictor.domain.head_controls import (
     driver_control_problem,
     driver_controls,
@@ -1631,9 +1632,16 @@ class CheckRed:
             target = Candidate(registered.sha, registered.tree, base.parent)
             for sid in registration.reopened:
                 self._event(request, "lictor.scenario.reregistered.v1", sid, registered.sha)
+            # No work of the run came before the red check: the code it found already met them.
+            origin = met_before_run(base.sha).record()
             for sid in registration.collateral:
                 self._event(
-                    request, "lictor.scenario.green.v1", sid, registered.sha, collateral=True
+                    request,
+                    "lictor.scenario.green.v1",
+                    sid,
+                    registered.sha,
+                    collateral=True,
+                    origin=origin,
                 )
             for sid in registration.already_met:
                 self._event(
@@ -1643,6 +1651,7 @@ class CheckRed:
                     registered.sha,
                     collateral=True,
                     proof="interface",
+                    origin=origin,
                 )
         if target is not None:
             self.vcs.advance_head(target.sha, expected=target.parent)

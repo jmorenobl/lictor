@@ -43,6 +43,7 @@ from lictor.domain.driver_measures import (
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Durations
 from lictor.domain.gherkin_proof import GherkinFacts
+from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.model import Event, JournalDamage, role_text
 from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
 from lictor.domain.progress import (
@@ -135,14 +136,17 @@ def _note_versions(info: dict[str, Any], role: str, data: Mapping[str, Any]) -> 
         info["cli_version"] = str(data.get("cli_version"))
 
 
-_FILE_KINDS = ("implementado", "colateral", "cuarentena", "pendiente")
+_FILE_KINDS = ("implementado", "colateral", "ya_se_cumplia", "cuarentena", "pendiente")
 # A file this small tells nothing by its collaterals: one implemented and one along is normal.
 _FEW_SCENARIOS = 3
 
 
 def _file_kind(scenario: Mapping[str, Any]) -> str:
     if scenario["status"] == "green":
-        return "colateral" if scenario["collateral"] or scenario["already_met"] else "implementado"
+        # The code already met it (0.36.0): no sibling's work, so no collateral either.
+        if scenario["already_met"]:
+            return "ya_se_cumplia"
+        return "colateral" if scenario["collateral"] else "implementado"
     return "cuarentena" if scenario["status"] == "quarantined" else "pendiente"
 
 
@@ -153,8 +157,9 @@ def _file_lines(info: Mapping[str, Any], total_cost: float) -> list[str]:
     if not by_file:
         return ["- *Ningún escenario en esta ejecución.*"]
     lines = [
-        "| Fichero | Implementados | Colaterales | Cuarentena | Pendientes | Coste |",
-        "|---|---|---|---|---|---|",
+        "| Fichero | Implementados | Colaterales | Ya se cumplían | Cuarentena | Pendientes "
+        "| Coste |",
+        "|---|---|---|---|---|---|---|",
     ]
     for file, counts in sorted(by_file.items()):
         cells = " | ".join(str(counts[kind]) for kind in _FILE_KINDS)
@@ -248,13 +253,54 @@ def _released_line(
     sid: str, reason: str, data: Mapping[str, Any], commit: str, left: Mapping[str, Any]
 ) -> str:
     """A scenario that left its quarantine: why it went there, and what made it pass (S70)."""
-    line = f"- **{sid}**: estaba en cuarentena ({reason}); {released_how(data)} en `{commit}`"
+    line = (
+        f"- **{sid}**: estaba en cuarentena ({reason}); {released_how(data)}, registrado en "
+        f"`{commit}`"
+    )
     if reason != "spec_conflict":
         return line
     # F54 judges a declared conflict by the tree, not by its text: this one refuted it.
     declared = str(left.get("last_error") or "").strip()
     refuted = f"{line}. El conflicto que declaró quedó refutado por ese árbol"
     return f"{refuted}:\n  ```\n  {declared}\n  ```" if declared else refuted
+
+
+def _without_agent_line(
+    who: str, data: Mapping[str, Any], origin: GreenOrigin | None, commit: str
+) -> tuple[str, str] | None:
+    """The section and line of a green the agent wasn't called for: what the interface proved,
+    what the code met before the run, or a collateral with the commit that turned it green."""
+    if data.get("proof") == "interface":
+        return "already_met", (
+            f"{who}: el código ya lo cumplía; su test falla cuando la interfaz devuelve otro "
+            f"valor, y pasó sin llamar al agente en `{commit}`"
+        )
+    if origin is not None and origin.before_run:
+        # Not a sibling's work (0.36.0): the sealed driver's test passed when the run began.
+        return "already_met", (
+            f"{who}: {origin.text()}: el test del driver sellado ya pasaba en "
+            f"`{origin.commit[:12]}`, y se registró sin llamar al agente en `{commit}`"
+        )
+    if not data.get("collateral"):
+        return None
+    how = f"{origin.text()}, sin llamar al agente" if origin else "sin llamar al agente"
+    return "collateral", f"{who}: {how}; registrado en `{commit}`"
+
+
+def _already_met(data: Mapping[str, Any], origin: GreenOrigin | None) -> bool:
+    """Whether the code already met it: the interface proved it, or it passed before the run."""
+    return data.get("proof") == "interface" or (origin is not None and origin.before_run)
+
+
+def _mark_green(row: dict[str, Any], data: Mapping[str, Any], *, already_met: bool) -> None:
+    """A scenario's row once green: its commit, how it got there and its attempts."""
+    row["status"] = "green"
+    row["commit"] = str(data.get("commit", "-"))
+    row["collateral"] = bool(data.get("collateral"))
+    row["already_met"] = already_met
+    raw_attempts = data.get("attempt", data.get("attempts", 1))
+    if isinstance(raw_attempts, (int, str)):
+        row["attempts"] = max(row["attempts"], int(raw_attempts))
 
 
 def _released_lines(info: dict[str, Any]) -> list[str]:
@@ -1403,35 +1449,22 @@ class BuildReport:
         sid = ev.scenarioid
         commit = str(ev.data.get("commit", ""))[:12]
         released = ev.data.get("quarantined")
+        origin = GreenOrigin.of(ev.data.get("origin"))
         if sid and isinstance(released, str):
             # It left its quarantine (S70): no longer counted there, and told apart.
             left = info["quarantines"].pop(sid, {})
             info["released"].append(_released_line(sid, released, ev.data, commit, left))
-        elif ev.data.get("proof") == "interface":
-            info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
-            info["already_met"].append(
-                f"- **{sid}**: el código ya lo cumplía; su test falla cuando la interfaz devuelve "
-                f"otro valor, y pasó sin llamar al agente en `{commit}`"
-            )
-        elif ev.data.get("collateral"):
-            after = ev.data.get("after_refactor")
-            how = f"tras el refactor de {after}" if after else "sin llamar al agente"
-            info["collateral"].append(
-                f"- **{sid}**: pasó {how} en `{str(ev.data.get('commit', ''))[:12]}`"
-            )
+        else:
+            if ev.data.get("proof") == "interface":
+                info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
+            told = _without_agent_line(f"- **{sid}**", ev.data, origin, commit)
+            if told is not None:
+                info[told[0]].append(told[1])
         if sid and not ev.data.get("collateral"):
             info["green_rewrites"].green(sid, ev.data)
         if sid and sid in info["scenarios"]:
-            info["scenarios"][sid]["status"] = "green"
-            info["scenarios"][sid]["commit"] = str(ev.data.get("commit", "-"))
-            info["scenarios"][sid]["collateral"] = bool(ev.data.get("collateral"))
-            info["scenarios"][sid]["already_met"] = ev.data.get("proof") == "interface"
+            _mark_green(info["scenarios"][sid], ev.data, already_met=_already_met(ev.data, origin))
             info["conflicts"].scenario(sid, "verde")
-            raw_attempts = ev.data.get("attempt", ev.data.get("attempts", 1))
-            if isinstance(raw_attempts, (int, str)):
-                info["scenarios"][sid]["attempts"] = max(
-                    info["scenarios"][sid]["attempts"], int(raw_attempts)
-                )
 
     @staticmethod
     def _on_scenario_asserted(ev: Event, info: dict[str, Any]) -> None:

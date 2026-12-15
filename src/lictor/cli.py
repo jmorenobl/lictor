@@ -2442,9 +2442,13 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
             "implemented": progress.implemented,
             "collateral": progress.collateral,
             "already_met": progress.already_met,
+            # Those of `already_met` no impostor proved: a sealed driver's test passed (0.36.0).
+            "already_met_sealed": progress.already_met_sealed,
             "reregistered": progress.reregistered,
             "asserted": progress.asserted,
             "previous": progress.previous,
+            # What turned each collateral green, or that the code already met it (0.36.0).
+            "origins": {sid: origin.record() for sid, origin in progress.origins.items()},
         },
         "registered_by_hand": by_hand,
         "asserted_by_person": sorted(view.asserted),

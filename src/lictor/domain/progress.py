@@ -34,6 +34,7 @@ from lictor.domain.declared_conflict import (
     sealed_line,
 )
 from lictor.domain.excluded import ExclusionReason, excluded_for
+from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.model import Event
 from lictor.domain.model_spend import SpendByModel
 from lictor.domain.person_tests import person_tests_line, person_tests_status
@@ -240,17 +241,49 @@ def api_warning(
     return None
 
 
+def _grouped[K](held: Iterable[tuple[str, K]]) -> dict[K, list[str]]:
+    """The scenarios held, by what they share, in the order they came."""
+    groups: dict[K, list[str]] = {}
+    for sid, key in held:
+        groups.setdefault(key, []).append(sid)
+    return groups
+
+
+def _collateral_line(sids: Sequence[str], origin: GreenOrigin | None) -> str:
+    """«A-002, A-003: verdes colaterales por db4787d, de A-001, sin llamar al agente.»"""
+    what = "verde colateral" if len(sids) == 1 else "verdes colaterales"
+    by = f" por {origin.by()}" if origin is not None else ""
+    return f"{', '.join(sids)}: {what}{by}, sin llamar al agente."
+
+
+def _met_line(sids: Sequence[str], proved: bool) -> str:
+    """Those the code already met: proved by the impostor of the interface, or passing a sealed
+    driver's test at the red check."""
+    one = len(sids) == 1
+    if proved:
+        what = (
+            "ya se cumplía; su test comprueba el resultado"
+            if one
+            else "ya se cumplían; sus tests comprueban el resultado"
+        )
+    else:
+        what = (
+            f"{BEFORE_RUN}: su test, del driver sellado, ya pasaba"
+            if one
+            else f"{BEFORE_RUN_MANY}: sus tests, del driver sellado, ya pasaban"
+        )
+    return f"{', '.join(sids)}: {what}, sin llamar al agente."
+
+
 def _number(raw: object) -> float:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else 0.0
 
 
 def released_how(data: Mapping[str, object]) -> str:
-    """What made a quarantined scenario pass (S70): a later green's code, or its refactor."""
-    after = data.get("after_refactor")
-    if after:
-        return f"pasa tras el refactor de {after}"
-    by = data.get("with")
-    return f"pasa con el código de {by}" if by else "pasa con el código de un verde posterior"
+    """What made a quarantined scenario pass (S70): a later green's commit, or its refactor's,
+    named with its scenario (0.36.0)."""
+    origin = GreenOrigin.of(data.get("origin"))
+    return origin.text() if origin is not None else "pasa con el código de un verde posterior"
 
 
 def fix_line(event: Event) -> list[str]:
@@ -308,9 +341,15 @@ class RunProgress:
     scenario_ids: list[str] = field(default_factory=list)
     previous: list[str] = field(default_factory=list)  # green before this run started
     implemented: list[str] = field(default_factory=list)
+    # Greens by a sibling's work: the commit of an implementation or a refactor of this run.
     collateral: list[str] = field(default_factory=list)
-    # New scenarios the code already met: the impostor of the interface proved it (ADR-0011).
+    # New scenarios the code already met: the impostor of the interface proved it (ADR-0011), or
+    # a sealed driver's test already passed at the red check, before any work of the run.
     already_met: list[str] = field(default_factory=list)
+    # Those of `already_met` the interface didn't prove: a sealed driver's test passed (0.36.0).
+    already_met_sealed: list[str] = field(default_factory=list)
+    # What turned each collateral green, and each one already met at the red check (0.36.0).
+    origins: dict[str, GreenOrigin] = field(default_factory=dict)
     unchecked: int = 0  # new tests the driver's own constants left unchecked (ADR-0021)
     reregistered: list[str] = field(default_factory=list)
     quarantined: list[str] = field(default_factory=list)
@@ -331,8 +370,10 @@ class RunProgress:
     _refactor_spend: dict[str, Spend] = field(default_factory=dict)
     # What the calls spent by role, model and effort, so runs with other models compare.
     by_model: SpendByModel = field(default_factory=SpendByModel)
-    _held: list[str] = field(default_factory=list)  # collateral greens not told yet
-    _held_met: list[str] = field(default_factory=list)  # those already met, not told yet
+    # Collateral greens not told yet, with what turned each green.
+    _held: list[tuple[str, GreenOrigin | None]] = field(default_factory=list)
+    # Those already met, not told yet, and whether the impostor of the interface proved each.
+    _held_met: list[tuple[str, bool]] = field(default_factory=list)
     # What the passing verification of a scenario broke of the public API (ADR-0017), told with
     # its green.
     _api_broken: dict[str, str | None] = field(default_factory=dict)
@@ -385,24 +426,12 @@ class RunProgress:
         return [*told, *(handler(event) if handler else [])]
 
     def flush(self) -> list[str]:
-        """Tell the collateral greens held so far, on one line, and those already met on another."""
+        """Tell the collateral greens held so far, a line per commit that turned them green, and
+        those already met on another."""
         held, self._held = self._held, []
         met, self._held_met = self._held_met, []
-        lines: list[str] = []
-        if len(held) == 1:
-            lines.append(f"{held[0]}: verde colateral, sin llamar al agente.")
-        elif held:
-            lines.append(f"{', '.join(held)}: verdes colaterales, sin llamar al agente.")
-        if len(met) == 1:
-            lines.append(
-                f"{met[0]}: ya se cumplía; su test comprueba el resultado, sin llamar al agente."
-            )
-        elif met:
-            lines.append(
-                f"{', '.join(met)}: ya se cumplían; sus tests comprueban el resultado, sin llamar "
-                "al agente."
-            )
-        return lines
+        lines = [_collateral_line(sids, origin) for origin, sids in _grouped(held).items()]
+        return lines + [_met_line(sids, proved) for proved, sids in _grouped(met).items()]
 
     def _handlers(self) -> Mapping[str, Callable[[Event], list[str]]]:
         return {
@@ -576,11 +605,23 @@ class RunProgress:
         self.reregistered.append(sid)
         return [f"{sid}: sigue pasando con la especificación nueva; registrado sin agente."]
 
+    def _met(self, sid: str, data: Mapping[str, object], origin: GreenOrigin | None) -> bool:
+        """Count a green the code already met, if it is one: not a sibling's work (0.36.0)."""
+        proved = data.get("proof") == "interface"
+        if not proved and (origin is None or not origin.before_run):
+            return False
+        self.already_met.append(sid)
+        if not proved:
+            self.already_met_sealed.append(sid)
+        self._held_met.append((sid, proved))
+        return True
+
     def _green(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
-        if event.data.get("proof") == "interface":
-            self.already_met.append(sid)
-            self._held_met.append(sid)
+        origin = GreenOrigin.of(event.data.get("origin"))
+        if origin is not None:
+            self.origins[sid] = origin
+        if self._met(sid, event.data, origin):
             return []
         released = event.data.get("quarantined")
         if event.data.get("collateral") and isinstance(released, str):
@@ -591,7 +632,7 @@ class RunProgress:
             return [f"{sid}: sale de cuarentena ({released}): {released_how(event.data)}."]
         if event.data.get("collateral"):
             self.collateral.append(sid)
-            self._held.append(sid)
+            self._held.append((sid, origin))
             return []
         self.implemented.append(sid)
         spend = self.spend(sid)
@@ -882,7 +923,7 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     kind = _green_kind(view, sid)
     if kind == "previous" and sid not in view.by_hand | view.asserted:
         return None
-    label = _LABELS.get(kind, "")
+    label = _origin_label(view.progress, sid, kind)
     if sid in view.by_hand:
         label = "registrado a mano"
     elif sid in view.asserted:
@@ -890,6 +931,18 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     if sid == current and _step(view) in _REFACTOR_NODES:
         label = f"{label}, refactor en curso" if label else "refactor en curso"
     return label
+
+
+def _origin_label(progress: RunProgress, sid: str, kind: str) -> str:
+    """A collateral's label names whose commit turned it green; one a sealed driver's test met
+    before the run says so, apart from what the interface proved (0.36.0)."""
+    label = _LABELS.get(kind, "")
+    origin = progress.origins.get(sid)
+    if origin is None:
+        return label
+    if kind == "collateral":
+        return f"{label} por {origin.by()}"
+    return origin.text() if sid in progress.already_met_sealed else label
 
 
 def _labels(view: StatusView, current: object) -> dict[str, str]:
