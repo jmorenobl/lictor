@@ -10,7 +10,10 @@ from lictor.application.run_files import exclusive_run
 from lictor.cli import app
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import all_controls, git, require, smoke, write
-from tests.integration.repro.test_phase4_environment import PERMISSIVE_RUFF, _user_home_with
+from tests.integration.repro.verification_env.test_phase4_environment import (
+    PERMISSIVE_RUFF,
+    _user_home_with,
+)
 
 LOCAL_VENV = {
     "id": "venv-local",

@@ -25,7 +25,7 @@ from tests.integration.repro.harness import (
     service_instances,
     with_service,
 )
-from tests.integration.repro.test_phase4_recovery import (
+from tests.integration.repro.isolation.test_phase4_recovery import (
     RESUME_TIMEOUT_S,
     SERVICE_POINT,
     _command,

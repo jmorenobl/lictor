@@ -31,7 +31,7 @@ from tests.integration.repro.harness import (
     run_lictor,
     write,
 )
-from tests.integration.repro.test_v0_8_0_interface_impostor import (
+from tests.integration.repro.oracle.test_v0_8_0_interface_impostor import (
     _code_already_meets,
     _driver_over_the_code,
 )
