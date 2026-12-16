@@ -236,17 +236,19 @@ def final_reason(
             ),
         )
     if result is not None and result.reached_end:
-        if run_failed:
-            hint = integration_with_run_failed(result.branch, result.worktree, run_failed, checks)
-        elif pending:
-            hint = integration_with_check_stage(
-                result.branch, result.worktree, checks, run_unchecked
-            )
-        else:
-            hint = integration_hint(result.branch, result.worktree)
-        return with_sentence(reason, hint)
+        return with_sentence(reason, _end_hint(result, checks, run))
     closing = [run_stage_failed(run_failed)] if run_failed else []
     if pending:
         branch, worktree = (result.branch, result.worktree) if result is not None else ("", "")
         closing.append(check_stage_note(checks, branch, worktree, run_unchecked))
     return with_sentence(reason, " ".join(closing)) if closing else reason
+
+
+def _end_hint(result: ResultBranch, checks: Sequence[str], run: RunControls) -> str:
+    """How the branch of a run that reached its end gets in: not before what fails at its end
+    is fixed, after what is left to check, or as is."""
+    if run.failed:
+        return integration_with_run_failed(result.branch, result.worktree, run.failed, checks)
+    if checks or run.unchecked:
+        return integration_with_check_stage(result.branch, result.worktree, checks, run.unchecked)
+    return integration_hint(result.branch, result.worktree)
