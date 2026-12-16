@@ -8,7 +8,6 @@ refusals decided before any run is read, a name the index doesn't have and a lin
 tests of the CLI in `tests/integration/test_cli_runs.py`.
 """
 
-import json
 from pathlib import Path
 
 import pytest
@@ -22,8 +21,6 @@ from tests.integration.repro.harness import (
     DRIVER_PATH,
     GOOD_3,
     MODULE_PATH,
-    Agent,
-    Outcome,
     events_of,
     false_greens,
     git,
@@ -120,26 +117,6 @@ def test_retire_refuses_a_run_that_can_still_go_on(make_project: ProjectFactory)
     assert result.exit_code == 10, result.output
     assert "lictor run --branch iva" in result.output
     assert (worktree / ".lictor" / "checkpoints.sqlite").is_file()
-
-
-@pytest.mark.mechanism("commands/status")
-def test_status_and_report_take_a_run_by_its_branch(finished_run: tuple[Path, Path]) -> None:
-    root, worktree = finished_run
-    require(run_from_checkout(root, Agent(), branch="b") == Outcome(0), "el segundo debía acabar")
-
-    status = _lictor("status", "--branch", "iva", "--cwd", str(root))
-    as_json = _lictor("status", "--branch", "iva", "--json", "--cwd", str(root))
-    report = _lictor("report", "--branch", "iva", "--cwd", str(root))
-    unknown = _lictor("status", "--branch", "c", "--cwd", str(root))
-
-    assert status.exit_code == 0, status.output
-    assert "Rama lictor/iva" in status.output
-    assert "lictor/b" not in status.output
-    assert json.loads(as_json.output)["runs"][0]["branch"] == "lictor/iva"
-    assert report.exit_code == 0, report.output
-    assert str(worktree / ".lictor" / "report.md") in report.output
-    assert unknown.exit_code == 10
-    assert "lictor/iva" in unknown.output
 
 
 @pytest.mark.mechanism("register/preconditions")

@@ -7,6 +7,7 @@ cases run the same paths with real runs (`test_v0_3_0_own_worktree.py`, `test_v0
 """
 
 import json
+import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -17,7 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from lictor import bootstrap, cli, resumption
-from lictor.application.run_index import RunEntry, read_run_index, run_worktree
+from lictor.application.run_index import RunEntry, mark_retiring, read_run_index, run_worktree
 from lictor.application.usecases.assert_scenarios import (
     AssertionProbe,
     AssertScenarios,
@@ -449,6 +450,57 @@ def test_report_of_a_branch_is_written_in_its_worktree(project: Path, run_uno: R
     assert result.stdout == f"Informe generado en: {report}\n"
     assert report.is_file()
     assert not (project / ".lictor" / "report.md").exists()
+
+
+def _only_lictor_left(project: Path, worktree: Path) -> None:
+    """What a failed `git worktree remove` left in the Go pass: git's entry gone, and the tree
+    but `.lictor/`."""
+    (worktree / ".lictor").mkdir(exist_ok=True)
+    (entry,) = [
+        e
+        for e in (project / ".git" / "worktrees").iterdir()
+        if (e / "gitdir").read_text(encoding="utf-8").strip() == str(worktree / ".git")
+    ]
+    shutil.rmtree(entry)
+    for path in worktree.iterdir():
+        if path.name != ".lictor":
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+def test_status_tells_a_broken_run_and_goes_on_with_the_rest(
+    project: Path, run_uno: RunEntry
+) -> None:
+    """G8 of 0.23.2: a broken run made the whole listing fail. It replaces the repro cases
+    `test_status_tells_a_broken_run_and_goes_on_with_the_rest` and
+    `test_status_json_tells_where_a_run_that_cant_go_on_stands` (`test_v0_23_2_retire.py`),
+    which broke a finished run's copy the same way."""
+    assert _run(project, "--branch", "dos", "--new").exit_code == 0
+    worktree = Path(run_uno.worktree)
+    _only_lictor_left(project, worktree)
+
+    text = runner.invoke(app, ["status", "--cwd", str(project)])
+    raw = runner.invoke(app, ["status", "--json", "--cwd", str(project)])
+    report = runner.invoke(app, ["report", "--branch", "uno", "--cwd", str(project)])
+    mark_retiring(project, "lictor/uno")
+    shutil.rmtree(worktree)
+    retiring = runner.invoke(app, ["status", "--cwd", str(project)])
+
+    assert text.exit_code == 0, text.output
+    headers = [line for line in text.stdout.splitlines() if line.startswith("Rama ")]
+    assert headers[0] == f"Rama lictor/uno · {worktree}"
+    assert headers[1].startswith("Rama lictor/dos · ")
+    assert "no se puede seguir: git ya no conoce su worktree" in text.stdout
+    runs = json.loads(raw.stdout)["runs"]
+    assert [(run["branch"], run.get("standing")) for run in runs] == [
+        ("lictor/uno", "broken"),
+        ("lictor/dos", None),
+    ]
+    assert "git ya no conoce su worktree" in runs[0]["reason"]
+    assert report.exit_code == 10
+    assert "Retírala con `lictor retire uno`" in report.stderr
+    assert retiring.exit_code == 0, retiring.output
+    assert f"Rama lictor/uno · {worktree}" in retiring.stdout
+    assert "el retiro quedó a medias: termínalo con `lictor retire uno`" in retiring.stdout
 
 
 def _retire(project: Path, *args: str) -> Any:
