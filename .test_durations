@@ -202,7 +202,6 @@
   "tests/integration/repro/test_phase5_oracle_cycle.py::test_f30_driver_without_assertions_is_rejected": 16.255,
   "tests/integration/repro/test_phase5_oracle_cycle.py::test_reopened_green_that_passes_a_fresh_driver_waits_for_a_person": 21.723,
   "tests/integration/repro/test_phase6_robustness.py::test_d21_timeout_is_bounded_with_an_orphan_holding_stdout": 2.017,
-  "tests/integration/repro/test_phase6_robustness.py::test_d27_gherkin_docstring_does_not_truncate_the_scenario": 0.002,
   "tests/integration/repro/test_phase6_robustness.py::test_e20_non_utf8_output_does_not_crash_the_run": 23.77,
   "tests/integration/repro/test_phase7_check.py::test_check_doesnt_pass_on_what_only_the_working_tree_has": 1.952,
   "tests/integration/repro/test_phase7_check.py::test_check_ignores_the_users_configuration": 2.087,

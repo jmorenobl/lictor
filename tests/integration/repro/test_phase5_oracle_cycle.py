@@ -168,7 +168,7 @@ def test_d17_new_run_registers_collateral_green_in_baseline(make_project: Projec
     assert second.exit_code != 10, second
 
 
-@pytest.mark.mechanism("agent/prompt-content")
+@pytest.mark.mechanism("agent/prompt-content", pr=True)
 def test_d28_driver_prompt_lists_existing_greens(make_project: ProjectFactory) -> None:
     root = make_project()
     require(run_lictor(root, Agent()) == Outcome(0), "la primera pasada debía quedar verde")
