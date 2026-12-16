@@ -133,6 +133,7 @@ from lictor.domain.controls import (
     agent_commands,
     code_controls,
     granted_tools,
+    narrowed_acceptance,
     run_selection,
     scenario_check,
 )
@@ -265,6 +266,7 @@ from lictor.domain.results import (
     control_record,
     judges_conflict,
     verification_duration,
+    whole_acceptance_ms,
 )
 from lictor.domain.routing import (
     conflict_stands,
@@ -496,6 +498,9 @@ class GraphState(TypedDict, total=False):
     # blocked and why, and where its reports are. No reducer: only `verify_run` writes it, and
     # writing it again after a cut writes the same.
     run_stage: dict[str, Any] | None
+    # How long the run's last whole run of the acceptance took, in ms (0.38.0): the sealed red's
+    # or the last verification's that ended. The agent's prompt tells it; nothing decides with it.
+    acceptance_ms: int | None
 
 
 class Invocation:
@@ -590,6 +595,8 @@ class GraphContext:
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
+    # Whether the implementer checks with the whole acceptance (`acceptance.agent_whole`, 0.38.0).
+    agent_whole: bool = True
     # The branch of a linked worktree, which the person integrates, as the run starts (its end
     # fills `reached_end` and `empty`); None in a normal checkout.
     result: ResultBranch | None = None
@@ -678,6 +685,13 @@ def _waits_after(res: VerifyResult) -> dict[str, Any]:
     if res.ok and res.waited is not None and res.waited.held:
         update["person_held"] = dict(res.waited.held)
     return update
+
+
+def _acceptance_cost(res: VerifyResult) -> dict[str, Any]:
+    """How long a verification's whole acceptance took, for the next prompt (0.38.0), whatever
+    its verdict; one that didn't reach it, or didn't end, leaves the last measure."""
+    took = whole_acceptance_ms(res.acceptance)
+    return {} if took is None else {"acceptance_ms": took}
 
 
 def _measured(res: VerifyResult) -> dict[str, Any]:
@@ -1234,34 +1248,54 @@ class _GraphNodes:
             )
         )
 
-    def _agent_commands(self) -> AgentCommands:
-        """What the agent runs before it ends, from the controls the run verifies (F83)."""
+    def _agent_commands(self, check: str | None = None) -> AgentCommands:
+        """What the agent runs before it ends, from the controls the run verifies (F83).
+
+        `check` is the implementer's order for its scenario: only it may stand in for the whole
+        acceptance, when the person turned that off (0.38.0).
+        """
         return agent_commands(
-            self.ctx.controls, self.ctx.acceptance_run, self._agent_tools(), self._installed()
+            self.ctx.controls,
+            self.ctx.acceptance_run,
+            self._agent_tools(check),
+            self._installed(),
+            narrowed=narrowed_acceptance(self.ctx.agent_whole, check),
         )
 
-    def _agent_tools(self) -> tuple[str, ...]:
+    def _agent_tools(self, check: str | None = None) -> tuple[str, ...]:
         """The agent's tools, with an exact rule for each check every attempt runs (S17)."""
         return granted_tools(
-            self.ctx.controls, self.ctx.acceptance_run, self.ctx.allowed_tools, self._installed()
+            self.ctx.controls,
+            self.ctx.acceptance_run,
+            self.ctx.allowed_tools,
+            self._installed(),
+            narrowed=narrowed_acceptance(self.ctx.agent_whole, check),
+        )
+
+    def _scenario_check(self, scenario: Scenario) -> str | None:
+        """The acceptance narrowed to the implementer's scenario, if its tools admit it."""
+        return scenario_check(
+            self.ctx.acceptance_run, self.ctx.acceptance_select, scenario.id, self._agent_tools()
         )
 
     def _installed(self) -> tuple[str, ...]:
         return self.ctx.environment.installed_plugins if self.ctx.environment else ()
 
-    def _agent_limits(self, role: AgentRole) -> _AgentLimits:
+    def _agent_limits(self, role: AgentRole, check: str | None = None) -> _AgentLimits:
         choice = self.ctx.models.for_role(role)
         return _AgentLimits(
             model=choice.model,
             effort=choice.effort,
-            allowed_tools=self._agent_tools(),
+            allowed_tools=self._agent_tools(check),
             max_turns=self.ctx.max_turns.for_role(role),
             timeout_s=self.ctx.timeout_s,
         )
 
-    def _agent_call(self, state: GraphState, role: AgentRole) -> _AgentCall:
+    def _agent_call(
+        self, state: GraphState, role: AgentRole, check: str | None = None
+    ) -> _AgentCall:
         return _AgentCall(
-            **self._agent_limits(role),
+            **self._agent_limits(role, check),
             paths_writable=self.ctx.paths_writable,
             paths_protected=self.ctx.paths_protected,
             generated=self.ctx.generated,
@@ -1445,6 +1479,8 @@ class _GraphNodes:
                 "status": res.scenario_status,
                 "red_signs": res.red_signs,
                 "person_held": res.held,
+                # The whole acceptance on the driver: the first scenario's prompt tells it.
+                **({} if res.red_ms is None else {"acceptance_ms": res.red_ms}),
                 "last_error": None,
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
@@ -1601,6 +1637,7 @@ class _GraphNodes:
             reason = f"El escenario {current_id} no está en la spec cargada"
             return self._finish(state, int(ExitCode.INTERNAL_ERROR), reason)
         green_ids = [sid for sid, st in state.get("status", {}).items() if st == "green"]
+        check = self._scenario_check(scenario)
 
         try:
             res = self.ctx.implement_scenario.execute(
@@ -1610,17 +1647,14 @@ class _GraphNodes:
                     run_id=state["run_id"],
                     scenario=scenario,
                     attempt=state.get("attempt", 0),
-                    **self._agent_call(state, "implement"),
+                    **self._agent_call(state, "implement", check),
                     green_ids=green_ids,
                     guarded_ids=_guarded(state),
-                    check_commands=self._agent_commands().checks,
-                    fixes=self._agent_commands().fixes,
-                    scenario_check=scenario_check(
-                        self.ctx.acceptance_run,
-                        self.ctx.acceptance_select,
-                        scenario.id,
-                        self._agent_tools(),
-                    ),
+                    check_commands=self._agent_commands(check).checks,
+                    fixes=self._agent_commands(check).fixes,
+                    scenario_check=check,
+                    acceptance_ms=state.get("acceptance_ms"),
+                    agent_whole=self.ctx.agent_whole,
                     hints=self.ctx.hints,
                     scoped_hints=self.ctx.scoped_hints,
                     last_error=state.get("last_error"),
@@ -1770,6 +1804,7 @@ class _GraphNodes:
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
             **_verified_step(res),
             **_waits_after(res),
+            **_acceptance_cost(res),
             "totals": _verify_totals(verify_duration),
         }
 
@@ -1952,6 +1987,7 @@ class _GraphNodes:
             "baseline_step": _baseline_step(self.ctx.project_root, state),
             "agent_files": self.ctx.agent_files,
             "due": attempt_due(_greens(state)),
+            "acceptance_ms": state.get("acceptance_ms"),
         }
 
     def _advanced(
@@ -2038,6 +2074,7 @@ class _GraphNodes:
             "refactor_outcome": None if res.ok else "discarded",
             **_verified_step(res),
             **_waits_after(res),
+            **_acceptance_cost(res),
             "totals": _verify_totals(verification_duration(res.controls, res.acceptance)),
         }
 
@@ -2206,6 +2243,7 @@ class _GraphNodes:
             "last_verify": _refactor_verified(res, measures),
             **_verified_step(res),
             **_waits_after(res),
+            **_acceptance_cost(res),
             "totals": _verify_totals(verification_duration(res.controls, res.acceptance)),
         }
         if res.ok:

@@ -318,17 +318,19 @@ def agent_commands(
     acceptance_run: str,
     agent_tools: Sequence[str],
     installed: Collection[str],
+    *,
+    narrowed: str | None = None,
 ) -> AgentCommands:
     """The agent's commands, from the controls the run verifies and its acceptance (F83).
 
     A control that counts gives its fix, if it has one, and its check: with both, a fix that
     doesn't fix what the control reads shows before the verification. Only what the agent's tools
-    allow stays, each once.
+    allow stays, each once. `narrowed` (`narrowed_acceptance`) checks the acceptance in place of
+    the whole one (`acceptance.agent_whole`, 0.38.0).
     """
     counting = [c for c in controls if counts_for_agent(c, installed)]
-    return AgentCommands(
-        _fixes(counting, agent_tools), _checks(counting, acceptance_run, agent_tools)
-    )
+    acceptance = _acceptance_check(acceptance_run, narrowed)
+    return AgentCommands(_fixes(counting, agent_tools), _checks(counting, acceptance, agent_tools))
 
 
 def _fixes(counting: Sequence[Control], agent_tools: Sequence[str]) -> tuple[AgentFix, ...]:
@@ -369,11 +371,26 @@ def fix_outside(fixed: Collection[str], attempt: Collection[str]) -> list[str]:
     return sorted(set(fixed) - set(attempt))
 
 
+def narrowed_acceptance(whole: bool, scenario_check: str | None) -> str | None:
+    """What checks the acceptance in place of the whole one, or None: the order for the
+    implementer's scenario, when the person turned the whole off (`acceptance.agent_whole`,
+    0.38.0). Without that order the agent keeps the whole one: it is never left with nothing to
+    check its work with."""
+    return None if whole else scenario_check
+
+
+def _acceptance_check(acceptance_run: str, narrowed: str | None) -> str | None:
+    """How the agent checks the acceptance before it ends: narrowed, or whole."""
+    if narrowed is not None:
+        return narrowed
+    return without_report(acceptance_run) if acceptance_run else None
+
+
 def _checks(
-    counting: Sequence[Control], acceptance_run: str, agent_tools: Sequence[str]
+    counting: Sequence[Control], acceptance: str | None, agent_tools: Sequence[str]
 ) -> tuple[str, ...]:
     found = [_check_of(c) for c in counting]
-    found.append(without_report(acceptance_run) if acceptance_run else None)
+    found.append(acceptance)
     return tuple(dict.fromkeys(c for c in found if c is not None and allowed_by(c, agent_tools)))
 
 
@@ -382,6 +399,8 @@ def granted_tools(
     acceptance_run: str,
     agent_tools: Sequence[str],
     installed: Collection[str],
+    *,
+    narrowed: str | None = None,
 ) -> tuple[str, ...]:
     """The agent's tools, and an exact rule for each check that blocks every attempt (S17).
 
@@ -389,11 +408,12 @@ def granted_tools(
     written: without this a control a project added never reached the agent unless it copied the
     whole `agent_tools` of its profile. A control with `"agent": false` gets no rule, and nor
     does a command with `*`, `?` or `[`: in a rule they are wildcards, and it would admit more
-    than the command (Fable's M3 of the PR); `doctor` says it can't run it, as before.
+    than the command (Fable's M3 of the PR); `doctor` says it can't run it, as before. With an
+    acceptance `narrowed` to the scenario, the whole one gets no rule (0.38.0).
     """
     counting = [c for c in controls if counts_for_agent(c, installed) and _grants(c)]
     checks = [_check_of(c) for c in counting]
-    checks.append(without_report(acceptance_run) if acceptance_run else None)
+    checks.append(_acceptance_check(acceptance_run, narrowed))
     granted = [
         f"Bash({check})"
         for check in dict.fromkeys(c for c in checks if c is not None)
@@ -458,6 +478,22 @@ def _unnarrowed(acceptance_run: str, select: str | None, agent_tools: Sequence[s
         "mientras trabaja ejecutará la aceptación entera. Dale una regla por prefijo de la "
         "orden de la aceptación."
     ]
+
+
+def whole_without_check(
+    acceptance_run: str, select: str | None, agent_tools: Sequence[str], whole: bool
+) -> tuple[str, ...]:
+    """Why `acceptance.agent_whole` false does nothing: the agent has no order for its scenario,
+    and it never stays without one to check its work with (0.38.0)."""
+    if whole or not acceptance_run:
+        return ()
+    if scenario_check(acceptance_run, select, _SAMPLE_SCENARIO, agent_tools) is not None:
+        return ()
+    return (
+        "acceptance.agent_whole es false, pero el agente no tiene orden para comprobar su "
+        "escenario (falta acceptance.agent_select, o agent_tools no la admite): no tiene efecto "
+        "y el agente sigue comprobando con la aceptación entera.",
+    )
 
 
 _SAMPLE_SCENARIO: Final = ScenarioId("X-1")

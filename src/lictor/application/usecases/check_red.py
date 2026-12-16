@@ -80,6 +80,7 @@ from lictor.domain.driver_measures import (
     DeclaredMeasure,
     DriverMeasures,
     interface_measures,
+    last_red_ms,
     measures_record,
     red_check_phase,
     red_check_timing,
@@ -482,6 +483,8 @@ class CheckRedResult:
     red_signs: dict[str, str] = field(default_factory=dict)
     # What the second run held of what would register without an agent, and why (ADR-0026).
     held: dict[str, str] = field(default_factory=dict)
+    # How long the red's own whole run of the acceptance took, once sealed (0.38.0).
+    red_ms: int | None = None
 
 
 class CheckRed:
@@ -571,6 +574,7 @@ class CheckRed:
             commit_sha=commit_sha,
             to_assert=judgement.to_assert,
             held=held,
+            red_ms=last_red_ms(self._runs),
         )
 
     def _before_the_seal(

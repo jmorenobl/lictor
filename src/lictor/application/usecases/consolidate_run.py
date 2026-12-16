@@ -39,7 +39,7 @@ from lictor.domain.controls import AgentFix, Control, code_controls
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
 from lictor.domain.model import Effort, HarnessDeclaration
-from lictor.domain.prompt_lists import filled
+from lictor.domain.prompt_lists import AcceptanceCost, filled
 from lictor.domain.refactor import Measure, discards_text, guards_tests
 from lictor.domain.refactor_scope import RefactorScope, scope_findings
 
@@ -88,6 +88,7 @@ class ConsolidateRunRequest:
     due: Sequence[str] | None = None
     # Where the previous attempt's verification failed, and what it said (`failed_at`, `error`).
     previous_failure: Mapping[str, object] | None = None
+    acceptance_ms: AcceptanceCost = None  # the last whole acceptance of the run (0.38.0)
     # The run's last declaration of the harness, which the call's is compared with (0.37.0).
     last_harness: HarnessDeclaration | None = None
 

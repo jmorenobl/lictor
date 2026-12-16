@@ -146,6 +146,21 @@ def _events(event_log: MagicMock) -> list[Event]:
     return [call.args[0] for call in event_log.append.call_args_list]
 
 
+def test_the_refactor_hears_the_cost_of_the_whole_acceptance_from_ten_seconds(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: no order for a scenario, so once, at the end; below ten seconds, nothing."""
+    _, quick, _, _ = _execute(tmp_path, AgentResult(status="ok"), acceptance_ms=9_000)
+    _, slow, _, _ = _execute(tmp_path, AgentResult(status="ok"), acceptance_ms=41_000)
+
+    assert "tarda ahora" not in _task(quick).prompt
+    assert "{bucle}" not in _task(quick).prompt
+    assert (
+        "- La aceptación entera tarda ahora unos 41 s, y Lictor la ejecuta cuando termines. "
+        "Ejecútala una sola vez, al final.\n- Antes de terminar, comprueba tu trabajo"
+    ) in _task(slow).prompt
+
+
 def test_the_prompt_names_the_scenario_its_commit_and_the_profiles_goals(tmp_path: Path) -> None:
     _, executor, _, vcs = _execute(tmp_path, AgentResult(status="ok"))
 

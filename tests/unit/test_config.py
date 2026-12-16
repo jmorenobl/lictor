@@ -19,6 +19,7 @@ from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.config.loader import (
     DEFAULT_PROFILES_DIR,
     PackagedProfiles,
+    _resolve_acceptance,
     _resolve_controls,
     config_fingerprint,
     declared_profile,
@@ -28,6 +29,7 @@ from lictor.adapters.config.loader import (
     list_profiles,
     load_config,
     load_profile,
+    missing_acceptance_run_message,
     project_root_of,
     render_hints,
     resolve_defences,
@@ -819,6 +821,160 @@ def test_a_project_may_write_its_own_selector_or_none(tmp_path: Path) -> None:
     assert none.acceptance.agent_select is None
 
 
+def test_the_agent_runs_the_whole_acceptance_unless_the_person_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: `acceptance.agent_whole`, true by default, false only when the person writes it."""
+    assert load_config(_project(tmp_path)).acceptance.agent_whole is True
+    inherited = _project_acceptance(tmp_path, {"run": "x {out}"})
+    off = _project_acceptance(tmp_path, {"run": "x {out}", "agent_whole": False})
+
+    assert inherited.acceptance.agent_whole is True
+    assert off.acceptance.agent_whole is False
+    assert off.acceptance.agent_select == "-k test_{scenario_name}"
+
+
+def _profile_with_acceptance(tmp_path: Path, **fields: object) -> Path:
+    """A copy of the packaged profiles whose `python-uv` acceptance declares `fields` too."""
+    profiles = _profiles_copy(tmp_path / "profiles")
+    profile = load_profile("python-uv").model_dump(mode="json")
+    profile["acceptance"].update(fields)
+    (profiles / "python-uv.json").write_text(json.dumps(profile), encoding="utf-8")
+    return profiles
+
+
+def test_writing_only_agent_whole_inherits_run_and_timeout_from_the_profile(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: the acceptance is merged field by field, so turning the whole acceptance off
+    copies nothing of the profile's."""
+    profiles = _profile_with_acceptance(tmp_path, timeout_s=900)
+    inherited = load_config(_project(tmp_path), profiles).acceptance
+
+    off = load_config(_project(tmp_path, acceptance={"agent_whole": False}), profiles).acceptance
+
+    assert off.agent_whole is False
+    assert off.run == inherited.run
+    assert off.timeout_s == inherited.timeout_s == 900
+    assert off.model_copy(update={"agent_whole": True}) == inherited
+
+
+def test_what_the_project_writes_in_its_acceptance_wins_over_the_profile(tmp_path: Path) -> None:
+    profiles = _profile_with_acceptance(tmp_path, timeout_s=900, failure_exit_codes=[1, 2])
+    written = {"run": "otra {out}", "timeout_s": 30, "agent_select": None}
+
+    loaded = load_config(_project(tmp_path, acceptance=written), profiles).acceptance
+
+    assert (loaded.run, loaded.timeout_s, loaded.agent_select) == ("otra {out}", 30, None)
+    assert loaded.failure_exit_codes == [1, 2]
+
+
+def test_an_acceptance_without_run_fails_when_the_profile_gives_none(tmp_path: Path) -> None:
+    """`generic` declares no acceptance: there is no `run` to inherit, and the load says so."""
+    path = tmp_path / "lictor.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profile": "generic@0.2",
+                "paths": {"writable": ["iva/"], "driver": ["acceptance/"], "protected": ["f/"]},
+                "code_paths": ["iva/"],
+                "acceptance": {"agent_whole": False, "timeout_s": 30},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    assert str(refused.value).startswith(
+        "Falta acceptance.run: el perfil generic no declara aceptación."
+    )
+    assert "Field required" not in str(refused.value)
+
+
+def test_a_run_written_as_null_is_a_run_not_written(tmp_path: Path) -> None:
+    """The schema admits `"run": null`: it inherits like a `run` left out, and without a profile
+    that gives one it is told in Lictor's words, never as pydantic's «valid string»."""
+    inherited = load_config(_project(tmp_path)).acceptance
+
+    loaded = load_config(_project(tmp_path, acceptance={"run": None, "timeout_s": 30})).acceptance
+
+    assert loaded == inherited.model_copy(update={"timeout_s": 30})
+    path = tmp_path / "lictor.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profile": "generic@0.2",
+                "paths": {"writable": ["iva/"], "driver": ["acceptance/"], "protected": ["f/"]},
+                "code_paths": ["iva/"],
+                "acceptance": {"run": None, "timeout_s": 30},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+    assert str(refused.value) == missing_acceptance_run_message("generic")
+    assert "valid string" not in str(refused.value)
+
+
+def test_a_file_that_loaded_before_resolves_the_same_acceptance(tmp_path: Path) -> None:
+    """The merge field by field changes nothing for whoever writes `run`: no profile declares
+    `timeout_s`, and the rest was already inherited."""
+    profile = load_profile("python-uv").acceptance
+    assert profile is not None
+    assert "timeout_s" not in profile.model_fields_set
+
+    loaded = _project_acceptance(tmp_path, {"run": "x {out}"}).acceptance
+
+    assert loaded.model_dump() == {
+        "run": "x {out}",
+        "timeout_s": 600,
+        "failure_exit_codes": profile.failure_exit_codes,
+        "driver_hints": "",
+        "agent_select": profile.agent_select,
+        "budget_s": None,
+        "agent_whole": True,
+    }
+
+
+def test_the_acceptance_budget_is_inherited_and_checked_against_the_resolved_timeout(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: `budget_s` goes field by field like the rest; its timeout is the resolved one."""
+    profile = load_profile("python-uv")
+    assert profile.acceptance is not None
+    alone = _project_acceptance(tmp_path, {"budget_s": 60}).acceptance
+    assert (alone.run, alone.budget_s) == (profile.acceptance.run, 60)
+
+    declaring = profile.model_copy(
+        update={"acceptance": profile.acceptance.model_copy(update={"budget_s": 45})}
+    )
+    assert _resolve_acceptance({"agent_whole": False}, declaring) == {
+        **profile.acceptance.model_dump(
+            mode="json", exclude={"driver_hints", "needs_plugins", "agent_whole"}
+        ),
+        "budget_s": 45,
+        "agent_whole": False,
+    }
+
+    with pytest.raises(ConfigError, match="budget_s"):
+        _project_acceptance(tmp_path, {"budget_s": 700})
+
+
+def test_a_profile_cannot_declare_whether_the_agent_runs_the_whole_acceptance() -> None:
+    """It is the person's bet (note 04): no profile turns it off, nor writes it at all."""
+    data = load_profile("python-uv").model_dump(mode="json")
+    assert "agent_whole" not in data["acceptance"]
+    data["acceptance"]["agent_whole"] = True
+
+    with pytest.raises(
+        ValidationError, match=r"Un perfil no puede declarar acceptance\.agent_whole"
+    ):
+        Profile.model_validate(data)
+
+
 @pytest.mark.parametrize(
     ("select", "says"),
     [
@@ -1480,6 +1636,28 @@ def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> 
     assert _fingerprint(_project(tmp_path, acceptance={"run": run, "agent_select": None})) == before
     changed = {"run": run.replace("-q", "-x")}
     assert _fingerprint(_project(tmp_path, acceptance=changed)) != before
+
+
+def test_fingerprint_ignores_whether_the_agent_runs_the_whole_acceptance(tmp_path: Path) -> None:
+    """0.38.0: the verification runs it all the same; changing it mid-run lets it resume."""
+    run = "uv run pytest tests/acceptance -q --junitxml {out}"
+    before = _fingerprint(_project(tmp_path, acceptance={"run": run}))
+
+    off = {"run": run, "agent_whole": False}
+    assert _fingerprint(_project(tmp_path, acceptance=off)) == before
+
+
+def test_fingerprint_is_the_same_whether_the_acceptance_is_inherited_or_copied(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: a field inherited and the same field written resolve, and hash, the same."""
+    before = _fingerprint(_project(tmp_path))
+    profile = load_profile("python-uv").model_dump(mode="json")["acceptance"]
+    copied = {key: profile[key] for key in ("run", "timeout_s", "failure_exit_codes")}
+
+    assert _fingerprint(_project(tmp_path, acceptance=copied)) == before
+    assert _fingerprint(_project(tmp_path, acceptance={"agent_whole": False})) == before
+    assert _fingerprint(_project(tmp_path, acceptance={"timeout_s": 900})) != before
 
 
 @pytest.mark.parametrize("keep", [0, -1])

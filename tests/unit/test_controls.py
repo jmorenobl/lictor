@@ -35,6 +35,7 @@ from lictor.domain.controls import (
     fixes_text,
     granted_tools,
     lent_by_reader,
+    narrowed_acceptance,
     profile_fixes,
     reader_of,
     reader_problems,
@@ -47,6 +48,7 @@ from lictor.domain.controls import (
     unrunnable_by_agent,
     verification_steps,
     whole_acceptance_runs,
+    whole_without_check,
     without_report,
 )
 from lictor.domain.errors import ConfigError
@@ -1018,3 +1020,73 @@ def test_nothing_of_the_agent_counts_a_run_control() -> None:
 
     assert not counts_for_agent(run_unit, COV)
     assert junit_blocking([run_unit]) == ()
+
+
+# The whole acceptance turned off for the implementer (`acceptance.agent_whole`, 0.38.0).
+
+_ACCEPTANCE = "uv run pytest tests/acceptance --junitxml {out}"
+_NARROWED = "uv run pytest tests/acceptance -k test_iva_001"
+
+
+@pytest.mark.parametrize(
+    ("whole", "check", "expected"),
+    [
+        (True, _NARROWED, None),
+        (True, None, None),
+        (False, None, None),
+        (False, _NARROWED, _NARROWED),
+    ],
+)
+def test_only_an_order_for_the_scenario_stands_in_for_the_whole_acceptance(
+    whole: bool, check: str | None, expected: str | None
+) -> None:
+    """Invariant 3 of note 04: the agent never stays without an order to check its work."""
+    assert narrowed_acceptance(whole, check) == expected
+
+
+def test_a_narrowed_acceptance_replaces_the_whole_one_among_the_checks_and_the_tools() -> None:
+    lint = _block("lint", "make lint")
+    tools = ("Bash(uv run pytest:*)", "Bash(make lint)")
+
+    kept = agent_commands([lint], _ACCEPTANCE, tools, ())
+    narrowed = agent_commands([lint], _ACCEPTANCE, tools, (), narrowed=_NARROWED)
+
+    assert kept.checks == ("make lint", "uv run pytest tests/acceptance")
+    assert narrowed.checks == ("make lint", _NARROWED)
+    # An exact rule only: the whole acceptance's goes when it is narrowed.
+    exact = ("Bash(make lint)",)
+    assert granted_tools([lint], _ACCEPTANCE, exact, ()) == (
+        *exact,
+        "Bash(uv run pytest tests/acceptance)",
+    )
+    assert granted_tools([lint], _ACCEPTANCE, exact, (), narrowed=_NARROWED) == (
+        *exact,
+        f"Bash({_NARROWED})",
+    )
+
+
+@pytest.mark.parametrize(
+    ("select", "tools", "whole", "warned"),
+    [
+        ("-k test_{scenario_name}", ("Bash(uv run pytest:*)",), False, False),
+        (None, ("Bash(uv run pytest:*)",), False, True),
+        # The exact rule of the whole acceptance doesn't admit the narrowed order.
+        ("-k test_{scenario_name}", ("Bash(uv run pytest tests/acceptance)",), False, True),
+        (None, ("Bash(uv run pytest:*)",), True, False),
+    ],
+)
+def test_the_whole_acceptance_turned_off_without_an_order_is_warned_of(
+    select: str | None, tools: tuple[str, ...], whole: bool, warned: bool
+) -> None:
+    told = whole_without_check(_ACCEPTANCE, select, tools, whole)
+
+    assert told == (
+        (
+            "acceptance.agent_whole es false, pero el agente no tiene orden para comprobar su "
+            "escenario (falta acceptance.agent_select, o agent_tools no la admite): no tiene "
+            "efecto y el agente sigue comprobando con la aceptación entera.",
+        )
+        if warned
+        else ()
+    )
+    assert whole_without_check("", None, tools, whole=False) == ()
