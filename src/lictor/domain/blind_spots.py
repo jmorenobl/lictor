@@ -514,10 +514,13 @@ def _unjudged(tests: Sequence[SurveyedTests], rules: StartRules) -> str:
     if not left:
         return ""
     count = sum(t.tests for t in left)
-    return (
-        f"Por eso quedan sin juzgar {len(left)} ficheros de tests ({count} tests) que ningún otro "
-        "comando ejecuta."
+    files = (
+        "queda sin juzgar 1 fichero"
+        if len(left) == 1
+        else f"quedan sin juzgar {len(left)} ficheros"
     )
+    cases = "1 test" if count == 1 else f"{count} tests"
+    return f"Por eso {files} de tests ({cases}) que ningún otro comando ejecuta."
 
 
 def _notes(report: SurveyReport) -> list[str]:

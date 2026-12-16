@@ -155,9 +155,38 @@ def test_a_command_whose_reach_is_unknown_silences_what_it_might_see() -> None:
         "No se puede saber qué ejecuta el comando del control 'unit': make puede ejecutar "
         "cualquier cosa.",
         # What it silences is counted, so a blind command doesn't read as a project with none.
-        "Por eso quedan sin juzgar 1 ficheros de tests (1 tests) que ningún otro comando ejecuta.",
+        "Por eso queda sin juzgar 1 fichero de tests (1 test) que ningún otro comando ejecuta.",
     )
     assert spots.unknown[0] in spots.lines
+
+
+@pytest.mark.parametrize(
+    ("tests", "told"),
+    [
+        ((("t/test_a.py", 1),), "queda sin juzgar 1 fichero de tests (1 test)"),
+        ((("t/test_a.py", 3),), "queda sin juzgar 1 fichero de tests (3 tests)"),
+        (
+            (("t/test_a.py", 1), ("t/test_b.py", 0)),
+            "quedan sin juzgar 2 ficheros de tests (1 test)",
+        ),
+        (
+            (("t/test_a.py", 1), ("t/test_b.py", 2)),
+            "quedan sin juzgar 2 ficheros de tests (3 tests)",
+        ),
+    ],
+    ids=["uno y uno", "uno y varios", "varios y uno", "varios y varios"],
+)
+def test_what_a_blind_command_leaves_unjudged_is_counted_in_singular_and_plural(
+    tests: tuple[tuple[str, int], ...], told: str
+) -> None:
+    report = _report(
+        commands=(SurveyedCommand("unit", False, reason="make puede ejecutar cualquier cosa"),),
+        tests=tuple(SurveyedTests(path, count) for path, count in tests),
+    )
+
+    spots = blind_spots(report, RULES)
+
+    assert spots.unknown[1] == f"Por eso {told} que ningún otro comando ejecuta."
 
 
 def test_a_protected_test_inside_writable_is_one_the_agent_cant_change() -> None:
