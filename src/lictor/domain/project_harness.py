@@ -18,6 +18,13 @@ PROMPT_UNCOUNTED: Final = (
     "no cuenta tus instrucciones de usuario, las descripciones de skills y subagentes ni los "
     "esquemas de los MCP; el contexto real de la primera llamada sale en el informe del run"
 )
+# What the person's settings bring that `doctor` doesn't read, and what it may cost a run (0.37.1).
+USER_SETTINGS_UNSEEN: Final = (
+    "los hooks y las reglas de tus ajustes de usuario (`~/.claude/settings.json`) llegan al "
+    "agente y `doctor` no los lee: un hook que reescriba una orden que Lictor concede para el run "
+    "con 40 (`harness_blocked`); que deje las órdenes como están cuando `LICTOR_AGENT_ROLE` está "
+    "definida"
+)
 
 
 @dataclass(frozen=True)
@@ -65,7 +72,7 @@ def harness_detail(harness: ProjectHarness) -> str:
     return (
         "el agente corre con tu arnés (skills, subagentes, plugins, MCP y hooks); Lictor excluye "
         f"su skill y registra lo que el arnés declara en la primera llamada; {instructions}; "
-        f"{ACCOUNT_UNSEEN}"
+        f"{ACCOUNT_UNSEEN}; {USER_SETTINGS_UNSEEN}"
     )
 
 
