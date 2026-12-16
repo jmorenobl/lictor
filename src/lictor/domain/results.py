@@ -40,6 +40,7 @@ from lictor.domain.reports import (
     StructureReport,
 )
 from lictor.domain.rules import score_from_record
+from lictor.domain.services import ServiceUse
 from lictor.domain.verdicts import (
     Crashed,
     Execution,
@@ -314,6 +315,8 @@ class VerifyResult:
     person_waits: tuple[WaitingTest, ...] | None = None
     # The second run before its collaterals turned green, if one ran (ADR-0026, point 3).
     waited: WaitedProof | None = None
+    # What each service its commands needed did in this verification (0.38.1); empty without.
+    services: tuple[ServiceUse, ...] = ()
 
     @property
     def judged(self) -> bool:

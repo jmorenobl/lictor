@@ -7,6 +7,60 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+Los servicios que necesitan algunas órdenes de verificación: `services` y `needs`, con un guardián
+por instancia que los para siempre, también si Lictor muere.
+
+### Al actualizar desde la 0.38.0
+
+- **Un run a medias de la 0.38.0 no se reanuda:** la huella gana `services` y `needs`. Termínalo o
+  retíralo antes de actualizar.
+- Sin `services` en `lictor.json` nada más cambia: ningún proceso, fichero ni evento nuevo.
+
+### Añadido
+
+- `services` en `lictor.json`: órdenes de larga duración (una API, una base de datos) con `start`,
+  `ready` y, si hacen falta, `stop`, `reset`, `ports`, `stateless`, `detached` y sus cotas
+  (`ready_timeout_s`, `stop_timeout_s`, `reset_timeout_s`). `needs`, en un control de orden o en
+  `acceptance`, dice cuáles necesita esa orden. Lictor los arranca en el clon de cada verificación
+  cuando llega la primera orden que los necesita, elige sus puertos (`{port.<nombre>}` en las
+  órdenes del servicio, `LICTOR_SERVICE_<ID>_PORT_<NOMBRE>` en las que lo necesitan) y los para al
+  acabar. Con `reset` se comparte entre órdenes y se limpia antes de cada una; con `stateless` se
+  comparte tal cual; sin ninguno, arranca una vez por orden.
+- `acceptance.needs` se hereda campo a campo como lo demás de `acceptance`: escribirlo no obliga a
+  copiar `run`.
+- Cada instancia vive en el grupo de procesos de un guardián que lanza Lictor. Lictor la para
+  cerrando la entrada del guardián, que es lo mismo que hace el núcleo si Lictor muere, también
+  con SIGKILL: el guardián corre `stop`, manda SIGTERM al grupo, espera y lo mata entero. Si el
+  guardián se pierde, `stop` lo corre Lictor. Un Ctrl-C mientras un servicio para no corta su
+  `stop`.
+- Un arranque que falla se reintenta una vez con puertos nuevos. Si vuelve a fallar, cada control
+  que lo necesita queda sin ejecutar con el motivo y el final del log del servicio, y la
+  aceptación falla con ese motivo. En el rojo del driver es la clase `servicio`; una ejecución de
+  un impostor, de una variante o de la sonda cuyo servicio no estaba o murió no dice nada, y nunca
+  «lo caza».
+- `doctor` y un run nuevo comprueban «Servicios»: que el programa de cada orden existe, lo que
+  chocaría o costaría (sin `ports`, `stateless`, sin `reset` con varias órdenes, uno que nadie
+  necesita, el impostor de la interfaz que no entra en el servicio), y que cada servicio que algo
+  necesita arranca una vez en HEAD. Uno que no arranca sale con el código 10, antes de pagar
+  ningún agente.
+- El informe gana la sección «Servicios» (arranques y limpiezas por verificación, el arranque
+  medio, los del rojo, muertes y paradas forzadas), `verify.finished`, `driver.measured` y
+  `run.verified` ganan `services` en el journal cuando hubo alguno, y la terminal avisa de un
+  servicio que murió, se paró a la fuerza o perdió su guardián. `duration_ms` de una orden no
+  incluye el arranque de sus servicios.
+- Se rechaza al cargar: un `needs` que `services` no declara, un control con `agent_fix` y
+  `needs`, el control de la API con `needs`, un lector con `needs`, `{port.…}` en la orden de un
+  control o de la aceptación, `reset` con `stateless`, y `detached` sin `stop`.
+
+### Límites conocidos
+
+- Un servicio que sale de su grupo de procesos (`setsid`, un contenedor que sigue tras su cliente)
+  solo lo para su `stop`. Sin `ports`, dos runs a la vez pueden chocar. En la copia del agente no
+  hay servicio ni variable. El impostor de la interfaz no entra en el servicio: lo que corre allí
+  queda para la aserción de una persona.
+- El contrato del guardián corre en Linux en cada PR, y en macOS al integrar en `master` y en la
+  suite completa.
+
 ## [0.38.0] - 2026-12-16
 
 El paso 4 de la CI, en lo que la medida sostiene: el momento `run` para un control lento que no

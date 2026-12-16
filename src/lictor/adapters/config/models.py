@@ -42,6 +42,7 @@ from lictor.domain.hints import (
 )
 from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.rules import carved_out
+from lictor.domain.services import SERVICE_NAME, Service, service_problems
 from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
 from lictor.domain.survey import GROUPS_PLACEHOLDER
@@ -59,6 +60,7 @@ ReportFormat = Literal[
     "structure",
 ]
 ControlMode = Literal["block", "measure"]
+SERVICE_NAME_PATTERN: Final = f"^{SERVICE_NAME.pattern}$"
 # When a control runs: in every attempt of a run, or only in `lictor check` (ADR-0007).
 ProfileStatus = Literal["stable", "beta", "alpha"]
 RedKind = Literal["assertion", "not_implemented", "error"]
@@ -360,6 +362,115 @@ def survey_message() -> str:
     )
 
 
+ServiceName = Annotated[str, Field(pattern=SERVICE_NAME_PATTERN)]
+
+NEEDS_DESCRIPTION = (
+    "Los servicios (ids de services) que necesita esta orden: Lictor los arranca en su clon antes "
+    "de ejecutarla, y le da sus puertos en LICTOR_SERVICE_<ID>_PORT_<NOMBRE>."
+)
+
+
+def reader_needs_message(control_id: str, reads: str) -> str:
+    """Why a reader can't need a service: it runs nothing."""
+    return (
+        f"El control '{control_id}' lee la ejecución de '{reads}' y no ejecuta nada: el needs va "
+        f"en '{reads}'."
+    )
+
+
+class ServiceConfig(BaseModel):
+    """Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).
+
+    Lictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus
+    puertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la
+    usan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: ServiceName
+    start: str = Field(
+        min_length=1,
+        description=(
+            "La orden que se queda en primer plano mientras el servicio vive. Con detached, "
+            "termina con 0 y deja algo en marcha."
+        ),
+    )
+    ready: str = Field(
+        min_length=1,
+        description="La orden que sale con 0 cuando el servicio contesta; se repite, acotada.",
+    )
+    stop: str | None = Field(
+        default=None,
+        min_length=1,
+        description="La parada limpia; corre siempre, y después Lictor mata el grupo de start.",
+    )
+    reset: str | None = Field(
+        default=None,
+        min_length=1,
+        description="La orden que lo deja como recién arrancado: así se comparte entre órdenes.",
+    )
+    stateless: bool = Field(
+        default=False,
+        description="La persona declara que no guarda estado: se comparte tal cual entre órdenes.",
+    )
+    detached: bool = Field(
+        default=False,
+        description="start termina con 0 y deja el servicio en marcha (contenedores): pide stop.",
+    )
+    ports: list[ServiceName] = Field(
+        default_factory=list,
+        description=(
+            "Los puertos que elige Lictor: {port.<nombre>} en las órdenes del servicio, y "
+            "LICTOR_SERVICE_<ID>_PORT_<NOMBRE> en las que lo necesitan."
+        ),
+    )
+    ready_timeout_s: int = Field(default=60, gt=0, le=1800)
+    stop_timeout_s: int = Field(default=30, gt=0, le=600)
+    reset_timeout_s: int = Field(default=60, gt=0, le=1800)
+
+    @model_validator(mode="after")
+    def _validate_commands(self) -> Self:
+        for name in ("start", "ready", "stop", "reset"):
+            command = getattr(self, name)
+            if command is not None:
+                split_command(command, f"{name} del servicio '{self.id}'")
+        return self
+
+    def domain(self) -> Service:
+        """The service as the domain sees it."""
+        return Service(
+            id=self.id,
+            start=self.start,
+            ready=self.ready,
+            stop=self.stop,
+            reset=self.reset,
+            stateless=self.stateless,
+            detached=self.detached,
+            ports=tuple(self.ports),
+            ready_timeout_s=self.ready_timeout_s,
+            stop_timeout_s=self.stop_timeout_s,
+            reset_timeout_s=self.reset_timeout_s,
+        )
+
+
+def _check_services(
+    services: Sequence[ServiceConfig],
+    controls: Sequence["CommandControlConfig | ReaderControlConfig"],
+    acceptance: "AcceptanceConfig | None",
+) -> None:
+    """What the services and what needs them can't say, all at once (`service_problems`)."""
+    commands = [] if acceptance is None else [acceptance.run, acceptance.agent_select or ""]
+    problems = service_problems(
+        [service.domain() for service in services],
+        [domain_control(control) for control in controls],
+        commands,
+        acceptance.needs if acceptance is not None else (),
+    )
+    if problems:
+        raise ValueError("\n".join(problems))
+
+
 BUDGET_DESCRIPTION = (
     "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla "
     "por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el "
@@ -396,6 +507,7 @@ class AcceptanceChange(BaseModel):
     # it: the verification runs the whole acceptance. A project that writes its own `acceptance`
     # inherits the profile's unless it writes another, or `null` to go without.
     agent_select: str | None = None
+    needs: list[ServiceName] = Field(default_factory=list, description=NEEDS_DESCRIPTION)
     # Inherited from the profile like every other field; checked against the timeout once
     # resolved, where `timeout_s` is the one that applies (`AcceptanceConfig`).
     budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
@@ -808,6 +920,7 @@ class CommandControlConfig(BaseModel):
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
+    needs: list[ServiceName] = Field(default_factory=list, description=NEEDS_DESCRIPTION)
     budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
 
     @model_validator(mode="before")
@@ -865,6 +978,14 @@ class ReaderControlConfig(BaseModel):
     @classmethod
     def _reject_allow_empty(cls, data: object) -> object:
         return _reject_allow_empty_field(data)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_needs(cls, data: object) -> object:
+        """A reader runs nothing, so it needs no service: the one it reads does."""
+        if isinstance(data, dict) and "needs" in data:
+            raise ValueError(reader_needs_message(str(data.get("id", "")), str(data.get("reads"))))
+        return data
 
     @model_validator(mode="after")
     def _validate_adds_out(self) -> Self:
@@ -936,6 +1057,7 @@ def domain_control(control: CommandControlConfig | ReaderControlConfig) -> Contr
         limit=control.limit,
         grants_agent=control.agent,
         max_skipped=control.max_skipped,
+        needs=tuple(control.needs),
         budget_s=control.budget_s,
         **_shared(control),
     )
@@ -1059,6 +1181,7 @@ class ControlChange(BaseModel):
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
+    needs: list[ServiceName] = _unwritten(description=NEEDS_DESCRIPTION)
     budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
 
     @model_validator(mode="before")
@@ -1368,6 +1491,8 @@ class Profile(BaseModel):
     gitignore: list[str] = Field(default_factory=list)
     # How a project's code roots are resolved (ADR-0027); a profile without it knows no layout.
     sources: SourcesSpec | None = None
+    # The services its controls and acceptance need (0.38.1); no profile declares any yet.
+    services: list[ServiceConfig] = Field(default_factory=list)
 
     @field_validator("controls")
     @classmethod
@@ -1457,6 +1582,11 @@ class Profile(BaseModel):
         problems = agent_run_problems(self.controls, self.agent_tools)
         if problems:
             raise ValueError("\n".join(problems))
+        return self
+
+    @model_validator(mode="after")
+    def _validate_services(self) -> Self:
+        _check_services(self.services, self.controls, self.acceptance)
         return self
 
 
@@ -1550,6 +1680,8 @@ class LictorConfig(ProjectDefences):
     gitignore: list[str] = Field(default_factory=list)
     # Resolved at load from the profile's `sources` and the project's files, never written.
     sources: SourcesConfig | None = None
+    # The profile's services, in their order, and then the project's (0.38.1).
+    services: list[ServiceConfig] = Field(default_factory=list)
 
     @field_validator("controls")
     @classmethod
@@ -1580,6 +1712,11 @@ class LictorConfig(ProjectDefences):
             )
         return self
 
+    @model_validator(mode="after")
+    def _validate_services(self) -> Self:
+        _check_services(self.services, self.controls, self.acceptance)
+        return self
+
 
 def domain_controls(config: LictorConfig) -> tuple[Control, ...]:
     """The resolved controls as the domain sees them, in the order they were declared.
@@ -1592,6 +1729,11 @@ def domain_controls(config: LictorConfig) -> tuple[Control, ...]:
         domain_control(control.model_copy(update=_unrunnable(control, config.agent_tools)))
         for control in config.controls
     )
+
+
+def domain_services(config: LictorConfig) -> tuple[Service, ...]:
+    """The resolved services as the domain sees them, the profile's first."""
+    return tuple(service.domain() for service in config.services)
 
 
 def domain_scoped_hints(config: LictorConfig) -> tuple[ScopedHint, ...]:
@@ -1628,6 +1770,13 @@ class LictorFile(ProjectDefences):
         default_factory=list, description=SCOPED_HINTS_DESCRIPTION
     )
     gitignore: list[str] | None = None
+    services: list[ServiceConfig] = Field(
+        default_factory=list,
+        description=(
+            "Las órdenes de larga duración (un backend, una base de datos) que necesitan algunas "
+            "órdenes de verificación (needs). Se añaden a las del perfil."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod

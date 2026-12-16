@@ -41,8 +41,14 @@ are `consolidate:*`, `verify_consolidation:*` and `commit_consolidation:*`. In t
 `run_stage` (0.38.0) the project's `unit` and `coverage` run at the run's end (`"stage": "run"`):
 `verify_run` runs them once over the last HEAD, and its points are `verify_run:*`, the
 `durante` one with a command of it run in its clean clone.
+In the mode `servicio` (0.38.1) the project has an HTTP service `api` that a control and the
+acceptance need (`with_service`): the point `verify:servicio` is inside an attempt's
+verification, the service just answered its `ready` in the clean clone, and the marker holds its
+pid, its group (the guard's), its port and the clone, so the case can check that the SIGKILL to
+Lictor leaves none of it.
 """
 
+import json
 import os
 import sys
 import time
@@ -55,6 +61,7 @@ from lictor import cli
 from lictor.adapters.config import loader
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.vcs.git_cli import GitCli
+from lictor.application.service_session import RunningService, ServiceSession
 from lictor.application.usecases.build_report import BuildReport
 from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.verification_env import VerificationEnvironment
@@ -147,6 +154,24 @@ class _Stall:
             self.head = False
             self.at("red_check:head_sellado" if sealed else "red_check:head_rejected")
 
+    def service_ready(self, running: RunningService) -> None:
+        """A service answered its `ready` inside an attempt's verification (0.38.1): the marker
+        tells what the kill has to take, before the process stands still."""
+        point = "verify:servicio"
+        if self.node != "verify" or self.point != point or self.done or self.marker is None:
+            return
+        pid = running.handle.pid
+        facts = {
+            "pid": pid,
+            "group": os.getpgid(pid),
+            "port": next(iter(running.ports.values())),
+            "tree": str(running.tree),
+        }
+        staging = self.marker.with_name(f"{self.marker.name}.tmp")
+        staging.write_text(json.dumps(facts), encoding="utf-8")
+        staging.replace(self.marker)
+        self.at(point)
+
     def inside(self, node: str) -> None:
         """Stop at `<node>:durante` only while that node runs: the same call happens elsewhere."""
         if self.node == node:
@@ -190,6 +215,19 @@ def _around_attempt_0(stall: _Stall, name: str = "red_check") -> None:
         return result
 
     setattr(_GraphNodes, name, wrapper)
+
+
+def _around_service_ready(stall: _Stall) -> None:
+    """Tell the stall each time a service answers its `ready` (0.38.1)."""
+    original = ServiceSession._ready_reached
+
+    @wraps(original)
+    def wrapper(self: ServiceSession, running: RunningService) -> None:
+        original(self, running)
+        stall.service_ready(running)
+
+    name = "_ready_reached"
+    setattr(ServiceSession, name, wrapper)
 
 
 def _install(stall: _Stall) -> None:
@@ -237,6 +275,7 @@ def _install(stall: _Stall) -> None:
     # Attempt 0: a command of it ran in its clean clone, and how it ended (0.36.0).
     _around(VerificationEnvironment, "run", _nothing, stall.inside_head)
     _around_attempt_0(stall)
+    _around_service_ready(stall)
 
 
 def _driver(mode: str, stall: _Stall) -> Callable[[AgentTask, int], None]:

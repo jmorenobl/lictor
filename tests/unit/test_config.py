@@ -940,6 +940,7 @@ def test_a_file_that_loaded_before_resolves_the_same_acceptance(tmp_path: Path) 
         "failure_exit_codes": profile.failure_exit_codes,
         "driver_hints": "",
         "agent_select": profile.agent_select,
+        "needs": [],
         "budget_s": None,
         "agent_whole": True,
     }

@@ -92,9 +92,23 @@ def _without_harness_roots(payload: dict[str, object]) -> None:
     defences["forbidden_paths"] = [p for p in defences["forbidden_paths"] if p not in HARNESS_ROOTS]
 
 
+def _without_services(payload: dict[str, object]) -> None:
+    """What 0.38.1 adds, empty without a service: `services` and each command's `needs`."""
+    config = payload["config"]
+    defences = payload["defences"]
+    assert isinstance(config, dict)
+    assert isinstance(defences, dict)
+    assert config.pop("services") == []
+    assert config["acceptance"].pop("needs") == []
+    for control in config["controls"]:
+        assert control.pop("needs", []) == []
+    assert defences["verification"].pop("services") == {"declared": [], "host": None}
+
+
 def test_a_project_without_a_workspace_resolves_what_0_3_did(tmp_path: Path) -> None:
     now = resolved_without_workspace(tmp_path / "demo")
     _without_structure(now)
+    _without_services(now)
     before = json.loads(FIXTURE.read_text(encoding="utf-8"))
     _without_harness_roots(before)
     for dotted in _ALLOWED:

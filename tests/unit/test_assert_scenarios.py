@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.application.interface_check import InterfaceRuns, RunBroken
+from lictor.application.interface_check import InterfaceRuns, RunBroken, SuiteRun
 from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
 from lictor.application.usecases.assert_scenarios import (
     AssertionAcceptance,
@@ -29,6 +29,7 @@ from lictor.domain.driver_measures import PROBE_CROWDED, Crowded, crowded_from_r
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, CommandOutput
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
+from lictor.domain.services import ServiceDown
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.readers import all_readers
 
@@ -77,7 +78,7 @@ def _use_case(
     def run_suite(_setup: Any, out_file: Path, _tree: Path) -> Any:
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(report, encoding="utf-8")
-        return ["acceptance-runner"], CommandOutput(returncode, "", ""), tampered or []
+        return SuiteRun(["acceptance-runner"], CommandOutput(returncode, "", ""), tampered or [])
 
     interface.run_suite.side_effect = run_suite
     interface.prove.return_value = InterfaceRuns({}, {}, {})
@@ -135,6 +136,22 @@ def test_a_suite_that_crashed_judges_nothing(tmp_path: Path) -> None:
     assert probe.error is not None
     assert (probe.error.kind, probe.error.environment) == ("suite_caida", False)
     assert probe.tests == {}
+
+
+def test_a_probe_whose_service_was_not_there_told_nothing(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    down = ServiceDown("db", "no respondió")
+    interface.run_suite.side_effect = None
+    interface.run_suite.return_value = SuiteRun(["acceptance-runner"], None, [], down)
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert (probe.error.kind, probe.error.environment) == ("servicio", False)
+    assert "no dijo nada" in probe.error.cause
+    assert "'db'" in probe.error.cause
+    assert probe.tests == {}
+    interface.prove.assert_not_called()
 
 
 def test_a_suite_that_tampered_judges_nothing(tmp_path: Path) -> None:

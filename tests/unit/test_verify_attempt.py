@@ -10,9 +10,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.application.integrity import IntegritySnapshot
-from lictor.application.ports import Vcs
+from lictor.application.ports import ServiceHandle, Vcs
 from lictor.application.run_files import fill_report_paths
 from lictor.application.seal import hash_tree
 from lictor.application.usecases.verify_attempt import (
@@ -47,7 +47,9 @@ from lictor.domain.person_tests import (
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport, FunctionComplexity
-from lictor.domain.rules import map_test_cases_to_scenarios
+from lictor.domain.results import NotExecuted
+from lictor.domain.rules import ACCEPTANCE_ENV, map_test_cases_to_scenarios
+from lictor.domain.services import Service, ServiceUse, StopReport
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
@@ -2028,7 +2030,9 @@ def test_verify_doesnt_read_a_tampering_unit_and_the_reader_never_shows(
     verifier, req, runner = _reading(tmp_path, leaves)
     seal = verifier.project_root / ".lictor" / "seal.json"
 
-    def tampering(cmd: Sequence[str], req: VerifyAttemptRequest, timeout_s: int) -> CommandOutput:
+    def tampering(
+        cmd: Sequence[str], req: VerifyAttemptRequest, timeout_s: int, services: object
+    ) -> CommandOutput:
         output = runner.run(cmd, cwd=tmp_path, timeout_s=timeout_s)
         if cmd[0] == "pytest":
             seal.write_text("{}", encoding="utf-8")
@@ -2789,3 +2793,172 @@ def test_a_refactor_without_its_target_is_an_internal_error(tmp_path: Path) -> N
 
     with pytest.raises(InternalLictorError):
         verifier.execute(replace(req, target=None))
+
+
+# Services (0.38.1): the controls and the acceptance of a verification share its clone's services.
+
+_PASSED_XML = """<testsuite><testcase name="test_iva_001" status="passed" /></testsuite>"""
+_API = Service("api", "serve {port.http}", "ready {port.http}", reset="reset", ports=("http",))
+_OK = CommandOutput(returncode=0, stdout="", stderr="")
+
+
+def _with_service(
+    tmp_path: Path, *controls: CommandControl, service: Service = _API, acceptance: bool = True
+) -> tuple[VerifyAttempt, VerifyAttemptRequest, PlainEnvironment, ReportingRunner]:
+    project_root, run_id = _setup_project(tmp_path)
+    runner = ReportingRunner()
+    runner.set_report("pytest", _OK, _PASSED_XML)
+    environment = PlainEnvironment(runner, services=(service,))
+    verifier = VerifyAttempt(
+        vcs=FakeVcs(changed_files=["src/code.py"]),
+        environment=environment,
+        readers=all_readers(),
+        project_root=project_root,
+    )
+    req = VerifyAttemptRequest(
+        tree="agent-tree",
+        scenario_id="IVA-001",
+        run_id=run_id,
+        paths_writable=("src/",),
+        controls=controls,
+        acceptance_run="pytest {out}",
+        acceptance_needs=("api",) if acceptance else (),
+        all_scenario_ids=("IVA-001",),
+        paths_driver=("tests/acceptance/",),
+        suppressions=_SUPPRESSIONS,
+    )
+    return verifier, req, environment, runner
+
+
+_DB = CommandControl("db", "L2", "db-check", "exit-code", needs=("api",))
+
+
+def test_the_controls_and_the_acceptance_share_one_start_of_a_service(tmp_path: Path) -> None:
+    verifier, req, environment, runner = _with_service(tmp_path, _DB)
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert [c for c in environment.host.calls if c[0] != "alive"] == [
+        ("start", "api"),
+        ("stop", "api"),
+    ]
+    assert result.services == (ServiceUse("api", starts=1, resets=1),)
+    commands = {call["cmd"][0]: call["env"] for call in runner.calls}
+    assert commands["db-check"] == {"LICTOR_SERVICE_API_PORT_HTTP": "40000"}
+    assert commands["pytest"] == {**ACCEPTANCE_ENV, "LICTOR_SERVICE_API_PORT_HTTP": "40000"}
+    assert (tmp_path / ".lictor").is_dir()
+    step = verifier.project_root / str(result.evidence["path"])
+    assert (step / "services" / "api-1.log").is_file()
+
+
+def test_an_attempt_that_fails_before_starts_nothing(tmp_path: Path) -> None:
+    lint = CommandControl("lint", "L1", "lint", "exit-code")
+    verifier, req, environment, runner = _with_service(tmp_path, lint, _DB)
+    runner.set_response("lint", CommandOutput(returncode=1, stdout="mal", stderr=""))
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "lint"
+    assert environment.host.calls == []
+    assert result.services == ()
+
+
+def test_a_control_whose_service_does_not_start_is_not_executed_and_blocks(
+    tmp_path: Path,
+) -> None:
+    verifier, req, environment, runner = _with_service(tmp_path, _DB)
+    environment.host.refused.add("api")
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "db"
+    assert result.condensed_error is not None
+    assert "'db' no se ejecutó: necesita el servicio 'api'" in result.condensed_error
+    assert isinstance(result.outcome("db"), NotExecuted)
+    assert all(call["cmd"][0] != "db-check" for call in runner.calls)
+    (use,) = result.services
+    assert use.broken is not None
+
+
+def test_an_acceptance_whose_service_does_not_start_fails_at_acceptance(tmp_path: Path) -> None:
+    verifier, req, environment, _ = _with_service(tmp_path)
+    environment.host.refused.add("api")
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "acceptance"
+    assert result.acceptance is None
+    assert result.condensed_error is not None
+    assert "'acceptance' no se ejecutó: necesita el servicio 'api'" in result.condensed_error
+
+
+def test_a_service_that_died_during_the_acceptance_is_told_beside_its_failure(
+    tmp_path: Path,
+) -> None:
+    verifier, req, environment, runner = _with_service(tmp_path)
+    environment.host.dies_first["api"] = 1
+    failed = (
+        """<testsuite><testcase name="test_iva_001"><failure>no</failure></testcase></testsuite>"""
+    )
+    runner.set_report("pytest", CommandOutput(returncode=1, stdout="", stderr=""), failed)
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "acceptance"
+    assert result.condensed_error is not None
+    assert "El servicio 'api' murió mientras corría la orden" in result.condensed_error
+    assert result.services[0].died == 1
+
+
+class _WritingHost(FakeServiceHost):
+    """A service that writes the run's state while it lives, between two commands."""
+
+    def __init__(self, target: Path) -> None:
+        super().__init__()
+        self.target = target
+
+    def stop(self, handle: ServiceHandle) -> StopReport:
+        self.target.write_text("del servicio", encoding="utf-8")
+        return super().stop(handle)
+
+
+def test_what_a_live_service_writes_between_commands_is_caught_and_restored(
+    tmp_path: Path,
+) -> None:
+    verifier, req, environment, _ = _with_service(tmp_path)
+    seal = tmp_path / ".lictor" / "seal.json"
+    before = seal.read_text(encoding="utf-8")
+    environment.host = _WritingHost(seal)
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-estado"
+    assert result.condensed_error is not None
+    assert ".lictor/seal.json" in result.condensed_error
+    assert seal.read_text(encoding="utf-8") == before
+    assert result.services == (ServiceUse("api", starts=1),)
+
+
+def test_lictor_writes_no_guarded_file_while_the_session_snapshot_watches(tmp_path: Path) -> None:
+    """D5: the snapshot of a session would erase a line of the journal Lictor wrote inside it."""
+    verifier, req, _, _ = _with_service(tmp_path, _DB)
+    journal = tmp_path / ".lictor" / "journal.jsonl"
+    journal.write_text('{"type": "lictor.run.started.v1"}\n', encoding="utf-8")
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert journal.read_text(encoding="utf-8") == '{"type": "lictor.run.started.v1"}\n'
+
+
+def test_without_needs_no_session_starts_and_the_result_has_no_services(tmp_path: Path) -> None:
+    verifier, req, environment, runner = _with_service(tmp_path, acceptance=False)
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert environment.host.calls == []
+    assert result.services == ()
+    (acceptance,) = [call for call in runner.calls if call["cmd"][0] == "pytest"]
+    assert acceptance["env"] == ACCEPTANCE_ENV

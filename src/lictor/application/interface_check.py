@@ -19,8 +19,10 @@ from lictor.application.run_files import (
     fill_report_paths,
     save_output,
     verification_tree,
+    write_text,
 )
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.driver_measures import Crowded
 from lictor.domain.errors import DriverError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
@@ -44,6 +46,7 @@ from lictor.domain.rules import (
     map_test_cases_to_scenarios,
     stub_lines,
 )
+from lictor.domain.services import Consumer, ServiceDown, ServiceUse, service_untold
 from lictor.domain.value_runs import ValueGroup, value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
 
@@ -66,6 +69,8 @@ class AcceptanceSetup:
     # Each scenario's test as the red run's report named it, (classname, name): what the plugins
     # select a run's tests by, whatever marks the project leaves (0.36.0). Empty: by the IDs.
     identities: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    # The services the acceptance needs (0.38.1): each run starts them in its own clone.
+    acceptance_needs: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -156,16 +161,44 @@ class ValueRuns:
 
 
 @dataclass(frozen=True)
+class SuiteRun:
+    """What one run of the acceptance gave: the command, its output and what it changed.
+
+    `down` is a service it needed that didn't start, and then it never ran and has no output, or
+    that died while it ran (0.38.1): either way the run told nothing, whatever it left (D7).
+    """
+
+    command: list[str]
+    output: CommandOutput | None
+    tampered: list[str]
+    down: ServiceDown | None = None
+
+    @property
+    def told(self) -> CommandOutput | None:
+        """The run's output, if it told anything: none when a service it needed was down."""
+        return self.output if self.down is None else None
+
+    @property
+    def untold(self) -> str | None:
+        """Why the run told nothing because of a service, if that is why."""
+        if self.down is None:
+            return None
+        return service_untold(self.down.service, self.down.reason)
+
+
+@dataclass(frozen=True)
 class Ran:
     """Where one run of the impostors left its report, and how it ended."""
 
     run_dir: Path
-    output: CommandOutput
+    suite: SuiteRun
     mode: str
 
-
-# What one run of the acceptance gives: the command, its output and what it changed.
-SuiteRun = tuple[list[str], CommandOutput, list[str]]
+    @property
+    def output(self) -> CommandOutput:
+        if self.suite.output is None:
+            raise DriverError("La aceptación no llegó a ejecutarse")
+        return self.suite.output
 
 
 class InterfaceCheck:
@@ -185,6 +218,9 @@ class InterfaceCheck:
         self._on_run = on_run
         # The runs told to judge tests alone that ran more of them (0.36.0); the caller resets it.
         self.crowded: list[Crowded] = []
+        # What each run's services did (0.38.1); only the main thread adds to it, the caller
+        # resets it.
+        self.service_uses: list[ServiceUse] = []
 
     def prove(self, proving: Proving) -> InterfaceRuns | RunBroken:
         """Run the acceptance once per mode of the impostor, each in a clean clone of its revision.
@@ -329,17 +365,20 @@ class InterfaceCheck:
         broken = self.after_run(setup, run_dir, ran)
         if broken is not None:
             return broken
-        return Ran(run_dir, ran[1], told.mode)
+        return Ran(run_dir, ran, told.mode)
 
     def after_run(self, setup: AcceptanceSetup, run_dir: Path, ran: SuiteRun) -> RunBroken | None:
         """Keep a run's log, and say if it tampered or changed the environment.
 
         `ran` is what `run_suite` gave: the command, its output and what it changed.
         """
-        command, output, tampered = ran
-        save_output(run_dir / "acceptance.log", command, output)
-        if tampered:
-            return RunBroken("L0-estado", describe_tampering(tampered))
+        if ran.output is None:
+            reason = ran.untold or ""
+            write_text(run_dir / "acceptance.log", f"No se ejecutó: {reason}\n")
+        else:
+            save_output(run_dir / "acceptance.log", ran.command, ran.output)
+        if ran.tampered:
+            return RunBroken("L0-estado", describe_tampering(ran.tampered))
         env_problem = self.environment.ensure(setup.run_id)
         if env_problem:
             return RunBroken("L0-entorno", env_problem)
@@ -349,10 +388,13 @@ class InterfaceCheck:
         self, setup: AcceptanceSetup, ran: Ran, ids: Sequence[str]
     ) -> Mapping[str, TestCaseResult] | str:
         """What one run of the impostor reported of each of `ids`, or why it told nothing."""
+        mode = ran.mode
+        untold = ran.suite.untold
+        if untold is not None:
+            return f"modo {mode} del impostor: {untold}"
         junit = self.reader.read(ran.run_dir / "acceptance.xml")
         execution = Execution.of(ran.output, setup.acceptance_timeout_s)
         trusted = trust(junit, execution, setup.acceptance_failure_exit_codes)
-        mode = ran.mode
         if isinstance(trusted, Crashed):
             return f"la aceptación con el modo {mode} del impostor no dejó un informe válido: " + (
                 trusted.reason
@@ -408,17 +450,31 @@ class InterfaceCheck:
         tree: Path,
         extra_env: Mapping[str, str] | None = None,
     ) -> SuiteRun:
-        """Run the acceptance over `tree` inside `IntegritySnapshot`, its report to `out_file`."""
+        """Run the acceptance over `tree` inside `IntegritySnapshot`, its report to `out_file`.
+
+        The services it needs start in `tree` and stop before the snapshot is checked, so it
+        watches them whole (D5). The impostors' variables never reach a service (D8).
+        """
         cmd_args = fill_report_paths([(setup.acceptance_run, out_file)])
         lictor_dir = setup.project_root / ".lictor"
         snapshot = IntegritySnapshot(lictor_dir, setup.project_root, self.vcs)
-        env = {**ACCEPTANCE_ENV, **(extra_env or {})}
-        output = self.environment.run(cmd_args, tree, setup.acceptance_timeout_s, env)
+        plan = [Consumer(ACCEPTANCE_ID, tuple(setup.acceptance_needs))]
+        output: CommandOutput | None = None
+        with self.environment.services(tree, plan, out_file.parent) as session:
+            told = session.before(ACCEPTANCE_ID)
+            if isinstance(told, ServiceDown):
+                down: ServiceDown | None = told
+            else:
+                env = {**ACCEPTANCE_ENV, **(extra_env or {}), **told}
+                output = self.environment.run(cmd_args, tree, setup.acceptance_timeout_s, env)
+                down = session.after(ACCEPTANCE_ID)
         snapshot.verify_and_restore()
-        if self._on_run is not None:
+        self.service_uses.extend(session.uses)
+        if output is not None and self._on_run is not None:
             self._on_run(out_file, output.duration_ms)
-        self._count_alone(setup, out_file, extra_env or {})
-        return cmd_args, output, snapshot.changes
+        if output is not None:
+            self._count_alone(setup, out_file, extra_env or {})
+        return SuiteRun(cmd_args, output, snapshot.changes, down)
 
     def _count_alone(self, setup: AcceptanceSetup, out_file: Path, env: Mapping[str, str]) -> None:
         """Note a run told to judge some tests alone whose report had more: a fact of its

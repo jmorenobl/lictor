@@ -13,18 +13,21 @@ import pytest
 
 from lictor.adapters.config.loader import list_profiles
 from lictor.adapters.config.models import Profile
-from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
 from lictor.application.seal import hash_tree
 from lictor.application.verification_env import (
     EnvironmentRunner,
+    ServiceHosting,
     VerificationEnvironment,
     VerificationEnvSpec,
 )
-from lictor.domain.errors import EnvironmentUnavailableError
+from lictor.domain.controls import ACCEPTANCE_ID
+from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError
 from lictor.domain.harness import AGENT_ROLE_VARIABLE
 from lictor.domain.model import CommandOutput
+from lictor.domain.services import Consumer, Service
 
 COMMAND_HOME = Path("/casa-de-la-verificacion")
 
@@ -863,3 +866,97 @@ def test_every_profile_keeps_the_agents_role_from_a_project_s_verification(
 
     assert AGENT_ROLE_VARIABLE not in (*verification.inherit, *verification.env)
     assert any(fnmatchcase(AGENT_ROLE_VARIABLE, p) for p in verification.reserved)
+
+
+# Services (0.38.1): an instance has a home of its own, which lives as long as it does.
+
+_API = Service("api", "serve {port.http}", "ready {port.http}", stop="halt", ports=("http",))
+
+
+def _with_services(host: FakeServiceHost) -> VerificationEnvSpec:
+    return replace(
+        SPEC,
+        env={"HOME": "{home_dir}", "PLAIN": "1"},
+        inherit=("LICTOR_TEST_INHERITED",),
+        services=ServiceHosting((_API,), host),
+    )
+
+
+def test_a_service_runs_with_a_home_of_its_own_and_its_ports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LICTOR_TEST_INHERITED", "sí")
+    host = FakeServiceHost()
+    runner = FakeRunner()
+    environment, _ = _environment(tmp_path, runner, _with_services(host))
+    plan = [Consumer(ACCEPTANCE_ID, ("api",))]
+
+    with environment.services(tmp_path, plan, tmp_path / "step") as gate:
+        told = gate.before(ACCEPTANCE_ID)
+        (launch,) = host.launches
+        home = Path(launch.env["HOME"])
+        assert home.is_dir()
+        assert home.parent == launch.workdir
+        assert not home.is_relative_to(tmp_path)
+        gate.after(ACCEPTANCE_ID)
+    assert not home.exists()  # gone once the instance stopped
+
+    assert told == {"LICTOR_SERVICE_API_PORT_HTTP": "40000"}
+    assert launch.start == ("serve", "40000")
+    assert launch.stop == ("halt",)
+    assert launch.cwd == tmp_path
+    assert launch.env["LICTOR_TEST_INHERITED"] == "sí"
+    assert launch.env["PLAIN"] == "1"
+    assert launch.env["LICTOR_SERVICE_API_PORT_HTTP"] == "40000"
+    assert "TMPDIR" not in launch.env  # D4: it sees that of the commands that use it
+    (ready,) = runner.calls
+    assert ready["cmd"] == ["ready", "40000"]
+    assert ready["env"] == launch.env
+
+
+def test_what_the_session_puts_over_a_service_reaches_its_environment(tmp_path: Path) -> None:
+    host = FakeServiceHost()
+    environment, _ = _environment(tmp_path, FakeRunner(), _with_services(host))
+    plan = [Consumer(ACCEPTANCE_ID, ("api",))]
+
+    with environment.services(tmp_path, plan, tmp_path, {"TMPDIR": "/t/de-la-ejecucion"}) as gate:
+        gate.before(ACCEPTANCE_ID)
+
+    assert host.launches[0].env["TMPDIR"] == "/t/de-la-ejecucion"
+
+
+def test_without_a_command_that_needs_one_no_service_runs_and_nothing_is_made(
+    tmp_path: Path,
+) -> None:
+    host = FakeServiceHost()
+    runner = FakeRunner()
+    environment, event_log = _environment(tmp_path, runner, _with_services(host))
+
+    with environment.services(tmp_path, [Consumer("lint")], tmp_path / "step") as gate:
+        assert gate.before("lint") == {}
+
+    assert host.calls == []
+    assert runner.calls == []
+    assert not (tmp_path / "step").exists()
+    assert _events(event_log) == []
+
+
+def test_a_command_that_needs_a_service_without_a_host_is_lictors_bug(tmp_path: Path) -> None:
+    spec = replace(SPEC, services=ServiceHosting((_API,)))
+    environment, _ = _environment(tmp_path, FakeRunner(), spec)
+
+    with (
+        pytest.raises(InternalLictorError),
+        environment.services(tmp_path, [Consumer("x", ("api",))], tmp_path),
+    ):
+        pass
+
+
+def test_the_environments_for_doctor_and_check_keep_the_services(tmp_path: Path) -> None:
+    host = FakeServiceHost()
+    environment, _ = _environment(tmp_path, FakeRunner(), _with_services(host))
+
+    kept = environment.kept(tmp_path / "kept", "HEAD", tmp_path / "logs")
+    with environment.throwaway("HEAD", tmp_path / "logs") as aside:
+        assert aside.spec.services.host is host
+    assert kept.spec.services.declared == (_API,)

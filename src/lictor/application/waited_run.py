@@ -109,7 +109,9 @@ class WaitedRun:
         controls = [replace(control, min_score=None) for control in request.controls]
         snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
         with verification_tree(self.vcs, request.rev, self.project_root) as tree:
-            result = CheckProject(EnvironmentRunner(self.environment), self.readers).execute(
+            result = CheckProject(
+                EnvironmentRunner(self.environment), self.readers, self.environment
+            ).execute(
                 CheckProjectRequest(
                     project_root=self.project_root,
                     controls=controls,

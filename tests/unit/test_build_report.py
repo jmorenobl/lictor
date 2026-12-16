@@ -2779,3 +2779,34 @@ def test_the_report_suggests_the_runs_end_for_a_heavy_control_that_never_failed(
     told = "- unit tardó 10 s \N{MULTIPLICATION SIGN} 10 ejecuciones (1 min 37 s) y no falló"
     assert told in durations
     assert "lint tardó" not in durations
+
+
+def test_the_report_tells_what_the_services_did_and_nothing_without_them(tmp_path: Path) -> None:
+    """0.38.1: per service, its starts per verification and in the red, and what went wrong."""
+    served = _verify_event({}, services={"db": {"starts": 2, "start_ms": 3000, "died": 1}})
+    measured = _event(
+        "lictor.driver.measured.v1", {"attempt": 1, "services": {"db": {"starts": 3}}}
+    )
+
+    report = _report(tmp_path, [measured, served])
+    plain = _report(tmp_path, [_verify_event({})])
+
+    assert "## Servicios" in report
+    assert "- **db**: 1 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "arranques en el rojo 3; muertes 1" in report
+    assert "Servicios" not in plain
+
+
+def test_the_services_of_the_runs_end_count_as_one_more_verification(tmp_path: Path) -> None:
+    """The check at the run's end (0.38.0) starts what its controls need too."""
+    served = _verify_event({}, services={"db": {"starts": 1, "start_ms": 1000}})
+    at_end = _event(
+        "lictor.run.verified.v1",
+        {"controls": {}, "blocked": [], "services": {"db": {"starts": 3, "start_ms": 1000}}},
+    )
+
+    report = _report(tmp_path, [served, at_end])
+    without = _report(tmp_path, [served, _event("lictor.run.verified.v1", {"controls": {}})])
+
+    assert "- **db**: 2 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "- **db**: 1 verificaciones" in without

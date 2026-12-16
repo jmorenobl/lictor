@@ -80,6 +80,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
+from lictor.domain.services import service_troubles, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
 from lictor.domain.verdicts import budget_seconds, over_budget
 
@@ -606,10 +607,13 @@ class RunProgress:
         return lines
 
     def _run_verified(self, event: Event) -> list[str]:
-        """The check at the run's end (0.38.0): what went above its suite budget there, told as
-        in any verification and once per control, then a line per control."""
+        """The check at the run's end (0.38.0): what its services did that a person should hear
+        (0.38.1) and what went above its suite budget there, told as in any verification and
+        once per control, then a line per control."""
         controls = recorded_controls(event.data.get("controls"))
+        troubles = service_troubles(uses_from_record(event.data.get("services")))
         return [
+            *(f"⚠ {line}" for line in troubles),
             *self._over_budget_lines(controls, None),
             *_run_stage_lines(controls, event.data.get("reasons")),
         ]
@@ -622,7 +626,11 @@ class RunProgress:
                 controls.values(), self._api_known
             )
             self._api_known.update(api_broken_names(controls.values()))
-        fixed = fix_line(event)
+        # A service that died, stopped by force or lost its guard (0.38.1), one ⚠ line each.
+        troubles = [
+            f"⚠ {line}" for line in service_troubles(uses_from_record(event.data.get("services")))
+        ]
+        fixed = [*troubles, *fix_line(event)]
         if event.data.get("ok") or event.data.get("role") == REFACTOR_ROLE:
             return fixed
         attempt = f"{event.scenarioid}: el intento {event.data.get('attempt')}"

@@ -12,12 +12,12 @@ A control with the suite's budget (`budget_s`, 0.38.0) that `lictor check` sees 
 work closed runs once more, only timed, and fails if both runs were above it (`enforce_budget`).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import assert_never
 
-from lictor.application.ports import ReportReader, ReportReaders
+from lictor.application.ports import ReportReader, ReportReaders, ServiceGate
 from lictor.application.run_files import (
     fill_report_paths,
     format_output,
@@ -61,6 +61,7 @@ from lictor.domain.results import (
     reader_outcome,
 )
 from lictor.domain.rules import plugin_skip_reason
+from lictor.domain.services import ServiceDown, service_unavailable
 from lictor.domain.verdicts import (
     Execution,
     Failed,
@@ -228,6 +229,18 @@ def not_run(step: RunStep, outcome: Skipped | NotExecuted, readings: Readings) -
     """A control whose turn came and that didn't run: its reader finds the same."""
     readings.keep(step, outcome)
     return ControlRun(CommandEntry(step.control, outcome))
+
+
+def served(
+    step: RunStep, session: ServiceGate, readings: Readings
+) -> Mapping[str, str] | ControlRun:
+    """The environment the services of `step`'s control give it; or the control unrun, with
+    why, if one of them isn't there (0.38.1)."""
+    told = session.before(step.control.id)
+    if isinstance(told, ServiceDown):
+        reason = service_unavailable(step.control.id, told.service, told.reason)
+        return not_run(step, NotExecuted(reason), readings)
+    return told
 
 
 def run_control(

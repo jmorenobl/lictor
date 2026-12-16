@@ -54,6 +54,7 @@ def run_on_head(
         if built is None:
             return None
         runner = EnvironmentRunner(place.environment)
-        result = CheckProject(runner, place.readers).execute(built)
+        # The environment opens the services those commands need, inside the snapshot (0.38.1).
+        result = CheckProject(runner, place.readers, place.environment).execute(built)
     snapshot.verify_and_restore()
     return HeadRun(result, tuple(snapshot.changes), place.environment.ensure(env_id))

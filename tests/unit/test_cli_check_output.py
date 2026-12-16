@@ -4,7 +4,13 @@ from dataclasses import replace
 
 from lictor.application.usecases.check_project import CheckProjectResult, ControlFailure
 from lictor.application.usecases.check_working_tree import CheckWorkingTreeResult
-from lictor.cli import _acceptance_notes, _check_lines, _check_output, _unexecuted_output
+from lictor.cli import (
+    _acceptance_notes,
+    _check_lines,
+    _check_output,
+    _service_notes,
+    _unexecuted_output,
+)
 from lictor.domain.api import API_ACCEPT_HINT
 from lictor.domain.controls import Added, CommandControl, ReaderControl
 from lictor.domain.durations import OverBudget
@@ -31,6 +37,7 @@ from lictor.domain.results import (
     ReaderEntry,
 )
 from lictor.domain.rules import NO_DRIVER_YET, SHALLOW_HISTORY
+from lictor.domain.services import ServiceUse
 from lictor.domain.unexecuted import Unexecuted, UnexecutedChanges
 from lictor.domain.verdicts import Execution, Failed, Passed
 
@@ -204,3 +211,13 @@ def test_check_says_why_the_acceptance_waits_or_why_that_cant_be_told() -> None:
 
     assert _acceptance_notes(pending) == [f"- acceptance: {NO_DRIVER_YET}"]
     assert _acceptance_notes(shallow) == [f"  {SHALLOW_HISTORY}"]
+
+
+def test_check_warns_only_of_a_stop_it_had_to_force() -> None:
+    uses = (ServiceUse("db", starts=1, forced_stops=1), ServiceUse("api", starts=2, died=1))
+    result = CheckWorkingTreeResult("HEAD", CheckProjectResult(ok=True, services=uses))
+
+    assert _service_notes(result) == [
+        "⚠ El servicio 'db' no paró con SIGTERM y hubo que matar su grupo."
+    ]
+    assert _service_notes(CheckWorkingTreeResult("HEAD", CheckProjectResult(ok=True))) == []

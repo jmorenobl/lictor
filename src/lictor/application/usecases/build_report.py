@@ -123,6 +123,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
+from lictor.domain.services import services_report, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
 from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
@@ -1585,6 +1586,9 @@ class BuildReport:
             "already_met": [],
             "driver_names": [],
             "durations": Durations(),
+            # What the services did (0.38.1): per verification, and in the red's runs.
+            "service_verifications": [],
+            "service_red": [],
             # Each command against its suite budget, and the acceptance's growth (0.38.0).
             "budgets": Budgets(),
             "trend": [],
@@ -1804,6 +1808,7 @@ class BuildReport:
         info["probe_crowded"] = crowded_from_record(ev.data.get("crowded")) or ()
 
     def _on_driver_measured(self, ev: Event, info: dict[str, Any]) -> None:
+        info["service_red"].extend(uses_from_record(ev.data.get("services")))
         measures = measures_from_record(ev.data)
         if measures is not None:
             attempt = ev.data.get("attempt")
@@ -1844,6 +1849,9 @@ class BuildReport:
         """The controls of the run's end, once over its HEAD (0.38.0): they count in the
         durations, the scores and the skipped cases as any execution does."""
         info["run_stage"].verified(ev.data)
+        # The services its commands needed count as one more verification's (0.38.1).
+        if used := uses_from_record(ev.data.get("services")):
+            info["service_verifications"].append(used)
         controls = recorded_controls(ev.data.get("controls"))
         _note_durations(info, controls, None)
         for control_id, recorded in controls.items():
@@ -1942,6 +1950,8 @@ class BuildReport:
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
         name, label, owner = _verification_of(info, ev, refactor=refactor)
         info["held"].verified(name, ev.data)
+        # A verification without services adds nothing to the report's «Servicios».
+        info["service_verifications"].append(uses_from_record(ev.data.get("services")))
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info, controls, acceptance)
@@ -2089,6 +2099,12 @@ class BuildReport:
                 *["", "## API pública", *_api_section(info["api"], info["api_cited"])],
                 *["", f"## {UNEXECUTED_TITLE}", *_unexecuted_section(info)],
             ]
+        )
+
+        lines.extend(
+            _section(
+                "Servicios", services_report(info["service_verifications"], info["service_red"])
+            )
         )
 
         lines.extend(["", "## Controles en medición"])

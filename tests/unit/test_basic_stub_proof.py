@@ -18,6 +18,7 @@ from lictor.domain.basic_stub_proof import (
     carries_mark,
     driver_exempt_note,
     seal_warning,
+    service_unjudged_reason,
     unchecked_basic_note,
     unchecked_text,
     unjudged_reason,
@@ -141,6 +142,10 @@ def test_a_variant_that_doesnt_count_is_named_by_its_place(variant: int, which: 
     assert ambiguous == (
         f"Con la {which} constante de cada stub la aceptación da varios casos de un escenario. "
         "El escenario 'A-1' sale en 2 casos."
+    )
+    untold = service_unjudged_reason(variant, "la aceptación no dijo nada: el servicio 'db'.")
+    assert untold == (
+        f"Con la {which} constante de cada stub la aceptación no dijo nada: el servicio 'db'."
     )
 
 

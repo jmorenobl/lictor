@@ -7,63 +7,20 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, cast
 
+from lictor.adapters.runner.capture import Capture
 from lictor.application.ports import InputCommandRunner
 from lictor.domain.model import CommandOutput
 
-# What survives of each stream: the first MiB and the last 15. The start says how a command began
-# and the end how it finished; a stream of JSON lines needs both, and never half a line.
-HEAD_BYTES = 1 << 20
-TAIL_BYTES = 15 << 20
 # How long the pipes may stay open once the command is gone: whatever still holds them escaped its
 # process group, and nothing outside a sandbox can reach it.
 DRAIN_GRACE_S = 1.0
 _CHUNK = 1 << 16
 _POLL_S = 0.05
 LEFT_OPEN = "La salida quedó abierta por un proceso que sobrevivió al comando; se dejó de leer."
-
-
-class _Capture:
-    """Keep the head and the tail of a stream, counting what falls in between."""
-
-    def __init__(self) -> None:
-        self.head = bytearray()
-        self.tail: deque[bytes] = deque()
-        self.tail_size = 0
-        self.total = 0
-
-    def add(self, data: bytes) -> None:
-        self.total += len(data)
-        room = HEAD_BYTES - len(self.head)
-        if room > 0:
-            self.head += data[:room]
-            data = data[room:]
-        if not data:
-            return
-        self.tail.append(data)
-        self.tail_size += len(data)
-        while self.tail_size - len(self.tail[0]) >= TAIL_BYTES:
-            self.tail_size -= len(self.tail.popleft())
-
-    def text(self) -> str:
-        tail = b"".join(self.tail)[-TAIL_BYTES:]
-        head = bytes(self.head)
-        if self.total > len(head) + len(tail):
-            # Cut on line breaks, so that no line reaches the result in pieces. A piece with no
-            # line break stays raw: progress redrawn with `\r` is still the only clue it holds.
-            if b"\n" in head:
-                head = head[: head.rfind(b"\n") + 1]
-            if b"\n" in tail:
-                tail = tail[tail.find(b"\n") + 1 :]
-            omitted = self.total - len(head) - len(tail)
-            if head and not head.endswith(b"\n"):
-                head += b"\n"
-            head += f"[… {omitted} bytes omitidos …]\n".encode()
-        return (head + tail).decode("utf-8", errors="replace")
 
 
 def _kill_group(pid: int) -> None:
@@ -88,7 +45,7 @@ def _ended_at(proc: subprocess.Popen[bytes], now: float) -> float | None:
     return now
 
 
-def _read_ready(selector: selectors.BaseSelector, captures: dict[int, _Capture]) -> None:
+def _read_ready(selector: selectors.BaseSelector, captures: dict[int, Capture]) -> None:
     for key, _ in selector.select(_POLL_S):
         data = os.read(key.fd, _CHUNK)
         if data:
@@ -182,7 +139,7 @@ class SubprocessRunner(InputCommandRunner):
     ) -> tuple[str, str, bool, bool]:
         out, err = cast(IO[bytes], proc.stdout), cast(IO[bytes], proc.stderr)
         out_fd, err_fd = out.fileno(), err.fileno()
-        captures = {out_fd: _Capture(), err_fd: _Capture()}
+        captures = {out_fd: Capture(), err_fd: Capture()}
         deadline = None if timeout_s is None else start_time + timeout_s
         ended_at: float | None = None
         timed_out = False
