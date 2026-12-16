@@ -11,13 +11,9 @@ from pathlib import Path
 import pytest
 
 from lictor.adapters.runner import subprocess_runner
+from lictor.adapters.runner.capture import HEAD_BYTES, TAIL_BYTES
 from lictor.adapters.runner.fake import FakeRunner
-from lictor.adapters.runner.subprocess_runner import (
-    HEAD_BYTES,
-    LEFT_OPEN,
-    TAIL_BYTES,
-    SubprocessRunner,
-)
+from lictor.adapters.runner.subprocess_runner import LEFT_OPEN, SubprocessRunner
 from lictor.domain.model import CommandOutput
 from tests.conftest import DETACHED_LIFE_S, Detached
 

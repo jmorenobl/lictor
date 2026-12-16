@@ -1,0 +1,239 @@
+"""A session takes the steps the domain decides around each command of one clone (0.38.1): it
+starts lazily, resets or restarts between commands, stops everything when it closes, retries a
+start once with new ports, and tells a command why its service isn't there."""
+
+from pathlib import Path
+
+import pytest
+
+from lictor.adapters.runner.fake import FakeRunner
+from lictor.application.service_session import NO_SERVICES, ServiceSession, SessionPlan
+from lictor.domain.controls import ACCEPTANCE_ID
+from lictor.domain.model import CommandOutput
+from lictor.domain.services import Consumer, Service, ServiceDown, ServiceUse
+from tests.environments import PlainEnvironment
+
+API = Service("api", "serve {port.http}", "ready {port.http}", ports=("http",))
+API_RESET = Service(
+    "api", "serve {port.http}", "ready {port.http}", reset="reset {port.http}", ports=("http",)
+)
+DB = Service("db", "db", "db-ready", stateless=True)
+PLAN = [Consumer("lint"), Consumer("db", ("api",)), Consumer(ACCEPTANCE_ID, ("api",))]
+
+
+def _env(*services: Service, runner: FakeRunner | None = None) -> PlainEnvironment:
+    return PlainEnvironment(runner or FakeRunner(), services=services)
+
+
+def _run_plan(env: PlainEnvironment, tmp_path: Path, plan: list[Consumer]) -> list[object]:
+    told: list[object] = []
+    with env.services(tmp_path, plan, tmp_path / "step") as gate:
+        for consumer in plan:
+            told.append(gate.before(consumer.id))
+            told.append(gate.after(consumer.id))
+    return told
+
+
+def test_nothing_starts_for_a_plan_that_needs_nothing(tmp_path: Path) -> None:
+    env = _env(API)
+
+    with env.services(tmp_path, [Consumer("lint")], tmp_path) as gate:
+        assert gate is NO_SERVICES
+        assert gate.before("lint") == {}
+        assert gate.after("lint") is None
+        assert gate.uses == ()
+    assert env.host.calls == []
+
+
+def test_a_service_starts_for_the_first_command_that_needs_it(tmp_path: Path) -> None:
+    env = _env(API)
+
+    with env.services(tmp_path, PLAN, tmp_path / "step") as gate:
+        assert gate.before("lint") == {}
+        assert env.host.calls == []
+        assert gate.before("db") == {"LICTOR_SERVICE_API_PORT_HTTP": "40000"}
+        assert env.host.launches[0].start == ("serve", "40000")
+        assert env.host.launches[0].log == tmp_path / "step" / "services" / "api-1.log"
+
+
+def test_without_reset_it_starts_again_for_each_command(tmp_path: Path) -> None:
+    env = _env(API)
+
+    told = _run_plan(env, tmp_path, PLAN)
+
+    starts = [call for call in env.host.calls if call[0] != "alive"]
+    assert starts == [("start", "api"), ("stop", "api"), ("start", "api"), ("stop", "api")]
+    assert told[4] == {"LICTOR_SERVICE_API_PORT_HTTP": "40001"}  # new ports for the new one
+    assert env.sessions[0].uses == (ServiceUse("api", starts=2, start_ms=0),)
+    assert env.host.running == 0
+
+
+def test_with_reset_it_starts_once_and_resets_between_commands(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    env = _env(API_RESET, runner=runner)
+
+    _run_plan(env, tmp_path, PLAN)
+
+    assert [c for c in env.host.calls if c[0] != "alive"] == [("start", "api"), ("stop", "api")]
+    assert [call["cmd"] for call in runner.calls] == [
+        ["ready", "40000"],
+        ["reset", "40000"],
+    ]
+    (use,) = env.sessions[0].uses
+    assert (use.starts, use.resets) == (1, 1)
+    assert (tmp_path / "step" / "services" / "api-1.reset-1.log").is_file()
+    assert (tmp_path / "step" / "services" / "api-1.ready.log").is_file()
+
+
+def test_a_reset_that_fails_is_replaced_by_a_stop_and_a_start(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    runner.set_response("reset", CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0))
+    env = _env(API_RESET, runner=runner)
+
+    told = _run_plan(env, tmp_path, PLAN)
+
+    assert told[4] == {"LICTOR_SERVICE_API_PORT_HTTP": "40001"}
+    (use,) = env.sessions[0].uses
+    assert (use.starts, use.resets, use.reset_failed) == (2, 0, 1)
+    assert env.host.running == 0
+
+
+def test_a_skipped_command_starts_nothing_and_the_last_that_asks_stops_it(tmp_path: Path) -> None:
+    env = _env(API_RESET)
+
+    with env.services(tmp_path, PLAN, tmp_path) as gate:
+        gate.before(ACCEPTANCE_ID)  # `db` was skipped: it never asked
+        gate.after(ACCEPTANCE_ID)
+        assert env.host.running == 0
+    assert [c for c in env.host.calls if c[0] != "alive"] == [("start", "api"), ("stop", "api")]
+
+
+def test_closing_stops_what_is_up_even_after_an_exception(tmp_path: Path) -> None:
+    env = _env(API_RESET, DB)
+    plan = [Consumer("x", ("api", "db")), Consumer(ACCEPTANCE_ID, ("api",))]
+
+    def explode() -> None:
+        with env.services(tmp_path, plan, tmp_path) as gate:
+            gate.before("x")
+            raise RuntimeError("un control explotó")
+
+    with pytest.raises(RuntimeError):
+        explode()
+
+    assert env.host.running == 0
+    stops = [name for kind, name in env.host.calls if kind == "stop"]
+    assert stops == ["db", "api"]  # the last started first
+
+
+def test_a_stop_that_raises_does_not_keep_the_rest_running(tmp_path: Path) -> None:
+    env = _env(API_RESET, DB)
+    env.host.failing_stop.add("db")
+    plan = [Consumer("x", ("api", "db")), Consumer(ACCEPTANCE_ID, ("api", "db"))]
+
+    with pytest.raises(OSError, match="db"), env.services(tmp_path, plan, tmp_path) as gate:
+        gate.before("x")
+
+    assert ("stop", "api") in env.host.calls  # tried after the one that raised
+
+
+def test_a_start_that_fails_once_is_tried_again_with_new_ports(tmp_path: Path) -> None:
+    env = _env(API)
+    env.host.refused_first["api"] = 1
+
+    with env.services(tmp_path, PLAN, tmp_path / "step") as gate:
+        told = gate.before("db")
+
+    assert told == {"LICTOR_SERVICE_API_PORT_HTTP": "40001"}
+    assert [launch.log.name for launch in env.host.launches] == ["api-1.log", "api-2.log"]
+    assert env.sessions[0].uses == (ServiceUse("api", starts=1),)
+
+
+def test_twice_failed_it_is_broken_and_never_tried_again_in_the_session(tmp_path: Path) -> None:
+    env = _env(API)
+    env.host.refused.add("api")
+
+    told = _run_plan(env, tmp_path, PLAN)
+
+    assert isinstance(told[2], ServiceDown)
+    assert told[2].service == "api"
+    assert "no arrancó: api: no existe el programa" in told[2].reason
+    assert told[4] == told[2]
+    assert [c for c in env.host.calls if c[0] == "start"] == [("start", "api")] * 2
+    (use,) = env.sessions[0].uses
+    assert use.broken == told[2].reason
+    assert use.starts == 0
+
+
+def test_a_ready_that_never_answers_is_not_ready_and_tells_the_end_of_its_log(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0))
+    env = _env(runner=runner)
+    env.host.log_text["api"] = "\n".join(f"línea {n}" for n in range(60)) + "\n"
+    service = Service("api", "serve", "ready", ready_timeout_s=3)
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    session = ServiceSession(
+        env,
+        SessionPlan([service], [Consumer("x", ("api",))], tmp_path, tmp_path),
+        clock=lambda: now[0],
+        sleep=sleep,
+    )
+    told = session.before("x")
+    session.close()
+
+    assert isinstance(told, ServiceDown)
+    assert told.reason.startswith("El servicio 'api' no estuvo listo en 3 s")
+    assert "línea 59" in told.reason
+    assert "línea 19\n" not in told.reason  # only its last 40 lines
+    assert len(runner.calls) == 12  # every half second, twice
+    ready_log = (tmp_path / "services" / "api-2.ready.log").read_text()
+    assert "[intentos de ready: 6]" in ready_log
+
+
+def test_a_start_that_ends_before_ready_fails_at_once(tmp_path: Path) -> None:
+    env = _env(API)
+    env.host.dies_after["api"] = 0
+
+    with env.services(tmp_path, PLAN, tmp_path) as gate:
+        told = gate.before("db")
+
+    assert isinstance(told, ServiceDown)
+    assert "start terminó antes de estar listo" in told.reason
+    assert env.host.running == 0
+
+
+def test_a_service_found_dead_after_a_command_is_told_and_started_again(tmp_path: Path) -> None:
+    env = _env(API_RESET)
+    env.host.dies_first["api"] = 1  # alive for its ready, dead when the command ends
+
+    told = _run_plan(env, tmp_path, PLAN)
+
+    assert isinstance(told[3], ServiceDown)
+    assert "murió mientras corría la orden" in told[3].reason
+    (use,) = env.sessions[0].uses
+    assert (use.died, use.starts) == (1, 2)
+    assert env.host.running == 0
+
+
+def test_forced_stops_are_counted(tmp_path: Path) -> None:
+    env = _env(API)
+    env.host.forced.add("api")
+
+    _run_plan(env, tmp_path, PLAN)
+
+    (use,) = env.sessions[0].uses
+    assert use.forced_stops == 2
+    assert use.troubled
+
+
+def test_what_the_session_puts_over_each_service_reaches_it(tmp_path: Path) -> None:
+    env = _env(API)
+
+    with env.services(tmp_path, PLAN, tmp_path, {"TMPDIR": "/t/x"}) as gate:
+        gate.before("db")
+
+    assert env.host.launches[0].env == {"TMPDIR": "/t/x", "LICTOR_SERVICE_API_PORT_HTTP": "40000"}

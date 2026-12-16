@@ -1,6 +1,7 @@
 """Ports (Protocols) of the application layer in hexagonal architecture."""
 
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +35,7 @@ from lictor.domain.reports import (
 )
 from lictor.domain.rewritten import LineOrigin
 from lictor.domain.run_standing import Link
+from lictor.domain.services import Consumer, NotStarted, ServiceDown, ServiceUse, StopReport
 from lictor.domain.spec_rules import SpecProblem
 
 
@@ -386,7 +388,85 @@ class InputCommandRunner(CommandRunner, Protocol):
         ...
 
 
-class VerificationCommands(Protocol):
+@dataclass(frozen=True)
+class ServiceLaunch:
+    """What the host needs to start one instance of a service and to stop it, also alone.
+
+    `env` is whole: the guard inherits nothing. `workdir` is the instance's own directory, where
+    the guard runs; `cwd` is where `start` and `stop` run, the clone. `ports` are the ones the
+    host handed for it, which it hands to nobody else until the instance stops.
+    """
+
+    start: tuple[str, ...]
+    stop: tuple[str, ...] | None
+    cwd: Path
+    env: Mapping[str, str]
+    log: Path
+    workdir: Path
+    detached: bool = False
+    stop_timeout_s: int = 30
+    ports: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class ServiceHandle:
+    """A running instance, as the host knows it: `key` is opaque, `pid` only a fact for logs."""
+
+    key: int
+    pid: int
+
+
+class ServiceHost(Protocol):
+    """Keeps a long-running command alive between verification commands, and ends it, also
+    when Lictor dies: every wait it makes is bounded, and so is its stop."""
+
+    def free_ports(self, count: int) -> tuple[int, ...]:
+        """Ports nobody listens on, distinct, and not handed to a running instance."""
+        ...
+
+    def start(self, launch: ServiceLaunch) -> ServiceHandle | NotStarted: ...
+
+    def alive(self, handle: ServiceHandle) -> bool:
+        """Whether the instance is still what it was started as, without waiting."""
+        ...
+
+    def stop(self, handle: ServiceHandle) -> StopReport:
+        """Run its `stop`, end its whole group, and release its ports."""
+        ...
+
+
+class ServiceGate(Protocol):
+    """What whoever runs verification commands sees of the services of one clone.
+
+    `before` gives a command the variables of the services it needs, starting or resetting them
+    first, or the first of them that isn't there; `after` tells the session the command ended,
+    and says if a service it needed died meanwhile.
+    """
+
+    def before(self, consumer: str) -> Mapping[str, str] | ServiceDown: ...
+
+    def after(self, consumer: str) -> ServiceDown | None: ...
+
+    @property
+    def uses(self) -> tuple[ServiceUse, ...]: ...
+
+
+class ServiceOpener(Protocol):
+    """Opens the services of a clone for some commands, and closes them all when it ends."""
+
+    def services(
+        self,
+        tree: Path,
+        consumers: Sequence[Consumer],
+        log_dir: Path,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> AbstractContextManager[ServiceGate]:
+        """The services of `tree` for `consumers`, their logs in `log_dir`; `extra_env` goes over
+        each service's environment, as `run` puts it over a command's."""
+        ...
+
+
+class VerificationCommands(ServiceOpener, Protocol):
     """Where a run's verification commands run: an environment of their own, guarded by a hash.
 
     `installed_plugins` is what the commands load: the profile's and what its `plugins_command`
