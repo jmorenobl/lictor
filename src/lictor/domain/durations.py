@@ -41,6 +41,10 @@ class Durations:
     def add(self, control_id: str, duration_ms: int) -> None:
         self._by_control.setdefault(control_id, []).append(duration_ms)
 
+    def by_control(self) -> dict[str, list[int]]:
+        """Each control's durations, in milliseconds, in the order they ran."""
+        return {cid: list(ms) for cid, ms in self._by_control.items()}
+
     def stats(self) -> list[ControlDurations]:
         """Each control's runs, by its id."""
         return [_stats(cid, sorted(ms)) for cid, ms in sorted(self._by_control.items())]

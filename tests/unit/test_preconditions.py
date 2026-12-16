@@ -5,7 +5,7 @@ import dataclasses
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -47,8 +47,8 @@ from lictor.domain.project_harness import HARNESS_CHECK, PROMPT_UNCOUNTED
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport
-from lictor.domain.rules import NO_COMMITS
+from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
+from lictor.domain.rules import NO_COMMITS, precondition_exit_code
 from lictor.domain.survey import (
     LaunchedProgram,
     ProjectMetadata,
@@ -56,6 +56,7 @@ from lictor.domain.survey import (
     SurveyedTests,
     SurveyReport,
 )
+from tests.readers import all_readers
 
 HEALTHY = Health(ok=True, cli_version="2.1.0", auth_status="subscription")
 NAMES = [
@@ -1602,6 +1603,83 @@ def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: P
     [warning] = _by_name(report)[HARNESS_CHECK].warnings
     assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
     assert report.ignored_allow == {".claude/settings.local.json": 3}
+
+
+# The controls of the run's end (0.38.0, amendment of ADR-0007).
+
+
+def _head(report: PreconditionsReport) -> PreconditionCheck:
+    [head] = [c for c in report.checks if c.name == preconditions.HEAD_CONTROLS]
+    return head
+
+
+def _run_control(control_id: str, report: str = "exit-code") -> CommandControl:
+    run = f"herramienta {control_id} {{out}}" if report == "junit" else f"herramienta {control_id}"
+    return CommandControl(control_id, "L2", run, cast(ReportFormat, report), stage="run")
+
+
+def test_head_runs_the_blocking_controls_of_every_attempt_and_of_the_runs_end(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.head_controls = [_blocking("lint")]
+    parts.use_case.run_controls = [_run_control("unit")]
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.ensure.return_value = None
+
+    def run(cmd: Sequence[str], cwd: Path, timeout_s: int, *_: object) -> CommandOutput:
+        return CommandOutput(returncode=1 if cmd[1] == "unit" else 0, stdout="", stderr="")
+
+    parts.environment.run.side_effect = run
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    ran = [call.args[0][1] for call in parts.environment.run.call_args_list]
+    assert ran == ["lint", "unit"]
+    [problem] = _head(report).problems
+    assert "El control 'unit' no pasa en HEAD" in problem.message
+
+
+def test_a_run_control_where_a_persons_test_waits_stops_the_run_with_10(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """Invariant 4: that test is part of its scenario's green, which only an attempt gives."""
+    parts = _with_contract(tmp_path, bin_dir)
+    _specified(parts, "A-1", "A-2")
+    parts.use_case.run_controls = [_run_control("unit", "junit")]
+    parts.use_case.readers = all_readers()
+    parts.environment.ensure.return_value = None
+    waiting = (
+        '<testsuites><testsuite><testcase name="t" classname="tests.test_a">'
+        '<skipped type="pytest.skip" message="lictor: espera a A-2"/></testcase>'
+        "</testsuite></testsuites>"
+    )
+
+    def run(cmd: Sequence[str], cwd: Path, timeout_s: int, *_: object) -> CommandOutput:
+        Path(cmd[2]).write_text(waiting, encoding="utf-8")
+        return CommandOutput(returncode=0, stdout="", stderr="")
+
+    parts.environment.run.side_effect = run
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert [p.message for p in _head(report).problems] == [
+        "El control unit tiene tests que esperan a A-2: déjalo en `attempt`, o pon esos tests "
+        "en un control de `attempt`."
+    ]
+    assert precondition_exit_code(report.problems) == 10
+
+
+def test_doctor_tells_the_runs_end_controls_with_a_tick_never_a_warning(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.run_controls = [_run_control("unit")]
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
+
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.warnings == ()
+    assert moment.detail is not None
+    assert moment.detail.startswith("unit corre una vez al final del run")
 
 
 # The suite's budget and the measured pyramid on HEAD (0.38.0): facts, never a problem.

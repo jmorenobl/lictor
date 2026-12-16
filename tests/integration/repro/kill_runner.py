@@ -37,7 +37,10 @@ command of attempt 0 has run in its clean clone; `red_check:head_sellado`, attem
 not in the checkpoint; `red_check:head_rejected`, attempt 0 rejected and not in it.
 In the mode `consolidate` (0.36.0) each green plants a finding its refactor
 leaves, and the consolidation at the end of the run removes them all in one attempt: its points
-are `consolidate:*`, `verify_consolidation:*` and `commit_consolidation:*`.
+are `consolidate:*`, `verify_consolidation:*` and `commit_consolidation:*`. In the mode
+`run_stage` (0.38.0) the project's `unit` and `coverage` run at the run's end (`"stage": "run"`):
+`verify_run` runs them once over the last HEAD, and its points are `verify_run:*`, the
+`durante` one with a command of it run in its clean clone.
 """
 
 import os
@@ -90,6 +93,7 @@ NODES = (
     "consolidate",
     "verify_consolidation",
     "commit_consolidation",
+    "verify_run",
     "quarantine",
     "pause",
     "report",
@@ -225,6 +229,8 @@ def _install(stall: _Stall) -> None:
     _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_refactor"))
     # A command of the consolidation's verification ran in its clean clone (0.36.0).
     _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_consolidation"))
+    # A command of the check at the run's end ran in its clean clone (0.38.0).
+    _around(VerificationEnvironment, "run", _nothing, partial(stall.inside, "verify_run"))
     # A command of the second run at the end ran in its clean clone, which is still there.
     _around(WaitedRun, "_pass", partial(stall.second_run, True), partial(stall.second_run, False))
     _around(VerificationEnvironment, "run", _nothing, stall.ran_in_second_run)

@@ -31,7 +31,7 @@ from lictor.domain.controls import (
     RunStep,
     Step,
     executed_as,
-    lent_by_check,
+    lent_by_reader,
 )
 from lictor.domain.durations import OverBudget
 from lictor.domain.errors import InternalLictorError
@@ -333,10 +333,11 @@ def failure_reason(step: Step, entry: ControlEntry, reason: str) -> str:
 
 
 def lent_note(step: Step, entry: ControlEntry) -> str | None:
-    """The mark of a control that ran with a `check` reader's arguments, if it ran at all."""
+    """The mark of a control that ran with the arguments of a reader of a later moment, if it
+    ran at all."""
     if not isinstance(step, RunStep) or not isinstance(entry.outcome, Executed):
         return None
-    return lent_by_check(step.command)
+    return lent_by_reader(step.command)
 
 
 @dataclass(frozen=True)

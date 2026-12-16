@@ -58,17 +58,22 @@ MODE_BY_NODE = {
     "pause": "pausa",
     **dict.fromkeys(REFACTOR_NODES, "refactor"),
     **dict.fromkeys(CONSOLIDATION_NODES, "consolidate"),
+    "verify_run": "run_stage",
 }
 # The configuration each mode's project changes: a case runs without the refactor (ADR-0010)
 # and without the consolidation unless its point is in one.
 CONFIG_BY_MODE: dict[str, dict[str, Any]] = {
     "refactor": {"refactor": {"enabled": True}},
     "consolidate": {"refactor": {"enabled": True, "consolidation": {"attempts": 1}}},
+    # The profile's `unit` and `coverage` at the run's end (0.38.0): `verify_run` runs them once
+    # over the last HEAD.
+    "run_stage": {"controls": [{"id": "unit", "stage": "run"}, {"id": "coverage", "stage": "run"}]},
 }
 EXPECTED = {
     "verde": (0, ALL_GREEN, []),
     "refactor": (0, ALL_GREEN, []),
     "consolidate": (0, ALL_GREEN, []),
+    "run_stage": (0, ALL_GREEN, []),
     "pausa": (0, ALL_GREEN, []),
     "cuarentena": (30, ALL_GREEN[:2], ["IVA-003"]),
     "conflicto": (0, ALL_GREEN, []),
@@ -134,6 +139,7 @@ NODES = (
     "commit",
     *REFACTOR_NODES,
     *CONSOLIDATION_NODES,
+    "verify_run",
     "quarantine",
     "pause",
     "report",
@@ -245,6 +251,10 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
         "commit_consolidation:antes",
         "commit_consolidation:despues",
     ),
+    # The check at the run's end (0.38.0) runs in a clean clone and its event is written before
+    # the checkpoint: killed after it, the resume runs it again over the same HEAD, and the
+    # report takes the last event; killed during it, the clone goes and it runs again.
+    "final del run": ("verify_run:despues", "verify_run:antes", "verify_run:durante"),
 }
 REPRESENTATIVES = frozenset(points[0] for points in KILL_CLASSES.values())
 
@@ -535,6 +545,10 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     assert _consolidations(worktree) == consolidated, "una consolidación, ni doble ni perdida"
     assert not git(worktree, "status", "--short"), "no debe quedar nada a medias en el árbol"
     assert (worktree / ".lictor" / "report.md").is_file()
+    if mode == "run_stage":
+        verified = [e["data"] for e in events_of(worktree, "run.verified")]
+        assert verified, "the check at the run's end ran over its last HEAD"
+        assert all(data["blocked"] == [] for data in verified)
     if mode == "reparar":
         _repaired_twice_from_one_tree(worktree)
     if mode in HEAD_DRIVER_CALLS:

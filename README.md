@@ -82,7 +82,7 @@ Para profundizar en el concepto:
 
 ## 🔄 Ciclo de Ejecución
 
-El motor de orquestación ejecuta un grafo de estados de **19 nodos** con persistencia transaccional en SQLite (`PRAGMA synchronous = FULL`):
+El motor de orquestación ejecuta un grafo de estados de **20 nodos** con persistencia transaccional en SQLite (`PRAGMA synchronous = FULL`):
 
 ```mermaid
 flowchart TD
@@ -104,16 +104,17 @@ flowchart TD
     red_check -->|Fallo reintentable: repara su intento| build_driver
     red_check -->|Driver inválido| End
     red_check -->|Rojo verificado| pick_next["🎯 pick_next<br/>Selecciona siguiente escenario pendiente"]:::gate
-    pick_next -->|Sin pendientes ni tests por afirmar| report["📊 report<br/>Genera .lictor/report.md"]:::green
+    pick_next -->|Sin pendientes, sin refactor| verify_run["🧪 verify_run<br/>Controles del final del run, una vez sobre el último HEAD"]:::gate
     pick_next -->|Sin pendientes, con refactor| consolidate["♻️ consolidate<br/>Agente cierra lo que el trabajo dejó abierto"]:::agent
     consolidate -->|Cambios listos| verify_consolidation["🛡️ verify_consolidation<br/>Las mismas puertas que un refactor"]:::gate
-    consolidate -->|Nada abierto, intentos o presupuesto agotados| report
-    consolidate -->|Quedan tests por afirmar| assert_scenarios
+    consolidate -->|Nada abierto, intentos o presupuesto agotados| verify_run
     consolidate -->|Cuota agotada| pause
     verify_consolidation -->|Falla: se descarta| consolidate
     verify_consolidation -->|Todo en verde| commit_consolidation["✅ commit_consolidation<br/>commit de la consolidación"]:::green
     commit_consolidation --> consolidate
-    pick_next -->|Quedan tests por afirmar| assert_scenarios["🔎 assert_scenarios<br/>Vuelve a probar sobre HEAD lo que queda por afirmar"]:::gate
+    verify_run -->|Nada por afirmar| report["📊 report<br/>Genera .lictor/report.md"]:::green
+    verify_run -->|El entorno cambió antes de ejecutarlos| End
+    verify_run -->|Quedan tests por afirmar| assert_scenarios["🔎 assert_scenarios<br/>Vuelve a probar sobre HEAD lo que queda por afirmar"]:::gate
     assert_scenarios -->|Nada que preguntar| report
     assert_scenarios -->|Test que falla, sin test o que no comprueba| End
     assert_scenarios -->|Sin probar: lo afirma una persona| pause
@@ -437,6 +438,7 @@ Diseñados para integrarse de forma predecible en pipelines de CI/CD y scripts d
 | **`1`** | `INTERNAL_ERROR` | Error interno inesperado del runtime. |
 | **`10`** | `PRECONDITION` | Hay que cambiar algo del proyecto: árbol `git` sucio, configuración inválida o un comando vacío, spec/driver inválido o sello alterado (`SealTamperedError`). Desde la 0.33.0 también acaba con 10 un run con escenarios que la persona no afirmó en la pausa del final (quedan pendientes, y el run siguiente en ese worktree vuelve a preguntar), o con un test por afirmar que ya no se puede preguntar (no pasa, no existe, no comprueba el resultado o es de dos escenarios). En `lictor check`, un control bloqueante que falla. |
 | **`11`** | `SPEC_CONFLICT` | El agente declaró contradicción, imposibilidad o un hueco de la especificación que decide una persona (`LICTOR: SPEC_CONFLICT`): un escenario entró en cuarentena por ello y sigue en ella al terminar (una cuarentena de la que sale con el código de un verde posterior deja de contar, y el conflicto queda refutado), o el driver la declaró y la ejecución paró sin gastar los intentos restantes. Desde la 0.32.0 también es una **pausa**: el driver se selló con un conflicto que nombra un escenario pendiente que sigue sin pasar, y la ejecución espera, antes de implementar nada, a que una persona decida con `lictor run --branch <nombre> --conflict dismiss` (seguir) o `--conflict hold --hold <ID>` (retener escenarios, que no se implementan ni entran como colaterales; el run acaba con 11 y los nombra). La tercera vía es corregir el `.feature` y lanzar `lictor run --new --branch <nombre> --replace`. `lictor status --json` lo distingue con `awaiting_decision`. Desde la 0.33.0 también es la **pausa del final**: con todo lo demás hecho, hay tests que pasan en HEAD y que Lictor no pudo probar que comprueben el resultado (un resultado de la interfaz que no se puede alterar, un perfil sin impostor de la interfaz o un escenario reabierto), y la ejecución espera que una persona los afirme con `lictor run --branch <nombre> --assert <ID>` (con `--yes` sin terminal) o los deje pendientes con `--no-assert` (el run acaba con 10). Nunca los afirma el agente que orquesta. `lictor status --json` lo distingue con `awaiting_assertion`. |
+| **`20`** | `RUN_CONTROL` | Desde la 0.38.0. El run hizo todo su trabajo y sus verdes están en su rama, pero un control bloqueante con `"stage": "run"` falla al final, sobre su último HEAD. Ningún escenario tiene la culpa ni se retira ningún verde: arréglalo antes de integrar. Con cuarentenas sale 30, y con escenarios apartados por un conflicto 11; el motivo dice lo mismo. |
 | **`30`** | `QUARANTINED` | Al menos un escenario sigue en cuarentena al terminar: agotó `max_attempts`, o el agente terminó dos intentos seguidos sin cambiar nada y sin declarar un conflicto (`sin_cambios`: lee lo que respondió, en `report.md`; si pregunta algo, respóndelo en la especificación o en `hints` y lanza `lictor run --new`); uno que el código de un verde o un refactor posterior hace pasar sale de ella y no cuenta. Si todos sus intentos fallaron por un error del propio driver, el motivo es `driver_sospechoso`; si el agente dijo que el driver sellado le impide cumplirlo, `driver_declarado`, con lo que hace la persona: integrar la rama del run, corregir el driver en el checkout sin tocar el escenario y lanzar `lictor run --new`. |
 | **`40`** | `ENVIRONMENT_UNAVAILABLE` | No se pudo ejecutar por el entorno, al arrancar o a mitad de ejecución: el agente no tiene sesión o no responde, git no tiene identidad para los commits, falta un programa de los controles o de la aceptación, el directorio temporal no es privado, o no se pudo preparar el entorno de verificación. No es un fallo del trabajo y no penaliza escenarios: no gasta intentos ni pone nada en cuarentena. Arregla el entorno y relanza `lictor run`; `lictor doctor` dice qué falla. |
 | **`50`** | `RATE_LIMITED` | Ejecución pausada en checkpoint por límite de cuota de la suscripción/API. Reanudable ejecutando `lictor run`. |
@@ -509,7 +511,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 
 Un `lictor.json` con todo copiado, como los que escribía la 0.2.0, ya no vale: pide `python-uv@0.1`, que ya no existe. Una lista vacía no quita los controles: cada uno se quita con `"enabled": false`, que no admite otros campos a su lado.
 
-**Cada control dice cuándo corre** (`stage`, [ADR-0007](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0007-momento-de-cada-control.md)). Por defecto es `"attempt"`: corre en cada intento de un run, y el agente recibe su fallo. Con `"stage": "check"` el run no lo ejecuta, y solo corre en `lictor check`. Va en `check` lo que el agente no necesita ver para corregir su trabajo: lo que no cabe en el tiempo de un intento, como la mutación, o lo que el intento no puede cambiar, como la auditoría de las dependencias. Se escribe por `id`, como `mode`, y vale con los dos modos y con `min_score`:
+**Cada control dice cuándo corre** (`stage`, [ADR-0007](https://github.com/jmorenobl/lictor/blob/master/docs/adr/ADR-0007-momento-de-cada-control.md)). Por defecto es `"attempt"`: corre en cada intento de un run, y el agente recibe su fallo. Con `"stage": "run"` (desde la 0.38.0) no corre en ningún intento: el run lo ejecuta una vez al final, sobre su último HEAD, y también corre en `lictor check`. Con `"stage": "check"` el run no lo ejecuta, y solo corre en `lictor check`. Va en `run` lo que tarda mucho en cada intento y nunca falla, como los unitarios de un proyecto grande: `report.md` lo propone cuando lo mide. Si falla al final, el run sale con 20, sin culpar a ningún escenario, y el arreglo es tuyo. No puede ir en `run` el control `api`, ni uno que lee un control de cada intento, ni uno donde un test tuyo espera a un escenario. Va en `check` lo que el agente no necesita ver para corregir su trabajo: lo que no cabe en el tiempo de un intento, como la mutación, o lo que el intento no puede cambiar, como la auditoría de las dependencias. Se escribe por `id`, como `mode`, y vale con los dos modos y con `min_score`:
 
 ```json
 {"controls": [{"id": "mutation", "stage": "check"}]}

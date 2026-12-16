@@ -10,6 +10,7 @@ from lictor.application.usecases.build_report import (
     BuildReport,
     BuildReportRequest,
 )
+from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.driver_measures import (
     Crowded,
@@ -2629,3 +2630,138 @@ def test_the_report_records_the_agents_harness_and_says_it_doesnt_verify_it(
     assert "- Contexto al empezar: 18000 tokens" in section
     assert "- IVA-001, intento 1: skills +deploy" in section
     assert "- implementación: turnos de subagentes: claude-sonnet-5-5 2" in section
+
+
+# The controls of the run's end (0.38.0, amendment of ADR-0007).
+
+_RUN_CONTROLS = [{"id": "unit", "level": "L2", "mode": "block", "min_score": None}]
+
+
+def _run_verified(step: str, *, failed: bool = False, ms: int = 9_000) -> Event:
+    return _event(
+        "lictor.run.verified.v1",
+        {
+            "head": "a" * 40,
+            "tree": "t",
+            "blocked": ["unit"] if failed else [],
+            "reasons": {"unit": "falló el test x"} if failed else {},
+            "step": step,
+            "controls": {"unit": _executed(passed=not failed, duration_ms=ms)},
+            "duration_ms": ms,
+        },
+    )
+
+
+def test_a_journal_without_run_controls_has_no_section_of_the_runs_end(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_started(), _verify_event({})])
+
+    assert "## Controles del final del run" not in report
+
+
+def test_the_section_tells_each_control_as_its_execution_left_it(tmp_path: Path) -> None:
+    events = [
+        _started(run_controls=_RUN_CONTROLS),
+        _run_verified(".lictor/runs/run-1/run-stage", failed=True),
+        _event("lictor.run.finished.v1", {"exit_code": 20}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    section = _section(report, "Controles del final del run")
+    assert section == (
+        f"Sobre `{'a' * 12}`, en `.lictor/runs/run-1/run-stage`:\n"
+        "- **unit**: falla, falló el test x"
+    )
+    assert report.index("## Controles del final del run") < report.index(
+        "## Controles solo en `lictor check`"
+    )
+    assert "| unit | 1 |" in _section(report, "Duración de los controles")
+
+
+_NOT_NEEDED = "No hizo falta: el run no cambió el árbol que comprobó al empezar."
+_NOT_RUN = "No se ejecutaron: el run paró antes de su final."
+
+
+@pytest.mark.parametrize(
+    ("finished", "said"),
+    [
+        pytest.param({"exit_code": 0, "run_unchecked": []}, _NOT_NEEDED, id="tree-unchanged"),
+        # The fact, never the code: a run that ends in 11 or 10 with its tree as it started.
+        pytest.param({"exit_code": 11, "run_unchecked": []}, _NOT_NEEDED, id="unchanged-with-11"),
+        pytest.param({"exit_code": 10, "run_unchecked": ["unit"]}, _NOT_RUN, id="stopped-early"),
+        pytest.param({"exit_code": 30, "run_unchecked": ["unit"]}, _NOT_RUN, id="early-with-30"),
+        pytest.param(None, _NOT_RUN, id="not-finished"),
+        pytest.param({"exit_code": 0, "run_unchecked": "unit"}, _NOT_RUN, id="not-a-list"),
+    ],
+)
+def test_without_an_execution_the_section_says_why(
+    tmp_path: Path, finished: dict[str, object] | None, said: str
+) -> None:
+    events = [
+        _started(run_controls=_RUN_CONTROLS),
+        *([_event("lictor.run.finished.v1", finished)] if finished is not None else []),
+    ]
+
+    section = _section(_report(tmp_path, events), "Controles del final del run")
+
+    assert section == f"- **unit** (L2, bloquea)\n- *{said}*"
+
+
+def test_an_execution_over_a_tree_that_changed_afterwards_says_so(tmp_path: Path) -> None:
+    events = [
+        _started(run_controls=_RUN_CONTROLS),
+        _run_verified("r/run-stage"),
+        _event("lictor.run.finished.v1", {"exit_code": 10, "run_unchecked": ["unit"]}),
+    ]
+
+    section = _section(_report(tmp_path, events), "Controles del final del run")
+
+    assert section.endswith(
+        "- *El árbol cambió después de esa ejecución: sobre el último HEAD quedan sin comprobar.*"
+    )
+
+
+def test_two_executions_of_the_same_tree_tell_the_last_and_time_both(tmp_path: Path) -> None:
+    events = [
+        _started(run_controls=_RUN_CONTROLS),
+        _run_verified("r/run-stage", failed=True, ms=5_000),
+        _run_verified("r/run-stage-r1", ms=7_000),
+    ]
+
+    report = _report(tmp_path, events)
+
+    section = _section(report, "Controles del final del run")
+    assert "- **unit**: correcto, 7 s" in section
+    assert "Se ejecutaron 2 veces sobre el mismo árbol" in section
+    assert "| unit | 2 |" in _section(report, "Duración de los controles")
+
+
+def test_the_report_suggests_the_runs_end_for_a_heavy_control_that_never_failed(
+    tmp_path: Path,
+) -> None:
+    unit = CommandControl("unit", "L2", "pytest {out}", "junit")
+    lint = CommandControl("lint", "L1", "ruff", "exit-code")
+    verifications = [
+        _event(
+            "lictor.verify.finished.v2",
+            {
+                "attempt": n,
+                "ok": True,
+                "controls": {
+                    "unit": _executed(duration_ms=9_700),
+                    "lint": _executed(passed=n != 3, duration_ms=9_700),
+                },
+            },
+            "IVA-001",
+        )
+        for n in range(1, 11)
+    ]
+    log = InMemoryEventLog([_started(), *verifications])
+    use_case = BuildReport(log, controls=[unit, lint])
+
+    report = use_case.execute(BuildReportRequest(project_root=tmp_path, run_id="run-1")).content
+
+    durations = _section(report, "Duración de los controles")
+    told = "- unit tardó 10 s \N{MULTIPLICATION SIGN} 10 ejecuciones (1 min 37 s) y no falló"
+    assert told in durations
+    assert "lint tardó" not in durations

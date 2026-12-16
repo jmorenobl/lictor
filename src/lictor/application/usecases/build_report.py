@@ -11,6 +11,8 @@ from typing import Any, Final
 from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
 from lictor.application.person_tests_report import PersonTestsReport
 from lictor.application.ports import EventLog, TextSearch
+from lictor.application.run_stage_report import TITLE as RUN_STAGE_TITLE
+from lictor.application.run_stage_report import RunStageReport
 from lictor.application.seal import hash_file, hash_tree
 from lictor.application.spec_history import by_register
 from lictor.domain.api import break_line, describe_api
@@ -32,7 +34,7 @@ from lictor.domain.conflict_pause import (
     decision_clause,
 )
 from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
-from lictor.domain.controls import ACCEPTANCE_ID
+from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
     PROBE_CROWDED,
@@ -121,6 +123,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
+from lictor.domain.stages import RUN_VERIFIED
 from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
@@ -1449,8 +1452,11 @@ class BuildReport:
         event_log: EventLog,
         search: TextSearch | None = None,
         writable: Sequence[str] = (),
+        controls: Sequence[Control] = (),
     ) -> None:
         self.event_log = event_log
+        # The `attempt` controls, which the suggestion of the run's end reads (0.38.0).
+        self.controls = tuple(controls)
         # Where a broken public name is still cited, outside what the agent may write (ADR-0017).
         self.search = search
         self.writable = tuple(writable)
@@ -1512,6 +1518,13 @@ class BuildReport:
         data["journal_damage"] = replace(self.event_log.damage(), older=older)
         data["api_cited"] = self._cited(data["api"])
         return self._format_markdown(data)
+
+    def _suggestions(self, info: Mapping[str, Any]) -> list[str]:
+        """The `attempt` controls the run's measure says could run at its end (0.38.0)."""
+        people = info["person_tests"]
+        waited = {test.control for test in (*people.start, *(people.end or ()))}
+        runs = info["durations"].by_control()
+        return list(info["run_stage"].suggestions(self.controls, runs, waited))
 
     def _cited(self, found: tuple[str, RecordedApi] | None) -> dict[str, list[str]]:
         """Each broken name's files in HEAD outside `paths.writable`, by its last part."""
@@ -1600,6 +1613,8 @@ class BuildReport:
             "driver_seen": False,
             # The person's tests that wait for a scenario, and the second runs (ADR-0026).
             "person_tests": PersonTestsReport(),
+            # The controls of the run's end, and each control's failures in the run (0.38.0).
+            "run_stage": RunStageReport(),
             "started_at": "",
             "finished_at": "",
         }
@@ -1633,6 +1648,7 @@ class BuildReport:
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
             PROBE_CROWDED: self._on_probe_crowded,
+            RUN_VERIFIED: self._on_run_verified,
         }
         handler = handlers.get(ev.type)
         if handler is not None:
@@ -1654,6 +1670,7 @@ class BuildReport:
         info["proof"] = proof_from_record(ev.data.get("proof"))
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
+        info["run_stage"].started(ev.data, _check_control_line)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
         scens = ev.data.get("scenarios", [])
@@ -1820,6 +1837,17 @@ class BuildReport:
             f"en `{commit[:12]}`"
         )
 
+    def _on_run_verified(self, ev: Event, info: dict[str, Any]) -> None:
+        """The controls of the run's end, once over its HEAD (0.38.0): they count in the
+        durations, the scores and the skipped cases as any execution does."""
+        info["run_stage"].verified(ev.data)
+        controls = recorded_controls(ev.data.get("controls"))
+        _note_durations(info, controls, None)
+        for control_id, recorded in controls.items():
+            where = f"**{control_id}** (final del run)"
+            self._process_control(info, where, recorded, controls)
+            _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
+
     def _on_unexecuted(self, ev: Event, info: dict[str, Any]) -> None:
         info["unexecuted"] = unexecuted_from_record(ev.data)
 
@@ -1827,6 +1855,7 @@ class BuildReport:
         info["reached_finish"] = True
         self._on_run_stopped(ev, info)
         info["person_tests"].finished(ev.data)
+        info["run_stage"].finished(ev.data)
         info["conflicts"].stopped(ev.data.get("exit_code"))
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
@@ -1913,6 +1942,7 @@ class BuildReport:
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info, controls, acceptance)
+        info["run_stage"].verification(controls)
 
         # A refactor's failure costs no attempt: it is told in its own section.
         failed_at = ev.data.get("failed_at")
@@ -2041,7 +2071,8 @@ class BuildReport:
 
         lines.extend(_attempt_sections(info))
 
-        lines.extend(_agent_sections(info))
+        lines.extend(_agent_sections(info, self._suggestions(info)))
+        lines.extend(_section(RUN_STAGE_TITLE, info["run_stage"].lines()))
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]
@@ -2117,10 +2148,12 @@ _MODEL_SPEND_HEADER: Final = (
 )
 
 
-def _agent_sections(info: Mapping[str, Any]) -> list[str]:
-    """How long the controls took, and what the agent spent, its turns and its harness."""
+def _agent_sections(info: Mapping[str, Any], suggested: Sequence[str] = ()) -> list[str]:
+    """How long the controls took, with what could run at the run's end (0.38.0), and what the
+    agent spent, its turns and its harness."""
     return [
         *["", "## Duración de los controles", *info["durations"].lines()],
+        *(["", *suggested] if suggested else []),
         *["", "## Presupuesto de la suite", *info["budgets"].lines()],
         *["", "## Pirámide de tests", *_pyramid_section(info)],
         *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],

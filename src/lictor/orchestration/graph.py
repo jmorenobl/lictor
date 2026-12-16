@@ -36,6 +36,7 @@ from lictor.application.refactor_scope import (
     open_after,
     target_scope,
 )
+from lictor.application.run_files import relative_to_project
 from lictor.application.spec_history import GreenRecord, SpecHistory
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.agent_events import tokens_data
@@ -86,6 +87,7 @@ from lictor.application.usecases.verify_attempt import (
     VerifyAttemptRequest,
     control_summaries,
 )
+from lictor.application.usecases.verify_run import VerifyRun, VerifyRunRequest
 from lictor.domain.api import UnresolvedBase
 from lictor.domain.assertion import (
     ASSERTION_DECIDED,
@@ -132,6 +134,7 @@ from lictor.domain.controls import (
     code_controls,
     granted_tools,
     narrowed_acceptance,
+    run_selection,
     scenario_check,
 )
 from lictor.domain.declared_conflict import (
@@ -260,6 +263,7 @@ from lictor.domain.results import (
     VERIFY_FINISHED,
     VerifyResult,
     acceptance_record,
+    control_record,
     judges_conflict,
     verification_duration,
     whole_acceptance_ms,
@@ -282,6 +286,7 @@ from lictor.domain.routing import (
     route_verify,
     route_verify_consolidation,
     route_verify_refactor,
+    route_verify_run,
 )
 from lictor.domain.rules import (
     HarnessRoutes,
@@ -306,9 +311,24 @@ from lictor.domain.rules import (
     suspicious_driver,
     with_mapping,
 )
+from lictor.domain.run_stage import (
+    run_stage_due,
+    run_stage_failed_ids,
+    run_stage_pending,
+    run_stage_record,
+    run_stage_unavailable,
+)
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
-from lictor.domain.stages import ResultBranch, committed_greens, final_reason, with_sentence
+from lictor.domain.stages import (
+    NO_RUN_CONTROLS,
+    RUN_VERIFIED,
+    ResultBranch,
+    RunControls,
+    committed_greens,
+    final_reason,
+    with_sentence,
+)
 from lictor.domain.unexecuted import UNEXECUTED, UNREAD_BY_PROFILE, unexecuted_record
 from lictor.domain.verdicts import report_cases
 
@@ -474,6 +494,10 @@ class GraphState(TypedDict, total=False):
     # The scenarios a second run held from turning green without their implementer, and why:
     # their quarantine says the second run couldn't prove them.
     person_held: Annotated[dict[str, str], merge_dict]
+    # The check at the run's end (0.38.0, `run_stage_record`): over which HEAD and tree, what
+    # blocked and why, and where its reports are. No reducer: only `verify_run` writes it, and
+    # writing it again after a cut writes the same.
+    run_stage: dict[str, Any] | None
     # How long the run's last whole run of the acceptance took, in ms (0.38.0): the sealed red's
     # or the last verification's that ended. The agent's prompt tells it; nothing decides with it.
     acceptance_ms: int | None
@@ -615,6 +639,10 @@ class GraphContext:
     generated: Generated = NO_GENERATED  # new files only, and their generators (ADR-0024)
     # The harness's paths, computed from HEAD when the run's preconditions are checked (P3).
     harness: HarnessClosure | None = None
+    # The controls of the run's end, and what runs them once over its HEAD (0.38.0): never in an
+    # attempt, so nothing that `controls` feeds sees them.
+    run_controls: tuple[Control, ...] = ()
+    verify_run: VerifyRun | None = None
     # What reads the JUnit reports of the verified step, for the measured pyramid at the end,
     # and the acceptance's suite budget, kept with each run of it (0.38.0).
     readers: ReportReaders | None = None
@@ -662,7 +690,11 @@ def _waits_after(res: VerifyResult) -> dict[str, Any]:
 def _acceptance_cost(res: VerifyResult) -> dict[str, Any]:
     """How long a verification's whole acceptance took, for the next prompt (0.38.0), whatever
     its verdict; one that didn't reach it, or didn't end, leaves the last measure."""
-    took = whole_acceptance_ms(res.acceptance)
+    return _took_record(whole_acceptance_ms(res.acceptance))
+
+
+def _took_record(took: int | None) -> dict[str, Any]:
+    """The state's measure of the whole acceptance; nothing measured leaves the last one."""
     return {} if took is None else {"acceptance_ms": took}
 
 
@@ -811,22 +843,13 @@ class _GraphNodes:
                 )
             )
             return
-        step, again = state.get("verified_step"), state.get("waited_step")
-        verified = self.ctx.project_root / step if step else None
-        waited = self.ctx.project_root / again if again else None
-
-        def reports(command: str) -> Path | None:
-            # A control the second run ran again ran more tests there (ADR-0026).
-            if waited is not None and (waited / f"{command}.xml").is_file():
-                return waited / f"{command}.xml"
-            if verified is None:
-                return None
-            name = "acceptance.xml" if command == ACCEPTANCE_ID else f"control_{command}.xml"
-            return verified / name
-
+        reports, at_end = self._final_reports(state)
         evidence = self.ctx.project_root / ".lictor" / "runs" / state["run_id"] / "unexecuted"
-        # What this run verified with: its `attempt` controls and the acceptance, never `check`'s.
-        executed = (*(c.id for c in self.ctx.controls), ACCEPTANCE_ID)
+        # What this run verified with: its `attempt` controls and the acceptance, and what its end
+        # ran over HEAD's tree (0.38.0), never `check`'s.
+        executed = tuple(
+            dict.fromkeys((*(c.id for c in self.ctx.controls), ACCEPTANCE_ID, *at_end))
+        )
         found = finder.execute(environment, (started, head), evidence, reports, executed)
         self.ctx.event_log.append(
             new_event(
@@ -836,6 +859,71 @@ class _GraphNodes:
                 data=unexecuted_record(found, started, head),
             )
         )
+
+    def _final_reports(
+        self, state: GraphState
+    ) -> tuple[Callable[[str], Path | None], tuple[str, ...]]:
+        """Where the report of each control over the run's final HEAD is, and what the check at
+        the run's end ran over HEAD's tree (0.38.0): the one place that answers it.
+
+        The end's ran over the final tree, so its reports come first; then the second run's of
+        the last verification that passed, which ran more tests (ADR-0026); then that
+        verification's own. Each writer names its files its own way: `CheckProject` by the id,
+        `VerifyAttempt` with `control_` before it.
+        """
+        root = self.ctx.project_root
+        step, again = state.get("verified_step"), state.get("waited_step")
+        verified = root / step if step else None
+        waited = root / again if again else None
+        ended = self._run_stage_on_head(state)
+        at_end = root / str(ended["step"]) if ended is not None and ended.get("step") else None
+        ran = run_selection((*self.ctx.controls, *self.ctx.run_controls)) if at_end else ()
+
+        def reports(command: str) -> Path | None:
+            if at_end is not None and command in ran and (at_end / f"{command}.xml").is_file():
+                return at_end / f"{command}.xml"
+            # A control the second run ran again ran more tests there (ADR-0026).
+            if waited is not None and (waited / f"{command}.xml").is_file():
+                return waited / f"{command}.xml"
+            if verified is None:
+                return None
+            name = "acceptance.xml" if command == ACCEPTANCE_ID else f"control_{command}.xml"
+            return verified / name
+
+        return reports, ran
+
+    def _run_stage_on_head(self, state: GraphState) -> Mapping[str, Any] | None:
+        """The check at the run's end when it ran over HEAD's tree; None otherwise. Without
+        `run` controls, no question to git."""
+        record = state.get("run_stage")
+        if not self.ctx.run_controls or not record:
+            return None
+        head_tree = self.ctx.vcs.get_tree(self.ctx.vcs.get_head_sha())
+        return record if record.get("tree") == head_tree else None
+
+    def _run_controls_told(self, state: GraphState) -> RunControls:
+        """What an exit tells of the `run` controls: those that fail over HEAD's tree, and those
+        it leaves unchecked over a tree the run changed, by the rule that runs them. Without
+        `run` controls, not one question to git."""
+        if not self.ctx.run_controls:
+            return NO_RUN_CONTROLS
+        vcs = self.ctx.vcs
+        head_tree = vcs.get_tree(vcs.get_head_sha())
+        record = state.get("run_stage")
+        started = state.get("started_at")
+        start_tree = vcs.get_tree(started) if started else None
+        verified = record.get("tree") if record else None
+        ids = [control.id for control in self.ctx.run_controls]
+        return RunControls(
+            failed=run_stage_failed_ids(record, head_tree),
+            unchecked=run_stage_pending(ids, start_tree, head_tree, verified),
+        )
+
+    def _unchecked_record(self, told: RunControls) -> dict[str, Any]:
+        """What `run.finished` keeps of the `run` controls this exit left unchecked over a tree
+        the run changed; nothing without `run` controls, and the journal is the one before. The
+        report says with it why none ran, never by the exit code."""
+        return {"run_unchecked": list(told.unchecked)} if self.ctx.run_controls else {}
 
     def _finish(
         self,
@@ -865,12 +953,14 @@ class _GraphNodes:
         consolidation = stop_line(state.get("consolidation_outcome"))
         reason = f"{reason} {consolidation}" if consolidation else reason
         reason = _with_waiting(reason, code, state)
+        told = self._run_controls_told(state)
         reason = final_reason(
             with_decided_conflict(
                 reason, state.get("sealed_conflict"), state.get("conflict_decision")
             ),
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
+            run=told,
             result=(
                 replace(
                     self.ctx.result,
@@ -899,6 +989,7 @@ class _GraphNodes:
                 "waited_at_end": held_at_end(state.get("assertion_probe")),
                 # The layers of the last verification that passed, measured (0.38.0).
                 **self._pyramid(state),
+                **self._unchecked_record(told),
             },
         )
         self.ctx.event_log.append(event)
@@ -909,20 +1000,24 @@ class _GraphNodes:
         return {"exit_code": code, "exit_reason": reason}
 
     def _pyramid(self, state: GraphState) -> dict[str, Any]:
-        """The pyramid of the verified step's JUnit reports: every JUnit control a layer, and the
-        acceptance on top, by scenario as the verification maps them (0.38.0). It only reads;
-        a run with no verification that passed has none."""
-        step, readers = state.get("verified_step"), self.ctx.readers
-        if not step or readers is None:
+        """The pyramid of the final HEAD's JUnit reports: every JUnit control a layer, those of
+        the run's end included, and the acceptance on top, by scenario as the verification maps
+        them (0.38.0). Each report is where `_final_reports` finds it, the one resolver that
+        `_unexecuted` reads too. It only reads; a run with no verification that passed has none."""
+        readers = self.ctx.readers
+        if not state.get("verified_step") or readers is None:
             return {}
-        verified = self.ctx.project_root / step
+        where, _ran = self._final_reports(state)
+
+        def cases(command: str) -> tuple[TestCaseResult, ...]:
+            path = where(command)
+            return tuple(report_cases(readers.junit.read(path))) if path is not None else ()
+
         reports: dict[str, tuple[TestCaseResult, ...]] = {}
-        for control in self.ctx.controls:
-            if control.report == "junit":
-                found = report_cases(readers.junit.read(verified / f"control_{control.id}.xml"))
-                if found:
-                    reports[control.id] = tuple(found)
-        accepted = tuple(report_cases(readers.junit.read(verified / "acceptance.xml")))
+        for control in (*self.ctx.controls, *self.ctx.run_controls):
+            if control.report == "junit" and (found := cases(control.id)):
+                reports[control.id] = found
+        accepted = cases(ACCEPTANCE_ID)
         if accepted:
             reports[ACCEPTANCE_ID] = accepted
         try:
@@ -1017,15 +1112,13 @@ class _GraphNodes:
                 "cli_version": report.cli_version,
                 "profile": self.ctx.profile_name,
                 "config_hash": state.get("config_hash", ""),
-                "check_controls": [
-                    {
-                        "id": control.id,
-                        "level": control.level,
-                        "mode": control.mode,
-                        "min_score": control.min_score,
-                    }
-                    for control in self.ctx.check_controls
-                ],
+                "check_controls": _control_list(self.ctx.check_controls),
+                # Only with them: without `run` controls the journal is the one before (0.38.0).
+                **(
+                    {"run_controls": _control_list(self.ctx.run_controls)}
+                    if self.ctx.run_controls
+                    else {}
+                ),
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
                 "driver_prompt": list(report.prompt_warnings),
@@ -1399,7 +1492,7 @@ class _GraphNodes:
                 "red_signs": res.red_signs,
                 "person_held": res.held,
                 # The whole acceptance on the driver: the first scenario's prompt tells it.
-                **({} if res.red_ms is None else {"acceptance_ms": res.red_ms}),
+                **_took_record(res.red_ms),
                 "last_error": None,
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
@@ -2584,6 +2677,47 @@ class _GraphNodes:
             }
         return {**greens, "anchor": self._anchor()}
 
+    def verify_run(self, state: GraphState) -> dict[str, Any]:
+        """Run the controls of the run's end once over its HEAD (0.38.0, ADR-0007).
+
+        Only when the run changed the tree the start contract judged and that tree isn't verified
+        yet: an empty commit changes nothing a control runs. It commits, retires and marks
+        nothing; a failure blames no scenario and ends the run with 20 at `report`. An
+        environment that changed before anything ran ends it with 40; one that can't be built
+        raises, and a resume runs this node again.
+        """
+        verify = self.ctx.verify_run
+        if not self.ctx.run_controls or verify is None:
+            return {}
+        vcs = self.ctx.vcs
+        head = vcs.get_head_sha()
+        tree = vcs.get_tree(head)
+        started = state.get("started_at")
+        start_tree = vcs.get_tree(started) if started else None
+        done = (state.get("run_stage") or {}).get("tree")
+        ids = [control.id for control in self.ctx.run_controls]
+        if not run_stage_due(ids, start_tree, tree, done):
+            return {}
+        res = verify.execute(VerifyRunRequest(state["run_id"], _waits(state)))
+        if res.unavailable is not None:
+            code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
+            return self._finish(state, code, run_stage_unavailable(res.unavailable))
+        step = relative_to_project(res.step, self.ctx.project_root) if res.step else ""
+        record = run_stage_record(head, tree, res.verdict, step)
+        self.ctx.event_log.append(
+            new_event(
+                self.ctx.clock,
+                RUN_VERIFIED,
+                state["run_id"],
+                data={
+                    **record,
+                    "controls": {e.control.id: control_record(e) for e in res.entries},
+                    "duration_ms": res.duration_ms,
+                },
+            )
+        )
+        return {"run_stage": record, "totals": _verify_totals(res.duration_ms)}
+
     def report(self, state: GraphState) -> dict[str, Any]:
         exit_val = state.get("exit_code")
         if exit_val is not None:
@@ -2593,11 +2727,25 @@ class _GraphNodes:
             state.get("reasons", {}),
             state.get("excluded", {}),
             state.get("same_as_red", []),
+            run_blocked=bool(self._run_controls_told(state).failed),
         )
         idle = state.get("idle_reason")
         if idle and code == int(ExitCode.OK):
             reason = idle
         return self._finish(state, code, reason, at="end")
+
+
+def _control_list(controls: Sequence[Control]) -> list[dict[str, Any]]:
+    """How `run.started` lists the controls of a moment other than `attempt` (ADR-0007)."""
+    return [
+        {
+            "id": control.id,
+            "level": control.level,
+            "mode": control.mode,
+            "min_score": control.min_score,
+        }
+        for control in controls
+    ]
 
 
 def _green_of(
@@ -3002,25 +3150,26 @@ def _add_consolidation(
             "pause": "pause",
             "consolidate": "consolidate",
             "verify_consolidation": "verify_consolidation",
-            "assert_scenarios": "assert_scenarios",
-            "report": "report",
+            "verify_run": "verify_run",
+            END: END,
+        },
+    )
+    # A consolidation it stops for nothing to judge it against goes on to the run's end too:
+    # before 0.38.0 that route had no edge here.
+    builder.add_conditional_edges(
+        "verify_consolidation",
+        route_verify_consolidation,
+        {
+            "commit_consolidation": "commit_consolidation",
+            "consolidate": "consolidate",
+            "verify_run": "verify_run",
             END: END,
         },
     )
     builder.add_conditional_edges(
-        "verify_consolidation",
-        route_verify_consolidation,
-        {"commit_consolidation": "commit_consolidation", "consolidate": "consolidate", END: END},
-    )
-    builder.add_conditional_edges(
         "commit_consolidation",
         route_commit_consolidation,
-        {
-            "pause": "pause",
-            "consolidate": "consolidate",
-            "assert_scenarios": "assert_scenarios",
-            "report": "report",
-        },
+        {"pause": "pause", "consolidate": "consolidate", "verify_run": "verify_run"},
     )
 
 
@@ -3028,7 +3177,7 @@ def create_graph(
     context: GraphContext,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Build and compile the 19-node LangGraph execution graph."""
+    """Build and compile the 20-node LangGraph execution graph."""
     nodes = _GraphNodes(context)
 
     def route_preflight(state: GraphState) -> str:
@@ -3044,8 +3193,8 @@ def create_graph(
             return "pause"
         if state.get("current") is not None:
             return "implement"
-        # Nothing left to implement: the work's design is consolidated (0.36.0), then a person
-        # asserts what passes unproved, before the end.
+        # Nothing left to implement: the work's design is consolidated (0.36.0), then the run's
+        # end is checked (0.38.0), and a person asserts what passes unproved, before the end.
         return route_after_scenarios(state, consolidate=context.consolidate)
 
     def route_verify_edge(state: GraphState) -> str:
@@ -3071,6 +3220,8 @@ def create_graph(
     builder.add_node("verify_refactor", untrusted(nodes.verify_refactor))
     builder.add_node("commit_refactor", nodes.commit_refactor)
     _add_consolidation(builder, nodes, untrusted)
+    # The controls of the run's end run project code, as every verification: off the checkpoint.
+    builder.add_node("verify_run", untrusted(nodes.verify_run))
     builder.add_node("quarantine", nodes.quarantine)
     builder.add_node("pause", nodes.pause)
     # It runs the whole acceptance, as the red check does: project code, held off the checkpoint.
@@ -3105,11 +3256,15 @@ def create_graph(
         route_pick_next_edge,
         {
             "implement": "implement",
-            "report": "report",
             "pause": "pause",
-            "assert_scenarios": "assert_scenarios",
             "consolidate": "consolidate",
+            "verify_run": "verify_run",
         },
+    )
+    builder.add_conditional_edges(
+        "verify_run",
+        route_verify_run,
+        {"assert_scenarios": "assert_scenarios", "report": "report", END: END},
     )
     builder.add_conditional_edges(
         "assert_scenarios",

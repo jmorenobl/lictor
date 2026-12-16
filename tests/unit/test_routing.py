@@ -22,6 +22,7 @@ from lictor.domain.routing import (
     route_verify,
     route_verify_consolidation,
     route_verify_refactor,
+    route_verify_run,
 )
 
 
@@ -451,28 +452,57 @@ def test_with_nothing_left_the_run_consolidates_first_when_it_is_on() -> None:
     assert route_after_scenarios({"consolidation_outcome": "discarded"}, True) == "consolidate"
 
 
-def test_with_nothing_left_and_the_consolidation_off_or_stopped_the_run_ends() -> None:
-    assert route_after_scenarios({}) == "report"
-    assert route_after_scenarios({"consolidation_outcome": "spent"}, True) == "report"
-    assert route_after_scenarios({"consolidation_outcome": "budget"}, True) == "report"
+def test_with_nothing_left_and_the_consolidation_off_or_stopped_the_run_checks_its_end() -> None:
+    assert route_after_scenarios({}) == "verify_run"
+    assert route_after_scenarios({"consolidation_outcome": "spent"}, True) == "verify_run"
+    assert route_after_scenarios({"consolidation_outcome": "budget"}, True) == "verify_run"
 
 
-def test_after_the_consolidation_a_person_asserts_what_is_left() -> None:
+def test_what_is_left_to_assert_waits_for_the_check_at_the_run_s_end() -> None:
     left = {"excluded": {"IVA-002": "to_assert"}, "status": {"IVA-002": "pending"}}
 
-    assert route_after_scenarios(left) == "assert_scenarios"
+    assert route_after_scenarios(left) == "verify_run"
     assert route_after_scenarios(left, consolidate=True) == "consolidate"
     stopped = {**left, "consolidation_outcome": "nothing"}
-    assert route_after_scenarios(stopped, consolidate=True) == "assert_scenarios"
-    decided = {**stopped, "assertion_decision": {"asserted": []}}
-    assert route_after_scenarios(decided, consolidate=True) == "report"
+    assert route_after_scenarios(stopped, consolidate=True) == "verify_run"
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        pytest.param({"exit_code": 40}, END, id="the-environment-ended-it"),
+        pytest.param({}, "report", id="nothing-left"),
+        pytest.param(
+            {"excluded": {"IVA-002": "to_assert"}, "status": {"IVA-002": "pending"}},
+            "assert_scenarios",
+            id="left-to-assert",
+        ),
+        pytest.param(
+            {
+                "excluded": {"IVA-002": "to_assert"},
+                "status": {"IVA-002": "pending"},
+                "assertion_decision": {"asserted": []},
+            },
+            "report",
+            id="already-decided",
+        ),
+        pytest.param(
+            {"excluded": {"IVA-002": "to_assert"}, "status": {"IVA-002": "green"}},
+            "report",
+            id="asserted-green",
+        ),
+        pytest.param({"run_stage": {"blocked": ["unit"]}}, "report", id="a-failure-still-ends"),
+    ],
+)
+def test_route_verify_run(state: dict[str, object], expected: str) -> None:
+    assert route_verify_run(state) == expected
 
 
 def test_route_consolidate() -> None:
     assert route_consolidate({"exit_code": 10}) == END
     assert route_consolidate({"agent_signal": "rate_limited"}) == "pause"
     assert route_consolidate({"agent_signal": "unavailable"}) == "pause"
-    assert route_consolidate({"consolidation_outcome": "unchanged"}) == "report"
+    assert route_consolidate({"consolidation_outcome": "unchanged"}) == "verify_run"
     assert route_consolidate({"attempt_tree": "t"}) == "verify_consolidation"
     # Discarded before verifying, or a backend error that keeps the attempt: called again.
     assert route_consolidate({"attempt_tree": None, "agent_signal": "error"}) == "consolidate"
@@ -492,13 +522,13 @@ def test_route_verify_consolidation() -> None:
     assert route_verify_consolidation({"last_verify": {"ok": False}}) == "consolidate"
     # Nothing to judge it against: the consolidation stopped, whatever the last verification said.
     stopped = {"last_verify": {"ok": True}, "consolidation_outcome": "unmeasured"}
-    assert route_verify_consolidation(stopped) == "report"
+    assert route_verify_consolidation(stopped) == "verify_run"
 
 
 def test_route_commit_consolidation() -> None:
     assert route_commit_consolidation({"agent_signal": "blocked"}) == "pause"
     assert route_commit_consolidation({"consolidation_outcome": "applied"}) == "consolidate"
-    assert route_commit_consolidation({"consolidation_outcome": "closed_none"}) == "report"
+    assert route_commit_consolidation({"consolidation_outcome": "closed_none"}) == "verify_run"
 
 
 def test_a_pause_resumes_the_consolidation_where_it_stopped() -> None:

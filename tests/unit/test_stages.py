@@ -2,14 +2,22 @@ import pytest
 
 from lictor.domain.run_branches import integration_hint
 from lictor.domain.stages import (
+    ATTEMPT,
+    CHECK,
+    RUN,
     ResultBranch,
+    RunControls,
     check_controls_warning,
     check_stage_note,
     committed_greens,
     final_reason,
     integration_with_check_stage,
+    left_unchecked,
     profile_check_controls_note,
+    run_controls_note,
+    run_stage_failed,
     spoken_list,
+    stage_rank,
     with_sentence,
 )
 
@@ -222,3 +230,172 @@ def test_a_run_that_wrote_nothing_says_only_that_and_what_its_branch_holds(
         f"Nada pendiente. Esta ejecución no ha añadido commits a la rama {result.branch}, en `/w`."
     )
     assert reason == (f"{fact} {said}" if said else fact)
+
+
+# The moment `run` (amendment of 0.38.0 of ADR-0007).
+
+
+def test_the_moments_are_ordered_attempt_run_check() -> None:
+    assert [stage_rank(s) for s in (ATTEMPT, RUN, CHECK)] == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("check_ids", "run_ids", "said"),
+    [
+        (["a"], [], "Queda sin comprobar a, que solo corre en `lictor check`"),
+        (["a", "b"], [], "Quedan sin comprobar a y b, que solo corren en `lictor check`"),
+        ([], ["u"], "Queda sin comprobar u, que corre al final del run"),
+        ([], ["u", "v"], "Quedan sin comprobar u y v, que corren al final del run"),
+        (
+            ["a"],
+            ["u"],
+            "Quedan sin comprobar u, que corre al final del run, y a, que solo corre en "
+            "`lictor check`",
+        ),
+    ],
+)
+def test_what_is_left_unchecked_names_each_moment_in_its_number(
+    check_ids: list[str], run_ids: list[str], said: str
+) -> None:
+    assert left_unchecked(check_ids, run_ids) == said
+
+
+def test_a_failure_of_the_runs_end_blames_no_scenario_in_its_number() -> None:
+    assert run_stage_failed(["unit"]) == (
+        "Falla unit, que corre al final del run: el trabajo está en su rama y ningún escenario "
+        "se culpa. Arréglalo antes de integrar."
+    )
+    assert run_stage_failed(["unit", "lint"]) == (
+        "Fallan unit y lint, que corren al final del run: el trabajo está en su rama y ningún "
+        "escenario se culpa. Arréglalos antes de integrar."
+    )
+
+
+def test_doctor_tells_the_runs_end_controls_in_their_number() -> None:
+    assert run_controls_note(["unit"]) == (
+        "unit corre una vez al final del run, sobre su último HEAD: el agente no lo ve en cada "
+        "intento y, si falla, ningún escenario se culpa."
+    )
+    assert run_controls_note(["unit", "lint"]) == (
+        "unit y lint corren una vez al final del run, sobre su último HEAD: el agente no los ve "
+        "en cada intento y, si fallan, ningún escenario se culpa."
+    )
+
+
+_BRANCH_END = ResultBranch("lictor/x", "/w", reached_end=True)
+_BRANCH_EARLY = ResultBranch("lictor/x", "/w", reached_end=False)
+_FAILED = RunControls(failed=("unit",))
+_UNCHECKED = RunControls(unchecked=("unit",))
+_FAILED_ONE = (
+    "Falla unit, que corre al final del run: el trabajo está en su rama y ningún escenario se "
+    "culpa."
+)
+
+
+@pytest.mark.parametrize(
+    ("check_ids", "committed", "result", "run", "expected"),
+    [
+        pytest.param(
+            [],
+            True,
+            None,
+            _FAILED,
+            f"Hecho. {_FAILED_ONE} Arréglalo antes de integrar.",
+            id="failed",
+        ),
+        pytest.param(
+            [],
+            False,
+            None,
+            _FAILED,
+            f"Hecho. {_FAILED_ONE} Arréglalo antes de integrar.",
+            id="failed-without-commits",
+        ),
+        pytest.param(
+            ["audit"],
+            True,
+            None,
+            _FAILED,
+            f"Hecho. {_FAILED_ONE} Arréglalo antes de integrar. Queda sin comprobar audit, que "
+            "solo corre en `lictor check`: ejecútalo antes de integrar.",
+            id="failed-and-check",
+        ),
+        pytest.param(
+            [],
+            False,
+            None,
+            _UNCHECKED,
+            "Hecho. Queda sin comprobar unit, que corre al final del run: ejecútalo antes de "
+            "integrar.",
+            id="unchecked-without-commits",
+        ),
+        pytest.param(
+            ["audit"],
+            True,
+            None,
+            _UNCHECKED,
+            "Hecho. Quedan sin comprobar unit, que corre al final del run, y audit, que solo corre "
+            "en `lictor check`: ejecútalo antes de integrar.",
+            id="unchecked-and-check",
+        ),
+        pytest.param(
+            ["audit"],
+            True,
+            _BRANCH_EARLY,
+            _UNCHECKED,
+            "Hecho. Quedan sin comprobar unit, que corre al final del run, y audit, que solo corre "
+            "en `lictor check`: ejecútalo en `/w`, donde está la rama lictor/x, antes de integrar.",
+            id="unchecked-early-worktree",
+        ),
+        pytest.param(
+            [],
+            True,
+            _BRANCH_END,
+            _FAILED,
+            f"Hecho. El resultado está en la rama lictor/x, en `/w`. {_FAILED_ONE} Arréglalo en "
+            "ese worktree antes de integrarlo.",
+            id="failed-end-worktree",
+        ),
+        pytest.param(
+            ["audit"],
+            True,
+            _BRANCH_END,
+            _FAILED,
+            f"Hecho. El resultado está en la rama lictor/x, en `/w`. {_FAILED_ONE} Arréglalo en "
+            "ese worktree antes de integrarlo. Queda sin comprobar audit, que solo corre en "
+            "`lictor check`: ejecútalo también allí.",
+            id="failed-and-check-end-worktree",
+        ),
+        pytest.param(
+            [],
+            True,
+            _BRANCH_END,
+            _UNCHECKED,
+            "Hecho. El resultado está en la rama lictor/x, en `/w`. Queda sin comprobar unit, que "
+            "corre al final del run: ejecútalo en ese worktree, o deja que lo haga la CI de la "
+            "pull request, antes de integrarlo con `git merge lictor/x` o con una pull request.",
+            id="unchecked-end-worktree",
+        ),
+        pytest.param(
+            [],
+            True,
+            _BRANCH_EARLY,
+            _FAILED,
+            f"Hecho. {_FAILED_ONE} Arréglalo antes de integrar.",
+            id="failed-early-worktree",
+        ),
+    ],
+)
+def test_the_final_reason_tells_the_runs_end_once_with_any_exit(
+    check_ids: list[str],
+    committed: bool,
+    result: ResultBranch | None,
+    run: RunControls,
+    expected: str,
+) -> None:
+    """D2: one closing, added once; `report` finishing again leaves it as it was."""
+    once = final_reason("Hecho", check_ids=check_ids, committed=committed, result=result, run=run)
+
+    assert once == expected
+    again = final_reason(once, check_ids=check_ids, committed=committed, result=result, run=run)
+    assert again == once

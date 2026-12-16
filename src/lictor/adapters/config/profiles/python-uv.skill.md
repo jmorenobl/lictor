@@ -495,6 +495,14 @@ de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque e
 multiplica por los intentos del hito (`report.md` da la duración de cada verificación). En
 `lictor check`, lo lento o lo que el agente no puede cambiar: mutación, auditoría de dependencias,
 `max_skipped` de los tests de la persona, y `suite` (todos los tests juntos), que el perfil ya trae.
+Al final del run, una vez (`"stage": "run"`): lo lento que no falla en los intentos y que el agente
+no necesita ver; si falla ahí, el run sale con 20, ningún escenario se culpa y lo arregla la
+persona. Ningún control del perfil va ahí, y `report.md` lo propone cuando lo mide. `unit` no puede
+ir solo, porque `coverage` lee su ejecución: van los dos
+(`{"id": "unit", "stage": "run"}, {"id": "coverage", "stage": "run"}`), y entonces el agente deja
+de tener en cada intento los tests unitarios y el mínimo de cobertura, y `report.md` nunca lo
+propone por sí solo. Proponlo solo cuando `unit` pesa en «Duración de los controles» y no falla, y
+la persona lo acepta sabiendo eso. El control `api` no puede ir ahí.
 Fuera de Lictor, en la CI: otros motores de base de datos y servicios (`doctor` los cuenta en «Tests
 de la CI»); `suite` también los recoge, en el entorno vacío de la verificación, así que al adoptar
 ejecuta `lictor check --control suite`: si falla porque falta un servicio, acota su `run` (por
@@ -503,7 +511,7 @@ desactívalo, y explícale a la persona por qué. Las versiones de las dependenc
 entre hitos, en un commit de la persona, nunca durante un run.
 
 **Cuándo corre cada control:** los del perfil (`lint`, `format`, `types`, `unit` y `coverage`) van
-en cada intento, y `suite`, solo en `lictor check`. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice
+en cada intento, y `suite`, solo en `lictor check`; ninguno al final del run. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice
 «Los controles pasan en HEAD» con ✗, es del proyecto (un proyecto sin formatear se formatea en un
 commit de la persona, o se desactiva `format`). Si la persona añade una mutación (por ejemplo, con `mutmut`) o una auditoría de
 dependencias (`pip-audit`), propón `"stage": "check"`: la mutación es demasiado lenta para cada

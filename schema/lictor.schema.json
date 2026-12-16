@@ -278,6 +278,7 @@
         "stage": {
           "enum": [
             "attempt",
+            "run",
             "check"
           ],
           "title": "Stage",

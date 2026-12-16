@@ -369,7 +369,7 @@ def test_every_node_of_the_graph_has_a_text_for_status(tmp_path: Path) -> None:
 
     nodes = [node for node in graph.get_graph().nodes if not node.startswith("__")]
 
-    assert len(nodes) == 19
+    assert len(nodes) == 20
     assert [node for node in nodes if node_text(node) == node] == []
 
 
