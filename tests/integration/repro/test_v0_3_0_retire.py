@@ -25,8 +25,6 @@ from tests.integration.repro.harness import (
     false_greens,
     git,
     green_ids,
-    require,
-    run_from_checkout,
     run_worktree,
     write,
 )
@@ -37,7 +35,6 @@ from tests.integration.repro.test_phase4_recovery import (
     _environment,
     _stop_at,
 )
-from tests.integration.repro.test_v0_3_0_own_worktree import _killing_first_calls
 
 
 def _lictor(*args: str) -> Result:
@@ -101,22 +98,6 @@ def test_retire_refuses_a_worktree_with_uncommitted_changes(
     assert (worktree / "notas.txt").is_file()
     assert "lictor/iva" in git(root, "branch", "--list")
     assert [run.branch for run in read_run_index(root)] == ["lictor/iva"]
-
-
-@pytest.mark.mechanism("commands/retire-integrated")
-def test_retire_refuses_a_run_that_can_still_go_on(make_project: ProjectFactory) -> None:
-    root = make_project()
-    require(
-        run_from_checkout(root, _killing_first_calls(1), branch="iva").killed,
-        "el run debía quedar a medias",
-    )
-    worktree = run_worktree(root, "lictor/iva")
-
-    result = _lictor("retire", "iva", "--delete-branch", "--cwd", str(root))
-
-    assert result.exit_code == 10, result.output
-    assert "lictor run --branch iva" in result.output
-    assert (worktree / ".lictor" / "checkpoints.sqlite").is_file()
 
 
 @pytest.mark.mechanism("register/preconditions")

@@ -807,6 +807,33 @@ def test_register_refuses_while_a_run_can_be_resumed(
     assert git(project, "rev-parse", "HEAD") == head
 
 
+def test_a_run_can_be_resumed_while_its_checkpoint_has_not_finished(tmp_path: Path) -> None:
+    """What `register` asks before moving the branch, read from the graph's checkpoint. With
+    `test_register_refuses_while_a_run_can_be_resumed` it replaces the repro case
+    `test_a_run_halfway_keeps_its_branch` (`test_phase7_register.py`), a whole run paused by a
+    rate limit."""
+    current = tmp_path / "current_run"
+    states = {
+        "vacio": SimpleNamespace(values={}, next=()),
+        "pausado": PAUSED,
+        "acabado": FINISHED,
+        "decidiendo": SimpleNamespace(values={"exit_code": 11}, next=("pause",)),
+    }
+    graph = SimpleNamespace(get_state=lambda config: states[config["configurable"]["thread_id"]])
+
+    def resumable(run_id: str | None) -> tuple[str, Any] | None:
+        if run_id is not None:
+            current.write_text(f"{run_id}\n", encoding="utf-8")
+        return cli._resumable_run(graph, current)
+
+    assert resumable(None) is None
+    assert resumable("") is None
+    assert resumable("vacio") is None
+    assert resumable("pausado") == ("pausado", PAUSED)
+    assert resumable("acabado") is None
+    assert resumable("decidiendo") == ("decidiendo", states["decidiendo"])
+
+
 # One decision for whether a run can go on (0.26.0): what the resume guard objects, asked by `run`,
 # `run --new`, `retire` and `status` alike. Each cause is a checkpoint the guard refuses.
 CAUSES = {
