@@ -22,6 +22,7 @@ from lictor.domain.assertion import (
     gap_reason,
     given_decision,
     held_at_end,
+    how_note,
     last_asserted,
     moved_reason,
     options_problem,
@@ -615,3 +616,11 @@ def test_a_decision_gives_who_and_how_only_when_it_asserts_and_says_how() -> Non
     assert AssertionDecision((), ("A",), BY, "terminal").asserter() is None
     assert AssertionDecision(("A",), (), BY).answered("terminal").via == "terminal"
     assert Asserter(BY, "terminal").subject() == "afirmado en un terminal"
+
+
+def test_a_green_without_how_is_told_so_in_one_place() -> None:
+    """Review of P7-A, C1: every line telling an asserted green takes its note from here."""
+    assert how_note("terminal") == ""
+    assert how_note(None) == "; sin registro de cómo (anterior a la 0.38.1)"
+    assert how_note("") == how_note(None)
+    assert how_note("otro") == how_note(None)

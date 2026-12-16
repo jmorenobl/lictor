@@ -18,10 +18,10 @@ from lictor.application.spec_history import by_register
 from lictor.domain.api import break_line, describe_api
 from lictor.domain.assertion import (
     ASSERTION_DECIDED,
-    NO_VIA_NOTE,
     SCENARIO_ASSERTED,
     AssertionDecision,
     asserted_how,
+    how_note,
 )
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
@@ -974,10 +974,10 @@ def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | N
     by hand, without trailers; or Lictor's, None. Never who gave the answer: Lictor can't know."""
     who = green.get("asserted_by")
     if who:
-        how = asserted_how(who, green.get("asserted_via"))
-        unknown = "" if green.get("asserted_via") else f"; {NO_VIA_NOTE}"
-        within = _asserted_within(green)
-        return f"- **{sid}**: {how}{within} en `{commit[:12]}`{unknown}; Lictor no lo ha probado"
+        via = green.get("asserted_via")
+        how, within = asserted_how(who, via), _asserted_within(green)
+        told = f"{how}{within} en `{commit[:12]}`{how_note(via)}"
+        return f"- **{sid}**: {told}; Lictor no lo ha probado"
     if green.get("by_lictor") is False:
         return f"- **{sid}**: registrado a mano en `{commit[:12]}`; Lictor no lo ha probado"
     return None
@@ -1746,10 +1746,11 @@ class BuildReport:
         if sid in info["scenarios"]:
             info["scenarios"][sid].update(status="green", commit=commit, asserted=True)
             info["conflicts"].scenario(sid, "verde")
-        how = asserted_how(ev.data.get("by"), ev.data.get("via"))
+        via = ev.data.get("via")
+        how = asserted_how(ev.data.get("by"), via)
         info["by_hand"].append(
-            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`; Lictor no lo ha probado: "
-            f"{ev.data.get('interface') or '-'}"
+            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}; Lictor no "
+            f"lo ha probado: {ev.data.get('interface') or '-'}"
         )
 
     @staticmethod

@@ -2307,6 +2307,44 @@ def _asserted_run(decided: dict[str, object], *asserted: str) -> list[Event]:
     ]
 
 
+@pytest.mark.parametrize(
+    ("via", "told"),
+    [
+        (
+            "terminal",
+            "- **A-001**: afirmado en un terminal, con la identidad Ana <ana@x> en esta ejecución "
+            f"en `{'a' * 12}`; Lictor no lo ha probado: sin impostor",
+        ),
+        (
+            None,
+            "- **A-001**: afirmado con la identidad Ana <ana@x> en esta ejecución en "
+            f"`{'a' * 12}`; sin registro de cómo (anterior a la 0.38.1); Lictor no lo ha probado: "
+            "sin impostor",
+        ),
+    ],
+    ids=["terminal", "before-0.38.1"],
+)
+def test_a_green_asserted_in_this_run_says_how_or_that_nothing_says_it(
+    tmp_path: Path, via: str | None, told: str
+) -> None:
+    """Review of P7-A, C1: ALI-013 of the real pass came from a `scenario.asserted` of 0.38.0,
+    with `by` and no `via`; its line says so, as a green read from the trailers does."""
+    data: dict[str, object] = {"commit": "a" * 40, "by": "Ana <ana@x>", "interface": "sin impostor"}
+    if via is not None:
+        data["via"] = via
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "A-001", "name": "A-001"}]}),
+        _event("lictor.scenario.asserted.v1", data, "A-001"),
+    ]
+
+    section = _section(_report(tmp_path, events), "Verdes registrados a mano")
+
+    assert told in section
+    line = next(line for line in section.splitlines() if line.startswith("- **A-001**"))
+    assert ("terminal" in line) is (via is not None)
+    assert "persona" not in line
+
+
 def test_report_counts_what_a_person_asserted_at_the_pause_as_green(tmp_path: Path) -> None:
     """I2: the run in which the person asserts says so, and how, as its exit does."""
     decided = {"asserted": ["A-001", "A-002"], "declined": [], "by": "Ana <ana@x>"}

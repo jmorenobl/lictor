@@ -373,6 +373,13 @@ def asserted_how(by: object, via: object) -> str:
     return f"afirmado {who}"
 
 
+def how_note(via: object) -> str:
+    """What follows a green asserted with nothing that says how (before 0.38.1): `NO_VIA_NOTE`,
+    after a «; »; nothing for an answer whose way Lictor recorded. One place for every line that
+    tells an asserted green, so they can't diverge."""
+    return "" if via in _VIAS else f"; {NO_VIA_NOTE}"
+
+
 def confirmation(*, terminal: bool, yes: bool) -> Confirmation:
     """Whether an assertion is asked at a terminal or refused (0.38.1, ADR-0025).
 
