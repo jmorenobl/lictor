@@ -432,8 +432,9 @@ def over_budget(duration_ms: int, budget_s: int | None) -> bool:
 
 
 def budget_seconds(duration_ms: int) -> str:
-    """A duration in whole seconds, as the budget's lines say it: `41 s`."""
-    return f"{round(duration_ms / _MS_PER_S)} s"
+    """A duration in whole seconds, as the budget's lines say it: `41 s`. Rounded up, so a run
+    above its budget never reads as within it: 30,4 s of 30 s is `31 s`."""
+    return f"{-(-duration_ms // _MS_PER_S)} s"
 
 
 def budget_reason(first_ms: int, second_ms: int, budget_s: int) -> str:

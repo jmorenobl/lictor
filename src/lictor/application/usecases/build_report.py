@@ -89,6 +89,7 @@ from lictor.domain.pyramid import (
     pyramid_lines,
     time_in_tests_line,
     trend_of,
+    whole_run_ms,
 )
 from lictor.domain.refactor import (
     NOTHING_ADDED,
@@ -2123,7 +2124,7 @@ def _agent_sections(info: Mapping[str, Any]) -> list[str]:
         *["", "## Presupuesto de la suite", *info["budgets"].lines()],
         *["", "## Pirámide de tests", *_pyramid_section(info)],
         *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],
-        *["", "## Turnos del agente", *info["turns"].lines()],
+        *["", "## Turnos del agente", *info["turns"].lines(whole_run_ms(info["acceptance_ms"]))],
         *["", f"## {HARNESS_TITLE}", *info["harness"].lines()],
     ]
 
@@ -2216,7 +2217,7 @@ def _pyramid_section(info: Mapping[str, Any]) -> list[str]:
         int(owners["verify_ms"]),
         sum(took for _, took in info["red_checks"]),
         info["turns"].whole_acceptance_runs,
-        info["acceptance_ms"],
+        whole_run_ms(info["acceptance_ms"]),
     )
     return [*lines, "", *([trend.line()] if trend else []), time_line]
 

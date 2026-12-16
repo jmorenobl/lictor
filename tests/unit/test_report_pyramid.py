@@ -131,6 +131,34 @@ def test_the_pyramid_has_its_layers_scenarios_slowest_trend_and_time_in_tests(
     assert "- **Tiempo en tests**: verificación" in pyramid
 
 
+def test_the_agents_runs_of_the_whole_acceptance_say_what_they_cost_by_role(
+    tmp_path: Path,
+) -> None:
+    """Of the two acceptances the run verified with, 46 s and 67 s, the median is the lower."""
+    call = _event(
+        "lictor.agent.finished.v1",
+        {
+            "role": "implement",
+            "attempt": 1,
+            "turns": 9,
+            "max_turns": 40,
+            "whole_acceptance_runs": 3,
+        },
+        "A-1",
+    )
+    events = _run(budget_s=None)
+
+    report = _report(tmp_path, [*events[:2], call, *events[2:]])
+
+    turns = _section(report, "Turnos del agente")
+    assert "| implementación | 1 | 9 | 40 | 0 | 0 | 0 | 0,00 $ | 3 (unos 2 min 18 s) | 0 |" in turns
+    pyramid = _section(report, "Pirámide de tests")
+    assert (
+        "el agente corrió la aceptación entera 3 veces, unos 2 min 18 s por la mediana de la "
+        "verificación (estimado)."
+    ) in pyramid
+
+
 def test_failed_attempts_say_the_seconds_of_verification_they_paid(tmp_path: Path) -> None:
     report = _report(tmp_path, _run(budget_s=None))
 

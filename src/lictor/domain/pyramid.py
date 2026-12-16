@@ -185,7 +185,7 @@ def _scenarios_from(raw: object) -> ByScenario | None:
     if not isinstance(raw, Mapping):
         return None
     count, mean_raw = _count(raw.get("scenarios")), raw.get("mean_s")
-    mean = None if mean_raw is None else _number(mean_raw)
+    mean = _number(mean_raw)
     slowest = _slow_list(raw.get("slowest"))
     if count is None or slowest is None or (mean_raw is not None and mean is None):
         return None
@@ -200,7 +200,7 @@ def pyramid_from_record(raw: object) -> Pyramid | None:
     layers = [_layer_from(item) for item in layers_raw]
     slowest = _slow_list(raw.get("slowest"))
     scenarios_raw = raw.get("by_scenario")
-    scenarios = None if scenarios_raw is None else _scenarios_from(scenarios_raw)
+    scenarios = _scenarios_from(scenarios_raw)
     if None in layers or slowest is None or (scenarios_raw is not None and scenarios is None):
         return None
     return Pyramid(tuple(layer for layer in layers if layer is not None), scenarios, slowest)
@@ -236,7 +236,7 @@ def pyramid_lines(pyramid: Pyramid) -> list[str]:
         ]
         lines += [f"- {test.name}: {seconds_text(test.seconds)}" for test in scenarios.slowest]
     if pyramid.slowest:
-        lines += ["", f"**Los {len(pyramid.slowest)} tests más lentos**:"]
+        lines += ["", "**Los tests más lentos**:"]
         lines += [
             f"- `{test.name}` ({test.layer}): {seconds_text(test.seconds)}"
             for test in pyramid.slowest
@@ -310,19 +310,22 @@ class FailedCost:
         ]
 
 
-def time_in_tests_line(
-    verify_ms: int, red_ms: int, whole_runs: int, acceptance_ms: Sequence[int]
-) -> str:
+def whole_run_ms(acceptance_ms: Sequence[int]) -> int | None:
+    """What one run of the whole acceptance is taken to cost the agent: the median of the run's
+    verifications; None when none ran it, so nothing is estimated."""
+    return median_low(acceptance_ms) if acceptance_ms else None
+
+
+def time_in_tests_line(verify_ms: int, red_ms: int, whole_runs: int, whole_ms: int | None) -> str:
     """How much of the run went to running tests: the verifications, the red checks and, an
-    estimate, the agent's runs of the whole acceptance at the verification's median."""
+    estimate, the agent's runs of the whole acceptance at what one costs (`whole_run_ms`)."""
     line = f"- **Tiempo en tests**: verificación {duration_text(verify_ms)}"
     if red_ms:
         line += f", rojo {duration_text(red_ms)}"
-    if whole_runs and acceptance_ms:
-        estimate = whole_runs * median_low(sorted(acceptance_ms))
+    if whole_runs and whole_ms is not None:
         line += (
             f"; el agente corrió la aceptación entera {whole_runs} veces, unos "
-            f"{duration_text(estimate)} por la mediana de la verificación (estimado)"
+            f"{duration_text(whole_runs * whole_ms)} por la mediana de la verificación (estimado)"
         )
     elif whole_runs:
         line += f"; el agente corrió la aceptación entera {whole_runs} veces"

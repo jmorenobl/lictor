@@ -64,6 +64,7 @@ from lictor.domain.rules import plugin_skip_reason
 from lictor.domain.verdicts import (
     Execution,
     Failed,
+    Passed,
     Verdict,
     VerdictRule,
     api_verdict,
@@ -270,9 +271,11 @@ def run_control(
         coverage = readers.coverage.read(evidence_of(step.read_by.id).report)
         # What its reader reads was left by the first run: the second is only timed.
         readings.keep(step, ReadFact(Judged(judged.report, verdict, people), coverage))
-    over = _above_budget(control, judging, output.duration_ms)
+    # A control that failed says why itself: time adds nothing to it, with the work open or not.
+    passed = isinstance(verdict, Passed)
+    over = _above_budget(control, judging, output.duration_ms) if passed else None
     if over is not None and judging.budget_decides:
-        verdict, over = _run_again(step, evidence_of, execute, verdict, over)
+        verdict, over = _run_again(step, evidence_of, execute, over)
     judgement = Judged(judged.report, verdict, people)
     entry = CommandEntry(control, Executed(ran, judgement))
     return ControlRun(entry, format_output(output), over)
@@ -287,30 +290,29 @@ def _above_budget(control: CommandControl, judging: Judging, took_ms: int) -> Ov
 
 
 def _run_again(
-    step: RunStep, evidence_of: EvidenceOf, execute: Execute, verdict: Verdict, over: OverBudget
-) -> tuple[Verdict, OverBudget | None]:
-    """A control above its budget in `lictor check` with the work closed: the same command in the
-    same clone once more, timed and never read, failed if both runs were above it. Its reports go
-    beside the first run's, which stays the evidence; with work open it is only told."""
-    if isinstance(verdict, Failed):
-        return verdict, None  # it says why itself, and time adds nothing to it
+    step: RunStep, evidence_of: EvidenceOf, execute: Execute, over: OverBudget
+) -> tuple[Verdict, OverBudget]:
+    """A control that passed above its budget in `lictor check` with the work closed: the same
+    command in the same clone once more, timed and never read, failed if both runs were above it.
+    Its reports go beside the first run's, which stays the evidence."""
     control = step.control
-    parts = [(part.text, _second(evidence_of(part.owner).report)) for part in step.command.parts]
+    parts = [
+        (part.text, second_path(evidence_of(part.owner).report)) for part in step.command.parts
+    ]
     command = fill_report_paths(parts)
     second, tampered = execute(command, control.timeout_s)
-    save_output(_second(evidence_of(control.id).log), command, second)
+    save_output(second_path(evidence_of(control.id).log), command, second)
     timed = replace(over, second_ms=second.duration_ms)
     if tampered:
         # Never hidden behind a time: what changed the state fails the control.
         return Failed(
             f"La segunda ejecución, por el presupuesto, cambió: {', '.join(tampered)}"
         ), timed
-    decided = enforce_budget(verdict, over.first_ms, second.duration_ms, over.budget_s)
-    failed = isinstance(decided, Failed) and not isinstance(verdict, Failed)
-    return decided, replace(timed, failed=failed)
+    decided = enforce_budget(Passed(), over.first_ms, second.duration_ms, over.budget_s)
+    return decided, replace(timed, failed=isinstance(decided, Failed))
 
 
-def _second(path: Path) -> Path:
+def second_path(path: Path) -> Path:
     """Where a second run leaves what the first left at `path`: `<id>.second.<ext>`."""
     return path.with_name(f"{path.stem}.second{path.suffix}")
 

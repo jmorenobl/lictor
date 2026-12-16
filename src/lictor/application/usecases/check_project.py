@@ -16,6 +16,7 @@ from lictor.application.control_reports import (
     lent_note,
     not_run,
     run_control,
+    second_path,
     take_turn,
 )
 from lictor.application.integrity import describe_tampering
@@ -374,21 +375,20 @@ class CheckProject:
         open; with it closed, run once more, timed and never read, failed if both were above.
         One that failed, or crashed, says why itself."""
         budget, first = acceptance.budget_s, accepted.ran.execution.duration_ms
-        if not req.closed_work or budget is None or not over_budget(first, budget):
+        if not req.closed_work or not isinstance(verdict, Passed):
+            return None
+        if budget is None or not over_budget(first, budget):
             return None
         over = OverBudget(ACCEPTANCE_ID, budget, first)
         if not Judging(self.readers, closed_work=True, waits=req.waits).budget_decides:
             return over
-        if not isinstance(verdict, Passed):
-            return None
         evidence = self._evidence(req, ACCEPTANCE_ID)
-        second_report = evidence.report.with_name(f"{ACCEPTANCE_ID}.second.xml")
-        command = fill_report_paths([(acceptance.run, second_report)])
+        command = fill_report_paths([(acceptance.run, second_path(evidence.report))])
         tree = req.tree or req.project_root
         second = self.runner.run(
             cmd=command, cwd=tree, timeout_s=acceptance.timeout_s, env=ACCEPTANCE_ENV
         )
-        save_output(evidence.log.with_name(f"{ACCEPTANCE_ID}.second.log"), command, second)
+        save_output(second_path(evidence.log), command, second)
         decided = enforce_budget(verdict, first, second.duration_ms, budget)
         return replace(over, second_ms=second.duration_ms, failed=isinstance(decided, Failed))
 

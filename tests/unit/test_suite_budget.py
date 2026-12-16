@@ -33,9 +33,12 @@ def test_over_budget_is_strictly_above_it(
     assert over_budget(duration_ms, budget_s) is over
 
 
-def test_a_budget_says_whole_seconds() -> None:
-    assert budget_seconds(41_400) == "41 s"
-    assert budget_seconds(41_600) == "42 s"
+def test_a_budget_says_whole_seconds_rounded_up() -> None:
+    assert budget_seconds(41_000) == "41 s"
+    assert budget_seconds(41_001) == "42 s"
+    assert budget_seconds(41_999) == "42 s"
+    # What is above its budget never reads as within it.
+    assert budget_seconds(30_400) == "31 s"
     assert budget_reason(41_000, 39_000, 30) == (
         "Pasó de su presupuesto de la suite en dos ejecuciones: 41 s y 39 s de 30 s"
     )
@@ -87,9 +90,24 @@ def test_budgets_count_each_controls_runs_above_its_budget_and_the_slowest() -> 
         "| acceptance | 60 s | 1 | 0 | 20 s |",
         "| unit | 30 s | 3 | 2 | 41 s |",
     ]
-    assert "Un run nunca falla por tiempo" in budgets.lines()[-1]
+    assert budgets.lines()[4:] == [
+        "",
+        "*Un run nunca falla por tiempo: `lictor check`, con el trabajo cerrado, ejecuta otra "
+        "vez lo que pasa de su presupuesto y falla solo si las dos ejecuciones pasan.*",
+    ]
     assert budgets.summary_lines() == [
         "- **Por encima del presupuesto de la suite**: unit (2 de 3, la más lenta 41 s de 30 s)"
+    ]
+
+
+def test_the_summary_names_every_control_that_went_above_its_budget() -> None:
+    budgets = Budgets()
+    budgets.add("unit", 41 * _S, 30)
+    budgets.add("acceptance", 61 * _S, 60)
+
+    assert budgets.summary_lines() == [
+        "- **Por encima del presupuesto de la suite**: acceptance (1 de 1, la más lenta 61 s de "
+        "60 s), unit (1 de 1, la más lenta 41 s de 30 s)"
     ]
 
 

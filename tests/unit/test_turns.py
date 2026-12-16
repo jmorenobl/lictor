@@ -38,6 +38,22 @@ def test_each_role_says_its_calls_its_most_turns_and_what_the_lost_ones_cost() -
     )
 
 
+def test_each_roles_runs_of_the_whole_acceptance_say_about_what_they_cost() -> None:
+    turns = _turns(
+        _implement(25, 1, cut=False, cost=0.9, whole=4),
+        TurnsCall("driver", 10, 80, cut=False, cost_usd=0.5),
+    )
+
+    lines = turns.lines(whole_ms=45_000)  # what one run of it took in the run's verifications
+
+    assert lines[2:] == [
+        "| driver | 1 | 10 | 80 | 0 | 0 | — | — | 0 | 0 |",  # none ran: nothing to estimate
+        "| implementación | 1 | 25 | 40 | 0 | 0 | 0 | 0,00 $ | 4 (unos 3 min) | 0 |",
+    ]
+    # Without a verification that timed the acceptance, only the count.
+    assert turns.lines()[3] == "| implementación | 1 | 25 | 40 | 0 | 0 | 0 | 0,00 $ | 4 | 0 |"
+
+
 def test_the_warning_names_only_the_limit_of_the_role_that_came_close() -> None:
     """Each role has its own limit: a turn is a model call, and the warning says so."""
     turns = _turns(

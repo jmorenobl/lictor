@@ -7,6 +7,31 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- `budget_s`, el presupuesto de la suite, en un control de orden y en `acceptance`: los segundos
+  que esa orden debería tardar. Un run nunca falla por tiempo: cada ejecución por encima queda en
+  el journal, la terminal avisa con ⚠ la primera vez y `report.md` lo cuenta en «Presupuesto de la
+  suite» y en «Resumen». `lictor doctor` y el arranque de un run lo dicen de HEAD, con ✓ o ⚠.
+  Solo `lictor check` puede fallar por él, y solo con el trabajo cerrado (ningún escenario de
+  `features/` sin su verde): ejecuta otra vez lo que pasó de su presupuesto y falla si las dos
+  ejecuciones pasan, con las dos cifras. Con trabajo abierto dice que fallaría. Tiene que ser
+  menor que `timeout_s`, que sigue siendo lo único que corta; un lector no lo admite, ningún
+  perfil lo declara y cambiarlo a mitad de un run no impide reanudar.
+- `report.md` mide la pirámide de tests, con lo que Lictor ya ejecuta. «Pirámide de tests» da los
+  tests y los segundos de cada capa (cada control JUnit, y la aceptación arriba), la media de la
+  aceptación por escenario con los 10 escenarios más lentos, los 10 tests más lentos de cualquier
+  capa, cómo creció la aceptación durante el run y cuánto del run fue ejecutar tests. «Intentos
+  fallidos por nivel» dice además la verificación que pagó cada nivel, y «Turnos del agente», lo
+  que costaron, estimado, las veces que cada papel ejecutó la aceptación entera. `lictor doctor`
+  da las capas de HEAD. Un caso sin tiempo en su informe no cuenta como 0 s: la capa dice cuántos
+  no lo dan. Lictor no cambia de capa ningún test: dice cuáles cuestan.
+
+### Cambiado
+
+- `run.finished` gana `pyramid` en el journal, también sin ningún campo nuevo en `lictor.json`:
+  cuentas y sumas por capa y, como mucho, 10 tests y 10 escenarios, nunca los casos.
+
 ## [0.37.1] - 2026-12-16
 
 Arreglos tras la 0.37.0: `doctor` da juntos los problemas de `lictor.json` y deja de avisar de

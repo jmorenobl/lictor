@@ -147,6 +147,13 @@ def test_a_control_that_fails_says_its_own_reason_and_isnt_run_again(tmp_path: P
     assert result.over_budget == ()
 
 
+def test_a_control_that_fails_with_work_open_isnt_told_above_its_budget(tmp_path: Path) -> None:
+    result = _check(tmp_path, _TimedRunner(41, returncode=1), waits=_OPEN)
+
+    assert result.ok is False
+    assert result.over_budget == ()
+
+
 def test_the_second_run_leaves_its_report_apart_and_is_never_read(tmp_path: Path) -> None:
     control = CommandControl(id="unit", level="L2", run="unit {out}", report="junit", budget_s=30)
     runner = _TimedRunner(41, 39)

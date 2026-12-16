@@ -21,6 +21,7 @@ from lictor.domain.pyramid import (
     seconds_text,
     time_in_tests_line,
     trend_of,
+    whole_run_ms,
 )
 
 
@@ -80,6 +81,11 @@ def test_scenarios_without_time_have_no_mean() -> None:
     pyramid = pyramid_of({"acceptance": [case]}, {"A-001": case})
     assert pyramid is not None
     assert pyramid.by_scenario == ByScenario(1, None, ())
+    assert pyramid_from_record(pyramid_record(pyramid)) == pyramid
+    assert pyramid_lines(pyramid)[3:] == [
+        "",
+        "**Aceptación por escenario**: 1 escenarios, media sin tiempos.",
+    ]
 
 
 def test_only_the_slowest_ten_are_kept_and_ties_go_by_layer_and_name() -> None:
@@ -181,7 +187,7 @@ def test_the_report_lists_layers_scenarios_and_the_slowest() -> None:
         "**Aceptación por escenario**: 1 escenarios, media 2,0 s.",
         "- A-001: 2,0 s",
         "",
-        "**Los 2 tests más lentos**:",
+        "**Los tests más lentos**:",
         "- `test_a_001` (acceptance): 2,0 s",
         "- `u` (unit): 0,2 s",
     ]
@@ -209,6 +215,11 @@ def test_a_trend_goes_from_the_first_acceptance_to_the_last() -> None:
     )
 
 
+def test_two_acceptances_are_already_a_trend() -> None:
+    first, last = TrendPoint(1, 1000), TrendPoint(2, 3000)
+    assert trend_of([first, last]) == Trend(first, last, 2)
+
+
 @pytest.mark.parametrize("points", [[], [TrendPoint(1, 1000)]])
 def test_one_acceptance_alone_is_no_trend(points: list[TrendPoint]) -> None:
     assert trend_of(points) is None
@@ -230,19 +241,19 @@ def test_failed_attempts_say_how_many_and_the_verification_they_paid() -> None:
 @pytest.mark.parametrize(
     ("verify", "red", "whole", "acceptance", "line"),
     [
-        (60_000, 0, 0, [], "- **Tiempo en tests**: verificación 1 min."),
+        (60_000, 0, 0, None, "- **Tiempo en tests**: verificación 1 min."),
         (
             60_000,
             30_000,
             0,
-            [10_000],
+            10_000,
             "- **Tiempo en tests**: verificación 1 min, rojo 30 s.",
         ),
         (
             60_000,
             0,
             3,
-            [10_000, 20_000, 40_000],
+            20_000,
             "- **Tiempo en tests**: verificación 1 min; el agente corrió la aceptación entera 3 "
             "veces, unos 1 min por la mediana de la verificación (estimado).",
         ),
@@ -250,13 +261,19 @@ def test_failed_attempts_say_how_many_and_the_verification_they_paid() -> None:
             60_000,
             0,
             2,
-            [],
+            None,
             "- **Tiempo en tests**: verificación 1 min; el agente corrió la aceptación entera 2 "
             "veces.",
         ),
     ],
 )
 def test_how_much_of_the_run_went_to_running_tests(
-    verify: int, red: int, whole: int, acceptance: list[int], line: str
+    verify: int, red: int, whole: int, acceptance: int | None, line: str
 ) -> None:
     assert time_in_tests_line(verify, red, whole, acceptance) == line
+
+
+def test_one_run_of_the_whole_acceptance_costs_the_median_of_the_verifications() -> None:
+    assert whole_run_ms([40_000, 10_000, 20_000]) == 20_000
+    assert whole_run_ms([40_000, 10_000]) == 10_000  # of two, the lower: never between them
+    assert whole_run_ms([]) is None
