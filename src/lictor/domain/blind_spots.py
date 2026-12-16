@@ -596,8 +596,8 @@ def _told(
 
 
 def _accepted_line(files: int, steps: int) -> tuple[str, ...]:
-    parts = [f"{files} ficheros"] if files else []
-    parts += [f"{steps} comandos de la CI"] if steps else []
+    parts = [f"{files} {'fichero' if files == 1 else 'ficheros'}"] if files else []
+    parts += [f"{steps} {'comando' if steps == 1 else 'comandos'} de la CI"] if steps else []
     if not parts:
         return ()
     return (f"Aceptados en lictor.json (blind_spots.accepted): {' y '.join(parts)}.",)

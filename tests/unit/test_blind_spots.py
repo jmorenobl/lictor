@@ -552,7 +552,7 @@ def test_the_record_keeps_every_field_by_name() -> None:
     assert blind_spots_record(accepted) == {
         "skipped": None,
         "spots": [],
-        "lines": ["Aceptados en lictor.json (blind_spots.accepted): 1 ficheros."],
+        "lines": ["Aceptados en lictor.json (blind_spots.accepted): 1 fichero."],
         "accepted": 1,
         "accepted_ci": 0,
     }
@@ -786,7 +786,30 @@ def test_a_step_of_the_ci_is_accepted_by_file_and_command_never_by_file() -> Non
     assert _kinds(spots) == {"ci_sin_control": (".pre-commit-config.yaml:8",)}
     assert spots.accepted_ci == 1
     assert spots.lines[-1] == (
-        "Aceptados en lictor.json (blind_spots.accepted): 1 comandos de la CI."
+        "Aceptados en lictor.json (blind_spots.accepted): 1 comando de la CI."
+    )
+
+
+def test_what_was_accepted_is_counted_in_singular_and_plural() -> None:
+    accepted = (
+        f"{WORKFLOW}: uv run ruff format --check src/",
+        f"{WORKFLOW}: uv run ruff check .",
+        "t/",
+    )
+    rules = StartRules(RULES.writable, RULES.driver, FORBIDDEN, accepted=accepted)
+    report = _report(
+        tests=(SurveyedTests("t/test_a.py", 1),),
+        ci=(
+            _step(31, "uv run ruff format --check src/", FORMAT),
+            _step(32, "uv run ruff check .", CHECK),
+        ),
+    )
+
+    spots = blind_spots(report, rules)
+
+    assert (spots.accepted, spots.accepted_ci) == (1, 2)
+    assert spots.lines[-1] == (
+        "Aceptados en lictor.json (blind_spots.accepted): 1 fichero y 2 comandos de la CI."
     )
 
 
