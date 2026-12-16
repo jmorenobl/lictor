@@ -1785,6 +1785,76 @@ def test_a_section_with_a_field_of_the_profile_is_not_validated_beside_other_pro
     assert "Field required" not in message
 
 
+@pytest.mark.parametrize(
+    ("fields", "told"),
+    [
+        (
+            {"acceptance": {"driver_hints": "lo mío"}, "verification": {"prepare": ["x"]}},
+            ["acceptance.driver_hints", "verification.prepare"],
+        ),
+        (
+            {"survey": {}, "refactor_hints": "x", "verification": {"plugins": []}},
+            ["refactor_hints", "survey", "verification.plugins"],
+        ),
+        (
+            {"controls": [{"id": "unit", "allow_empty": True}, {"id": "lint", "allow_empty": 1}]},
+            ["El control 'unit' usa 'allow_empty'", "El control 'lint' usa 'allow_empty'"],
+        ),
+    ],
+    ids=["exclusive", "profile-only", "allow_empty"],
+)
+def test_every_refused_field_is_told_not_only_the_first(
+    tmp_path: Path, fields: dict[str, object], told: list[str]
+) -> None:
+    """Each was taken out of the validation, so one left untold waited for the next run."""
+    path = _project(tmp_path, **fields)
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    lines = str(refused.value).splitlines()
+    assert lines[0] == f"Configuración inválida en '{path}': {len(told)} problemas"
+    assert all(name in line for name, line in zip(told, lines[1:], strict=True))
+
+
+@pytest.mark.parametrize(
+    ("fields", "wrong"),
+    [
+        ({"acceptance": {"driver_hints": "lo mío", "run": 5}}, "acceptance.run"),
+        ({"verification": {"prepare": ["x"], "tiemout": 3}}, "verification.tiemout"),
+        ({"acceptance": {"needs_plugins": ["x"], "run": 5}}, "acceptance.run"),
+    ],
+    ids=["driver_hints", "prepare", "needs_plugins"],
+)
+def test_a_wrong_value_beside_a_refused_field_is_told_with_it(
+    tmp_path: Path, fields: dict[str, object], wrong: str
+) -> None:
+    """Only the refused field leaves the validation, never the rest of its section."""
+    path = _project(tmp_path, **fields)
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    message = str(refused.value)
+    assert message.startswith(f"Configuración inválida en '{path}': 2 problemas\n")
+    assert "lictor.json no puede declarar" in message
+    assert wrong in message
+
+
+def test_a_section_with_only_a_field_of_the_profile_asks_for_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """`acceptance.run` isn't missing: the person wrote nothing else in that section."""
+    path = _project(tmp_path, acceptance={"needs_plugins": ["x"]}, survey={})
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    message = str(refused.value)
+    assert message.startswith(f"Configuración inválida en '{path}': 2 problemas\n")
+    assert "Field required" not in message
+
+
 def test_a_profile_with_rule_files_does_not_load(tmp_path: Path) -> None:
     """0.37.0, P4: the rule files left the profiles; one that still names them is an old one."""
     profiles = tmp_path / "profiles"
