@@ -411,7 +411,8 @@ def _resolve_acceptance(written: object, profile: Profile) -> object:
     The selector narrows whatever `run` is current, so it stays valid when `run` changes. What
     only the profile declares stays out (`resolve_defences` reads the driver's instructions), and
     so does what only the person writes, which a profile never declares. Without a `run` written
-    or given by the profile, the load says so.
+    or given by the profile, the load says so; a `run` written as `null`, which the schema
+    admits, is a `run` not written.
     """
     inherited: dict[str, object] = {}
     if profile.acceptance is not None:
@@ -423,7 +424,8 @@ def _resolve_acceptance(written: object, profile: Profile) -> object:
         return inherited
     if not isinstance(written, dict):
         return written
-    merged = {**inherited, **written}
+    given = {key: value for key, value in written.items() if (key, value) != ("run", None)}
+    merged = {**inherited, **given}
     if "run" not in merged:
         raise ConfigError(missing_acceptance_run_message(profile.name))
     return merged

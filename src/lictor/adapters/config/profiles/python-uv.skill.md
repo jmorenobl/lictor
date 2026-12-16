@@ -127,7 +127,8 @@ agente usará la aceptación entera. La verificación ejecuta siempre la aceptac
 Cuando la aceptación tarda 10 s o más, el prompt dice cuánto y pide ejecutarla una sola vez, al
 final. Con `"agent_whole": false` en `acceptance`, el implementador ni la ejecuta ni la tiene en su
 lista: comprueba solo su escenario, y si rompe otro verde lo ve la verificación, a costa de un
-intento. Lo decide la persona; sin `agent_select` no tiene efecto y `doctor` avisa.
+intento. Lo decide la persona; sin `agent_select` no tiene efecto y `doctor` avisa. Lo que
+`acceptance` no escribe sigue siendo lo del perfil: basta con ese campo, sin copiar `run`.
 
 **`lint` y `format` miran todo el proyecto**, también ficheros de la persona y los bloques de código
 de los `.md` (ruff los formatea). Si fallan en HEAD por un fichero fuera de `paths.writable`, solo

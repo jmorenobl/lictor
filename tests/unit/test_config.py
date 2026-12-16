@@ -28,6 +28,7 @@ from lictor.adapters.config.loader import (
     list_profiles,
     load_config,
     load_profile,
+    missing_acceptance_run_message,
     project_root_of,
     render_hints,
     resolve_defences,
@@ -889,6 +890,32 @@ def test_an_acceptance_without_run_fails_when_the_profile_gives_none(tmp_path: P
         "Falta acceptance.run: el perfil generic no declara aceptación."
     )
     assert "Field required" not in str(refused.value)
+
+
+def test_a_run_written_as_null_is_a_run_not_written(tmp_path: Path) -> None:
+    """The schema admits `"run": null`: it inherits like a `run` left out, and without a profile
+    that gives one it is told in Lictor's words, never as pydantic's «valid string»."""
+    inherited = load_config(_project(tmp_path)).acceptance
+
+    loaded = load_config(_project(tmp_path, acceptance={"run": None, "timeout_s": 30})).acceptance
+
+    assert loaded == inherited.model_copy(update={"timeout_s": 30})
+    path = tmp_path / "lictor.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profile": "generic@0.2",
+                "paths": {"writable": ["iva/"], "driver": ["acceptance/"], "protected": ["f/"]},
+                "code_paths": ["iva/"],
+                "acceptance": {"run": None, "timeout_s": 30},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+    assert str(refused.value) == missing_acceptance_run_message("generic")
+    assert "valid string" not in str(refused.value)
 
 
 def test_a_file_that_loaded_before_resolves_the_same_acceptance(tmp_path: Path) -> None:

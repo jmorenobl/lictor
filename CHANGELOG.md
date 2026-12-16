@@ -21,6 +21,14 @@ en su significado se anota en «Cambiado».
   verde vale lo mismo; si el agente rompe otro escenario lo ve la verificación, a costa de un
   intento. Un perfil no puede declararlo, y cambiarlo a mitad de un run no impide reanudar.
 
+### Cambiado
+
+- La sección `acceptance` de `lictor.json` hereda del perfil campo a campo: lo que no escribe,
+  `run` y `timeout_s` incluidos, es lo del perfil. Escribir solo `"agent_whole": false` ya no
+  obliga a copiar `run`. Con un perfil sin aceptación (`generic`), `run` sigue siendo obligatorio
+  y su falta sale con el código 10 y un mensaje que lo dice. Un fichero que ya cargaba resuelve
+  igual y con la misma huella.
+
 ## [0.37.1] - 2026-12-16
 
 Arreglos tras la 0.37.0: `doctor` da juntos los problemas de `lictor.json` y deja de avisar de
