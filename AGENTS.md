@@ -36,7 +36,7 @@ The CI gives the green. Locally, run what fails fast, once; never the whole of `
   uv run lictor check --level L1,L2,L4     # lint, format, types, unit, architecture, coverage without repro, audit, secrets
   uv run pytest tests -n auto -q -m smoke  # the 8 cases with the whole configuration of `lictor init`
   ```
-- **Repro:** only the exact case (`uv run pytest <node id>`), to reproduce a failure of the CI. The files go by audit phase, not by area, so there is no «repro of the area».
+- **Repro:** only the exact case (`uv run pytest <node id>`), to reproduce a failure of the CI. The files sit in a directory per mechanism family (`tests/integration/repro/<family>/`), each file whole where most of its cases belong: a directory is neither every case of an area nor cheap to run, so there is still no «repro of the area».
 
 Every other command (integration, `repro`, toolchains, coverage, mutation, audits, a whole `lictor check`), the CI's layers, its budget, running in parallel and testing without an LLM (`FakeExecutor`) are in [docs/internals/testing.md](docs/internals/testing.md). The audit reproduction cases have their own rules in [docs/internals/repro.md](docs/internals/repro.md): read it before touching `tests/integration/repro/`.
 
