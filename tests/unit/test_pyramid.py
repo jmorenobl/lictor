@@ -273,6 +273,17 @@ def test_how_much_of_the_run_went_to_running_tests(
     assert time_in_tests_line(verify, red, whole, acceptance) == line
 
 
+def test_the_time_in_tests_tells_the_runs_end_apart() -> None:
+    """Its controls are no scenario's verification: a slow one moved there still counts."""
+    assert time_in_tests_line(60_000, 30_000, 0, None, 90_000) == (
+        "- **Tiempo en tests**: verificación 1 min, rojo 30 s, final del run 1 min 30 s."
+    )
+    assert time_in_tests_line(60_000, 0, 2, None, 1_000) == (
+        "- **Tiempo en tests**: verificación 1 min, final del run 1 s; el agente corrió la "
+        "aceptación entera 2 veces."
+    )
+
+
 def test_one_run_of_the_whole_acceptance_costs_the_median_of_the_verifications() -> None:
     assert whole_run_ms([40_000, 10_000, 20_000]) == 20_000
     assert whole_run_ms([40_000, 10_000]) == 10_000  # of two, the lower: never between them

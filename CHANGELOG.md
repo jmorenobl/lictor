@@ -71,8 +71,9 @@ aceptación. Los servicios y el rojo en paralelo van en versiones aparte.
 
 ### Al actualizar desde la 0.37.1
 
-- **Un run a medias de la 0.37 no se reanuda:** la huella gana campos. Termínalo o retíralo antes
-  de actualizar.
+- **Termina o retira un run a medias de la 0.37 antes de actualizar.** La huella de un
+  `lictor.json` que ya cargaba no cambia, así que Lictor no impide reanudarlo; pero el grafo gana
+  un nodo y reanudar entre versiones no está probado.
 - **Código de salida nuevo, 20:** el run terminó su trabajo y falla un control del final del run.
   Solo sale si declaras algún control con `"stage": "run"`; sin escribirlo, nada cambia.
 - **`run.finished` gana `pyramid` en el journal,** aunque no escribas nada nuevo: si lees el
@@ -83,7 +84,8 @@ aceptación. Los servicios y el rojo en paralelo van en versiones aparte.
 - `budget_s`, el presupuesto de la suite, en un control de orden y en `acceptance`: los segundos
   que esa orden debería tardar. Un run nunca falla por tiempo: cada ejecución por encima queda en
   el journal, la terminal avisa con ⚠ la primera vez y `report.md` lo cuenta en «Presupuesto de la
-  suite» y en «Resumen». `lictor doctor` y el arranque de un run lo dicen de HEAD, con ✓ o ⚠.
+  suite» y en «Resumen», también la de un control del final del run. `lictor doctor` y el arranque
+  de un run lo dicen de los controles que ejecutan en HEAD, con ✓ o ⚠ (la aceptación no corre ahí).
   Solo `lictor check` puede fallar por él, y solo con el trabajo cerrado (ningún escenario de
   `features/` sin su verde): ejecuta otra vez lo que pasó de su presupuesto y falla si las dos
   ejecuciones pasan, con las dos cifras. Con trabajo abierto dice que fallaría. Tiene que ser
@@ -108,7 +110,6 @@ aceptación. Los servicios y el rojo en paralelo van en versiones aparte.
   efecto y `doctor` lo avisa. La verificación ejecuta siempre la aceptación entera, así que un
   verde vale lo mismo; si el agente rompe otro escenario lo ve la verificación, a costa de un
   intento. Un perfil no puede declararlo, y cambiarlo a mitad de un run no impide reanudar.
-
 - `"stage": "run"`, un tercer momento para un control (enmienda de ADR-0007). No corre en ningún
   intento: el run lo ejecuta una vez cuando no queda nada por implementar ni consolidar, sobre su
   último HEAD y en un clon limpio, y `lictor check` también. Es para un control lento que no
@@ -126,10 +127,11 @@ aceptación. Los servicios y el rojo en paralelo van en versiones aparte.
   worktree enlazado el motivo no invita a integrar la rama: pide arreglarlo antes. Una salida
   anterior al final (10, 11, 40) nombra los controles `run` que deja sin comprobar, y una pausa
   posterior dice el fallo.
-- `report.md` gana «Controles del final del run», con cada control como lo dejó su ejecución, y
-  propone bajo «Duración de los controles» pasar a `run` un control de cada intento que tardó al
-  menos un minuto y un 5 % de la verificación en un run de diez verificaciones o más sin fallar
-  en ninguna. Lictor propone y la persona decide.
+- `report.md` gana «Controles del final del run», con cada control como lo dejó su ejecución;
+  «Duración total» y «Tiempo en tests» dicen aparte lo que tardó el final del run, que no es la
+  verificación de ningún escenario. Y propone bajo «Duración de los controles» pasar a `run` un
+  control de cada intento que tardó al menos un minuto y un 5 % de la verificación en un run de
+  diez verificaciones o más sin fallar en ninguna. Lictor propone y la persona decide.
 
 ### Cambiado
 

@@ -1805,6 +1805,62 @@ def test_the_terminal_warns_once_per_control_above_its_suite_budget() -> None:
     assert within == []
 
 
+def _run_end(reasons: dict[str, str] | None = None, **took_ms: int) -> Event:
+    """A `run.verified` whose controls passed, each with a suite budget of 30 s (0.38.0)."""
+    lint = _verified("A-1", 1, ok=True).data["controls"]["lint"]
+    controls = {cid: {**lint, "duration_ms": ms, "budget_s": 30} for cid, ms in took_ms.items()}
+    return _event("run.verified", controls=controls, reasons=reasons or {})
+
+
+def test_the_terminal_tells_each_control_of_the_runs_end() -> None:
+    lines = _lines(RunProgress(), _run_end({"unit": "2 tests fallan"}, unit=20_000, docs=3_000))
+
+    assert lines == ["✗ Final del run: unit, 2 tests fallan.", "✓ Final del run: docs, 3 s."]
+
+
+def test_the_terminal_warns_of_a_control_of_the_runs_end_above_its_suite_budget() -> None:
+    """Its one execution of the run is the first: it warns there, and the run goes on."""
+    progress = RunProgress()
+    progress.observe(_spec("A-1"))
+    progress.observe(_budgeted("A-1", 1, 41_000))
+
+    lines = _lines(progress, _run_end(lint=45_000, unit=31_000, docs=30_000))
+
+    assert lines == [
+        "⚠ unit pasó de su presupuesto de la suite: 31 s de 30 s. El run sigue; con el trabajo "
+        "cerrado, lictor check fallaría.",
+        "✓ Final del run: lint, 45 s.",
+        "✓ Final del run: unit, 31 s.",
+        "✓ Final del run: docs, 30 s.",
+    ]
+
+
+def test_a_runs_end_without_reasons_or_controls_tells_what_it_can() -> None:
+    event = _run_end(unit=1_000)
+    odd = replace(event, data={**event.data, "reasons": ["unit"]})
+
+    assert _lines(RunProgress(), odd) == ["✓ Final del run: unit, 1 s."]
+    assert _lines(RunProgress(), _event("run.verified")) == []
+
+
+def test_a_control_of_the_runs_end_skipped_or_failing_in_measure_is_no_plain_pass() -> None:
+    """A skipped one checked nothing: the terminal says so, as the report does."""
+    lint = _verified("A-1", 1, ok=True).data["controls"]["lint"]
+    controls = {
+        "coverage": {"outcome": "skipped", "mode": "block", "reason": "Falta el plugin x"},
+        "docs": {"outcome": "not_executed", "mode": "measure", "reason": "no arrancó"},
+        "mutation": {**lint, "mode": "measure", "passed": False, "duration_ms": 2_000},
+    }
+
+    lines = _lines(RunProgress(), _event("run.verified", controls=controls, reasons={}))
+
+    assert lines == [
+        "⚠ Final del run: coverage, omitido. Falta el plugin x.",
+        "⚠ Final del run: docs, falla en medición.",
+        "⚠ Final del run: mutation, falla en medición, 2 s.",
+    ]
+
+
 def test_without_a_budget_the_terminal_says_what_it_said() -> None:
     progress = RunProgress()
     assert _lines(progress, _verified("A-1", 1, ok=True, duration_ms=10**9)) == []

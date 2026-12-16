@@ -21,6 +21,8 @@ from lictor.domain.declared_conflict import (
     rejection_note,
     sealed_conflict_note,
     sealed_line,
+    state_record,
+    uncounted_note,
     with_sealed_conflict,
 )
 from lictor.domain.model import AgentRole, ConflictDeclaration
@@ -563,3 +565,37 @@ def test_the_owners_the_conflict_named() -> None:
 
     assert conflict_owners(["INT-016", "CON-006", "RIT-003"], sealed) == ("CON-006", "RIT-003")
     assert conflict_owners(["CON-006"], None) == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (
+            '{"scenarios": ["CON-006"]}',
+            "no nombra un escenario pendiente, ni una ruta del driver, ni reglas",
+        ),
+        (
+            "ninguno que declarar",
+            "no lleva en la misma línea un objeto JSON con `scenarios`, `rules`, `driver` y "
+            "`reason`",
+        ),
+    ],
+)
+def test_the_drivers_next_attempt_hears_why_its_line_didnt_count(text: str, why: str) -> None:
+    assert uncounted_note(_judge(text)) == (
+        f"Tu línea `LICTOR: SPEC_CONFLICT` no cuenta como conflicto: {why}. Si hay un conflicto, "
+        "declara con esa forma; si no lo hay, no escribas la línea."
+    )
+
+
+def test_a_line_that_counts_an_empty_one_or_none_leaves_no_note() -> None:
+    assert uncounted_note(None) is None
+    assert uncounted_note(_judge('{"scenarios": ["RIT-003"], "reason": "choca"}')) is None
+    assert uncounted_note(_judge("{}")) is None
+
+
+def test_the_state_keeps_the_calls_conflict_and_none_clears_it() -> None:
+    conflict = _judge('{"scenarios": ["RIT-003"], "reason": "choca"}')
+
+    assert state_record(conflict) == conflict_record(conflict)
+    assert state_record(None) is None

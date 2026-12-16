@@ -16,33 +16,13 @@ from lictor.domain.progress import duration_text
 from lictor.domain.results import (
     RecordedControl,
     RecordedExecuted,
-    RecordedJudged,
-    RecordedNotExecuted,
-    RecordedRead,
     RecordedSkipped,
     recorded_controls,
+    recorded_failed,
 )
 from lictor.domain.run_stage import ControlRuns, stage_suggestions
 
 TITLE = "Controles del final del run"
-
-
-def failed(recorded: RecordedControl) -> bool:
-    """Whether a control's result in a verification is a failure: anything but a pass or a
-    skip, a state it changed included."""
-    match recorded:
-        case RecordedSkipped():
-            return False
-        case RecordedNotExecuted():
-            return True
-        case RecordedExecuted(judgement=RecordedJudged() as judged):
-            return not judged.passed
-        case RecordedExecuted():
-            return True
-        case RecordedRead() as read:
-            return not read.passed
-        case _:
-            return False
 
 
 @dataclass
@@ -53,6 +33,8 @@ class RunStageReport:
     listed: list[str] | None = None
     last: Mapping[str, Any] | None = None
     executions: int = 0
+    # What every execution took, in ms: no scenario's, so the report's times add it apart.
+    took_ms: int = 0
     # What the exit left unchecked of them, as `run.finished` says it: None while the run hasn't
     # finished; empty, nothing was left (they passed, failed, or the tree never changed).
     unchecked: list[str] | None = None
@@ -66,9 +48,11 @@ class RunStageReport:
             self.listed = [line(c) for c in listed if isinstance(c, dict)]
 
     def verified(self, data: Mapping[str, Any]) -> None:
-        """One execution of the run's end: the last one is the result."""
+        """One execution of the run's end: the last one is the result, and each took its time."""
         self.last = data
         self.executions += 1
+        took = data.get("duration_ms")
+        self.took_ms += took if isinstance(took, int) else 0
 
     def finished(self, data: Mapping[str, object]) -> None:
         """`run.finished`: the `run` controls the exit left unchecked over a tree it changed."""
@@ -78,7 +62,7 @@ class RunStageReport:
     def verification(self, controls: Mapping[str, RecordedControl]) -> None:
         """A verification of the run (an attempt, a refactor, the consolidation): what failed."""
         self.verifications += 1
-        self.failures.update(cid for cid, recorded in controls.items() if failed(recorded))
+        self.failures.update(cid for cid, recorded in controls.items() if recorded_failed(recorded))
 
     def lines(self) -> list[str]:
         """The section: each control as the last execution left it, or why none ran.
@@ -144,6 +128,6 @@ def _control_line(control_id: str, recorded: RecordedControl, blocked: Mapping[s
     )
     if isinstance(recorded, RecordedSkipped):
         return f"- **{control_id}**: omitido, {recorded.reason}"
-    if failed(recorded):
+    if recorded_failed(recorded):
         return f"- **{control_id}**: fallo, en medición{took}"
     return f"- **{control_id}**: correcto{took}"

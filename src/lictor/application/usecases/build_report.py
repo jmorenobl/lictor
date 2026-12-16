@@ -491,6 +491,9 @@ def _total_duration(info: dict[str, Any]) -> str:
     red_ms = sum(took for _, took in info["red_checks"])
     if red_ms:
         split += f", rojo {duration_text(red_ms)}"
+    # The controls of the run's end are no scenario's verification: told apart (0.38.0).
+    if end_ms := info["run_stage"].took_ms:
+        split += f", final del run {duration_text(end_ms)}"
     start, end = info["started_at"], info["finished_at"]
     wall = _seconds_between(start, end) if start and end else None
     if wall is None:
@@ -2267,6 +2270,7 @@ def _pyramid_section(info: Mapping[str, Any]) -> list[str]:
         sum(took for _, took in info["red_checks"]),
         info["turns"].whole_acceptance_runs,
         whole_run_ms(info["acceptance_ms"]),
+        info["run_stage"].took_ms,
     )
     return [*lines, "", *([trend.line()] if trend else []), time_line]
 

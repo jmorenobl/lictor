@@ -72,9 +72,11 @@ from lictor.domain.results import (
     RecordedControl,
     RecordedExecuted,
     RecordedJudged,
+    RecordedSkipped,
     acceptance_from_record,
     recorded_controls,
     recorded_duration,
+    recorded_failed,
 )
 from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
@@ -496,7 +498,7 @@ class RunProgress:
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
             CONSOLIDATED: self._consolidated,
-            RUN_VERIFIED: _run_verified,
+            RUN_VERIFIED: self._run_verified,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
@@ -603,6 +605,18 @@ class RunProgress:
                 f"de {ran.budget_s} s. El run sigue; con el trabajo cerrado, lictor check fallaría."
             )
         return lines
+
+    def _run_verified(self, event: Event) -> list[str]:
+        """The check at the run's end (0.38.0): what its services did that a person should hear
+        (0.38.1) and what went above its suite budget there, told as in any verification and
+        once per control, then a line per control."""
+        controls = recorded_controls(event.data.get("controls"))
+        troubles = service_troubles(uses_from_record(event.data.get("services")))
+        return [
+            *(f"⚠ {line}" for line in troubles),
+            *self._over_budget_lines(controls, None),
+            *_run_stage_lines(controls, event.data.get("reasons")),
+        ]
 
     def _verify_outcome(self, event: Event, controls: Mapping[str, RecordedControl]) -> list[str]:
         """What a verification tells of its attempt: Lictor's fix, and a failure."""
@@ -815,23 +829,27 @@ class RunProgress:
         ]
 
 
-def _run_verified(event: Event) -> list[str]:
-    """The check at the run's end (0.38.0): a line per control, ✓ or ✗ with why."""
-    raw = event.data.get("reasons")
+def _run_stage_lines(controls: Mapping[str, RecordedControl], raw: object) -> list[str]:
+    """A line per control of the check at the run's end, as `report.md` tells each."""
     reasons = raw if isinstance(raw, Mapping) else {}
-    # A service that died, stopped by force or lost its guard there too (0.38.1).
-    lines = [f"⚠ {line}" for line in service_troubles(uses_from_record(event.data.get("services")))]
-    for control_id, recorded in recorded_controls(event.data.get("controls")).items():
-        if control_id in reasons:
-            lines.append(f"✗ Final del run: {control_id}, {reasons[control_id]}.")
-            continue
-        took = (
-            f", {duration_text(recorded.ran.duration_ms)}"
-            if isinstance(recorded, RecordedExecuted)
-            else ""
-        )
-        lines.append(f"✓ Final del run: {control_id}{took}.")
-    return lines
+    return [_run_stage_line(cid, recorded, reasons.get(cid)) for cid, recorded in controls.items()]
+
+
+def _run_stage_line(control_id: str, recorded: RecordedControl, why: object) -> str:
+    """✗ with why it blocks; ⚠ for one that was skipped, which checked nothing, and for one that
+    fails where it only measures; ✓ otherwise."""
+    if why is not None:
+        return f"✗ Final del run: {control_id}, {why}."
+    if isinstance(recorded, RecordedSkipped):
+        return f"⚠ Final del run: {control_id}, omitido. {recorded.reason}."
+    took = (
+        f", {duration_text(recorded.ran.duration_ms)}"
+        if isinstance(recorded, RecordedExecuted)
+        else ""
+    )
+    if recorded_failed(recorded):
+        return f"⚠ Final del run: {control_id}, falla en medición{took}."
+    return f"✓ Final del run: {control_id}{took}."
 
 
 @dataclass(frozen=True)
