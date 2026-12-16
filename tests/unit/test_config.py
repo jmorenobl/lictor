@@ -52,10 +52,12 @@ from lictor.adapters.config.models import (
     SurveyAdvice,
     SurveyConfig,
     TurnLimitsConfig,
+    agent_commands_message,
     agent_run_problems,
     conventions_message,
     domain_control,
     domain_controls,
+    survey_message,
 )
 from lictor.adapters.config.profiles.python_uv import (
     lictor_api,
@@ -497,6 +499,7 @@ def test_one_model_for_every_role_is_refused_with_the_new_shape() -> None:
     message = str(raised.value)
     assert "backend.model ya no es un valor para todos ('claude-sonnet-5-5')" in message
     assert '"driver": "claude-sonnet-5-5"' in message
+    assert '"refactor": "claude-sonnet-5-5"' in message, "the example names every role"
 
 
 def test_one_effort_for_every_role_is_refused_with_the_new_shape() -> None:
@@ -1661,6 +1664,125 @@ def test_a_lictor_json_with_conventions_is_refused_naming_where_the_rules_go(
     assert str(exc_info.value) == conventions_message()
     assert "CLAUDE.md" in str(exc_info.value)
     assert "Extra inputs" not in str(exc_info.value)
+
+
+def test_the_conventions_message_says_its_reviewed_goes_with_it() -> None:
+    """aip-runner, 0.37.0: the person kept a `reviewed` that had nowhere to go."""
+    assert "reviewed ya no hace falta: nada firma esos ficheros" in conventions_message()
+    assert "Borra conventions de lictor.json, con su reviewed." in conventions_message()
+
+
+_RETIRED_PROFILE = (
+    "El perfil python-uv@0.4 ya no existe: usa python-uv@0.5, que mide los módulos muertos "
+    "(vacíos o tapados por un paquete) con el control structure, corre la suite entera en "
+    "lictor check con el control suite y compila el bytecode de lo que instala prepare "
+    "(ver el CHANGELOG)"
+)
+_ONE_MODEL = (
+    "backend.model ya no es un valor para todos ('claude-sonnet-5-5'): cada papel tiene el "
+    f'suyo, p. ej. {{"driver": "{DEFAULT_MODEL}", "implement": "{DEFAULT_MODEL}", '
+    f'"refactor": "{DEFAULT_MODEL}"}}, y basta con dar los que cambian'
+)
+
+
+def test_every_independent_problem_of_the_file_is_told_in_one_error(tmp_path: Path) -> None:
+    """aip-runner's lictor.json before migrating: three runs of doctor for three problems."""
+    path = tmp_path / "lictor.json"
+    path.write_text(
+        json.dumps(
+            {
+                "profile": "python-uv@0.4",
+                "backend": {"model": "claude-sonnet-5-5"},
+                "conventions": {"text": "Todo en inglés.", "reviewed": {"CLAUDE.md": "abc"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    assert refused.value.exit_code == ExitCode.PRECONDITION
+    # Profile, keys that no longer exist, values: in that order.
+    assert str(refused.value) == "\n".join(
+        [
+            f"Configuración inválida en '{path}': 3 problemas",
+            f"- {_RETIRED_PROFILE}",
+            f"- {conventions_message()}",
+            f"- {_ONE_MODEL}",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"profile": "python-uv@0.4"}, lambda _path: _RETIRED_PROFILE),
+        ({"conventions": {"text": "x", "reviewed": {}}}, lambda _path: conventions_message()),
+        (
+            {"backend": {"model": "claude-sonnet-5-5"}},
+            lambda path: f"Configuración inválida en '{path}': {_ONE_MODEL}",
+        ),
+    ],
+    ids=["profile", "conventions", "model"],
+)
+def test_one_problem_alone_is_told_as_it_was(
+    tmp_path: Path, fields: dict[str, object], expected: Callable[[Path], str]
+) -> None:
+    path = _project(tmp_path, **fields)
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    assert str(refused.value) == expected(path)
+
+
+def test_a_retired_profile_is_told_before_agent_commands(tmp_path: Path) -> None:
+    """F83: the profile it names says more, so it still goes first."""
+    path = _project(tmp_path, profile="python-uv@0.1", agent_commands=["uv run pytest"])
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    lines = str(refused.value).splitlines()
+    assert lines[0] == f"Configuración inválida en '{path}': 2 problemas"
+    assert lines[1].startswith("- El perfil python-uv@0.1 ya no existe")
+    assert lines[2] == f"- {agent_commands_message()}"
+
+
+def test_what_lictor_already_told_is_not_told_again_by_the_validation(tmp_path: Path) -> None:
+    """A field only the profile declares and an old allow_empty, beside a wrong value."""
+    path = _project(
+        tmp_path,
+        survey={},
+        controls=[{"id": "unit", "allow_empty": True}],
+        limits={"max_attempts": 0},
+    )
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    message = str(refused.value)
+    assert message.startswith(f"Configuración inválida en '{path}': 3 problemas\n")
+    assert "Extra inputs" not in message
+    assert "allow_empty" in message
+    assert survey_message() in message
+    assert "max_attempts" in message
+
+
+def test_a_section_with_a_field_of_the_profile_is_not_validated_beside_other_problems(
+    tmp_path: Path,
+) -> None:
+    """Its acceptance lacks `run` only because the person meant to inherit it."""
+    path = _project(tmp_path, acceptance={"driver_hints": "lo mío"}, conventions={})
+
+    with pytest.raises(ConfigError) as refused:
+        load_config(path)
+
+    message = str(refused.value)
+    assert message.startswith(f"Configuración inválida en '{path}': 2 problemas\n")
+    assert "acceptance.driver_hints" in message
+    assert "Field required" not in message
 
 
 def test_a_profile_with_rule_files_does_not_load(tmp_path: Path) -> None:

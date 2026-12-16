@@ -744,26 +744,8 @@ def load_config(path_or_dir: Path, profiles_dir: Path | None = None) -> LictorCo
         msg = f"El contenido de '{config_path}' debe ser un objeto JSON"
         raise ConfigError(msg)
 
-    _reject_allow_empty(parsed, profiles_dir)
-    _reject_profile_fields(parsed)
-    known = _known_profile(parsed.get("profile"), profiles_dir)
-    if known is not None:
-        # Before validating: a field the profile declares says so, whatever else is missing.
-        _reject_exclusive_fields(known, parsed)
-    # Refused once the profile it asks for is known: a retired profile says more (F83).
-    old_commands = parsed.pop("agent_commands", None) is not None
-    old_conventions = "conventions" in parsed
-    parsed.pop("conventions", None)
-    try:
-        written = LictorFile.model_validate(parsed)
-    except ValidationError as exc:
-        msg = f"Configuración inválida en '{config_path}': {_validation_text(exc)}"
-        raise ConfigError(msg) from exc
-    merged = _merge_profile_defaults(parsed, written, profiles_dir, config_path.parent)
-    if old_commands:
-        raise ConfigError(agent_commands_message())
-    if old_conventions:
-        raise ConfigError(conventions_message())
+    written, left = _written_file(parsed, profiles_dir, config_path)
+    merged = _merge_profile_defaults(left, written, profiles_dir, config_path.parent)
     try:
         config = LictorConfig.model_validate(merged)
     except ValidationError as exc:
@@ -772,6 +754,110 @@ def load_config(path_or_dir: Path, profiles_dir: Path | None = None) -> LictorCo
     _reject_unrunnable_agent_runs(config, written, config_path)
     _reject_stale_agent_commands(config, written, load_profile(config.profile, profiles_dir))
     return config
+
+
+@dataclass(frozen=True)
+class _Problem:
+    """One thing wrong in what `lictor.json` writes: its text alone, and its lines among others."""
+
+    alone: str
+    items: tuple[str, ...]
+    cause: Exception | None = None
+
+    @classmethod
+    def of(cls, text: str, cause: Exception | None = None) -> "_Problem":
+        return cls(text, (text,), cause)
+
+
+def _told(check: Callable[[], object]) -> list[_Problem]:
+    """What a check that stops at its first problem says, as a problem among the others."""
+    try:
+        check()
+    except ConfigError as exc:
+        return [_Problem.of(str(exc), exc)]
+    return []
+
+
+def _written_file(
+    parsed: dict[str, object], profiles_dir: Path | None, config_path: Path
+) -> tuple[LictorFile, dict[str, object]]:
+    """What `lictor.json` writes, validated, with what is left of it to merge; or one error with
+    everything wrong in it.
+
+    The profile it names, the keys that no longer exist and its values don't depend on one
+    another, so they are told together, in that order; what needs the merge comes after.
+    """
+    profile, problems = _resolved_profile(parsed.get("profile"), profiles_dir)
+    problems += _told(lambda: _reject_allow_empty(parsed, profiles_dir))
+    # A null agent_commands is left out, as it always was.
+    if parsed.get("agent_commands") is not None:
+        problems.append(_Problem.of(agent_commands_message()))
+    if "conventions" in parsed:
+        problems.append(_Problem.of(conventions_message()))
+    problems += _told(lambda: _reject_profile_fields(parsed))
+    exclusive: tuple[str, ...] = ()
+    if profile is not None:
+        # A field the profile declares says so, whatever else its section lacks: that section
+        # isn't validated, or pydantic would ask for what the person only meant to inherit.
+        problems += _told(lambda: _reject_exclusive_fields(profile, parsed))
+        exclusive = _exclusive_sections(profile, parsed)
+    left = _left_to_validate(parsed)
+    try:
+        written = LictorFile.model_validate(
+            {key: value for key, value in left.items() if key not in exclusive}
+        )
+    except ValidationError as exc:
+        alone = f"Configuración inválida en '{config_path}': {_validation_text(exc)}"
+        problems.append(_Problem(alone, tuple(_validation_problems(exc)), exc))
+    if len(problems) == 1:
+        raise ConfigError(problems[0].alone) from problems[0].cause
+    if problems:
+        raise ConfigError(_problems_message(config_path, problems))
+    return written, left
+
+
+def _resolved_profile(
+    reference: object, profiles_dir: Path | None
+) -> tuple[Profile | None, list[_Problem]]:
+    """The profile `lictor.json` names, or why it doesn't load (retired, unknown, another
+    version). One not named, or not a text, is the validation's to tell."""
+    if not isinstance(reference, str) or not reference:
+        return None, []
+    try:
+        return load_profile(reference, profiles_dir), []
+    except ConfigError as exc:
+        return None, [_Problem.of(str(exc), exc)]
+
+
+def _left_to_validate(parsed: dict[str, object]) -> dict[str, object]:
+    """What `lictor.json` writes without what is already told in Lictor's words: the keys that
+    no longer exist and the fields only the profile declares, never named again by pydantic."""
+    left = {
+        key: value
+        for key, value in parsed.items()
+        if key not in ("agent_commands", "conventions", *_PROFILE_ONLY_FIELDS)
+    }
+    for section, keys in (
+        ("acceptance", _PROFILE_ONLY_ACCEPTANCE),
+        ("verification", _PROFILE_ONLY_VERIFICATION),
+    ):
+        part = left.get(section)
+        if isinstance(part, dict):
+            left[section] = {key: value for key, value in part.items() if key not in keys}
+    controls = left.get("controls")
+    if isinstance(controls, list):
+        left["controls"] = [
+            _without(c, ("allow_empty",)) if isinstance(c, dict) else c for c in controls
+        ]
+    return left
+
+
+def _problems_message(config_path: Path, problems: Sequence[_Problem]) -> str:
+    """Every problem of the file, one per line, under a header with how many there are."""
+    items = [item for problem in problems for item in problem.items]
+    lines = ["- " + item.replace("\n", "\n  ") for item in items]
+    header = f"Configuración inválida en '{config_path}': {len(items)} problemas"
+    return "\n".join([header, *lines])
 
 
 # What only the profile declares, each with the message that says where the project's own goes.
@@ -831,12 +917,29 @@ def _reject_exclusive_fields(profile: Profile, written: Mapping[str, object]) ->
     instructions of its oracle: replacing either changes what the profile guarantees. Excluding
     code from the profile's code paths would weaken `L0-alcance`.
     """
-    if _written(written, "acceptance", "driver_hints") and _driver_hints_of(profile):
-        raise ConfigError(driver_hints_message(profile.name))
-    if _written(written, "verification", "prepare") and profile.verification.prepare:
-        raise ConfigError(prepare_message(profile.name))
-    if written.get("code_exclude") and profile.code_paths:
-        raise ConfigError(code_exclude_message(profile.name))
+    found = _exclusive_sections(profile, written)
+    if found:
+        raise ConfigError(_EXCLUSIVE_MESSAGES[found[0]](profile.name))
+
+
+# Each key of `lictor.json` that may hold what only its profile declares, with what it is told.
+_EXCLUSIVE_MESSAGES: Final[Mapping[str, Callable[[str], str]]] = {
+    "acceptance": driver_hints_message,
+    "verification": prepare_message,
+    "code_exclude": code_exclude_message,
+}
+
+
+def _exclusive_sections(profile: Profile, written: Mapping[str, object]) -> tuple[str, ...]:
+    """The keys of `lictor.json` holding a field `_reject_exclusive_fields` refuses."""
+    refused = {
+        "acceptance": _written(written, "acceptance", "driver_hints")
+        and bool(_driver_hints_of(profile)),
+        "verification": _written(written, "verification", "prepare")
+        and bool(profile.verification.prepare),
+        "code_exclude": bool(written.get("code_exclude")) and bool(profile.code_paths),
+    }
+    return tuple(key for key, found in refused.items() if found)
 
 
 def _written(written: Mapping[str, object], section: str, key: str) -> bool:
@@ -947,10 +1050,15 @@ def _validation_text(exc: ValidationError) -> str:
 
     Pydantic's dump of the merged configuration would bury them; any other error keeps it.
     """
+    return "\n".join(_validation_problems(exc))
+
+
+def _validation_problems(exc: ValidationError) -> list[str]:
+    """Each of Lictor's own messages apart, or pydantic's whole text as one."""
     errors = exc.errors()
     if all(error["type"] == "value_error" for error in errors):
-        return "\n".join(str(error["msg"]).removeprefix("Value error, ") for error in errors)
-    return str(exc)
+        return [str(error["msg"]).removeprefix("Value error, ") for error in errors]
+    return [str(exc)]
 
 
 def _reject_allow_empty(raw: dict[str, object], profiles_dir: Path | None) -> None:
