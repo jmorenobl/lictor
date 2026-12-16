@@ -42,6 +42,15 @@
           ],
           "default": null,
           "title": "Agent Select"
+        },
+        "needs": {
+          "description": "Los servicios (ids de services) que necesita esta orden: Lictor los arranca en su clon antes de ejecutarla, y le da sus puertos en LICTOR_SERVICE_<ID>_PORT_<NOMBRE>.",
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "title": "Needs",
+          "type": "array"
         }
       },
       "required": [
@@ -375,6 +384,15 @@
           "default": null,
           "description": "Los casos saltados que `lictor check` admite en el informe JUnit de este control; los intentos de un run admiten cualquiera. Para un control cuyos tests se saltan mientras no existe lo que comprueban: al cerrar el hito, ninguno puede seguir saltado (0).",
           "title": "Max Skipped"
+        },
+        "needs": {
+          "description": "Los servicios (ids de services) que necesita esta orden: Lictor los arranca en su clon antes de ejecutarla, y le da sus puertos en LICTOR_SERVICE_<ID>_PORT_<NOMBRE>.",
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "title": "Needs",
+          "type": "array"
         }
       },
       "required": [
@@ -692,6 +710,106 @@
       "title": "ScopedHintConfig",
       "type": "object"
     },
+    "ServiceConfig": {
+      "additionalProperties": false,
+      "description": "Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).\n\nLictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus\npuertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la\nusan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "start": {
+          "description": "La orden que se queda en primer plano mientras el servicio vive. Con detached, termina con 0 y deja algo en marcha.",
+          "minLength": 1,
+          "title": "Start",
+          "type": "string"
+        },
+        "ready": {
+          "description": "La orden que sale con 0 cuando el servicio contesta; se repite, acotada.",
+          "minLength": 1,
+          "title": "Ready",
+          "type": "string"
+        },
+        "stop": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "La parada limpia; corre siempre, y después Lictor mata el grupo de start.",
+          "title": "Stop"
+        },
+        "reset": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "La orden que lo deja como recién arrancado: así se comparte entre órdenes.",
+          "title": "Reset"
+        },
+        "stateless": {
+          "default": false,
+          "description": "La persona declara que no guarda estado: se comparte tal cual entre órdenes.",
+          "title": "Stateless",
+          "type": "boolean"
+        },
+        "detached": {
+          "default": false,
+          "description": "start termina con 0 y deja el servicio en marcha (contenedores): pide stop.",
+          "title": "Detached",
+          "type": "boolean"
+        },
+        "ports": {
+          "description": "Los puertos que elige Lictor: {port.<nombre>} en las órdenes del servicio, y LICTOR_SERVICE_<ID>_PORT_<NOMBRE> en las que lo necesitan.",
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "title": "Ports",
+          "type": "array"
+        },
+        "ready_timeout_s": {
+          "default": 60,
+          "exclusiveMinimum": 0,
+          "maximum": 1800,
+          "title": "Ready Timeout S",
+          "type": "integer"
+        },
+        "stop_timeout_s": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "title": "Stop Timeout S",
+          "type": "integer"
+        },
+        "reset_timeout_s": {
+          "default": 60,
+          "exclusiveMinimum": 0,
+          "maximum": 1800,
+          "title": "Reset Timeout S",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "start",
+        "ready"
+      ],
+      "title": "ServiceConfig",
+      "type": "object"
+    },
     "TurnLimitsConfig": {
       "additionalProperties": false,
       "description": "Turnos que puede usar cada llamada al agente, por papel.",
@@ -877,6 +995,14 @@
       ],
       "default": null,
       "title": "Gitignore"
+    },
+    "services": {
+      "description": "Las órdenes de larga duración (un backend, una base de datos) que necesitan algunas órdenes de verificación (needs). Se añaden a las del perfil.",
+      "items": {
+        "$ref": "#/$defs/ServiceConfig"
+      },
+      "title": "Services",
+      "type": "array"
     }
   },
   "required": [

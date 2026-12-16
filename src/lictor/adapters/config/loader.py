@@ -403,6 +403,9 @@ def _merge_profile_defaults(
     if written.paths is not None:
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
+    merged["services"] = _resolve_services(
+        profile_dump["services"], merged.get("services"), profile
+    )
     _grant_generators(merged, written.generators)
     _apply_sources(merged, profile, project_root)
 
@@ -415,6 +418,24 @@ def _merge_profile_defaults(
             **acc,
         }
     return merged
+
+
+def _resolve_services(
+    profile_services: list[dict[str, object]], written: object, profile: Profile
+) -> list[object]:
+    """The profile's services, in their order, and then the project's (0.38.1).
+
+    A project adds services and never changes one of the profile's: an id the profile already
+    declares is refused, so nobody believes they changed it.
+    """
+    added = written if isinstance(written, list) else []
+    declared = {str(service["id"]) for service in profile_services}
+    for service in added:
+        name = service.get("id") if isinstance(service, dict) else None
+        if name in declared:
+            msg = f"El servicio '{name}' ya lo declara el perfil {profile.name}: cámbiale el id."
+            raise ConfigError(msg)
+    return [*profile_services, *added]
 
 
 # Where `{source}` is expanded, and how (ADR-0027, point 2); anywhere else it is refused.
@@ -562,6 +583,7 @@ RUN_FIELDS = (
     "agent_fix",
     "agent",
     "max_skipped",
+    "needs",
 )
 
 

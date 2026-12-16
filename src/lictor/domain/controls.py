@@ -59,6 +59,8 @@ class CommandControl:
     grants_agent: bool = True
     # The skipped cases `lictor check` admits of a JUnit report; an attempt admits any (S33).
     max_skipped: int | None = None
+    # The services its command needs (0.38.1): Lictor starts them in its clone before it runs.
+    needs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
