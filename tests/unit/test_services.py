@@ -302,6 +302,15 @@ def _problems(
             "aparte. Quita agent_fix, o needs.",
             id="agent_fix con needs",
         ),
+        pytest.param(
+            [API],
+            [CommandControl("publica", "L2", "mide {out}", "api", needs=("api",))],
+            ("run {out}",),
+            (),
+            "La base de la API de 'publica' se mide en otro clon, sin servicios: una medida de "
+            "la API no necesita ninguno. Quita needs.",
+            id="un control de la API con needs",
+        ),
     ],
 )
 def test_what_a_declaration_cannot_say(

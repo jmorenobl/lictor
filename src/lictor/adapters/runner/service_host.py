@@ -43,10 +43,10 @@ _LICTOR_ROOT = Path(service_guard.__file__).resolve().parents[3]
 def guard_command() -> list[str]:
     """The guard's command: this interpreter, isolated and without bytecode, importing Lictor
     from where this process does. Installed, that directory is already on the path, which stays
-    as it is: nothing goes before the standard library."""
+    as it is; a source tree's goes last: nothing ever goes before the standard library."""
     root = str(_LICTOR_ROOT)
     code = (
-        f"import sys; {root!r} in sys.path or sys.path.insert(0, {root!r}); "
+        f"import sys; {root!r} in sys.path or sys.path.append({root!r}); "
         f"from {GUARD_MODULE} import main; sys.exit(main())"
     )
     return [sys.executable, "-I", "-B", "-c", code]
@@ -215,16 +215,31 @@ class SubprocessServiceHost:
         return self._end(instance)
 
     def _end(self, instance: _Instance) -> StopReport:
-        """Close the guard's input, wait for its `stopped`, then kill its group and reap it."""
+        """Close the guard's input, wait for its `stopped`, then kill its group and reap it.
+
+        An interrupt while the guard stops (a second Ctrl-C, during the close) doesn't cut the
+        stop half way: killing the group then would leave what a `detached` start left running,
+        whose only end is its `stop`. The wait goes on to the same bound, and the interrupt is
+        raised once the group is gone; one more interrupt does kill it at once (D11).
+        """
         launch = instance.launch
+        interrupt: KeyboardInterrupt | None = None
         try:
             with contextlib.suppress(OSError):
                 cast(IO[bytes], instance.proc.stdin).close()
             bound = launch.stop_timeout_s + self.grace_s + DRAIN_GRACE_S + _SLACK_S
-            instance.wait_for(("stopped",), bound)
-            return self._report(instance)
+            deadline = time.monotonic() + bound
+            try:
+                instance.wait_for(("stopped",), bound)
+            except KeyboardInterrupt as exc:
+                interrupt = exc
+                instance.wait_for(("stopped",), max(0.0, deadline - time.monotonic()))
+            report = self._report(instance)
         finally:
             self._reap(instance)
+        if interrupt is not None:
+            raise interrupt
+        return report
 
     def _reap(self, instance: _Instance) -> None:
         """The group's id is reserved until the guard is reaped: kill first, then reap."""

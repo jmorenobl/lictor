@@ -71,6 +71,15 @@ SERVICE = textwrap.dedent(
     """
 )
 STOP = "import os, sys; open(os.path.join(sys.argv[1], 'stop.ran'), 'w').write('1')"
+# A stop that takes its time, as one that waits for a container: it says when it began.
+SLOW_STOP = textwrap.dedent(
+    """
+    import os, sys, time
+    open(os.path.join(sys.argv[1], "stop.began"), "w").write("1")
+    time.sleep(1.5)
+    open(os.path.join(sys.argv[1], "stop.ran"), "w").write("1")
+    """
+)
 DETACHED = textwrap.dedent(
     """
     import os, subprocess, sys
@@ -118,6 +127,7 @@ class Place:
         self.here.mkdir()
         (self.here / "service.py").write_text(SERVICE)
         (self.here / "stop.py").write_text(STOP)
+        (self.here / "slow_stop.py").write_text(SLOW_STOP)
         (self.here / "detached.py").write_text(DETACHED)
         self.work = self.here / "work"
         self.work.mkdir()
@@ -409,11 +419,12 @@ HOLDER = textwrap.dedent(
     here = Path(sys.argv[1]); mode = sys.argv[2]
     host = SubprocessServiceHost(grace_s=1.0)
     handles = []
+    stop = "slow_stop.py" if mode == "slow-stop" else "stop.py"
     for name in sys.argv[3:]:
         place = here / name
         handles.append(host.start(ServiceLaunch(
             start=(sys.executable, str(place / "service.py"), str(place), mode),
-            stop=(sys.executable, str(place / "stop.py"), str(place)),
+            stop=(sys.executable, str(place / stop), str(place)),
             cwd=place, env={}, log=place / "logs" / "s-1.log", workdir=place / "work",
         )))
     guards = [host._instances[h.key].proc.pid for h in handles]
@@ -470,6 +481,23 @@ def test_a_second_ctrl_c_during_the_close_leaves_each_guard_to_stop_its_service(
     proc.send_signal(signal.SIGINT)
     _wait_file(tmp_path / "closing")
     time.sleep(0.5)  # it stopped the first one and waits before the second
+    proc.send_signal(signal.SIGINT)
+    proc.wait(timeout=GONE_S)
+
+    assert _gone([*pids, *guards])
+    assert all((place.here / "stop.ran").is_file() for place in places)
+
+
+def test_a_ctrl_c_while_a_service_stops_does_not_cut_its_stop(tmp_path: Path) -> None:
+    """The interrupt arrives while the host waits for the guard, with `stop` half way: the stop
+    ends, and only then the interrupt goes on. Killing the group there would leave what a
+    `detached` start left running."""
+    places = [Place(tmp_path, "a"), Place(tmp_path, "b")]
+    proc, guards = _holder(tmp_path, "slow-stop", ["a", "b"])
+    pids = [pid for place in places for pid in place.pids()]
+
+    proc.send_signal(signal.SIGINT)
+    _wait_file(places[0].here / "stop.began")
     proc.send_signal(signal.SIGINT)
     proc.wait(timeout=GONE_S)
 

@@ -443,6 +443,11 @@ def _control_problems(control: CommandControl) -> list[str]:
             f"El arreglo de '{control.id}' (agent_fix) corre sin servicios: Lictor lo aplica "
             "en un clon aparte. Quita agent_fix, o needs."
         )
+    if control.needs and control.report == "api":
+        problems.append(
+            f"La base de la API de '{control.id}' se mide en otro clon, sin servicios: una "
+            "medida de la API no necesita ninguno. Quita needs."
+        )
     texts = (control.run, control.agent_run, control.agent_fix)
     if any(port_names(text) for text in texts if text is not None):
         problems.append(_port_in_command(f"el control '{control.id}'"))
