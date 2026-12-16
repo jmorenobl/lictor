@@ -48,11 +48,13 @@ def test_a_run_control_where_a_test_waits_is_sent_back_to_attempt() -> None:
     assert "esperan a IVA-001 y IVA-002:" in run_stage_waits_problem(
         "unit", ["IVA-002", "IVA-001", "IVA-002"]
     )
+    assert "esperan a A, B y C:" in run_stage_waits_problem("unit", ["C", "A", "B"])
 
 
 def test_an_environment_that_changed_before_names_no_culprit() -> None:
-    assert run_stage_unavailable("cambió").startswith(
-        "Los controles del final del run no se ejecutaron: cambió. Ninguno tiene la culpa"
+    assert run_stage_unavailable("cambió") == (
+        "Los controles del final del run no se ejecutaron: cambió. Ninguno tiene la culpa, y el "
+        "trabajo está en su rama."
     )
 
 
@@ -88,6 +90,12 @@ def test_what_blocks_at_the_runs_end(
 
     assert verdict.blocked == blocked
     assert set(verdict.reasons) == set(blocked)
+
+
+def test_a_failure_keeps_its_own_reason() -> None:
+    verdict = run_stage_blocked({"lint": "falló x"}, {}, ran=["lint"], order=ORDER)
+
+    assert verdict.reasons == {"lint": "falló x"}
 
 
 def test_a_spoiled_run_tells_why_over_any_failure() -> None:
@@ -186,6 +194,28 @@ def test_the_suggestion_asks_five_percent_of_the_verification() -> None:
     found = stage_suggestions([UNIT], [HEAVY], verifications=20, verify_ms=4_000_001)
 
     assert found == ()
+
+
+def test_the_suggestion_takes_exactly_a_minute_and_exactly_five_percent() -> None:
+    minute = ControlRuns("unit", runs=20, total_ms=60_000, failed=0)
+
+    assert stage_suggestions([UNIT], [minute], verifications=20, verify_ms=1_200_000)
+    assert stage_suggestions([UNIT], [minute], verifications=20, verify_ms=1_200_001) == ()
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(ControlRuns("lint", 20, 200_000, failed=1), id="one-that-failed"),
+        pytest.param(ControlRuns("lint", 20, 1_000, failed=0), id="a-light-one"),
+    ],
+)
+def test_a_control_that_isnt_suggested_doesnt_hide_the_next(first: ControlRuns) -> None:
+    lint = CommandControl(id="lint", level="L1", run="lint", report="exit-code")
+
+    found = stage_suggestions([lint, UNIT], [first, HEAVY], verifications=20, verify_ms=1_000_000)
+
+    assert [suggestion.control_id for suggestion in found] == ["unit"]
 
 
 def test_the_suggestion_says_what_the_move_costs() -> None:

@@ -2678,22 +2678,47 @@ def test_the_section_tells_each_control_as_its_execution_left_it(tmp_path: Path)
     assert "| unit | 1 |" in _section(report, "Duración de los controles")
 
 
+_NOT_NEEDED = "No hizo falta: el run no cambió el árbol que comprobó al empezar."
+_NOT_RUN = "No se ejecutaron: el run paró antes de su final."
+
+
 @pytest.mark.parametrize(
-    ("code", "said"),
+    ("finished", "said"),
     [
-        (0, "No hizo falta: el run no cambió el árbol que comprobó al empezar."),
-        (10, "No se ejecutaron: el run paró antes de su final."),
+        pytest.param({"exit_code": 0, "run_unchecked": []}, _NOT_NEEDED, id="tree-unchanged"),
+        # The fact, never the code: a run that ends in 11 or 10 with its tree as it started.
+        pytest.param({"exit_code": 11, "run_unchecked": []}, _NOT_NEEDED, id="unchanged-with-11"),
+        pytest.param({"exit_code": 10, "run_unchecked": ["unit"]}, _NOT_RUN, id="stopped-early"),
+        pytest.param({"exit_code": 30, "run_unchecked": ["unit"]}, _NOT_RUN, id="early-with-30"),
+        pytest.param(None, _NOT_RUN, id="not-finished"),
+        pytest.param({"exit_code": 0, "run_unchecked": "unit"}, _NOT_RUN, id="not-a-list"),
     ],
 )
-def test_without_an_execution_the_section_says_why(tmp_path: Path, code: int, said: str) -> None:
+def test_without_an_execution_the_section_says_why(
+    tmp_path: Path, finished: dict[str, object] | None, said: str
+) -> None:
     events = [
         _started(run_controls=_RUN_CONTROLS),
-        _event("lictor.run.finished.v1", {"exit_code": code}),
+        *([_event("lictor.run.finished.v1", finished)] if finished is not None else []),
     ]
 
     section = _section(_report(tmp_path, events), "Controles del final del run")
 
     assert section == f"- **unit** (L2, bloquea)\n- *{said}*"
+
+
+def test_an_execution_over_a_tree_that_changed_afterwards_says_so(tmp_path: Path) -> None:
+    events = [
+        _started(run_controls=_RUN_CONTROLS),
+        _run_verified("r/run-stage"),
+        _event("lictor.run.finished.v1", {"exit_code": 10, "run_unchecked": ["unit"]}),
+    ]
+
+    section = _section(_report(tmp_path, events), "Controles del final del run")
+
+    assert section.endswith(
+        "- *El árbol cambió después de esa ejecución: sobre el último HEAD quedan sin comprobar.*"
+    )
 
 
 def test_two_executions_of_the_same_tree_tell_the_last_and_time_both(tmp_path: Path) -> None:

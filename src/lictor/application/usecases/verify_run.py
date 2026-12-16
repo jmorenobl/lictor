@@ -23,10 +23,9 @@ from lictor.domain.waited_proof import waits_found
 
 @dataclass(frozen=True)
 class VerifyRunRequest:
-    """Over which HEAD, for which run, and what is due there: every green."""
+    """For which run, and what is due on its HEAD: every green."""
 
     run_id: str
-    head: str
     waits: WaitRules
 
 

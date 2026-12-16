@@ -82,7 +82,7 @@ Para profundizar en el concepto:
 
 ## 🔄 Ciclo de Ejecución
 
-El motor de orquestación ejecuta un grafo de estados de **19 nodos** con persistencia transaccional en SQLite (`PRAGMA synchronous = FULL`):
+El motor de orquestación ejecuta un grafo de estados de **20 nodos** con persistencia transaccional en SQLite (`PRAGMA synchronous = FULL`):
 
 ```mermaid
 flowchart TD
@@ -104,16 +104,17 @@ flowchart TD
     red_check -->|Fallo reintentable: repara su intento| build_driver
     red_check -->|Driver inválido| End
     red_check -->|Rojo verificado| pick_next["🎯 pick_next<br/>Selecciona siguiente escenario pendiente"]:::gate
-    pick_next -->|Sin pendientes ni tests por afirmar| report["📊 report<br/>Genera .lictor/report.md"]:::green
+    pick_next -->|Sin pendientes, sin refactor| verify_run["🧪 verify_run<br/>Controles del final del run, una vez sobre el último HEAD"]:::gate
     pick_next -->|Sin pendientes, con refactor| consolidate["♻️ consolidate<br/>Agente cierra lo que el trabajo dejó abierto"]:::agent
     consolidate -->|Cambios listos| verify_consolidation["🛡️ verify_consolidation<br/>Las mismas puertas que un refactor"]:::gate
-    consolidate -->|Nada abierto, intentos o presupuesto agotados| report
-    consolidate -->|Quedan tests por afirmar| assert_scenarios
+    consolidate -->|Nada abierto, intentos o presupuesto agotados| verify_run
     consolidate -->|Cuota agotada| pause
     verify_consolidation -->|Falla: se descarta| consolidate
     verify_consolidation -->|Todo en verde| commit_consolidation["✅ commit_consolidation<br/>commit de la consolidación"]:::green
     commit_consolidation --> consolidate
-    pick_next -->|Quedan tests por afirmar| assert_scenarios["🔎 assert_scenarios<br/>Vuelve a probar sobre HEAD lo que queda por afirmar"]:::gate
+    verify_run -->|Nada por afirmar| report["📊 report<br/>Genera .lictor/report.md"]:::green
+    verify_run -->|El entorno cambió antes de ejecutarlos| End
+    verify_run -->|Quedan tests por afirmar| assert_scenarios["🔎 assert_scenarios<br/>Vuelve a probar sobre HEAD lo que queda por afirmar"]:::gate
     assert_scenarios -->|Nada que preguntar| report
     assert_scenarios -->|Test que falla, sin test o que no comprueba| End
     assert_scenarios -->|Sin probar: lo afirma una persona| pause

@@ -345,6 +345,11 @@ def test_an_environment_changed_before_anything_ran_exits_40_naming_them(tmp_pat
     assert reason.startswith("Los controles del final del run no se ejecutaron: El entorno")
     assert "Queda sin comprobar lint, que corre al final del run: ejecútalo" in reason
     assert _events(tmp_path, RUN_VERIFIED) == []
+    # The report says why none ran from what the exit left unchecked, not from its code.
+    [finished] = _events(tmp_path, "lictor.run.finished.v1")
+    assert finished["run_unchecked"] == ["lint"]
+    report = (tmp_path / ".lictor" / "report.md").read_text("utf-8")
+    assert "No se ejecutaron: el run paró antes de su final." in report
 
 
 def test_an_environment_left_changed_blocks_every_control_that_ran(tmp_path: Path) -> None:

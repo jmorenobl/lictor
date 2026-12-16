@@ -13,7 +13,7 @@ from typing import Any
 
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.progress import duration_text
-from lictor.domain.stages import ATTEMPT
+from lictor.domain.stages import ATTEMPT, spoken_list
 
 # What the run's end blocks with when what ran can't be believed: the state or the environment
 # changed under it. Every control that ran is blocked then, the measuring ones too.
@@ -54,10 +54,9 @@ def run_stage_unavailable(changed: str) -> str:
 def run_stage_waits_problem(control_id: str, scenarios: Sequence[str]) -> str:
     """Why a `run` control can't hold a person's test that waits for a scenario: that test is
     part of the scenario's green, which only an attempt gives (ADR-0026)."""
-    named = sorted(dict.fromkeys(scenarios))
-    joined = ", ".join(named[:-1]) + f" y {named[-1]}" if len(named) > 1 else "".join(named)
+    named = spoken_list(sorted(dict.fromkeys(scenarios)))
     return (
-        f"El control {control_id} tiene tests que esperan a {joined}: déjalo en `attempt`, o pon "
+        f"El control {control_id} tiene tests que esperan a {named}: déjalo en `attempt`, o pon "
         "esos tests en un control de `attempt`."
     )
 

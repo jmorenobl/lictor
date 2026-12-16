@@ -38,8 +38,33 @@ en su significado se anota en «Cambiado».
   verde vale lo mismo; si el agente rompe otro escenario lo ve la verificación, a costa de un
   intento. Un perfil no puede declararlo, y cambiarlo a mitad de un run no impide reanudar.
 
+- `"stage": "run"`, un tercer momento para un control (enmienda de ADR-0007). No corre en ningún
+  intento: el run lo ejecuta una vez cuando no queda nada por implementar ni consolidar, sobre su
+  último HEAD y en un clon limpio, y `lictor check` también. Es para un control lento que no
+  falla en los intentos y que el agente no necesita ver: en un proyecto real `unit` tardó 958 de
+  los 1.334 s de sus controles en 99 verificaciones, sin fallar en ninguna. Si falla, ningún
+  escenario se culpa, ningún verde se retira y el agente no lo oye: lo arregla la persona. Solo se
+  ejecuta si el run cambió el árbol que comprobó al empezar; el arranque de un run los ejecuta en
+  HEAD con los de cada intento, y `doctor` los cuenta con ✓. No pueden ir ahí el control `api`,
+  un control del que lee otro de cada intento (van los dos, como `unit` y `coverage` en
+  `python-uv`) ni uno donde un test de la persona espera a un escenario; ningún perfil lo declara.
+  Por defecto todo sigue en `attempt`: sin escribirlo, un run hace lo mismo que antes.
+- **Código de salida 20** (`RUN_CONTROL`): el run hizo todo su trabajo, sus verdes están en su
+  rama y un control bloqueante del final del run falla. Solo sustituye al 0: con cuarentenas sale
+  30, con un conflicto 11 y con algo sin afirmar 10, y el motivo dice el fallo igual. En un
+  worktree enlazado el motivo no invita a integrar la rama: pide arreglarlo antes. Una salida
+  anterior al final (10, 11, 40) nombra los controles `run` que deja sin comprobar, y una pausa
+  posterior dice el fallo.
+- `report.md` gana «Controles del final del run», con cada control como lo dejó su ejecución, y
+  propone bajo «Duración de los controles» pasar a `run` un control de cada intento que tardó al
+  menos un minuto y un 5 % de la verificación en un run de diez verificaciones o más sin fallar
+  en ninguna. Lictor propone y la persona decide.
+
 ### Cambiado
 
+- Con algún control en `"stage": "run"`, y solo entonces, el journal gana el evento
+  `lictor.run.verified.v1`, `run_controls` en `run.started` y `run_unchecked` en `run.finished`.
+  El grafo pasa de 19 a 20 nodos (`verify_run`).
 - `run.finished` gana `pyramid` en el journal, también sin ningún campo nuevo en `lictor.json`:
   cuentas y sumas por capa y, como mucho, 10 tests y 10 escenarios, nunca los casos.
 - La sección `acceptance` de `lictor.json` hereda del perfil campo a campo: lo que no escribe,
@@ -47,6 +72,12 @@ en su significado se anota en «Cambiado».
   obliga a copiar `run`. Con un perfil sin aceptación (`generic`), `run` sigue siendo obligatorio
   y su falta sale con el código 10 y un mensaje que lo dice. Un fichero que ya cargaba resuelve
   igual y con la misma huella.
+
+### Corregido
+
+- Una consolidación que para al verificarse porque no hay con qué medirla seguía por una ruta sin
+  arista en el grafo. Era casi inalcanzable (el nodo anterior hace la misma comprobación), y ahora
+  sigue al final del run como las demás; un test contrasta cada ruta con las aristas de su nodo.
 
 ## [0.37.1] - 2026-12-16
 

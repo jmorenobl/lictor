@@ -601,6 +601,11 @@ def _run_record(ran: Ran, budget_s: int | None = None) -> dict[str, object]:
     }
 
 
+def _budget(entry: ControlEntry) -> int | None:
+    """The suite budget of an entry's control: only a command has one."""
+    return entry.control.budget_s if isinstance(entry.control, CommandControl) else None
+
+
 def control_record(entry: ControlEntry) -> dict[str, object]:
     """What the journal keeps of a control's result."""
     mode = entry.control.mode
@@ -610,8 +615,7 @@ def control_record(entry: ControlEntry) -> dict[str, object]:
         case NotExecuted(reason=reason):
             return {"outcome": "not_executed", "mode": mode, "reason": reason}
         case Executed(ran=ran, judgement=judged):
-            budget = entry.control.budget_s if isinstance(entry.control, CommandControl) else None
-            record = {"outcome": "executed", "mode": mode, **_run_record(ran, budget)}
+            record = {"outcome": "executed", "mode": mode, **_run_record(ran, _budget(entry))}
             if isinstance(judged, Unjudged):
                 return {**record, "judgement": "unjudged", "changes": list(judged.changes)}
             verdict = judged.verdict

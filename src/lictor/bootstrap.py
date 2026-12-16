@@ -426,6 +426,14 @@ def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
     return replace(defences, forbidden_paths=joined)
 
 
+def _verify_run(
+    place: HeadPlace, attempt: Sequence[Control], at_end: Sequence[Control]
+) -> VerifyRun | None:
+    """What runs the controls of the run's end, with those of every attempt a `run` reader may
+    read; None without any, and the run asks nothing of it (0.38.0)."""
+    return VerifyRun(place, (*attempt, *at_end)) if at_end else None
+
+
 def bootstrap_runtime(
     project_root: Path,
     *,
@@ -648,13 +656,8 @@ def bootstrap_runtime(
         controls=attempt_controls,
         check_controls=check_controls,
         run_controls=run_controls,
-        verify_run=(
-            VerifyRun(
-                HeadPlace(environment, vcs, readers, resolved_root),
-                (*attempt_controls, *run_controls),
-            )
-            if run_controls
-            else None
+        verify_run=_verify_run(
+            HeadPlace(environment, vcs, readers, resolved_root), attempt_controls, run_controls
         ),
         environment=environment,
         prepare_driver=prepare_driver_uc,

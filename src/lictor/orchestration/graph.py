@@ -690,7 +690,11 @@ def _waits_after(res: VerifyResult) -> dict[str, Any]:
 def _acceptance_cost(res: VerifyResult) -> dict[str, Any]:
     """How long a verification's whole acceptance took, for the next prompt (0.38.0), whatever
     its verdict; one that didn't reach it, or didn't end, leaves the last measure."""
-    took = whole_acceptance_ms(res.acceptance)
+    return _took_record(whole_acceptance_ms(res.acceptance))
+
+
+def _took_record(took: int | None) -> dict[str, Any]:
+    """The state's measure of the whole acceptance; nothing measured leaves the last one."""
     return {} if took is None else {"acceptance_ms": took}
 
 
@@ -915,6 +919,12 @@ class _GraphNodes:
             unchecked=run_stage_pending(ids, start_tree, head_tree, verified),
         )
 
+    def _unchecked_record(self, told: RunControls) -> dict[str, Any]:
+        """What `run.finished` keeps of the `run` controls this exit left unchecked over a tree
+        the run changed; nothing without `run` controls, and the journal is the one before. The
+        report says with it why none ran, never by the exit code."""
+        return {"run_unchecked": list(told.unchecked)} if self.ctx.run_controls else {}
+
     def _finish(
         self,
         state: GraphState,
@@ -943,13 +953,14 @@ class _GraphNodes:
         consolidation = stop_line(state.get("consolidation_outcome"))
         reason = f"{reason} {consolidation}" if consolidation else reason
         reason = _with_waiting(reason, code, state)
+        told = self._run_controls_told(state)
         reason = final_reason(
             with_decided_conflict(
                 reason, state.get("sealed_conflict"), state.get("conflict_decision")
             ),
             check_ids=[control.id for control in self.ctx.check_controls],
             committed=committed_greens(state.get("status", {}), state.get("green_at_load", [])),
-            run=self._run_controls_told(state),
+            run=told,
             result=(
                 replace(
                     self.ctx.result,
@@ -978,6 +989,7 @@ class _GraphNodes:
                 "waited_at_end": held_at_end(state.get("assertion_probe")),
                 # The layers of the last verification that passed, measured (0.38.0).
                 **self._pyramid(state),
+                **self._unchecked_record(told),
             },
         )
         self.ctx.event_log.append(event)
@@ -1480,7 +1492,7 @@ class _GraphNodes:
                 "red_signs": res.red_signs,
                 "person_held": res.held,
                 # The whole acceptance on the driver: the first scenario's prompt tells it.
-                **({} if res.red_ms is None else {"acceptance_ms": res.red_ms}),
+                **_took_record(res.red_ms),
                 "last_error": None,
                 "last_failed_at": None,
                 # Sealed: nothing is left to repair (M16).
@@ -2686,7 +2698,7 @@ class _GraphNodes:
         ids = [control.id for control in self.ctx.run_controls]
         if not run_stage_due(ids, start_tree, tree, done):
             return {}
-        res = verify.execute(VerifyRunRequest(state["run_id"], head, _waits(state)))
+        res = verify.execute(VerifyRunRequest(state["run_id"], _waits(state)))
         if res.unavailable is not None:
             code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
             return self._finish(state, code, run_stage_unavailable(res.unavailable))

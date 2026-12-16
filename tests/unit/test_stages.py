@@ -272,8 +272,14 @@ def test_a_failure_of_the_runs_end_blames_no_scenario_in_its_number() -> None:
 
 
 def test_doctor_tells_the_runs_end_controls_in_their_number() -> None:
-    assert run_controls_note(["unit"]).startswith("unit corre una vez al final del run")
-    assert run_controls_note(["unit", "lint"]).startswith("unit y lint corren una vez")
+    assert run_controls_note(["unit"]) == (
+        "unit corre una vez al final del run, sobre su último HEAD: el agente no lo ve en cada "
+        "intento y, si falla, ningún escenario se culpa."
+    )
+    assert run_controls_note(["unit", "lint"]) == (
+        "unit y lint corren una vez al final del run, sobre su último HEAD: el agente no los ve "
+        "en cada intento y, si fallan, ningún escenario se culpa."
+    )
 
 
 _BRANCH_END = ResultBranch("lictor/x", "/w", reached_end=True)

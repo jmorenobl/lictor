@@ -77,7 +77,7 @@ def _verify(
     vcs.restore.return_value = list(restored)
     env = cast(VerificationEnvironment, environment)
     use_case = VerifyRun(HeadPlace(env, vcs, all_readers(), tmp_path), controls)
-    return use_case.execute(VerifyRunRequest("r1", "h" * 40, WAITS)), vcs
+    return use_case.execute(VerifyRunRequest("r1", WAITS)), vcs
 
 
 def test_controls_that_pass_block_nothing_and_leave_their_reports(tmp_path: Path) -> None:

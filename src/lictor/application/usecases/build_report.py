@@ -1855,6 +1855,7 @@ class BuildReport:
         info["reached_finish"] = True
         self._on_run_stopped(ev, info)
         info["person_tests"].finished(ev.data)
+        info["run_stage"].finished(ev.data)
         info["conflicts"].stopped(ev.data.get("exit_code"))
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
@@ -2071,7 +2072,7 @@ class BuildReport:
         lines.extend(_attempt_sections(info))
 
         lines.extend(_agent_sections(info, self._suggestions(info)))
-        lines.extend(_section(RUN_STAGE_TITLE, info["run_stage"].lines(info["exit_code"])))
+        lines.extend(_section(RUN_STAGE_TITLE, info["run_stage"].lines()))
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]

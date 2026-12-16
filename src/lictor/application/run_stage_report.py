@@ -25,8 +25,6 @@ from lictor.domain.results import (
 from lictor.domain.run_stage import ControlRuns, stage_suggestions
 
 TITLE = "Controles del final del run"
-# The exits of a run that reached its end: without an execution, its tree didn't change.
-_REACHED_END = frozenset({0, 20, 30})
 
 
 def failed(recorded: RecordedControl) -> bool:
@@ -55,6 +53,9 @@ class RunStageReport:
     listed: list[str] | None = None
     last: Mapping[str, Any] | None = None
     executions: int = 0
+    # What the exit left unchecked of them, as `run.finished` says it: None while the run hasn't
+    # finished; empty, nothing was left (they passed, failed, or the tree never changed).
+    unchecked: list[str] | None = None
     verifications: int = 0
     failures: Counter[str] = field(default_factory=Counter)
 
@@ -69,28 +70,42 @@ class RunStageReport:
         self.last = data
         self.executions += 1
 
+    def finished(self, data: Mapping[str, object]) -> None:
+        """`run.finished`: the `run` controls the exit left unchecked over a tree it changed."""
+        left = data.get("run_unchecked")
+        self.unchecked = [str(cid) for cid in left] if isinstance(left, list) else None
+
     def verification(self, controls: Mapping[str, RecordedControl]) -> None:
         """A verification of the run (an attempt, a refactor, the consolidation): what failed."""
         self.verifications += 1
         self.failures.update(cid for cid, recorded in controls.items() if failed(recorded))
 
-    def lines(self, exit_code: object) -> list[str]:
-        """The section: each control as the last execution left it, or why none ran."""
+    def lines(self) -> list[str]:
+        """The section: each control as the last execution left it, or why none ran.
+
+        Why none ran is a fact of the exit, never read off its code: a run that ends with
+        nothing left unchecked didn't change the tree its start checked, whatever it exits with.
+        """
         if self.listed is None:
             return []
         if self.last is None:
             why = (
-                "no hizo falta: el run no cambió el árbol que comprobó al empezar"
-                if exit_code in _REACHED_END
-                else "no se ejecutaron: el run paró antes de su final"
+                "No hizo falta: el run no cambió el árbol que comprobó al empezar."
+                if self.unchecked == []
+                else "No se ejecutaron: el run paró antes de su final."
             )
-            return [*self.listed, f"- *{why[0].upper()}{why[1:]}.*"]
+            return [*self.listed, f"- *{why}*"]
         reasons = self.last.get("reasons")
         blocked = reasons if isinstance(reasons, Mapping) else {}
         head = str(self.last.get("head") or "")[:12]
         lines = [f"Sobre `{head}`, en `{self.last.get('step', '')}`:"]
         for control_id, recorded in recorded_controls(self.last.get("controls")).items():
             lines.append(_control_line(control_id, recorded, blocked))
+        if self.unchecked:
+            lines.append(
+                "- *El árbol cambió después de esa ejecución: sobre el último HEAD quedan sin "
+                "comprobar.*"
+            )
         if self.executions > 1:
             lines.append(
                 f"- *Se ejecutaron {self.executions} veces sobre el mismo árbol: el run se cortó "

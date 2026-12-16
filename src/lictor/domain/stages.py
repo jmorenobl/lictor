@@ -226,27 +226,29 @@ def final_reason(
     finishes again with the reason of a node that already finished, and it stays as it was.
     """
     checks = list(check_ids) if committed else []
-    run_failed, run_unchecked = run.failed, run.unchecked
-    pending = bool(checks) or bool(run_unchecked)
-    if result is not None and result.reached_end and result.empty:
-        return with_sentence(
-            reason,
-            empty_branch_hint(
-                result.branch, result.worktree, ahead=result.ahead, retirable=result.retirable
-            ),
-        )
     if result is not None and result.reached_end:
         return with_sentence(reason, _end_hint(result, checks, run))
-    closing = [run_stage_failed(run_failed)] if run_failed else []
-    if pending:
+    closing = _early_closing(result, checks, run)
+    return with_sentence(reason, closing) if closing else reason
+
+
+def _early_closing(result: ResultBranch | None, checks: Sequence[str], run: RunControls) -> str:
+    """What an exit before the run's end closes with: what fails at its end, and what is left to
+    check and where; empty with neither."""
+    closing = [run_stage_failed(run.failed)] if run.failed else []
+    if checks or run.unchecked:
         branch, worktree = (result.branch, result.worktree) if result is not None else ("", "")
-        closing.append(check_stage_note(checks, branch, worktree, run_unchecked))
-    return with_sentence(reason, " ".join(closing)) if closing else reason
+        closing.append(check_stage_note(checks, branch, worktree, run.unchecked))
+    return " ".join(closing)
 
 
 def _end_hint(result: ResultBranch, checks: Sequence[str], run: RunControls) -> str:
-    """How the branch of a run that reached its end gets in: not before what fails at its end
-    is fixed, after what is left to check, or as is."""
+    """How the branch of a run that reached its end gets in: nothing to bring when it did
+    nothing, not before what fails at its end is fixed, after what is left to check, or as is."""
+    if result.empty:
+        return empty_branch_hint(
+            result.branch, result.worktree, ahead=result.ahead, retirable=result.retirable
+        )
     if run.failed:
         return integration_with_run_failed(result.branch, result.worktree, run.failed, checks)
     if checks or run.unchecked:
