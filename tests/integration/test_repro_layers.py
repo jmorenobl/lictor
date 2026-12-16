@@ -80,12 +80,6 @@ ALL_CONTROLS = {
         "test_check_ignores_the_users_configuration",
         "test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together",
     ),
-    "test_v0_4_0_coverage_reads_unit": (
-        "test_unit_runs_once_and_coverage_scores_that_run",
-        "test_the_projects_fail_under_doesnt_fail_unit",
-        "test_without_pytest_cov_unit_runs_as_it_is_and_coverage_is_skipped",
-        "test_coverage_only_in_check_measures_there_and_never_in_the_run",
-    ),
     # `suite` is on only with the whole configuration (0.36.0).
     "test_v0_36_0_suite": (
         "test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new",
