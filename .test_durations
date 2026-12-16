@@ -308,8 +308,6 @@
   "tests/integration/repro/test_v0_25_0_git_config.py::test_a_key_git_reads_is_still_a_tampering_named_by_its_key": 16.062,
   "tests/integration/repro/test_v0_25_0_git_config.py::test_an_editor_s_key_under_the_run_s_branch_fails_no_attempt": 16.184,
   "tests/integration/repro/test_v0_25_0_retired.py::test_a_green_scenario_taken_out_is_retired_by_the_next_run": 23.134,
-  "tests/integration/repro/test_v0_25_0_retired.py::test_a_retired_scenario_that_comes_back_is_new_and_goes_green_again": 25.586,
-  "tests/integration/repro/test_v0_25_0_retired.py::test_a_scenario_retired_with_its_test_by_hand_is_recorded_by_the_next_run": 21.724,
   "tests/integration/repro/test_v0_28_0_given_effect.py::test_a_given_value_no_code_receives_is_named_in_the_report": 15.479,
   "tests/integration/repro/test_v0_29_0_narrowed_runs.py::test_the_constants_after_the_first_run_only_the_new_test": 14.645,
   "tests/integration/repro/test_v0_29_0_narrowed_runs.py::test_the_runs_alone_stay_alone_when_the_project_leaves_no_marks": 16.439,
