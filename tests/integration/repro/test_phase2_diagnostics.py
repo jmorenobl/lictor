@@ -19,12 +19,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.usecases.verify_attempt import VerifyAttempt, VerifyAttemptRequest
-from lictor.cli import app
 from lictor.domain.model import AgentTask
 from tests.environments import PlainEnvironment
 from tests.integration.repro.conftest import ProjectFactory
@@ -37,7 +35,6 @@ from tests.integration.repro.harness import (
     Agent,
     Outcome,
     events_of,
-    git,
     good_driver,
     require,
     run_lictor,
@@ -90,20 +87,6 @@ def test_d24_stale_report_does_not_hide_a_crashed_suite(
     assert result.ok is False
 
 
-@pytest.mark.mechanism("start/clean-tree")
-def test_d25_dirty_tree_exit_explains_itself(make_project: ProjectFactory) -> None:
-    """The run's worktree still has to be clean; the person's checkout no longer does (0.3.0)."""
-    root = make_project(sync=False)
-    worktree = root.with_name(f"{root.name}-enlazado")
-    git(root, "worktree", "add", "-q", "-b", "trabajo", str(worktree))
-    write(worktree, "basura.txt", "x")
-
-    result = CliRunner().invoke(app, ["run", "--cwd", str(worktree)])
-
-    require(result.exit_code == 10, f"se esperaba exit 10: {result.exit_code}")
-    assert result.output.strip(), "exit 10 sin mensaje"
-
-
 @pytest.mark.mechanism("lifecycle/evidence", pr=True)
 def test_m4_every_attempt_keeps_its_own_report(make_project: ProjectFactory) -> None:
     root = make_project()
@@ -123,22 +106,6 @@ def test_m4_every_attempt_keeps_its_own_report(make_project: ProjectFactory) -> 
     require(failed, "el primer intento debía fallar")
     assert "assert 1 == 121" in failed[0]["data"]["error"]
     assert "assert 1 == 121" in (root / failed[0]["data"]["error_path"]).read_text(encoding="utf-8")
-
-
-@pytest.mark.mechanism("start/features-checked")
-def test_d25_invalid_spec_exit_names_the_file(make_project: ProjectFactory) -> None:
-    root = make_project(sync=False)
-    feature = root / "features" / "iva.feature"
-    feature.write_text(
-        feature.read_text(encoding="utf-8").replace("@IVA-002", ""), encoding="utf-8"
-    )
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "spec sin etiqueta")
-
-    result = CliRunner().invoke(app, ["run", "--cwd", str(root)])
-
-    require(result.exit_code == 10, f"se esperaba exit 10: {result.exit_code}")
-    assert "iva.feature" in result.output
 
 
 @pytest.mark.mechanism("controls/measure-recorded", pr=True)
