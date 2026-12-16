@@ -7,6 +7,47 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.37.1] - 2026-12-16
+
+Arreglos tras la 0.37.0: `doctor` da juntos los problemas de `lictor.json` y deja de avisar de
+pasos que no se solapan, y un test de la persona que espera tiene que tener un nombre único en
+su informe.
+
+### Al actualizar desde la 0.37.0
+
+- **Un test de la persona que espera necesita un nombre único en su informe.** Si otro caso
+  comparte su clase y su nombre, su control falla y lo dice. En Node 22 y 25 todos los casos
+  tienen la clase `test`: pon la ruta del fichero en el nombre del caso (la guía de `generic`
+  dice cómo).
+
+### Cambiado
+
+- Un test de la persona que espera tiene que tener un nombre único en su informe: si otro caso
+  comparte su clase y su nombre, su control falla y lo dice, en vez de que un caso de otro
+  fichero lo dé por probado en la segunda pasada o que un salto ajeno no cuente para
+  `max_skipped`. La segunda pasada pide además que pasen todos los casos con el nombre de cada
+  test que esperaba, lo dé el reportero con clase o sin ella.
+- `doctor` y toda orden dan juntos los problemas independientes de `lictor.json` (el perfil que
+  nombra, las claves que ya no existen y sus valores), en ese orden y en un solo error con salida
+  10, en vez de uno por vuelta. Cada campo que `lictor.json` no puede declarar (los que solo
+  declara el perfil, los exclusivos del perfil y cada `allow_empty`) se dice, no solo el primero,
+  y un valor mal escrito junto a uno de ellos también. Un problema solo se dice como antes.
+- `doctor` dice en «Arnés del agente» que los hooks y las reglas de los ajustes de usuario llegan
+  al agente sin que los lea, que si un hook reescribe una orden que Lictor concede el run se
+  detiene con 40 (`harness_blocked`), y cómo evitarlo con `LICTOR_AGENT_ROLE`.
+
+### Corregido
+
+- `doctor` ya no avisa de que un paso «empieza como otro» cuando el patrón del otro no casa con
+  su texto entero (`… is 0` frente a `… is 0.0`): solo el prefijo no basta, como ya decía el
+  mensaje (S9).
+- El ejemplo del mensaje de `backend.model` con un solo valor nombra los tres papeles (`driver`,
+  `implement` y `refactor`).
+- El mensaje de `conventions` dice que su `reviewed` ya no hace falta (nada firma esos ficheros)
+  y se borra con la clave.
+- `doctor` dice «1 fichero», «1 comando de la CI» y «queda sin juzgar 1 fichero de tests
+  (1 test)», no «1 ficheros».
+
 ## [0.37.0] - 2026-12-15
 
 El agente de `run` trabaja con el arnés de la persona (ADR-0028): sus skills, subagentes,
