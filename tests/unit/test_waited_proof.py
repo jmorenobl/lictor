@@ -138,6 +138,35 @@ def test_a_pass_where_each_waiting_test_passed_proves_its_candidates() -> None:
     assert held_in_run([entry], waits, ["MAX-002", "MAX-003"]) == {}
 
 
+@pytest.mark.parametrize(
+    ("cases", "held"),
+    [
+        ([_case("t")], {}),
+        ([_case("t"), _case("t")], {}),
+        ([_case("t"), _case("t", "skipped", message="otra razón")], {"MAX-002": HELD_ABSENT}),
+        ([_case("t", "skipped", message="otra razón"), _case("t")], {"MAX-002": HELD_ABSENT}),
+        ([_case("t"), _case("t", "failure")], {"MAX-002": HELD_FAILED}),
+        ([_case("t", "skipped", message="otra razón")], {"MAX-002": HELD_ABSENT}),
+    ],
+    ids=["one", "both-passed", "skip-after", "skip-before", "one-fails", "only-skip"],
+)
+def test_a_test_is_proved_only_if_every_case_with_its_name_passed(
+    cases: list[TestCaseResult], held: dict[str, str]
+) -> None:
+    waits = _waits(("MAX-002", "tests.a", "t"))
+    failed = any(case.status == "failure" for case in cases)
+    entry = _entry(cases, Failed("1 falla") if failed else None)
+
+    assert held_in_run([entry], waits, ["MAX-002"]) == held
+
+
+def test_a_whole_module_is_proved_by_one_passed_case_of_it() -> None:
+    waits = _waits(("MAX-002", "", "tests.a"))
+    entry = _entry([_case("t"), _case("u", "skipped", message="otra razón"), _case("v")])
+
+    assert held_in_run([entry], waits, ["MAX-002"]) == {}
+
+
 def test_a_waiting_test_that_didnt_run_proves_nothing() -> None:
     waits = _waits(("MAX-002", "tests.a", "t"), ("MAX-003", "tests.b", "t"))
     entry = _entry([_case("t")])

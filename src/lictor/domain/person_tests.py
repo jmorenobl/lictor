@@ -7,12 +7,16 @@ and empty, so every test that waits skips; without it, every test runs, as in th
 A skipped case of a JUnit control whose reason carries `lictor: espera a <ID>` waits for that
 scenario. The reason may be in the skip's message or in its text: a whole module that skips says
 `collection skipped` in the message and the reason in the text. A case is named by its class name
-and name, which is all a JUnit report gives. The mark is invalid on an expected failure, which the
-report also gives as a skip, and when it names no scenario or more than one.
+and name, which is all a JUnit report gives, and that name has to be one case's in its report: a
+runner that gives every case the same class name gives two tests of one name in two files the
+same identity, and Lictor couldn't tell which of them runs later. The mark is invalid on an
+expected failure, which the report also gives as a skip, and when it names no scenario or more
+than one.
 
-A case with the mark fails its control (`overdue`) when its scenario is due, when it isn't a
-scenario of `features/` or was retired, and when the mark is invalid. One that waits and isn't
-overdue is no skip for `max_skipped`; a skip without the mark is still a skip (S33).
+A case with the mark fails its control (`overdue`) when the mark is invalid, when another case
+of its report shares its class name and name, when its scenario is due, and when it isn't a
+scenario of `features/` or was retired. One that waits and isn't overdue is no skip for
+`max_skipped`; a skip without the mark is still a skip (S33).
 """
 
 import hashlib
@@ -292,8 +296,23 @@ def _unset_why(scenario: str) -> str:
     )
 
 
+def shared_why(count: int) -> str:
+    """Why a case with the mark fails its control when `count` cases of its report, itself
+    among them, have its class name and name."""
+    return (
+        f"comparte clase y nombre con otro caso de este informe ({count} con ese nombre): "
+        "Lictor no puede saber cuál de ellos corre después. Dale un nombre único en el "
+        "proyecto, p. ej. con la ruta de su fichero"
+    )
+
+
 def judge_person_tests(cases: Sequence[TestCaseResult], rules: WaitRules) -> PersonTests:
-    """Every case of a report with the mark, and whether each one fails its control."""
+    """Every case of a report with the mark, and whether each one fails its control.
+
+    The identities are counted over every case of the report, with the mark or without it: a
+    mark on one that names more than one case can't be honoured.
+    """
+    identities = Counter((case.classname, case.name) for case in cases)
     found: list[PersonCase] = []
     for case in cases:
         mark = read_mark(case)
@@ -302,6 +321,10 @@ def judge_person_tests(cases: Sequence[TestCaseResult], rules: WaitRules) -> Per
         reason = skip_reason(case)
         if isinstance(mark, InvalidMark):
             found.append(PersonCase(case.classname, case.name, None, reason, mark.why))
+            continue
+        shared = identities[(case.classname, case.name)]
+        if shared > 1:
+            found.append(PersonCase(case.classname, case.name, None, reason, shared_why(shared)))
             continue
         why = overdue_why(mark.scenario, rules)
         holds = why is None and mark.scenario in rules.proving

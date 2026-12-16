@@ -37,6 +37,7 @@ from lictor.domain.person_tests import (
     person_tests_record,
     person_tests_status,
     read_mark,
+    shared_why,
     skip_reason,
     unproved_note,
     waited_from_record,
@@ -245,6 +246,92 @@ def test_a_report_is_judged_case_by_case() -> None:
     assert judged.overdue[1].scenario is None
     assert judged.waiting_identities == frozenset({("tests.architecture.test_x", "test_waits")})
     assert judged.by_scenario() == {"MAX-002": 1}
+
+
+_WAITING = _skip("lictor: espera a MAX-002")
+_MODULE = TestCaseResult(
+    name="tests.architecture.test_x",
+    status="skipped",
+    message="collection skipped",
+    details="('x.py', 3, 'Skipped: lictor: espera a MAX-002')",
+    skip_type="pytest.skip",
+)
+
+
+@pytest.mark.parametrize(
+    ("others", "overdue"),
+    [
+        ([], None),
+        ([_skip("lictor: espera a MAX-002", name="test_z")], None),
+        ([replace(_WAITING, classname="tests.other")], None),
+        ([_WAITING], shared_why(2)),
+        ([replace(_WAITING, status="passed", message=None, skip_type=None)], shared_why(2)),
+        ([_skip("otra razón")], shared_why(2)),
+        ([_skip("otra razón"), _skip("otra más")], shared_why(3)),
+    ],
+    ids=["alone", "other-name", "other-class", "marked", "passed", "plain-skip", "three"],
+)
+def test_a_mark_on_a_name_another_case_of_its_report_has_fails_its_control(
+    others: list[TestCaseResult], overdue: str | None
+) -> None:
+    judged = judge_person_tests([_WAITING, *others], RULES)
+
+    first = judged.cases[0]
+    assert first.overdue == overdue
+    assert first.scenario == (None if overdue else "MAX-002")
+    assert (first.identity in judged.waiting_identities) is (overdue is None)
+
+
+def test_the_shared_name_says_how_many_cases_have_it_and_how_to_make_it_unique() -> None:
+    reason = overdue_reason(judge_person_tests([_WAITING, _skip("otra razón")], RULES))
+
+    assert reason == (
+        "1 casos de tests de la persona saltaron cuando no debían:\n"
+        "  - tests.architecture.test_x::test_y comparte clase y nombre con otro caso de este "
+        "informe (2 con ese nombre): Lictor no puede saber cuál de ellos corre después. Dale un "
+        "nombre único en el proyecto, p. ej. con la ruta de su fichero."
+    )
+
+
+@pytest.mark.parametrize(
+    ("rules", "expected"),
+    [
+        (WaitRules.of(["MAX-002"], ["MAX-002"]), "MAX-002, que ya debe cumplirse"),
+        (RULES.proving_with(["MAX-002"]), None),
+    ],
+    ids=["due", "proving"],
+)
+def test_an_invalid_mark_says_its_own_reason_first_and_a_shared_name_before_its_scenario(
+    rules: WaitRules, expected: str | None
+) -> None:
+    bad = _skip("lictor: espera a", name="test_bad")
+    alone = judge_person_tests([_WAITING], rules).cases[0]
+    shared = judge_person_tests([_WAITING, _WAITING], rules).cases[0]
+    invalid = judge_person_tests([bad, bad], rules).cases[0]
+
+    assert (alone.overdue is None) is (expected is None)
+    assert expected is None or expected in str(alone.overdue)
+    assert shared.overdue == shared_why(2)
+    assert not shared.holds
+    assert read_mark(bad) == InvalidMark(str(invalid.overdue))
+    assert "mal formada" in str(invalid.overdue)
+
+
+def test_a_shared_name_in_a_second_run_fails_its_control_instead_of_holding() -> None:
+    rules = RULES.proving_with(["MAX-002"])
+
+    judged = judge_person_tests([_WAITING, _skip("otra razón")], rules)
+
+    assert judged.held == ()
+    assert [case.overdue for case in judged.overdue] == [shared_why(2)]
+    assert isinstance(with_overdue(Passed(), judged), Failed)
+
+
+def test_a_whole_module_that_skips_is_counted_by_its_own_name() -> None:
+    judged = judge_person_tests([_MODULE, _WAITING], RULES)
+
+    assert [case.name for case in judged.waiting] == ["tests.architecture.test_x", "test_y"]
+    assert judged.overdue == ()
 
 
 def test_counts_per_scenario_are_sorted() -> None:
