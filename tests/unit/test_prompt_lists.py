@@ -154,11 +154,19 @@ _TOLD = (
     "Ejecútala una sola vez, al final"
 )
 _AGAIN = " Si el intento anterior falló en otro escenario, compruébalo también."
+_WAY_OUT = " Solo si esa orden no selecciona ningún test, usa la aceptación entera, una vez."
 
 
 @pytest.mark.parametrize(
     ("cost", "told"),
-    [(None, None), (0, None), (COST_TOLD_MS - 1, None), (COST_TOLD_MS, 10), (66_500, 67)],
+    [
+        (None, None),
+        (0, None),
+        (COST_TOLD_MS - 1, None),
+        (COST_TOLD_MS, 10),
+        (66_499, 66),
+        (66_500, 67),
+    ],
 )
 def test_the_cost_is_told_from_ten_seconds_rounded(cost: int | None, told: int | None) -> None:
     """0.38.0: below `COST_TOLD_MS` there is nothing to save, and the prompt stays as it was."""
@@ -211,7 +219,7 @@ def test_the_loop_tells_what_the_whole_acceptance_costs(
             False,
             f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{_CHECK}`. "
             "No ejecutes la aceptación entera: tarda unos 67 s y Lictor la ejecuta cuando "
-            "termines. Si rompes otro escenario, lo sabrás en el siguiente intento.\n",
+            f"termines. Si rompes otro escenario, lo sabrás en el siguiente intento.{_WAY_OUT}\n",
         ),
         (
             None,
@@ -220,7 +228,7 @@ def test_the_loop_tells_what_the_whole_acceptance_costs(
             True,
             f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{_CHECK}`. "
             "No ejecutes la aceptación entera: Lictor la ejecuta cuando termines. Si rompes "
-            f"otro escenario, lo sabrás en el siguiente intento.{_AGAIN}\n",
+            f"otro escenario, lo sabrás en el siguiente intento.{_WAY_OUT}{_AGAIN}\n",
         ),
         (
             5_000,
@@ -229,7 +237,7 @@ def test_the_loop_tells_what_the_whole_acceptance_costs(
             False,
             f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{_CHECK}`. "
             "No ejecutes la aceptación entera: Lictor la ejecuta cuando termines. Si rompes "
-            "otro escenario, lo sabrás en el siguiente intento.\n",
+            f"otro escenario, lo sabrás en el siguiente intento.{_WAY_OUT}\n",
         ),
     ],
 )

@@ -222,7 +222,8 @@ def whole_rule(
 
     Only with an order for its scenario: without one the agent would be left with nothing to
     check its work with, so `acceptance.agent_whole` false changes nothing then. In place of
-    `loop_rule`, so the prompt never says both to run the whole once and not to run it.
+    `loop_rule`, so the prompt never says both to run the whole once and not to run it. It keeps
+    the loop's way out for a selector that picks nothing, found mid-run: the whole one, once.
     """
     if whole or scenario_check is None:
         return ""
@@ -231,7 +232,8 @@ def whole_rule(
     return (
         f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{scenario_check}`. "
         f"No ejecutes la aceptación entera: {takes}Lictor la ejecuta cuando termines. Si rompes "
-        f"otro escenario, lo sabrás en el siguiente intento.{_again(after_acceptance)}\n"
+        "otro escenario, lo sabrás en el siguiente intento. Solo si esa orden no selecciona "
+        f"ningún test, usa la aceptación entera, una vez.{_again(after_acceptance)}\n"
     )
 
 

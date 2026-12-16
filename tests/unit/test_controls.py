@@ -982,6 +982,13 @@ def test_the_whole_acceptance_turned_off_without_an_order_is_warned_of(
 ) -> None:
     told = whole_without_check(_ACCEPTANCE, select, tools, whole)
 
-    assert bool(told) == warned
-    assert all(t.startswith("acceptance.agent_whole es false") for t in told)
+    assert told == (
+        (
+            "acceptance.agent_whole es false, pero el agente no tiene orden para comprobar su "
+            "escenario (falta acceptance.agent_select, o agent_tools no la admite): no tiene "
+            "efecto y el agente sigue comprobando con la aceptación entera.",
+        )
+        if warned
+        else ()
+    )
     assert whole_without_check("", None, tools, whole=False) == ()

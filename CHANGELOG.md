@@ -7,6 +7,20 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+### Añadido
+
+- El agente oye lo que cuesta la aceptación entera. Cuando tarda 10 s o más, el prompt del
+  implementador, del refactor y de la consolidación dice cuánto tardó la última vez que Lictor la
+  ejecutó en el run, y pide ejecutarla una sola vez, al final. En 28 runs reales el agente la
+  ejecutó 564 veces para 318 verificaciones, sin saber lo que costaba. Con una aceptación más
+  rápida los prompts no cambian.
+- `acceptance.agent_whole` (por defecto `true`, lo de siempre). Con `false`, el implementador
+  comprueba solo su escenario: la aceptación entera sale de sus comprobaciones y no se le concede
+  su regla exacta. Necesita `acceptance.agent_select`; sin una orden para el escenario no tiene
+  efecto y `doctor` lo avisa. La verificación ejecuta siempre la aceptación entera, así que un
+  verde vale lo mismo; si el agente rompe otro escenario lo ve la verificación, a costa de un
+  intento. Un perfil no puede declararlo, y cambiarlo a mitad de un run no impide reanudar.
+
 ## [0.37.1] - 2026-12-16
 
 Arreglos tras la 0.37.0: `doctor` da juntos los problemas de `lictor.json` y deja de avisar de
