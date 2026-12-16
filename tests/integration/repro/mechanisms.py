@@ -122,6 +122,10 @@ MECHANISMS: dict[str, str] = {
     "controls/coverage-score": "`check` shows the coverage as a score.",
     "controls/coverage-minimum": "A minimum coverage asked for by id fails below it.",
     "controls/unexecuted": "A run tells what it changed that no control executed.",
+    "controls/run-stage": (
+        "A control of the run's end runs once over its last HEAD; its failure exits 20, "
+        "blaming no scenario and retiring no green."
+    ),
     "refactor/cycle": "Each implemented green gets a refactor that keeps every green.",
     "refactor/complexity-guard": "The refactor hears its green's complexity and may not raise it.",
     "refactor/duplication-guard": "The refactor hears its green's clones and may not add to them.",

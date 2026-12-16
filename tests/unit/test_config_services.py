@@ -67,6 +67,19 @@ def test_a_service_and_what_needs_it_load(tmp_path: Path) -> None:
     assert control.needs == ("api",)
 
 
+def test_the_acceptance_needs_are_written_alone_and_the_rest_stays_the_profiles(
+    tmp_path: Path,
+) -> None:
+    """`needs` is inherited field by field like the rest of `acceptance` (0.38.0): writing it
+    copies no `run`, and writing another field leaves the `needs` as they were."""
+    profile = load_config(_project(tmp_path)).acceptance
+
+    alone = load_config(_project(tmp_path, services=[API], acceptance={"needs": ["api"]}))
+
+    assert alone.acceptance == profile.model_copy(update={"needs": ["api"]})
+    assert alone.acceptance.run == profile.run
+
+
 def test_a_control_of_the_profile_gets_its_needs_from_lictor_json(tmp_path: Path) -> None:
     config = load_config(
         _project(tmp_path, services=[API], controls=[{"id": "unit", "needs": ["api"]}])

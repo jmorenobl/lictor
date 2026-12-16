@@ -4,6 +4,7 @@ import pytest
 
 from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
+    COST_TOLD_MS,
     PERSON_TESTS_SHOWN,
     PendingScenario,
     Role,
@@ -17,6 +18,8 @@ from lictor.domain.prompt_lists import (
     person_tests_rule,
     protected_rule,
     suppressions_rule,
+    told_seconds,
+    whole_rule,
 )
 
 ROLES: list[Role] = ["driver", "implement", "refactor"]
@@ -139,6 +142,109 @@ def test_the_loop_checks_the_scenario_and_after_an_acceptance_failure_the_one_it
         "Si el intento anterior falló en otro escenario, compruébalo también.\n"
     )
     assert loop_rule(None, after_acceptance=True) == ""
+
+
+_CHECK = "uv run x -k test_iva_001"
+_LOOP = (
+    f"- Mientras trabajas, comprueba el escenario con `{_CHECK}`; si no selecciona ningún "
+    "test, usa la aceptación entera.\n"
+)
+_TOLD = (
+    "- La aceptación entera tarda ahora unos 67 s, y Lictor la ejecuta cuando termines. "
+    "Ejecútala una sola vez, al final"
+)
+_AGAIN = " Si el intento anterior falló en otro escenario, compruébalo también."
+_WAY_OUT = " Solo si esa orden no selecciona ningún test, usa la aceptación entera, una vez."
+
+
+@pytest.mark.parametrize(
+    ("cost", "told"),
+    [
+        (None, None),
+        (0, None),
+        (COST_TOLD_MS - 1, None),
+        (COST_TOLD_MS, 10),
+        (66_499, 66),
+        (66_500, 67),
+    ],
+)
+def test_the_cost_is_told_from_ten_seconds_rounded(cost: int | None, told: int | None) -> None:
+    """0.38.0: below `COST_TOLD_MS` there is nothing to save, and the prompt stays as it was."""
+    assert told_seconds(cost) == told
+
+
+@pytest.mark.parametrize(
+    ("check", "after", "cost", "expected"),
+    [
+        # No cost to tell: the line of 0.37.0, byte for byte.
+        (_CHECK, False, None, _LOOP),
+        (_CHECK, False, COST_TOLD_MS - 1, _LOOP),
+        (None, False, 9_000, ""),
+        (None, True, None, ""),
+        # From ten seconds: once, at the end; with the scenario's order while it works.
+        (
+            _CHECK,
+            False,
+            67_000,
+            f"{_TOLD}; mientras trabajas, comprueba el escenario con `{_CHECK}`; si no "
+            "selecciona ningún test, usa la aceptación entera.\n",
+        ),
+        (
+            _CHECK,
+            True,
+            67_000,
+            f"{_TOLD}; mientras trabajas, comprueba el escenario con `{_CHECK}`; si no "
+            f"selecciona ningún test, usa la aceptación entera.{_AGAIN}\n",
+        ),
+        (None, False, 67_000, f"{_TOLD}.\n"),
+        (None, True, 67_000, f"{_TOLD}.\n"),
+    ],
+)
+def test_the_loop_tells_what_the_whole_acceptance_costs(
+    check: str | None, after: bool, cost: int | None, expected: str
+) -> None:
+    assert loop_rule(check, after, cost) == expected
+
+
+@pytest.mark.parametrize(
+    ("cost", "whole", "check", "after", "expected"),
+    [
+        (67_000, True, _CHECK, False, ""),
+        # Without an order for its scenario the agent keeps the whole one: nothing changes.
+        (67_000, False, None, False, ""),
+        (
+            67_000,
+            False,
+            _CHECK,
+            False,
+            f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{_CHECK}`. "
+            "No ejecutes la aceptación entera: tarda unos 67 s y Lictor la ejecuta cuando "
+            f"termines. Si rompes otro escenario, lo sabrás en el siguiente intento.{_WAY_OUT}\n",
+        ),
+        (
+            None,
+            False,
+            _CHECK,
+            True,
+            f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{_CHECK}`. "
+            "No ejecutes la aceptación entera: Lictor la ejecuta cuando termines. Si rompes "
+            f"otro escenario, lo sabrás en el siguiente intento.{_WAY_OUT}{_AGAIN}\n",
+        ),
+        (
+            5_000,
+            False,
+            _CHECK,
+            False,
+            f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{_CHECK}`. "
+            "No ejecutes la aceptación entera: Lictor la ejecuta cuando termines. Si rompes "
+            f"otro escenario, lo sabrás en el siguiente intento.{_WAY_OUT}\n",
+        ),
+    ],
+)
+def test_the_whole_acceptance_turned_off_replaces_the_loop_only_with_an_order(
+    cost: int | None, whole: bool, check: str | None, after: bool, expected: str
+) -> None:
+    assert whole_rule(cost, whole, check, after) == expected
 
 
 def test_the_guarded_tests_are_told_apart_from_the_greens() -> None:

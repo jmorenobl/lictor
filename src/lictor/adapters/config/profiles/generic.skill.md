@@ -20,6 +20,10 @@ Para cualquier lenguaje que deje un informe JUnit (Go, Node, Python sin `uv` o s
   comprobación, lo que en un proyecto grande cuesta minutos por llamada. No decide nada: la
   verificación ejecuta siempre la aceptación entera. Necesita una regla por prefijo en
   `agent_tools`, o `doctor` avisa.
+- **`acceptance.agent_whole: false` quita al implementador la aceptación entera** y le deja la
+  de su escenario, que necesita `agent_select`; sin ella no tiene efecto y `doctor` avisa. Es un
+  experimento de la persona, no del perfil: si rompe otro verde lo verá la verificación y le
+  costará un intento. Desde 10 s el prompt dice cuánto tarda la aceptación entera.
 - **Los stubs fallan con el texto `lictor: no implementado` y llevan sus constantes**, con la
   firma del código terminado. La línea que falla va sola dentro de su función, y acaba con un
   comentario `lictor-impostor: <A> | <B>`: dos sentencias que la sustituyen devolviendo dos
@@ -225,9 +229,12 @@ nada cambia.
 - Un servicio que necesita alguna orden arranca una vez en HEAD antes del primer intento: si no
   arranca, `doctor` y el run salen con 10. Si el servicio aún no existe en HEAD, no lo declares
   todavía en `needs`.
-- `acceptance` del proyecto sustituye a la del perfil entera: con `needs`, copia también su `run`.
+- `needs` va junto a lo demás que ya escribes en `acceptance`.
 - Un control con `agent_fix` no puede tener `needs` (el arreglo corre en un clon aparte, sin
-  servicios).
+  servicios), ni el control de la API (su base se mide en otro clon).
+- En la copia del agente no hay servicio ni variable: si las órdenes que ejecuta mientras trabaja
+  (la de su escenario, la aceptación entera) lo necesitan, que tus tests arranquen el suyo cuando
+  falte `LICTOR_SERVICE_API_PORT_HTTP`, como antes de declararlo.
 
 **Tests de la persona que esperan a un escenario** (el patrón de la skill de Lictor): valen si el
 JUnit de la orden de la persona conserva el motivo del salto (`lictor: espera a <ID>`) en el

@@ -164,6 +164,7 @@ from lictor.domain.run_branches import (
     uncommitted_left_out,
     unseen_commits_note,
 )
+from lictor.domain.run_stage import run_stage_failed_ids
 from lictor.domain.run_standing import (
     Awaiting,
     LeftoversKnown,
@@ -184,6 +185,7 @@ from lictor.domain.run_standing import (
     unlinked_note,
 )
 from lictor.domain.services import stop_forced
+from lictor.domain.stages import run_stage_failed, with_sentence
 from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
 from lictor.domain.verdicts import Passed
@@ -583,6 +585,7 @@ def check(
                         timeout_s=config.acceptance.timeout_s,
                         failure_exit_codes=tuple(config.acceptance.failure_exit_codes),
                         needs=tuple(config.acceptance.needs),
+                        budget_s=config.acceptance.budget_s,
                     ),
                     levels=[lvl.strip() for lvl in level.split(",")] if level else None,
                     control_ids=control or None,
@@ -653,6 +656,7 @@ def _check_output(check: CheckProjectResult, only_here: Collection[str]) -> list
     """
     lines = [f"{added.sentence}." for added in check.added]
     failures = {failure.id: failure for failure in check.failures}
+    budgets = _budget_output(check)
     for entry in check.controls:
         name = entry.control.id
         stage = " (solo en check)" if name in only_here else ""
@@ -660,13 +664,23 @@ def _check_output(check: CheckProjectResult, only_here: Collection[str]) -> list
         shown = _check_lines(name, stage, entry, check.controls)
         if isinstance(entry.outcome, Executed) and name in failures:
             shown = _with_failure(shown, failures[name], entry.outcome.ran, entry.outcome)
-        lines += [*shown, *_waiting_output(entry)]
+        lines += [*shown, *budgets.get(name, []), *_waiting_output(entry)]
     if check.acceptance is not None:
         shown = _acceptance_lines(check)
         if ACCEPTANCE_ID in failures:
             shown = _with_failure(shown, failures[ACCEPTANCE_ID], check.acceptance.ran, None)
-        lines += shown
+        lines += [*shown, *budgets.get(ACCEPTANCE_ID, [])]
     return lines
+
+
+def _budget_output(check: CheckProjectResult) -> dict[str, list[str]]:
+    """What went above its budget, under its control's line (0.38.0); one that failed by it
+    already says both runs in its failure."""
+    return {
+        over.control_id: [f"  ⚠ {line}"]
+        for over in check.over_budget
+        if (line := over.line()) is not None
+    }
 
 
 def _waiting_output(entry: ControlEntry) -> list[str]:
@@ -1100,7 +1114,12 @@ def _paused_stop(
     extra: dict[str, Any] | None = None,
 ) -> int:
     """Tell and record why a run paused, with the conflict its driver was sealed with (N1) and
-    what the person decided on it, and rebuild `report.md`, which the reason points to (P5)."""
+    what the person decided on it, and rebuild `report.md`, which the reason points to (P5).
+
+    A pause after the check at the run's end tells its failure (0.38.0): a pause is no exit, and
+    names no control left unchecked, but what failed over HEAD's tree is already known.
+    """
+    reason = _with_run_stage_failure(runtime, reason, values)
     sealed, decision = values.get("sealed_conflict"), values.get("conflict_decision")
     # Recorded first: the terminal's line of the pause (`⏸`) heads what it says (M7).
     _record_stop(runtime, run_id, code, with_decided_conflict(reason, sealed, decision), extra)
@@ -1109,6 +1128,17 @@ def _paused_stop(
         BuildReportRequest(project_root=runtime.graph_context.project_root, run_id=run_id)
     )
     return code
+
+
+def _with_run_stage_failure(runtime: BootstrapResult, reason: str, values: Any) -> str:
+    """The reason with the failure of the run's end over HEAD's tree, if any: one rule,
+    `run_stage_failed_ids`. Without that check in the state, no question to git."""
+    record = values.get("run_stage") if values else None
+    if not record:
+        return reason
+    vcs = runtime.graph_context.vcs
+    failed = run_stage_failed_ids(record, vcs.get_tree(vcs.get_head_sha()))
+    return with_sentence(reason, run_stage_failed(failed)) if failed else reason
 
 
 def _finished_exit_code(values: Any) -> int:

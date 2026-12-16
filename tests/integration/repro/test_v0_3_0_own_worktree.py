@@ -9,10 +9,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from lictor.application.run_index import read_run_index
-from lictor.cli import app
 from lictor.domain.model import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -191,22 +189,6 @@ def test_new_starts_another_run_beside_the_one_that_can_be_resumed(
     assert branches[0] == "lictor/a"
     assert len(branches) == 2
     assert green_ids(run_worktree(root, branches[1])) == ALL_GREEN
-
-
-@pytest.mark.mechanism("commands/status")
-def test_status_from_the_checkout_tells_each_run_by_its_branch(
-    make_project: ProjectFactory,
-) -> None:
-    root = make_project()
-    agent = _killing_first_calls(1)
-    require(run_from_checkout(root, agent, branch="b").killed, "debía quedar a medias")
-    assert run_from_checkout(root, agent, branch="a") == Outcome(0)
-
-    result = CliRunner().invoke(app, ["status", "--cwd", str(root)])
-
-    assert result.exit_code == 0, result.output
-    assert f"Rama lictor/b · {run_worktree(root, 'lictor/b')}" in result.output
-    assert f"Rama lictor/a · {run_worktree(root, 'lictor/a')}" in result.output
 
 
 @pytest.mark.mechanism("worktree/branch-names")

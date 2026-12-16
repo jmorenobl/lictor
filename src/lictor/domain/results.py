@@ -451,6 +451,15 @@ def verification_duration(
     return sum(durations)
 
 
+def whole_acceptance_ms(acceptance: AcceptanceRun | None) -> int | None:
+    """How long a whole run of the acceptance took, for the agent's prompt (0.38.0), or None
+    when there was none or it didn't end: a cut or crashed suite says nothing of its cost."""
+    if acceptance is None or isinstance(acceptance.judgement, Crashed):
+        return None
+    execution = acceptance.ran.execution
+    return None if execution.timed_out else execution.duration_ms
+
+
 # The journal's projection of each result, and how it reads back.
 
 type JudgementKind = Literal["judged", "unjudged"]
@@ -476,6 +485,8 @@ class RecordedRun:
     duration_ms: int
     timed_out: bool
     output_path: str
+    # The suite's budget it ran with (0.38.0), kept so the report needn't read today's config.
+    budget_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -581,13 +592,21 @@ def _skipped_record(cases: Sequence[TestCaseResult]) -> dict[str, object]:
     return {"skipped_cases": [{"name": case.name, "reason": case.message} for case in skipped]}
 
 
-def _run_record(ran: Ran) -> dict[str, object]:
+def _run_record(ran: Ran, budget_s: int | None = None) -> dict[str, object]:
+    """How a command ended; its budget only when it has one, so a record without is as before."""
+    budget = {} if budget_s is None else {"budget_s": budget_s}
     return {
         "exit_code": ran.execution.exit_code,
         "duration_ms": ran.execution.duration_ms,
         "timed_out": ran.execution.timed_out,
         "output_path": ran.log,
+        **budget,
     }
+
+
+def _budget(entry: ControlEntry) -> int | None:
+    """The suite budget of an entry's control: only a command has one."""
+    return entry.control.budget_s if isinstance(entry.control, CommandControl) else None
 
 
 def control_record(entry: ControlEntry) -> dict[str, object]:
@@ -599,7 +618,7 @@ def control_record(entry: ControlEntry) -> dict[str, object]:
         case NotExecuted(reason=reason):
             return {"outcome": "not_executed", "mode": mode, "reason": reason}
         case Executed(ran=ran, judgement=judged):
-            record = {"outcome": "executed", "mode": mode, **_run_record(ran)}
+            record = {"outcome": "executed", "mode": mode, **_run_record(ran, _budget(entry))}
             if isinstance(judged, Unjudged):
                 return {**record, "judgement": "unjudged", "changes": list(judged.changes)}
             verdict = judged.verdict
@@ -725,11 +744,14 @@ def _complexity_from(raw: object) -> RecordedComplexity | None:
     return RecordedComplexity(limit, over, excess, peak)
 
 
-def acceptance_record(acceptance: AcceptanceRun | None) -> dict[str, object] | None:
-    """What the journal keeps of the acceptance, or None if the verification stopped before it."""
+def acceptance_record(
+    acceptance: AcceptanceRun | None, budget_s: int | None = None
+) -> dict[str, object] | None:
+    """What the journal keeps of the acceptance, or None if the verification stopped before it;
+    with the suite's budget it ran with, if it has one (0.38.0)."""
     if acceptance is None:
         return None
-    record = _run_record(acceptance.ran)
+    record = _run_record(acceptance.ran, budget_s)
     match acceptance.judgement:
         case Unjudged(changes=changes):
             return {**record, "judgement": "unjudged", "changes": list(changes)}
@@ -775,7 +797,7 @@ def _ran_from(raw: Mapping[str, object]) -> RecordedRun | None:
         return None
     if not isinstance(timed_out, bool):
         return None
-    return RecordedRun(exit_code, duration, timed_out, output_path)
+    return RecordedRun(exit_code, duration, timed_out, output_path, _int(raw, "budget_s"))
 
 
 def _changes(raw: object) -> tuple[str, ...] | None:

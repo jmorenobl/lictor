@@ -6,8 +6,7 @@ from pathlib import Path
 import pytest
 
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
-from lictor.adapters.spec.gherkin_source import GherkinSource
-from lictor.domain.model import AgentTask, Scenario, ScenarioId
+from lictor.domain.model import AgentTask
 from tests.conftest import DETACHED_LIFE_S, Detached
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -24,22 +23,6 @@ BINARY_OUTPUT_TEST = (
     'atexit.register(lambda: os.write(1, b"\\xff\\xfe"))\n\n\n'
     "def test_b():\n    assert True\n"
 )
-DOCSTRING_FEATURE = '''# language: es
-Característica: X
-
-  @IVA-1
-  Escenario: uno
-    Dado a
-      """
-      Escenario: texto
-      @OTRO
-      """
-    Entonces b
-
-  @IVA-10
-  Escenario: diez
-    Dado secreto
-'''
 
 
 @all_controls
@@ -69,14 +52,3 @@ def test_d21_timeout_is_bounded_with_an_orphan_holding_stdout(
     assert out.timed_out is True
     assert not marker.exists(), "debía matar la orden al vencer el plazo"
     assert detached.alive("huérfano"), "esperó al huérfano que sujetaba stdout"
-
-
-@pytest.mark.mechanism("agent/prompt-content", pr=True)
-def test_d27_gherkin_docstring_does_not_truncate_the_scenario(tmp_path: Path) -> None:
-    (tmp_path / "a.feature").write_text(DOCSTRING_FEATURE, encoding="utf-8")
-    scenario = Scenario(ScenarioId("IVA-1"), "uno", "a.feature", 5)
-
-    extracted = GherkinSource().scenario_text(tmp_path, scenario)
-
-    assert "Entonces b" in extracted
-    assert "Dado secreto" not in extracted

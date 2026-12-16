@@ -709,6 +709,8 @@ class TestCaseResult:
     properties: Mapping[str, str] = field(default_factory=dict)
     # The `type` a report gives a skip: an expected failure is also reported as one (ADR-0026).
     skip_type: str | None = None
+    # How long the case took, as its report says; absent, unreadable or negative is None, never 0.
+    seconds: float | None = None
 
     @property
     def failure_kind(self) -> str:

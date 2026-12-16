@@ -124,6 +124,11 @@ próxima versión de pytest que salte al importar un fichero del driver, al reco
 use el proyecto: si cambia `acceptance.run` (otra carpeta, `-n auto`), lo hereda igual. Si sus tests
 no se llaman `test_<id>`, escribe otro selector en `lictor.json` o `"agent_select": null`, y el
 agente usará la aceptación entera. La verificación ejecuta siempre la aceptación entera.
+Cuando la aceptación tarda 10 s o más, el prompt dice cuánto y pide ejecutarla una sola vez, al
+final. Con `"agent_whole": false` en `acceptance`, el implementador ni la ejecuta ni la tiene en su
+lista: comprueba solo su escenario, y si rompe otro verde lo ve la verificación, a costa de un
+intento. Lo decide la persona; sin `agent_select` no tiene efecto y `doctor` avisa. Lo que
+`acceptance` no escribe sigue siendo lo del perfil: basta con ese campo, sin copiar `run`.
 
 **`lint` y `format` miran todo el proyecto**, también ficheros de la persona y los bloques de código
 de los `.md` (ruff los formatea). Si fallan en HEAD por un fichero fuera de `paths.writable`, solo
@@ -176,7 +181,7 @@ nada cambia.
   }
 ],
 "controls": [{"id": "integracion", "level": "L2", "run": "...", "report": "junit", "needs": ["api"]}],
-"acceptance": {"run": "...", "needs": ["api"]}
+"acceptance": {"needs": ["api"]}
 ```
 
 - El puerto llega a las órdenes por la variable `LICTOR_SERVICE_API_PORT_HTTP` (en mayúsculas
@@ -192,9 +197,13 @@ nada cambia.
 - Un servicio que necesita alguna orden arranca una vez en HEAD antes del primer intento: si no
   arranca, `doctor` y el run salen con 10. Si el servicio aún no existe en HEAD, no lo declares
   todavía en `needs`.
-- `acceptance` del proyecto sustituye a la del perfil entera: con `needs`, copia también su `run`.
+- `acceptance.needs` se escribe solo: lo demás de `acceptance`, su `run` incluido, sigue siendo lo
+  del perfil.
 - Un control con `agent_fix` no puede tener `needs` (el arreglo corre en un clon aparte, sin
-  servicios).
+  servicios), ni el control de la API (su base se mide en otro clon).
+- En la copia del agente no hay servicio ni variable: si las órdenes que ejecuta mientras trabaja
+  (la de su escenario, la aceptación entera) lo necesitan, que tus tests arranquen el suyo cuando
+  falte `LICTOR_SERVICE_API_PORT_HTTP`, como antes de declararlo.
 - El impostor de la interfaz no entra en el servicio: lo que solo corre ahí no lo prueba, y lo
   afirma una persona; `doctor` lo avisa.
 
@@ -528,6 +537,14 @@ de base de datos, escrita a mano): su ruta exacta en `paths.protected`, aunque e
 multiplica por los intentos del hito (`report.md` da la duración de cada verificación). En
 `lictor check`, lo lento o lo que el agente no puede cambiar: mutación, auditoría de dependencias,
 `max_skipped` de los tests de la persona, y `suite` (todos los tests juntos), que el perfil ya trae.
+Al final del run, una vez (`"stage": "run"`): lo lento que no falla en los intentos y que el agente
+no necesita ver; si falla ahí, el run sale con 20, ningún escenario se culpa y lo arregla la
+persona. Ningún control del perfil va ahí, y `report.md` lo propone cuando lo mide. `unit` no puede
+ir solo, porque `coverage` lee su ejecución: van los dos
+(`{"id": "unit", "stage": "run"}, {"id": "coverage", "stage": "run"}`), y entonces el agente deja
+de tener en cada intento los tests unitarios y el mínimo de cobertura, y `report.md` nunca lo
+propone por sí solo. Proponlo solo cuando `unit` pesa en «Duración de los controles» y no falla, y
+la persona lo acepta sabiendo eso. El control `api` no puede ir ahí.
 Fuera de Lictor, en la CI: otros motores de base de datos y servicios (`doctor` los cuenta en «Tests
 de la CI»); `suite` también los recoge, en el entorno vacío de la verificación, así que al adoptar
 ejecuta `lictor check --control suite`: si falla porque falta un servicio, acota su `run` (por
@@ -536,7 +553,7 @@ desactívalo, y explícale a la persona por qué. Las versiones de las dependenc
 entre hitos, en un commit de la persona, nunca durante un run.
 
 **Cuándo corre cada control:** los del perfil (`lint`, `format`, `types`, `unit` y `coverage`) van
-en cada intento, y `suite`, solo en `lictor check`. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice
+en cada intento, y `suite`, solo en `lictor check`; ninguno al final del run. Los que bloquean tienen que pasar en HEAD antes del primer run: si `doctor` dice
 «Los controles pasan en HEAD» con ✗, es del proyecto (un proyecto sin formatear se formatea en un
 commit de la persona, o se desactiva `format`). Si la persona añade una mutación (por ejemplo, con `mutmut`) o una auditoría de
 dependencias (`pip-audit`), propón `"stage": "check"`: la mutación es demasiado lenta para cada

@@ -363,7 +363,10 @@ ejecutar, y el run lo salta.
      tests de todos; y el de cualquier papel cuando «Turnos del agente» de `report.md` avisa de
      llamadas cerca de su límite. Cambiarlo no impide reanudar un run en pausa.
    - **Cuándo corre cada control** (`stage`). Por defecto, `"attempt"`: en cada intento de un
-     run, y el agente recibe su fallo. Con `"stage": "check"` el run no lo ejecuta y solo corre en
+     run, y el agente recibe su fallo. Con `"stage": "run"` no corre en los intentos: el run lo
+     ejecuta una vez cuando termina, sobre su último HEAD, y si falla sale con 20 sin culpar a
+     ningún escenario. Propón `run` para un control lento que nunca falla en los intentos (`report.md`
+     lo sugiere cuando lo mide). Con `"stage": "check"` el run no lo ejecuta y solo corre en
      `lictor check`. Propón `check` cuando el agente no necesita ver el fallo para corregir su
      trabajo: porque el control es demasiado lento para cada intento, o porque el agente no
      puede cambiar lo que comprueba (las dependencias, por ejemplo). Lo que el agente tiene que
@@ -372,6 +375,11 @@ ejecutar, y el run lo salta.
        `lictor doctor` lo recuerda con un ⚠;
      - si `lictor check` falla después de un run, los escenarios siguen en verde y el arreglo es
        suyo, como una CI que falla después de fusionar.
+   - **Lo que debería tardar la suite** (`budget_s`, en un control o en `acceptance`), si la
+     persona quiere vigilarlo: al menos el doble de la mediana de «Duración de los controles» de
+     `report.md`, y menor que `timeout_s`. Un run nunca falla por él: lo avisa y lo cuenta;
+     `lictor check` con el hito cerrado falla tras dos ejecuciones por encima. «Pirámide de tests»
+     de `report.md` dice cuántos tests y segundos tiene cada capa y cuáles cuestan más.
 2. Pide a la persona que haga el commit: el run parte del último commit, y lo que no esté
    confirmado no entra. Conviene commitear también `.claude/skills/lictor/`: el esbozo lo comparte
    el equipo y el agente de Lictor no lo carga.

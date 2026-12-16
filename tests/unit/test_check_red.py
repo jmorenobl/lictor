@@ -2082,6 +2082,32 @@ def test_check_red_rejects_a_scenario_executed_from_another_file(tmp_path: Path)
     spec_source.write_seal.assert_not_called()
 
 
+def test_d11_m4_a_test_that_executes_no_scenario_is_named_in_the_rejection_and_its_file(
+    tmp_path: Path,
+) -> None:
+    """d11 and M4 of phase 2: IVA-002 has a test that executes no scenario. The rejection, its
+    event and the file of its full error name the scenario no test executes, so the driver's next
+    attempt hears it (`test_graph.py` carries `last_error` to that call)."""
+    report = _suite(
+        _linked_xml("test_iva_001", "IVA-001", "features/iva.feature", "not_implemented"),
+        '<testcase name="test_otro"><failure message="NotImplementedError"/></testcase>',
+    )
+    use_case, request, event_log, spec_source, _ = _real_check(
+        tmp_path, report, 1, link="scenario", scenario_files=_FILES
+    )
+
+    result = use_case.execute(request)
+
+    missing = "Ningún test ejecuta el escenario 'IVA-002'"
+    assert result.ok is False
+    assert missing in (result.last_error or "")
+    event = _rejection(event_log)
+    assert (event.data["attempt"], event.data["reason"]) == (1, "mapeo")
+    assert missing in str(event.data["error"])
+    assert missing in (tmp_path / str(event.data["error_path"])).read_text(encoding="utf-8")
+    spec_source.write_seal.assert_not_called()
+
+
 def test_check_red_impostors_map_by_the_scenario_s_own_file(tmp_path: Path) -> None:
     def suite(first: str, second: str) -> tuple[str, int]:
         return (
@@ -2810,6 +2836,41 @@ def test_check_red_tells_only_the_person_why_a_test_couldn_t_be_judged(tmp_path:
     assert "Lictor no pudo comprobar" not in error
     full = (tmp_path / str(rejection.data["error_path"])).read_text(encoding="utf-8")
     assert "Lictor no pudo comprobar IVA-002: lo que la interfaz" in full
+    spec_source.write_seal.assert_not_called()
+
+
+def test_e11_a_new_test_that_passes_without_the_interface_is_the_only_one_named(
+    tmp_path: Path,
+) -> None:
+    """e11 of phase 2: IVA-003's new test passes at the red and never calls the interface. The
+    rejection names it, to fix, and none of the legitimate reds beside it."""
+    reds = (
+        _stepped_xml("test_iva_001", "assertion", "then"),
+        _stepped_xml("test_iva_002", "assertion", "then"),
+    )
+    passes = _suite(*reds, _stepped_xml("test_iva_003"))
+    reports = {mode: (passes, 1) for mode in ("red", "control", "mas", "menos")}
+    use_case, request, event_log, spec_source, _, _ = _interface_check(
+        tmp_path, reports, all_scenario_ids=("IVA-001", "IVA-002", "IVA-003")
+    )
+    assert isinstance(use_case.history, MagicMock)
+    use_case.history.classify.side_effect = lambda current: dict.fromkeys(current, "new")
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    rejection = _rejection(event_log)
+    assert (rejection.data["attempt"], rejection.data["reason"]) == (1, "escenarios")
+    assert rejection.data["scenarios"] == {
+        "IVA-001": {"verdict": "accepted", "kind": "red"},
+        "IVA-002": {"verdict": "accepted", "kind": "red"},
+        "IVA-003": {"verdict": "to_fix", "kind": "interface_fixable"},
+    }
+    error = result.last_error or ""
+    assert error == rejection.data["error"]
+    assert "test_iva_003" in error
+    for legitimate in ("test_iva_001", "IVA-001", "test_iva_002", "IVA-002"):
+        assert legitimate not in error, legitimate
     spec_source.write_seal.assert_not_called()
 
 

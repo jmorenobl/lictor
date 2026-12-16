@@ -2,10 +2,11 @@
 
 import contextlib
 import dataclasses
+import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,6 +15,8 @@ from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, project_harness
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.spec.gherkin_source import GherkinSource
+from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
@@ -40,6 +43,7 @@ from lictor.domain.model import (
     PreconditionProblem,
     Scenario,
     ScenarioId,
+    TestCaseResult,
     TreeEntry,
     TurnLimits,
 )
@@ -47,7 +51,7 @@ from lictor.domain.project_harness import HARNESS_CHECK, PROMPT_UNCOUNTED
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.reports import ApiReport, ApiSymbol
+from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
 from lictor.domain.rules import NO_COMMITS, precondition_exit_code
 from lictor.domain.services import Consumer, Service
 from lictor.domain.survey import (
@@ -58,6 +62,7 @@ from lictor.domain.survey import (
     SurveyReport,
 )
 from tests.environments import PlainEnvironment
+from tests.readers import all_readers
 
 HEALTHY = Health(ok=True, cli_version="2.1.0", auth_status="subscription")
 NAMES = [
@@ -1296,6 +1301,26 @@ def test_what_every_attempt_runs_is_granted_and_an_opt_out_is_not_warned_of(
     )
 
 
+def test_the_whole_acceptance_turned_off_without_an_order_is_told_in_the_agents_commands(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """0.38.0: without an order for the scenario `agent_whole` false does nothing, and `doctor`
+    says so; with one, nothing is told."""
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.proof = _BARE
+    parts.use_case.acceptance_run = "gotestsum --junitfile {out} -- ./acceptance/..."
+    parts.use_case.agent_tools = ["Bash(gotestsum:*)"]
+    parts.use_case.agent_whole = False
+
+    blind = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))
+    parts.use_case.acceptance_select = "-run {scenario_name}"
+    narrowed = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))
+
+    [told] = _by_name(blind)[preconditions.AGENT_COMMANDS].warnings
+    assert told.startswith("acceptance.agent_whole es false, pero el agente no tiene orden")
+    assert preconditions.AGENT_COMMANDS not in _by_name(narrowed)
+
+
 def test_a_proved_level_with_nothing_missing_passes_saying_it(
     tmp_path: Path, bin_dir: Path
 ) -> None:
@@ -1584,6 +1609,249 @@ def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: P
     [warning] = _by_name(report)[HARNESS_CHECK].warnings
     assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
     assert report.ignored_allow == {".claude/settings.local.json": 3}
+
+
+# The controls of the run's end (0.38.0, amendment of ADR-0007).
+
+
+def _head(report: PreconditionsReport) -> PreconditionCheck:
+    [head] = [c for c in report.checks if c.name == preconditions.HEAD_CONTROLS]
+    return head
+
+
+def _run_control(control_id: str, report: str = "exit-code") -> CommandControl:
+    run = f"herramienta {control_id} {{out}}" if report == "junit" else f"herramienta {control_id}"
+    return CommandControl(control_id, "L2", run, cast(ReportFormat, report), stage="run")
+
+
+def test_head_runs_the_blocking_controls_of_every_attempt_and_of_the_runs_end(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.head_controls = [_blocking("lint")]
+    parts.use_case.run_controls = [_run_control("unit")]
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.ensure.return_value = None
+
+    def run(cmd: Sequence[str], cwd: Path, timeout_s: int, *_: object) -> CommandOutput:
+        return CommandOutput(returncode=1 if cmd[1] == "unit" else 0, stdout="", stderr="")
+
+    parts.environment.run.side_effect = run
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    ran = [call.args[0][1] for call in parts.environment.run.call_args_list]
+    assert ran == ["lint", "unit"]
+    [problem] = _head(report).problems
+    assert "El control 'unit' no pasa en HEAD" in problem.message
+
+
+def test_a_run_control_where_a_persons_test_waits_stops_the_run_with_10(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """Invariant 4: that test is part of its scenario's green, which only an attempt gives."""
+    parts = _with_contract(tmp_path, bin_dir)
+    _specified(parts, "A-1", "A-2")
+    parts.use_case.run_controls = [_run_control("unit", "junit")]
+    parts.use_case.readers = all_readers()
+    parts.environment.ensure.return_value = None
+    waiting = (
+        '<testsuites><testsuite><testcase name="t" classname="tests.test_a">'
+        '<skipped type="pytest.skip" message="lictor: espera a A-2"/></testcase>'
+        "</testsuite></testsuites>"
+    )
+
+    def run(cmd: Sequence[str], cwd: Path, timeout_s: int, *_: object) -> CommandOutput:
+        Path(cmd[2]).write_text(waiting, encoding="utf-8")
+        return CommandOutput(returncode=0, stdout="", stderr="")
+
+    parts.environment.run.side_effect = run
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert [p.message for p in _head(report).problems] == [
+        "El control unit tiene tests que esperan a A-2: déjalo en `attempt`, o pon esos tests "
+        "en un control de `attempt`."
+    ]
+    assert precondition_exit_code(report.problems) == 10
+
+
+def test_doctor_tells_the_runs_end_controls_with_a_tick_never_a_warning(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.run_controls = [_run_control("unit")]
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
+
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.warnings == ()
+    assert moment.detail is not None
+    assert moment.detail.startswith("unit corre una vez al final del run")
+
+
+# The suite's budget and the measured pyramid on HEAD (0.38.0): facts, never a problem.
+
+
+def _head_timed(
+    tmp_path: Path, bin_dir: Path, controls: list[CommandControl], duration_ms: int
+) -> PreconditionsReport:
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.head_controls = controls
+    readers = MagicMock(spec=ReportReaders)
+    readers.junit = MagicMock()
+    readers.junit.read.return_value = JUnitReport(
+        (TestCaseResult("test_a", seconds=1.5), TestCaseResult("test_b"))
+    )
+    parts.use_case.readers = readers
+    parts.environment.ensure.return_value = None
+    parts.environment.run.return_value = CommandOutput(
+        returncode=0, stdout="", stderr="", duration_ms=duration_ms
+    )
+    return parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+
+def test_doctor_tells_a_control_above_its_budget_on_head_and_stops_nothing(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    lint = replace(_blocking("lint"), budget_s=30)
+
+    report = _head_timed(tmp_path, bin_dir, [lint], 41_000)
+
+    [budget] = [c for c in report.checks if c.name == preconditions.SUITE_BUDGET]
+    assert budget.problems == ()
+    assert budget.warnings == (
+        "lint tardó 41 s, por encima de su presupuesto de la suite de 30 s: un run no falla "
+        "por ello; `lictor check`, con el trabajo cerrado, sí",
+    )
+    [head] = [c for c in report.checks if c.name == preconditions.HEAD_CONTROLS]
+    assert head.problems == ()
+
+
+def test_doctor_says_a_control_within_its_budget_with_its_figure(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    lint = replace(_blocking("lint"), budget_s=30)
+
+    report = _head_timed(tmp_path, bin_dir, [lint], 4_000)
+
+    [budget] = [c for c in report.checks if c.name == preconditions.SUITE_BUDGET]
+    assert budget.detail == "lint 4 s de 30 s"
+    assert budget.warnings == ()
+
+
+def test_without_budgets_or_tests_doctor_adds_nothing(tmp_path: Path, bin_dir: Path) -> None:
+    report = _head_timed(tmp_path, bin_dir, [_blocking("lint")], 41_000)
+
+    names = [c.name for c in report.checks]
+    assert preconditions.SUITE_BUDGET not in names
+    assert preconditions.PYRAMID not in names
+    assert names[-1] == preconditions.HEAD_CONTROLS
+
+
+def test_doctor_tells_the_layers_of_heads_junit_controls(tmp_path: Path, bin_dir: Path) -> None:
+    unit = CommandControl(id="unit", level="L2", run="herramienta unit {out}", report="junit")
+
+    report = _head_timed(tmp_path, bin_dir, [unit], 1_000)
+
+    [pyramid] = [c for c in report.checks if c.name == preconditions.PYRAMID]
+    assert pyramid.detail == "unit 2 tests en 1,5 s"
+
+
+# F07 of 0.2.0: `doctor` checks the features with the rule `load_spec` uses, every problem at once.
+# Real features and a real repository: the repro cases of `test_v0_2_0_doctor_features.py` but the
+# run's refusal came down here.
+_IVA = (
+    "# language: es\nCaracterística: IVA\n\n  @IVA-001\n  Escenario: General\n"
+    "    Dado una factura con importe 100\n    Entonces el total es 121\n"
+)
+_BROKEN = (
+    "# language: es\nCaracterística: IVA\n\n"
+    "  @IVA-001\n  Escenario: General\n    Dado un importe\n    Entonces 121\n\n"
+    "  @IVA-001\n  Escenario: Repetido\n    Dado un importe\n    Entonces 121\n\n"
+    "  Escenario: Sin ID\n    Dado un importe\n    Entonces 121\n\n"
+    "  @IVA-004\n  Esquema del escenario: Varios\n    Dado un importe <i>\n    Entonces <t>\n\n"
+    "    Ejemplos:\n      | i | t |\n      | 1 | 2 |\n"
+)
+_DRAFT = "# language: es\n# pendiente\n"
+_NO_SCENARIOS = "# language: es\nCaracterística: Pendiente\n"
+
+
+def _doctor_features(
+    tmp_path: Path, bin_dir: Path, features: dict[str, str]
+) -> dict[str, PreconditionCheck]:
+    root = tmp_path / "proyecto"
+    for name, text in features.items():
+        (root / "features").mkdir(parents=True, exist_ok=True)
+        (root / "features" / name).write_text(text, encoding="utf-8")
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "Ana"],
+        ["config", "user.email", "ana@example.com"],
+        ["add", "-A"],
+        ["commit", "-q", "--allow-empty", "-m", "features"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    parts = _parts(root, bin_dir)
+    parts.use_case.vcs = GitCli(root)
+    parts.use_case.spec_source = GherkinSource()
+    request = PreconditionsRequest(run_id="r1", environment="none", features=True)
+    return {check.name: check for check in parts.use_case.execute(request).checks}
+
+
+def _read(texts: Sequence[str], expected: Sequence[str]) -> bool:
+    """Each text says what was expected, followed by its fix (`test_spec_rules.py` has them
+    whole)."""
+    return len(texts) == len(expected) and all(map(str.startswith, texts, expected))
+
+
+def test_f07_doctor_lists_every_problem_of_the_features(tmp_path: Path, bin_dir: Path) -> None:
+    checks = _doctor_features(tmp_path, bin_dir, {"iva.feature": _BROKEN, "vacio.feature": _DRAFT})
+
+    found = checks["Escenarios"]
+    assert {p.kind for p in found.problems} == {"config"}
+    assert _read(
+        [p.message for p in found.problems],
+        [
+            "features/iva.feature:10: el escenario «Repetido» usa el ID @IVA-001, que ya tiene "
+            "features/iva.feature:5",
+            "features/iva.feature:14: el escenario «Sin ID» no tiene ID",
+            "features/iva.feature:19: el escenario «Varios» es un Esquema del escenario "
+            "(Scenario Outline), que Lictor no admite",
+        ],
+    )
+    assert _read(found.warnings, ["features/vacio.feature: está vacío"])
+
+
+def test_f07_empty_features_are_warnings_and_stop_nothing(tmp_path: Path, bin_dir: Path) -> None:
+    """A draft left in `features/` demands nothing: `doctor` tells, and `load_spec` skips it
+    (`test_load_skips_an_empty_feature_file`)."""
+    drafts = {"iva.feature": _IVA, "borrador.feature": _DRAFT, "pendiente.feature": _NO_SCENARIOS}
+
+    found = _doctor_features(tmp_path, bin_dir, drafts)["Escenarios"]
+
+    assert found.problems == ()
+    assert _read(
+        found.warnings,
+        [
+            "features/borrador.feature: está vacío",
+            "features/pendiente.feature:2: la característica «Pendiente» no tiene escenarios",
+        ],
+    )
+
+
+def test_f07_only_empty_features_stop_the_run(tmp_path: Path, bin_dir: Path) -> None:
+    found = _doctor_features(tmp_path, bin_dir, {"borrador.feature": _DRAFT})["Escenarios"]
+
+    assert _read([p.message for p in found.problems], ["features/: no hay ningún escenario"])
+    assert _read(found.warnings, ["features/borrador.feature: está vacío"])
+
+
+def test_f07_valid_features_pass_and_tell_the_order_of_the_pending(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    checks = _doctor_features(tmp_path, bin_dir, {"iva.feature": _IVA})
+
+    assert (checks["Escenarios"].problems, checks["Escenarios"].warnings) == ((), ())
+    assert checks[preconditions.SCENARIO_ORDER].detail is not None
 
 
 # Services (0.38.1): their programs, what would collide or leak, and their start on HEAD (D6).

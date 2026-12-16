@@ -567,7 +567,6 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         raise pytest.UsageError(f"el servicio no contesta: {exc}") from exc
 '''
 SERVICE_PYTHON = "uv run python -I -B"
-ACCEPTANCE_RUN = "uv run pytest tests/acceptance -q --junitxml {out}"  # the profile's
 
 
 def with_service(
@@ -608,8 +607,8 @@ def with_service(
             "needs": ["api"],
         }
     )
-    # A project's `acceptance` replaces the profile's whole: its `run` goes with its `needs`.
-    config["acceptance"] = {"run": ACCEPTANCE_RUN, "needs": ["api"]}
+    # `needs` alone: the rest of `acceptance`, its `run` too, stays the profile's (0.38.0).
+    config["acceptance"] = {**config.get("acceptance", {}), "needs": ["api"]}
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     git(root, "add", "-A")
     git(root, "commit", "-qm", "chore: un servicio que necesitan un control y la aceptación")

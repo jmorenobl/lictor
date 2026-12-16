@@ -9,6 +9,7 @@ class ExitCode(IntEnum):
     INTERNAL_ERROR = 1
     PRECONDITION = 10
     SPEC_CONFLICT = 11
+    RUN_CONTROL = 20  # The work is on its branch and a control of the run's end fails
     QUARANTINED = 30
     ENVIRONMENT_UNAVAILABLE = 40  # Could not run: fix the environment; no scenario is to blame
     RATE_LIMITED = 50

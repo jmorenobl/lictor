@@ -1,7 +1,7 @@
 """BuildReport use case for generating .lictor/report.md from event log."""
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -11,6 +11,8 @@ from typing import Any, Final
 from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
 from lictor.application.person_tests_report import PersonTestsReport
 from lictor.application.ports import EventLog, TextSearch
+from lictor.application.run_stage_report import TITLE as RUN_STAGE_TITLE
+from lictor.application.run_stage_report import RunStageReport
 from lictor.application.seal import hash_file, hash_tree
 from lictor.application.spec_history import by_register
 from lictor.domain.api import break_line, describe_api
@@ -32,7 +34,7 @@ from lictor.domain.conflict_pause import (
     decision_clause,
 )
 from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
-from lictor.domain.controls import ACCEPTANCE_ID
+from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
     PROBE_CROWDED,
@@ -47,7 +49,7 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
 from lictor.domain.duplication import describe_duplication
-from lictor.domain.durations import Durations
+from lictor.domain.durations import Budgets, Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport
@@ -81,6 +83,16 @@ from lictor.domain.proof_level import (
     proof_from_record,
     unchecked_lines,
 )
+from lictor.domain.pyramid import (
+    FailedCost,
+    Pyramid,
+    TrendPoint,
+    pyramid_from_record,
+    pyramid_lines,
+    time_in_tests_line,
+    trend_of,
+    whole_run_ms,
+)
 from lictor.domain.refactor import (
     NOTHING_ADDED,
     NOTHING_OUTSIDE,
@@ -112,6 +124,7 @@ from lictor.domain.results import (
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
 from lictor.domain.services import services_report, uses_from_record
+from lictor.domain.stages import RUN_VERIFIED
 from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
@@ -886,16 +899,30 @@ def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> Tur
 
 
 def _note_durations(
-    durations: Durations,
+    info: Mapping[str, Any],
     controls: Mapping[str, RecordedControl],
     acceptance: RecordedAcceptance | None,
 ) -> None:
-    """How long each command of a verification took, the acceptance's included (S14)."""
+    """How long each command of a verification took, the acceptance's included (S14), and
+    against the suite budget it ran with (0.38.0)."""
+    durations: Durations = info["durations"]
+    budgets: Budgets = info["budgets"]
     for control_id, recorded in controls.items():
         if isinstance(recorded, RecordedExecuted):
             durations.add(control_id, recorded.ran.duration_ms)
+            budgets.add(control_id, recorded.ran.duration_ms, recorded.ran.budget_s)
     if acceptance is not None:
         durations.add(ACCEPTANCE_ID, acceptance.ran.duration_ms)
+        budgets.add(ACCEPTANCE_ID, acceptance.ran.duration_ms, acceptance.ran.budget_s)
+
+
+def _note_trend(info: dict[str, Any], acceptance: RecordedAcceptance | None) -> None:
+    """A whole acceptance that reported: how long it took, and how many greens there were."""
+    if acceptance is None or acceptance.judgement != "reported":
+        return
+    took = acceptance.ran.duration_ms
+    info["acceptance_ms"].append(took)
+    info["trend"].append(TrendPoint(len(_greens(info)), took))
 
 
 def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
@@ -1426,8 +1453,11 @@ class BuildReport:
         event_log: EventLog,
         search: TextSearch | None = None,
         writable: Sequence[str] = (),
+        controls: Sequence[Control] = (),
     ) -> None:
         self.event_log = event_log
+        # The `attempt` controls, which the suggestion of the run's end reads (0.38.0).
+        self.controls = tuple(controls)
         # Where a broken public name is still cited, outside what the agent may write (ADR-0017).
         self.search = search
         self.writable = tuple(writable)
@@ -1490,6 +1520,13 @@ class BuildReport:
         data["api_cited"] = self._cited(data["api"])
         return self._format_markdown(data)
 
+    def _suggestions(self, info: Mapping[str, Any]) -> list[str]:
+        """The `attempt` controls the run's measure says could run at its end (0.38.0)."""
+        people = info["person_tests"]
+        waited = {test.control for test in (*people.start, *(people.end or ()))}
+        runs = info["durations"].by_control()
+        return list(info["run_stage"].suggestions(self.controls, runs, waited))
+
     def _cited(self, found: tuple[str, RecordedApi] | None) -> dict[str, list[str]]:
         """Each broken name's files in HEAD outside `paths.writable`, by its last part."""
         if found is None or self.search is None:
@@ -1517,7 +1554,8 @@ class BuildReport:
             "quarantines": {},
             "released": [],  # what left its quarantine in this run (S70)
             "fixes": [],  # Lictor's fixes of an attempt (S71)
-            "failed_by_level": defaultdict(int),
+            # The failed attempts by level, and the verification each paid (0.38.0).
+            "failed_cost": FailedCost(),
             "attempts": [],
             "check_controls": [],
             "blind_spots": None,
@@ -1548,6 +1586,11 @@ class BuildReport:
             # What the services did (0.38.1): per verification, and in the red's runs.
             "service_verifications": [],
             "service_red": [],
+            # Each command against its suite budget, and the acceptance's growth (0.38.0).
+            "budgets": Budgets(),
+            "trend": [],
+            "acceptance_ms": [],
+            "pyramid": None,
             "turns": Turns(),
             "harness": HarnessReport(),
             # Every conflict the calls declared, and what became of each (N1).
@@ -1574,6 +1617,8 @@ class BuildReport:
             "driver_seen": False,
             # The person's tests that wait for a scenario, and the second runs (ADR-0026).
             "person_tests": PersonTestsReport(),
+            # The controls of the run's end, and each control's failures in the run (0.38.0).
+            "run_stage": RunStageReport(),
             "started_at": "",
             "finished_at": "",
         }
@@ -1607,6 +1652,7 @@ class BuildReport:
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
             PROBE_CROWDED: self._on_probe_crowded,
+            RUN_VERIFIED: self._on_run_verified,
         }
         handler = handlers.get(ev.type)
         if handler is not None:
@@ -1628,6 +1674,7 @@ class BuildReport:
         info["proof"] = proof_from_record(ev.data.get("proof"))
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
+        info["run_stage"].started(ev.data, _check_control_line)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
         scens = ev.data.get("scenarios", [])
@@ -1795,6 +1842,20 @@ class BuildReport:
             f"en `{commit[:12]}`"
         )
 
+    def _on_run_verified(self, ev: Event, info: dict[str, Any]) -> None:
+        """The controls of the run's end, once over its HEAD (0.38.0): they count in the
+        durations, the scores and the skipped cases as any execution does."""
+        info["run_stage"].verified(ev.data)
+        # The services its commands needed count as one more verification's (0.38.1).
+        if used := uses_from_record(ev.data.get("services")):
+            info["service_verifications"].append(used)
+        controls = recorded_controls(ev.data.get("controls"))
+        _note_durations(info, controls, None)
+        for control_id, recorded in controls.items():
+            where = f"**{control_id}** (final del run)"
+            self._process_control(info, where, recorded, controls)
+            _note_skipped_cases(info["skipped_cases"], control_id, where, recorded)
+
     def _on_unexecuted(self, ev: Event, info: dict[str, Any]) -> None:
         info["unexecuted"] = unexecuted_from_record(ev.data)
 
@@ -1802,11 +1863,13 @@ class BuildReport:
         info["reached_finish"] = True
         self._on_run_stopped(ev, info)
         info["person_tests"].finished(ev.data)
+        info["run_stage"].finished(ev.data)
         info["conflicts"].stopped(ev.data.get("exit_code"))
         totals = ev.data.get("totals", {})
         if isinstance(totals, dict):
             info["totals"] = totals
         info["design_open"] = design_of(ev.data.get("design_open"), ev.data.get("design_gap"))
+        info["pyramid"] = pyramid_from_record(ev.data.get("pyramid"))
 
     @staticmethod
     def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
@@ -1888,12 +1951,14 @@ class BuildReport:
         info["service_verifications"].append(uses_from_record(ev.data.get("services")))
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
-        _note_durations(info["durations"], controls, acceptance)
+        _note_durations(info, controls, acceptance)
+        info["run_stage"].verification(controls)
 
         # A refactor's failure costs no attempt: it is told in its own section.
         failed_at = ev.data.get("failed_at")
         if not ev.data.get("ok") and not refactor and failed_at:
-            info["failed_by_level"][str(failed_at)] += 1
+            info["failed_cost"].add(str(failed_at), recorded_duration(controls, acceptance))
+        _note_trend(info, acceptance)
 
         attempt = f"{attempt} ({label})" if refactor else attempt
         outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
@@ -1981,6 +2046,7 @@ class BuildReport:
             *info["conflicts"].summary_lines(),
             *info["green_rewrites"].summary_lines(),
             *_fix_summary(info["fixes"]),
+            *info["budgets"].summary_lines(),
             *_proof_summary(info["proof"]),
         ]
         lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
@@ -2015,7 +2081,8 @@ class BuildReport:
 
         lines.extend(_attempt_sections(info))
 
-        lines.extend(_agent_sections(info))
+        lines.extend(_agent_sections(info, self._suggestions(info)))
+        lines.extend(_section(RUN_STAGE_TITLE, info["run_stage"].lines()))
         lines.extend(["", "## Controles solo en `lictor check`"])
         lines.extend(
             info["check_controls"] or ["- *Ninguno: todos los controles corren en cada intento.*"]
@@ -2097,12 +2164,16 @@ _MODEL_SPEND_HEADER: Final = (
 )
 
 
-def _agent_sections(info: Mapping[str, Any]) -> list[str]:
-    """How long the controls took, and what the agent spent, its turns and its harness."""
+def _agent_sections(info: Mapping[str, Any], suggested: Sequence[str] = ()) -> list[str]:
+    """How long the controls took, with what could run at the run's end (0.38.0), and what the
+    agent spent, its turns and its harness."""
     return [
         *["", "## Duración de los controles", *info["durations"].lines()],
+        *(["", *suggested] if suggested else []),
+        *["", "## Presupuesto de la suite", *info["budgets"].lines()],
+        *["", "## Pirámide de tests", *_pyramid_section(info)],
         *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],
-        *["", "## Turnos del agente", *info["turns"].lines()],
+        *["", "## Turnos del agente", *info["turns"].lines(whole_run_ms(info["acceptance_ms"]))],
         *["", f"## {HARNESS_TITLE}", *info["harness"].lines()],
     ]
 
@@ -2165,16 +2236,39 @@ def _unexecuted_section(info: Mapping[str, Any]) -> list[str]:
 
 def _attempt_sections(info: dict[str, Any]) -> list[str]:
     """The failed attempts by level and, if any attempt was verified, the table of them."""
-    failed = sorted(info["failed_by_level"].items())
-    lines = [
-        "",
-        "## Intentos fallidos por nivel",
-        *([f"- **{lvl}**: {count}" for lvl, count in failed] or ["- *Sin fallos registrados.*"]),
-    ]
+    lines = ["", "## Intentos fallidos por nivel", *info["failed_cost"].lines()]
     if info["attempts"]:
         lines.extend(["", "## Verificaciones", "| Escenario | Intento | Resultado | Error |"])
         lines.extend(["|---|---|---|---|", *info["attempts"]])
     return lines
+
+
+def _pyramid_section(info: Mapping[str, Any]) -> list[str]:
+    """The layers of the last verification that passed, the acceptance's growth in the run, and
+    how much of the run went to running tests (0.38.0). It only reads: nothing depends on it."""
+    pyramid: Pyramid | None = info["pyramid"]
+    if pyramid is not None:
+        lines = pyramid_lines(pyramid)
+    elif info["reached_finish"]:
+        lines = ["- *Ninguna verificación aceptada: no hay pirámide que medir.*"]
+    else:
+        lines = ["- *El run no ha terminado: se dirá cuando termine.*"]
+    trend = trend_of(info["trend"])
+    owners = _owner_totals(
+        [
+            *info["scenarios"].values(),
+            info["driver"],
+            *info["refactors"].values(),
+            info["consolidation"],
+        ]
+    )
+    time_line = time_in_tests_line(
+        int(owners["verify_ms"]),
+        sum(took for _, took in info["red_checks"]),
+        info["turns"].whole_acceptance_runs,
+        whole_run_ms(info["acceptance_ms"]),
+    )
+    return [*lines, "", *([trend.line()] if trend else []), time_line]
 
 
 def _registered_where(data: Mapping[str, object]) -> str:

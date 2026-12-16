@@ -66,6 +66,7 @@ from lictor.domain.results import (
     recorded_duration,
     recorded_from_failed_run,
     verification_duration,
+    whole_acceptance_ms,
 )
 from lictor.domain.verdicts import NOTHING_MEASURED, Crashed, Execution, Failed, Passed, Reported
 
@@ -705,3 +706,47 @@ def test_a_fix_that_failed_says_how() -> None:
 
 def test_a_verify_result_has_no_fix_by_default() -> None:
     assert VerifyResult(ok=True).fixed is None
+
+
+# The suite's budget (0.38.0): kept with the run it ran with, and only when it has one.
+
+
+def test_a_record_without_a_budget_is_the_record_of_before() -> None:
+    record = control_record(_entry(_judged(JUnitReport((_PASS,)), Passed())))
+    assert "budget_s" not in record
+    assert "budget_s" not in (
+        acceptance_record(AcceptanceRun(_RAN, Reported(JUnitReport((_PASS,))))) or {}
+    )
+
+
+def test_a_control_with_a_budget_keeps_it_beside_its_duration() -> None:
+    control = CommandControl("x", "L1", "cmd", "junit", budget_s=30)
+    record = control_record(CommandEntry(control, _judged(JUnitReport((_PASS,)), Passed())))
+
+    recorded = control_from_record(json.loads(json.dumps(record)))
+
+    assert record["budget_s"] == 30
+    assert isinstance(recorded, RecordedExecuted)
+    assert recorded.ran == replace(_RECORDED_RUN, budget_s=30)
+
+
+def test_the_acceptance_keeps_its_budget_when_it_has_one() -> None:
+    record = acceptance_record(AcceptanceRun(_RAN, Reported(JUnitReport((_PASS,)))), 60)
+
+    recorded = acceptance_from_record(json.loads(json.dumps(record)))
+
+    assert recorded is not None
+    assert recorded.ran.budget_s == 60
+
+
+def test_a_whole_acceptance_tells_its_cost_only_when_it_ended() -> None:
+    """0.38.0: the agent's prompt hears a run that ended; a cut or crashed one says nothing."""
+    report = Reported(JUnitReport((_PASS,)))
+    ended = Ran(("s",), Execution(1, 600, duration_ms=67_000), "r/a.log")
+    cut = Ran(("s",), Execution(-9, 600, timed_out=True, duration_ms=600_000), "r/a.log")
+
+    assert whole_acceptance_ms(AcceptanceRun(ended, report)) == 67_000
+    assert whole_acceptance_ms(AcceptanceRun(ended, Unjudged(("x",)))) == 67_000
+    assert whole_acceptance_ms(AcceptanceRun(ended, Crashed("caída"))) is None
+    assert whole_acceptance_ms(AcceptanceRun(cut, report)) is None
+    assert whole_acceptance_ms(None) is None

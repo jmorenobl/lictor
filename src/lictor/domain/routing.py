@@ -173,11 +173,19 @@ def route_commit_refactor(state: Mapping[str, Any]) -> str:
 def route_after_scenarios(state: Mapping[str, Any], consolidate: bool = False) -> str:
     """Where the run goes when nothing is left to implement (0.36.0).
 
-    With the consolidation on, it consolidates the work's design until it stops; then a person
-    asserts what passes unproved, at a pause, or the run ends.
+    With the consolidation on, it consolidates the work's design until it stops; then the
+    controls of the run's end run once over its HEAD (0.38.0), which does nothing without them.
     """
     if consolidate and not is_stop(state.get("consolidation_outcome")):
         return "consolidate"
+    return "verify_run"
+
+
+def route_verify_run(state: Mapping[str, Any]) -> str:
+    """Route after the check at the run's end (0.38.0): a person asserts what passes unproved,
+    at a pause, or the run ends. Nothing comes back to it after the assertion."""
+    if state.get("exit_code") is not None:
+        return END
     left = to_assert_left(state.get("excluded", {}), state.get("status", {}))
     return "assert_scenarios" if left and not state.get("assertion_decision") else "report"
 
