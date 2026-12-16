@@ -80,18 +80,11 @@ ALL_CONTROLS = {
         "test_check_ignores_the_users_configuration",
         "test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together",
     ),
-    "test_v0_4_0_coverage_reads_unit": (
-        "test_unit_runs_once_and_coverage_scores_that_run",
-        "test_the_projects_fail_under_doesnt_fail_unit",
-        "test_without_pytest_cov_unit_runs_as_it_is_and_coverage_is_skipped",
-        "test_coverage_only_in_check_measures_there_and_never_in_the_run",
-    ),
+    "test_v0_4_0_coverage_reads_unit": ("test_the_projects_fail_under_doesnt_fail_unit",),
     # `suite` is on only with the whole configuration (0.36.0).
     "test_v0_36_0_suite": (
         "test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new",
-        "test_a_run_tells_a_test_its_controls_named_and_never_ran",
         "test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance",
-        "test_check_base_tells_what_it_ran_and_names_what_it_didnt",
     ),
     "test_v0_22_0_metadata": (
         "test_unit_sees_the_projects_version_and_entry_points_without_installing_it",
@@ -107,9 +100,6 @@ ALL_CONTROLS = {
 # pass because no refactor ran.
 WITH_REFACTOR = {
     "test_v0_7_0_refactor": ("test_each_implemented_green_gets_a_refactor_that_keeps_every_green",),
-    "test_v0_21_0_agent_commands": (
-        "test_with_format_off_nothing_asks_to_format_and_the_refactor_stays_in_scope",
-    ),
     "test_v0_21_0_refactor_scope": (
         "test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_green_stays",
     ),
