@@ -100,10 +100,11 @@ control garantice que HEAD está formateado reescribe ficheros ajenos y descarta
   - el rechazo de `agent_commands`;
   - lo heredado y desfasado, y `null`;
   - `agent_fix` en un lector.
-- `tests/integration/repro/test_v0_21_0_agent_commands.py`:
-  - `lint` con otro `run` llega al implementador;
-  - con `format` apagado nada pide formatear y el refactor no cae en `L0-alcance`;
-  - con `format` en `block`, sí.
+- `tests/unit/test_config.py`, con el perfil real: `lint` con otro `run` es la orden del agente, y
+  con `format` apagado nada pide formatear (eran ejecuciones enteras de repro, bajadas en el paso 3
+  de la CI).
+- `tests/integration/test_graph_agent_commands.py`: el grafo lleva las órdenes y las reglas de los
+  controles al prompt y a las herramientas de cada implementador.
 
 ## Enmienda de la 0.25.0 (2026-11-28): la orden de cada control que bloquea se concede tal cual
 

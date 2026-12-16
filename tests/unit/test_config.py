@@ -78,7 +78,7 @@ from lictor.adapters.config.profiles.python_uv import (
 from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
     pytest_load_initial_conftests,
 )
-from lictor.domain.controls import AgentCommands, AgentFix, agent_commands
+from lictor.domain.controls import AgentCommands, AgentFix, agent_commands, granted_tools
 from lictor.domain.errors import ConfigError, ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
@@ -1592,6 +1592,50 @@ def test_the_profiles_agent_commands_come_from_its_controls(tmp_path: Path) -> N
         "uv run pytest tests/unit -q",
         "uv run pytest tests/acceptance -q",
     )
+
+
+def test_f83_a_lint_the_project_rewrote_is_what_the_agent_checks_lint_with(tmp_path: Path) -> None:
+    """A whole run of `test_v0_21_0_agent_commands.py` lowered: the 4a pass lost an attempt to a
+    `lint` that read more than the profile's fixed `uv run ruff check src`."""
+    lint = {"id": "lint", "run": "uv run ruff check src -q"}
+
+    derived = _derived(load_config(_project(tmp_path, controls=[lint])))
+
+    assert derived.checks[0] == "uv run ruff check src -q"
+    assert "uv run ruff check" not in derived.checks
+    assert derived.checks[-1] == "uv run pytest tests/acceptance -q"
+
+
+def test_f83_with_format_off_nothing_asks_to_format(tmp_path: Path) -> None:
+    """A whole run lowered: the fix of a control that doesn't block would rewrite files nobody
+    verified, which a refactor then carried out of its scope."""
+    derived = _derived(
+        load_config(_project(tmp_path, controls=[{"id": "format", "enabled": False}]))
+    )
+
+    assert derived.fixes == ()
+    assert not [command for command in derived.all if "ruff format" in command]
+
+
+_SECRETS = {"id": "secretos", "level": "L4", "run": "true --secretos", "report": "exit-code"}
+
+
+@pytest.mark.parametrize(("agent", "granted"), [(None, True), (False, False)])
+def test_s17_a_control_the_project_adds_is_granted_to_the_agent_unless_kept_out(
+    tmp_path: Path, agent: bool | None, granted: bool
+) -> None:
+    """Two whole runs of `test_v0_25_0_agent_tools.py` lowered: a project added a control without
+    copying the profile's six rules of `agent_tools`, or kept it from the agent."""
+    control = _SECRETS if agent is None else {**_SECRETS, "agent": agent}
+    config = load_config(_project(tmp_path, controls=[control]))
+
+    tools = granted_tools(
+        domain_controls(config), config.acceptance.run, config.agent_tools, ("pytest_bdd.plugin",)
+    )
+
+    assert "Bash(uv run pytest:*)" in tools
+    assert ("Bash(true --secretos)" in tools) is granted
+    assert any("secretos" in tool for tool in tools) is granted
 
 
 # What pyverifactu wrote by hand in `agent_commands` (commit 1cff89a of the 4a copy), and the
