@@ -432,12 +432,15 @@ def decided_record(
 def last_asserted(
     decided: Iterable[Mapping[str, object]], head: str, waiting: Sequence[str]
 ) -> AssertionDecision | None:
-    """The last decision the journal recorded on this pause, matched by HEAD and what waited."""
+    """The last decision the journal recorded on this pause, matched by HEAD and what waited.
+
+    Only one `against` accepts counts: a decision that asserts without saying how (0.38.0's) is
+    no decision, and the pause asks as if there were none (review of P7-A, C3)."""
     found: AssertionDecision | None = None
     for data in decided:
         decision = AssertionDecision.of(data)
         answers = data.get("head") == head and data.get("waiting") == sorted(waiting)
-        if decision is not None and answers:
+        if decision is not None and answers and decision.against(waiting) is not None:
             found = decision
     return found
 

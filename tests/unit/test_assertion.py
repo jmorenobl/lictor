@@ -210,7 +210,7 @@ def test_a_decision_goes_to_the_state_and_back() -> None:
 
 def test_the_journal_gives_the_last_decision_on_this_pause() -> None:
     """M8: matched by HEAD and what waited, in any order."""
-    first = decided_record(AssertionDecision(("A",), ("B",), BY), "h1", ["B", "A"])
+    first = decided_record(AssertionDecision(("A",), ("B",), BY, "terminal"), "h1", ["B", "A"])
     second = decided_record(AssertionDecision((), ("A", "B")), "h1", ["A", "B"])
     other_head = decided_record(AssertionDecision(("B",), ("A",), BY), "h2", ["A", "B"])
 
@@ -220,6 +220,26 @@ def test_the_journal_gives_the_last_decision_on_this_pause() -> None:
     )
     assert last_asserted([other_head], "h1", ["A", "B"]) is None
     assert last_asserted([first], "h1", ["A"]) is None
+    assert last_asserted([first], "h1", ["A", "B"]) == AssertionDecision(
+        ("A",), ("B",), BY, "terminal"
+    )
+
+
+def test_a_journals_decision_that_asserts_without_how_is_no_decision() -> None:
+    """Review of P7-A, C3: a 0.38.0 decision cut before its checkpoint doesn't trap the pause;
+    one that asserts nothing still counts, with or without `via`."""
+    old = {"asserted": ["A"], "declined": ["B"], "by": BY, "head": "h1", "waiting": ["A", "B"]}
+    old_none = {
+        "asserted": [],
+        "declined": ["A", "B"],
+        "by": "",
+        "head": "h1",
+        "waiting": ["A", "B"],
+    }
+
+    assert last_asserted([old], "h1", ["A", "B"]) is None
+    assert last_asserted([old_none], "h1", ["A", "B"]) == AssertionDecision((), ("A", "B"))
+    assert last_asserted([old_none, old], "h1", ["A", "B"]) == AssertionDecision((), ("A", "B"))
 
 
 ASSERT_B = AssertionDecision(("B",), by=BY)

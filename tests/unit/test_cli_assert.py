@@ -315,13 +315,36 @@ def test_the_journals_decision_answers_a_pause_a_kill_left_before_its_checkpoint
 
 def test_another_assertion_than_the_journals_is_10(tmp_path: Path) -> None:
     runtime = _runtime()
-    decided = decided_record(AssertionDecision(("B",), ("C",), ANA), "h1", ["B", "C"])
+    decision = AssertionDecision(("B",), ("C",), ANA, "terminal")
+    decided = decided_record(decision, "h1", ["B", "C"])
     runtime.event_log.append(new_event(runtime.clock, ASSERTION_DECIDED, "r1", data=decided))
 
     code, graph = _resume(runtime, tmp_path, _paused(), _assert(no_assert=True))
 
     assert code == 10
     assert graph.invoked == []
+
+
+def test_a_journals_decision_without_how_is_asked_again_at_the_terminal(
+    tmp_path: Path, terminal: _Terminal
+) -> None:
+    """Review of P7-A, C3: 0.38.0 wrote `assertion.decided` and a kill fell before its
+    checkpoint. That decision says nothing of how, so it isn't the recorded one: the same
+    `--assert B` asks at the terminal and applies with `via: terminal`, and `--no-assert` isn't
+    refused as another decision."""
+    runtime = _runtime()
+    decided = decided_record(AssertionDecision(("B",), ("C",), ANA), "h1", ["B", "C"])
+    runtime.event_log.append(new_event(runtime.clock, ASSERTION_DECIDED, "r1", data=decided))
+
+    code, graph = _resume(runtime, tmp_path, _paused(), _assert(["B"]))
+
+    assert code == 0
+    assert terminal.asked == 1
+    [command] = graph.invoked
+    assert command.resume == {"asserted": ["B"], "declined": [], "by": ANA, "via": "terminal"}
+    code, graph = _resume(runtime, tmp_path, _paused(), _assert(no_assert=True))
+    assert code == 0
+    assert graph.invoked[0].resume["asserted"] == []
 
 
 def test_the_same_assertion_after_its_checkpoint_changes_nothing(tmp_path: Path) -> None:
