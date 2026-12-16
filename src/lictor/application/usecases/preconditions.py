@@ -119,6 +119,7 @@ from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning, profile_check_controls_note
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
+from lictor.domain.verdicts import report_cases
 from lictor.domain.waited_proof import all_waits
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
@@ -1044,27 +1045,32 @@ def _suite_checks(result: CheckProjectResult) -> list[PreconditionCheck]:
         for entry in result.controls
         if isinstance(entry.control, CommandControl) and isinstance(entry.outcome, Executed)
     ]
-    checks: list[PreconditionCheck] = []
+    return [*_budget_check(executed), *_pyramid_check(executed)]
+
+
+type _Ran = list[tuple[CommandControl, Executed]]
+
+
+def _budget_check(executed: _Ran) -> list[PreconditionCheck]:
     runs = [
         (control.id, outcome.ran.execution.duration_ms, control.budget_s)
         for control, outcome in executed
         if control.budget_s is not None
     ]
-    if runs:
-        within, over = head_budget_lines(runs)
-        checks.append(
-            PreconditionCheck(SUITE_BUDGET, warnings=tuple(over))
-            if over
-            else PreconditionCheck(SUITE_BUDGET, detail=" · ".join(within))
-        )
+    if not runs:
+        return []
+    within, over = head_budget_lines(runs)
+    if over:
+        return [PreconditionCheck(SUITE_BUDGET, warnings=tuple(over))]
+    return [PreconditionCheck(SUITE_BUDGET, detail=" · ".join(within))]
+
+
+def _pyramid_check(executed: _Ran) -> list[PreconditionCheck]:
     reports = {
-        control.id: outcome.judgement.report.cases
+        control.id: report_cases(outcome.judgement.report)
         for control, outcome in executed
         if isinstance(outcome.judgement, Judged)
         and isinstance(outcome.judgement.report, JUnitReport)
-        and outcome.judgement.report.cases
     }
-    pyramid = pyramid_of(reports, {})
-    if pyramid is not None:
-        checks.append(PreconditionCheck(PYRAMID, detail=doctor_detail(pyramid)))
-    return checks
+    pyramid = pyramid_of({cid: cases for cid, cases in reports.items() if cases}, {})
+    return [] if pyramid is None else [PreconditionCheck(PYRAMID, detail=doctor_detail(pyramid))]

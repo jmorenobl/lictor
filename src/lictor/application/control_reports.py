@@ -25,7 +25,14 @@ from lictor.application.run_files import (
     save_output,
 )
 from lictor.domain.api import ApiBase, compare_api
-from lictor.domain.controls import ReadStep, RunStep, Step, executed_as, lent_by_check
+from lictor.domain.controls import (
+    CommandControl,
+    ReadStep,
+    RunStep,
+    Step,
+    executed_as,
+    lent_by_check,
+)
 from lictor.domain.durations import OverBudget
 from lictor.domain.errors import InternalLictorError
 from lictor.domain.generated import without_generated
@@ -263,27 +270,30 @@ def run_control(
         coverage = readers.coverage.read(evidence_of(step.read_by.id).report)
         # What its reader reads was left by the first run: the second is only timed.
         readings.keep(step, ReadFact(Judged(judged.report, verdict, people), coverage))
-    over = None
-    budget = control.budget_s
-    if judging.closed_work and budget is not None and over_budget(output.duration_ms, budget):
-        over = OverBudget(control.id, budget, output.duration_ms)
-        if judging.budget_decides:
-            # One that already failed says why itself, and time adds nothing to it.
-            failed = isinstance(verdict, Failed)
-            verdict, over = (
-                (verdict, None) if failed else _run_again(step, evidence_of, execute, verdict, over)
-            )
+    over = _above_budget(control, judging, output.duration_ms)
+    if over is not None and judging.budget_decides:
+        verdict, over = _run_again(step, evidence_of, execute, verdict, over)
     judgement = Judged(judged.report, verdict, people)
     entry = CommandEntry(control, Executed(ran, judgement))
     return ControlRun(entry, format_output(output), over)
 
 
+def _above_budget(control: CommandControl, judging: Judging, took_ms: int) -> OverBudget | None:
+    """A run above its control's budget, where it is judged (`lictor check`); none in a run."""
+    budget = control.budget_s
+    if not judging.closed_work or budget is None or not over_budget(took_ms, budget):
+        return None
+    return OverBudget(control.id, budget, took_ms)
+
+
 def _run_again(
     step: RunStep, evidence_of: EvidenceOf, execute: Execute, verdict: Verdict, over: OverBudget
-) -> tuple[Verdict, OverBudget]:
+) -> tuple[Verdict, OverBudget | None]:
     """A control above its budget in `lictor check` with the work closed: the same command in the
     same clone once more, timed and never read, failed if both runs were above it. Its reports go
     beside the first run's, which stays the evidence; with work open it is only told."""
+    if isinstance(verdict, Failed):
+        return verdict, None  # it says why itself, and time adds nothing to it
     control = step.control
     parts = [(part.text, _second(evidence_of(part.owner).report)) for part in step.command.parts]
     command = fill_report_paths(parts)

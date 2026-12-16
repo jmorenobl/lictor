@@ -200,17 +200,16 @@ class CheckProject:
         selection = check_selection(req.controls, req.levels, req.control_ids, installed)
         steps = verification_steps(selection.controls, req.controls, installed)
         entries: list[ControlEntry] = []
+        overs: list[OverBudget] = []
         readings = Readings()
         lent: dict[str, str] = {}
         first_failure: tuple[str, Block] | None = None
         failures: list[ControlFailure] = []
-        overs: list[OverBudget] = []
 
         for step in steps:
             ctrl_run = take_turn(step, readings, lambda run: self._control(req, run, readings))
             entries.append(ctrl_run.entry)
-            if ctrl_run.over_budget is not None:
-                overs.append(ctrl_run.over_budget)
+            overs.extend(_told(ctrl_run.over_budget))
             if note := lent_note(step, ctrl_run.entry):
                 lent[step.control.id] = note
             found, failure = self._judge_turn(req, step, ctrl_run)
@@ -226,22 +225,12 @@ class CheckProject:
             and selection.acceptance
             and (first_failure is None or req.keep_going)
         ):
-            accepted = self._run_acceptance(req, req.acceptance)
-            verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
-            over = self._acceptance_budget(req, req.acceptance, accepted, verdict)
-            if over is not None:
-                overs.append(over)
-            if isinstance(verdict, Failed) or (over is not None and over.failed):
-                reason = verdict.reason if isinstance(verdict, Failed) else _over_reason(over)
-                failure = Block(reason, acceptance_cases(accepted))
+            accepted, over, failure = self._acceptance_turn(req, req.acceptance)
+            overs.extend(over)
+            if failure is not None:
                 first_failure = first_failure or (ACCEPTANCE_ID, failure)
                 failures.append(
                     ControlFailure(ACCEPTANCE_ID, "block", failure.reason, failure.cases)
-                )
-                path = self._evidence_dir(req) / f"{ACCEPTANCE_ID}.error.txt"
-                path.write_text(
-                    render_full_error(ACCEPTANCE_ID, failure.reason, failure.cases),
-                    encoding="utf-8",
                 )
 
         done = CheckProjectResult(
@@ -351,6 +340,29 @@ class CheckProject:
             evidence_dir / f"{step_id}.xml", evidence_dir / f"{step_id}.log", req.project_root
         )
 
+    def _acceptance_turn(
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec
+    ) -> tuple[AcceptanceRun, tuple[OverBudget, ...], Block | None]:
+        """The acceptance, how it went against its budget, and what of it fails `check`: a case
+        that failed, a report it can't trust, or two runs above its budget. A failure is left
+        whole beside its log."""
+        accepted = self._run_acceptance(req, acceptance)
+        verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
+        over = self._acceptance_budget(req, acceptance, accepted, verdict)
+        overs = _told(over)
+        if isinstance(verdict, Failed):
+            reason = verdict.reason
+        elif over is not None and over.failed:
+            reason = _over_reason(over)
+        else:
+            return accepted, overs, None
+        failure = Block(reason, acceptance_cases(accepted))
+        path = self._evidence_dir(req) / f"{ACCEPTANCE_ID}.error.txt"
+        path.write_text(
+            render_full_error(ACCEPTANCE_ID, failure.reason, failure.cases), encoding="utf-8"
+        )
+        return accepted, overs, failure
+
     def _acceptance_budget(
         self,
         req: CheckProjectRequest,
@@ -410,9 +422,14 @@ def _blocking(outcome: Consequence) -> Block | None:
             assert_never(outcome)
 
 
-def _over_reason(over: OverBudget | None) -> str:
+def _told(over: OverBudget | None) -> tuple[OverBudget, ...]:
+    """What went above its budget, to tell: nothing if nothing did."""
+    return () if over is None else (over,)
+
+
+def _over_reason(over: OverBudget) -> str:
     """Why the acceptance failed by time: both its runs against its budget."""
-    if over is None or over.second_ms is None:
+    if over.second_ms is None:
         raise InternalLictorError("La aceptación falló por un presupuesto sin segunda ejecución")
     return budget_reason(over.first_ms, over.second_ms, over.budget_s)
 
