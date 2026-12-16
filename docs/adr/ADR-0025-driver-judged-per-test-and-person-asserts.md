@@ -167,9 +167,11 @@ answered the question at a terminal. That is what it records, and all it states.
 2. **`--yes` no longer asserts**, with a terminal or without one. It replaces «(with `--yes`
    without a terminal)» in point 4 and «it takes `--yes` to confirm without asking» in point 5.
    The option is still recognised, hidden from the help, so that an agent with an older skill
-   hears why (10 and the reason) instead of «no such option». One rule with no cases: there is no
-   way to assert without answering. `--no-assert` asserts nothing, needs no answer and doesn't
-   change.
+   hears why (10 and the reason) instead of «no such option». One rule with no cases where the
+   command would assert: there is no way to assert without answering. Where it wouldn't (with
+   `--no-assert`, or with nothing to assert) the option does nothing and isn't refused: refusing
+   it there would add exits of 10 that defend nothing. `--no-assert` asserts nothing, needs no
+   answer and doesn't change.
 3. **The record says the fact.** The decision carries `via` (`terminal`); `assertion.decided` and
    `scenario.asserted` keep it; the commit carries `Lictor-Asserted-Via: terminal` beside
    `Lictor-Asserted-By`, and its subject says «afirmado en un terminal». The texts say «afirmado
@@ -191,7 +193,8 @@ says «Lictor registra cómo llegó la respuesta, no quién la dio». The decisi
 (`--conflict`) has the same «never the orchestrating agent» and no confirmation; it creates no
 green Lictor didn't prove, and stays out of this amendment. The same `via` would fit it as is.
 
-**Not decided here: an assertion without a terminal that the project allows.** Allowing it changes
-what an asserted green means, so it can't be the default and has to be asked for by the person in
-the project and marked on every green it makes. Whether it exists is a decision for a later
-amendment; the `via` of point 3 leaves room for a second value.
+**Not decided here: the form of an assertion without a terminal that the project allows.** Allowing
+it changes what an asserted green means, so it can't be the default. Jorge decided on 2026-12-16
+that it will exist: asked for by the person in `lictor.json` and marked on every green it makes,
+never told as answered at a terminal. Its form is the amendment of 0.38.2; the `via` of point 3
+leaves room for its second value.

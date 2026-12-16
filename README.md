@@ -137,7 +137,7 @@ flowchart TD
     pause -.->|Reanudar lictor run| implement
     pause -.->|Reanudar lictor run| build_driver
     pause -.->|Reanudar lictor run| refactor
-    pause -.->|lictor run --assert o --no-assert| commit_assertions["✍️ commit_assertions<br/>Registra lo que la persona afirmó"]:::green
+    pause -.->|lictor run --assert o --no-assert| commit_assertions["✍️ commit_assertions<br/>Registra lo afirmado en un terminal"]:::green
     commit_assertions --> report
     commit_assertions -->|HEAD cambió desde la prueba| End
     report --> End

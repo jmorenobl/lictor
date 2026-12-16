@@ -200,9 +200,14 @@ def test_an_assertion_answered_at_a_terminal_is_the_pauses_answer_with_who_and_h
     assert "Quedan sin afirmar: C." in out
 
 
-def test_no_assert_decides_none_without_asking(tmp_path: Path, terminal: _Terminal) -> None:
+@pytest.mark.parametrize("yes", [False, True], ids=["no-assert", "no-assert-yes"])
+def test_no_assert_decides_none_without_asking(
+    tmp_path: Path, terminal: _Terminal, yes: bool
+) -> None:
+    """Review of P7-A, C6: where nothing is asserted the option that no longer asserts does
+    nothing and isn't refused (ADR-0025, amendment for 0.38.1, point 2)."""
     terminal.answer = None
-    code, graph = _resume(_runtime(), tmp_path, _paused(), _assert(no_assert=True))
+    code, graph = _resume(_runtime(), tmp_path, _paused(), _assert(no_assert=True, yes=yes))
 
     assert code == 0
     assert terminal.asked == 0
