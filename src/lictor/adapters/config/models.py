@@ -320,7 +320,8 @@ def conventions_message() -> str:
     return (
         "conventions ya no existe. Las reglas de código del proyecto van en su CLAUDE.md (o "
         "AGENTS.md), versionado, que el agente lee de HEAD. Las que se pueden comprobar, mejor "
-        "como test. Lo de una tarea, en hints. Borra conventions de lictor.json."
+        "como test. Lo de una tarea, en hints. Su reviewed ya no hace falta: nada firma esos "
+        "ficheros. Borra conventions de lictor.json, con su reviewed."
     )
 
 
@@ -1136,7 +1137,10 @@ class BackendConfig(BaseModel):
     @field_validator("model", mode="before")
     @classmethod
     def _reject_one_model_for_all(cls, value: object) -> object:
-        example = f'{{"driver": "{DEFAULT_MODEL}", "implement": "{DEFAULT_MODEL}"}}'
+        example = (
+            f'{{"driver": "{DEFAULT_MODEL}", "implement": "{DEFAULT_MODEL}", '
+            f'"refactor": "{DEFAULT_MODEL}"}}'
+        )
         return _reject_one_for_all("model", value, example)
 
     @field_validator("effort", mode="before")
