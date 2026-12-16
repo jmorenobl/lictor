@@ -9,8 +9,12 @@ Lowered: the variants of the PR cell are the domain's and the profile's. The com
 with or without its reader, by stage and by plugin, is `effective_command`, `lent_by_check` and
 `verification_steps` (`test_controls.py`), and the controls a run verifies with are the
 `attempt` ones (`test_bootstrap.py`); `check` reads that run (`test_check_project.py`) and says
-it (`test_cli_check_output.py`); the profile passes `--cov-fail-under=0` (`test_config.py`). That
-the environment finds a plugin or not stays end to end, here and in F66 (`start/prerequisites`).
+it (`test_cli_check_output.py`). That the environment finds a plugin or not stays end to end,
+here and in F66 (`start/prerequisites`).
+
+Not lowered: that the project's own `fail_under` doesn't fail `unit`. `test_config.py` holds that
+the profile passes `--cov-fail-under=0`; that the real plugin lets it win over the project's
+configuration is a real boundary, which only a real run of it shows.
 """
 
 import json
@@ -18,17 +22,27 @@ import shlex
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from lictor.cli import app
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     Agent,
     Outcome,
+    all_controls,
     events_of,
     git,
     require,
     run_lictor,
     shell,
     smoke,
+    write,
+)
+
+UNIT_TEST = "from iva import hello\n\n\ndef test_hello() -> None:\n    assert hello()\n"
+UNCOVERED = (
+    'def hello() -> str:\n    return "Hello from iva!"\n\n\n'
+    "def nobody_calls_me(x: int) -> int:\n    if x > 0:\n        return x\n    return -x\n"
 )
 
 
@@ -42,6 +56,11 @@ def _add_pytest_cov(root: Path) -> None:
 def _commit(root: Path, message: str) -> None:
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", message)
+
+
+def _check(root: Path, *args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(app, ["check", "--cwd", str(root), *args])
+    return result.exit_code, result.output
 
 
 def _command(log: Path) -> list[str]:
@@ -89,3 +108,28 @@ def test_each_verification_of_a_run_runs_the_unit_tests_once(make_project: Proje
     keys = ("covered_lines", "num_statements", "covered_branches", "num_branches")
     assert {key: last[key] for key in keys} == {key: totals[key] for key in keys}
     assert "lee unit, correcto" in (root / ".lictor" / "report.md").read_text(encoding="utf-8")
+
+
+@all_controls
+@pytest.mark.mechanism("controls/coverage-reads-unit")
+def test_the_projects_fail_under_doesnt_fail_unit(make_project: ProjectFactory) -> None:
+    """A threshold nobody wrote in lictor.json would block with no test in red.
+
+    A real boundary: the profile's `--cov-fail-under=0` is only an argument (`test_config.py`),
+    and it is the real plugin that lets it win over the project's `fail_under`."""
+    root = make_project(sync=False)
+    write(root, "src/iva/__init__.py", UNCOVERED)
+    write(root, "tests/unit/test_hello.py", UNIT_TEST)
+    _add_pytest_cov(root)
+    pyproject = root / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8") + "\n[tool.coverage.report]\nfail_under = 99\n",
+        encoding="utf-8",
+    )
+    _commit(root, "test: unitarios con un umbral propio")
+
+    code, output = _check(root, "--control", "unit")
+
+    assert code == 0, output
+    assert "✓ unit" in output
+    assert "--cov-fail-under=0" in _command(root / ".lictor" / "check" / "unit.log")
