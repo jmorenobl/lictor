@@ -6,6 +6,7 @@ These were two end-to-end runs of `test_v0_25_0_retired.py`. What git says is `S
 (`test_check_red.py`); here the graph, with fakes and a real git, runs one run after another, as
 `run --new` does. The class keeps its end-to-end cell in repro (`oracle/retired-scenarios`): a
 green taken out is retired by a real run, which `doctor`, the driver's prompt and the report tell.
+The driver's order is held here too: nothing else below the end-to-end cell read it.
 """
 
 import subprocess
@@ -14,6 +15,8 @@ from pathlib import Path
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.application.spec_history import SpecHistory
+from lictor.domain.model import AgentTask
+from lictor.domain.rules import retired_rule
 from lictor.orchestration.graph import GraphContext, create_graph
 from tests.integration.test_graph import (
     DRIVER_TEST_CODE,
@@ -52,22 +55,37 @@ def _retired(context: GraphContext, current: set[str]) -> tuple[str, ...]:
     return SpecHistory(context.vcs, GherkinSource()).retired(current)
 
 
-def _retire(tmp_path: Path) -> tuple[GraphContext, FakeExecutor, str]:
+def _hear_the_driver(executor: FakeExecutor) -> list[str]:
+    """The orders the driver gets from here on, call by call."""
+    heard: list[str] = []
+
+    def record(task: AgentTask, _scenario_id: str | None, _count: int) -> None:
+        if task.role == "driver":
+            heard.append(task.prompt)
+
+    executor.effect = record
+    return heard
+
+
+def _retire(tmp_path: Path) -> tuple[GraphContext, FakeExecutor, str, list[str]]:
     context, executor = _all_green_once(tmp_path)
+    heard = _hear_the_driver(executor)
     original = _retire_iva_002_with_its_test(tmp_path)
     assert _retired(context, {"IVA-001"}) == ("IVA-002",), "IVA-002 debía quedar por retirar"
     # The driver changes nothing: the person already took the test out.
     executor.files_to_write["driver"] = {"tests/acceptance/test_iva.py": ONLY_THE_FIRST}
     _run(context, "20261216-100000-0001")
-    return context, executor, original
+    return context, executor, original, heard
 
 
 def test_a_scenario_retired_with_its_test_by_hand_is_recorded_by_the_next_run(
     tmp_path: Path,
 ) -> None:
-    """Fable's I5: the driver changes nothing, and `doctor` kept saying it was pending."""
-    context, _, _ = _retire(tmp_path)
+    """Fable's I5: the driver changes nothing, and `doctor` kept saying it was pending. The driver
+    is told to take the retired one's tests out, and no other."""
+    context, _, _, heard = _retire(tmp_path)
 
+    assert [retired_rule(["IVA-002"]) in order for order in heard] == [True]
     assert "Lictor-Retired: IVA-002" in _git(tmp_path, "log", "-3", "--format=%(trailers)")
     assert _retired(context, {"IVA-001"}) == ()
 
@@ -75,7 +93,7 @@ def test_a_scenario_retired_with_its_test_by_hand_is_recorded_by_the_next_run(
 def test_a_retired_scenario_that_comes_back_is_new_and_goes_green_again(tmp_path: Path) -> None:
     """Fable's I1: it came back as green from before its retirement, the driver heard it worked
     already, and the run ended in 10 with its test missing."""
-    context, executor, original = _retire(tmp_path)
+    context, executor, original, heard = _retire(tmp_path)
     (tmp_path / FEATURE).write_text(original, encoding="utf-8")
     _commit_all(tmp_path, "feat: vuelve IVA-002")
     (tmp_path / ".lictor" / "seal.json").unlink()
@@ -85,6 +103,8 @@ def test_a_retired_scenario_that_comes_back_is_new_and_goes_green_again(tmp_path
     _run(context, "20261216-100000-0002")
 
     assert executor.calls[calls:] == ["driver", "IVA-002"]
+    # Once recorded, the retirement is told no more: the driver of the comeback hears none.
+    assert ["se retiraron" in order for order in heard] == [True, False]
     # Its first green and a new one: the one from before the retirement no longer counted.
     greens = _git(tmp_path, "log", "--format=%(trailers:key=Scenario,valueonly)").split()
     assert greens.count("IVA-002") == 2
