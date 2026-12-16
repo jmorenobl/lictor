@@ -4,6 +4,9 @@ At the red the stub fails before a Go `t.Run` is reached, so each scenario is on
 driver is sealed; with the code done the subtests appear, and by name they are the same scenario.
 The mapping is of every scenario at once, so each one spent every attempt on what none could fix.
 Here the same shape in pytest-bdd: a second test bound to IVA-001 appears once the code computes.
+
+The variants V1 (a declared conflict, `max_attempts: 1`: the streak is the run's, not the
+scenario's) are the graph's, with fakes, in `tests/integration/test_graph_sealed_driver.py`.
 """
 
 from pathlib import Path
@@ -66,28 +69,3 @@ def test_two_verifications_with_the_scenario_in_two_cases_stop_the_run(
     retry = agent.prompts["IVA-001"][1]
     assert "Si un test tuyo lleva el ID en el nombre" in retry
     assert "no puedes cambiarlos" in retry
-
-
-@pytest.mark.mechanism("oracle/sealed-driver-streak")
-def test_a_declared_conflict_doesnt_hide_the_streak(make_project: ProjectFactory) -> None:
-    """V1: the conflict goes to quarantine at once, and the next scenario's mapping is the same."""
-    root = make_project()
-    agent = Agent(driver=_driver)
-    agent.executor.scenario_modes = {"IVA-001": "conflict"}
-
-    assert run_lictor(root, agent) == Outcome(10)
-
-    assert agent.calls == ["driver", "IVA-001", "IVA-002"]
-    assert "escenario IVA-001" in _stop_reason(root)
-
-
-@pytest.mark.mechanism("oracle/sealed-driver-streak")
-def test_one_attempt_per_scenario_doesnt_hide_the_streak(make_project: ProjectFactory) -> None:
-    """V1: with `max_attempts: 1` a streak per scenario never came."""
-    root = make_project(config_changes={"limits": {"max_attempts": 1}})
-    agent = Agent(driver=_driver)
-
-    assert run_lictor(root, agent) == Outcome(10)
-
-    assert agent.calls == ["driver", "IVA-001", "IVA-002"]
-    assert quarantined(root) == ["IVA-001"]

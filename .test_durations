@@ -289,8 +289,6 @@
   "tests/integration/repro/test_v0_23_2_retire.py::test_status_tells_a_broken_run_and_goes_on_with_the_rest": 33.011,
   "tests/integration/repro/test_v0_23_2_retire.py::test_the_worktree_the_go_pass_left_is_retired_not_resumed": 15.9,
   "tests/integration/repro/test_v0_23_2_retire.py::test_unmarked_files_of_the_project_are_left_to_the_person": 15.523,
-  "tests/integration/repro/test_v0_23_2_sealed_driver.py::test_a_declared_conflict_doesnt_hide_the_streak": 13.728,
-  "tests/integration/repro/test_v0_23_2_sealed_driver.py::test_one_attempt_per_scenario_doesnt_hide_the_streak": 13.08,
   "tests/integration/repro/test_v0_23_2_sealed_driver.py::test_two_verifications_with_the_scenario_in_two_cases_stop_the_run": 13.263,
   "tests/integration/repro/test_v0_24_0_doctor_env.py::test_doctor_builds_its_environment_once_and_then_reuses_it": 0.369,
   "tests/integration/repro/test_v0_24_0_doctor_env.py::test_doctor_rebuilds_it_when_head_changes_or_it_is_told_to": 0.922,
