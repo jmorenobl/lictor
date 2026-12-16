@@ -4012,7 +4012,10 @@ def test_the_measures_tell_what_the_services_of_the_red_did(tmp_path: Path) -> N
     assert use_case.execute(request).ok is True
 
     [measured] = _events(event_log, "lictor.driver.measured.v1")
-    assert measured.data["services"] == {"db": {"starts": 3}}
+    services = measured.data["services"]
+    # What a start took is the machine's, on the real clock: a slow runner counts milliseconds.
+    services["db"].pop("start_ms", None)
+    assert services == {"db": {"starts": 3}}
 
 
 def test_a_red_without_services_measures_what_it_always_did(tmp_path: Path) -> None:
