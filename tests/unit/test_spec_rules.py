@@ -376,6 +376,48 @@ def test_steps_of_another_kind_or_equal_or_cut_mid_word_are_no_warning(other: St
     assert spec_problems([feature]) == []
 
 
+@pytest.mark.parametrize(
+    ("short", "long", "warned"),
+    [
+        ('dura "8" días', 'dura "41" días y su prórroga "69" días', True),
+        ('el total es "5" euros', 'el total es "5" euros y "2" euros', True),
+        # aip-runner: the long text doesn't end as the short pattern does.
+        ('the value at "started_at" is 0', 'the value at "runs.0.started_at" is 0.0', False),
+        ('the value at "tokens" is 22', 'the value at "runs.0.input_tokens" is 220', False),
+        ('the value at "repeat" is 2', 'the value at "runs.0.seconds" is 2.0', False),
+        # Matched whole, but it doesn't begin as the short one does.
+        ('a "1" b', 'a "x" c "y" b', False),
+        # What isn't a hole is literal: a regex's own characters match only themselves.
+        ('cuesta "5" (aprox.)', 'cuesta "5" (aprox.) y "2" (aprox.)', True),
+        ('pesa "5" kg.', 'pesa "5" kg. y "2" kgs', False),
+        ('vale "5" [eur', 'vale "5" [eur y "2" [eur', True),
+        # A parameter of an outline without quotes is no hole: it is read as written.
+        ('el total es "5" <moneda>', 'el total es "5" <moneda> y "2"', False),
+    ],
+    ids=[
+        "S9",
+        "hueco final",
+        "0 y 0.0",
+        "22 y 220",
+        "2 y 2.0",
+        "casa sin empezar igual",
+        "paréntesis y punto literales",
+        "el punto no es un comodín",
+        "corchete sin cerrar",
+        "parámetro sin comillas",
+    ],
+)
+def test_a_step_is_warned_only_if_the_shorter_pattern_matches_its_whole_text(
+    short: str, long: str, warned: bool
+) -> None:
+    """The message says the shorter's pattern matches this one: a prefix alone isn't that."""
+    feature = replace(
+        _file(_scenario()), steps=(StepSeen("then", short, 7), StepSeen("then", long, 9))
+    )
+
+    assert [p.line for p in spec_problems([feature])] == ([9] if warned else [])
+
+
 def test_doctor_says_in_which_order_a_run_takes_the_files_with_pending_scenarios() -> None:
     """S47: the first call of each file costs by what the files before it built."""
     files = [f"features/{n:02}.feature" for n in range(1, 11)]

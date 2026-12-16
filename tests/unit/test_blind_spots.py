@@ -155,9 +155,38 @@ def test_a_command_whose_reach_is_unknown_silences_what_it_might_see() -> None:
         "No se puede saber qué ejecuta el comando del control 'unit': make puede ejecutar "
         "cualquier cosa.",
         # What it silences is counted, so a blind command doesn't read as a project with none.
-        "Por eso quedan sin juzgar 1 ficheros de tests (1 tests) que ningún otro comando ejecuta.",
+        "Por eso queda sin juzgar 1 fichero de tests (1 test) que ningún otro comando ejecuta.",
     )
     assert spots.unknown[0] in spots.lines
+
+
+@pytest.mark.parametrize(
+    ("tests", "told"),
+    [
+        ((("t/test_a.py", 1),), "queda sin juzgar 1 fichero de tests (1 test)"),
+        ((("t/test_a.py", 3),), "queda sin juzgar 1 fichero de tests (3 tests)"),
+        (
+            (("t/test_a.py", 1), ("t/test_b.py", 0)),
+            "quedan sin juzgar 2 ficheros de tests (1 test)",
+        ),
+        (
+            (("t/test_a.py", 1), ("t/test_b.py", 2)),
+            "quedan sin juzgar 2 ficheros de tests (3 tests)",
+        ),
+    ],
+    ids=["uno y uno", "uno y varios", "varios y uno", "varios y varios"],
+)
+def test_what_a_blind_command_leaves_unjudged_is_counted_in_singular_and_plural(
+    tests: tuple[tuple[str, int], ...], told: str
+) -> None:
+    report = _report(
+        commands=(SurveyedCommand("unit", False, reason="make puede ejecutar cualquier cosa"),),
+        tests=tuple(SurveyedTests(path, count) for path, count in tests),
+    )
+
+    spots = blind_spots(report, RULES)
+
+    assert spots.unknown[1] == f"Por eso {told} que ningún otro comando ejecuta."
 
 
 def test_a_protected_test_inside_writable_is_one_the_agent_cant_change() -> None:
@@ -552,7 +581,7 @@ def test_the_record_keeps_every_field_by_name() -> None:
     assert blind_spots_record(accepted) == {
         "skipped": None,
         "spots": [],
-        "lines": ["Aceptados en lictor.json (blind_spots.accepted): 1 ficheros."],
+        "lines": ["Aceptados en lictor.json (blind_spots.accepted): 1 fichero."],
         "accepted": 1,
         "accepted_ci": 0,
     }
@@ -786,7 +815,30 @@ def test_a_step_of_the_ci_is_accepted_by_file_and_command_never_by_file() -> Non
     assert _kinds(spots) == {"ci_sin_control": (".pre-commit-config.yaml:8",)}
     assert spots.accepted_ci == 1
     assert spots.lines[-1] == (
-        "Aceptados en lictor.json (blind_spots.accepted): 1 comandos de la CI."
+        "Aceptados en lictor.json (blind_spots.accepted): 1 comando de la CI."
+    )
+
+
+def test_what_was_accepted_is_counted_in_singular_and_plural() -> None:
+    accepted = (
+        f"{WORKFLOW}: uv run ruff format --check src/",
+        f"{WORKFLOW}: uv run ruff check .",
+        "t/",
+    )
+    rules = StartRules(RULES.writable, RULES.driver, FORBIDDEN, accepted=accepted)
+    report = _report(
+        tests=(SurveyedTests("t/test_a.py", 1),),
+        ci=(
+            _step(31, "uv run ruff format --check src/", FORMAT),
+            _step(32, "uv run ruff check .", CHECK),
+        ),
+    )
+
+    spots = blind_spots(report, rules)
+
+    assert (spots.accepted, spots.accepted_ci) == (1, 2)
+    assert spots.lines[-1] == (
+        "Aceptados en lictor.json (blind_spots.accepted): 1 fichero y 2 comandos de la CI."
     )
 
 

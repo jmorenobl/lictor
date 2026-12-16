@@ -230,9 +230,11 @@ def _pattern(text: str) -> str:
 
 def step_overlaps(files: Sequence[FeatureFile]) -> list[SpecProblem]:
     """The steps whose text, with the values in quotes as holes, begins with another's of the
-    same kind (S9).
+    same kind, and which that other's pattern matches whole (S9).
 
-    A pattern with a hole matches a longer line that starts as it does: the hole takes the rest.
+    A pattern with a hole matches a longer line that starts as it does when the hole can take
+    the rest: `dura "…" días` matches `dura "41" días y su prórroga "69" días`, but `es "…" 0`
+    doesn't match `es "x" 0.0`, whose text doesn't end in ` 0`.
     If the shorter step's pattern wins, the test fails by an error of its own step, not by an
     assertion, and Lictor reads it as a faulty driver. A warning: two steps can be meant so.
     """
@@ -266,10 +268,19 @@ def _begun_by(step: StepSeen, shorter: _Patterns) -> tuple[str, int] | None:
         (
             where
             for (kind, short), where in shorter.items()
-            if kind == step.kind and short != pattern and pattern.startswith(short)
+            if kind == step.kind
+            and short != pattern
+            and pattern.startswith(short)
+            and _matches_whole(short, step.text)
         ),
         None,
     )
+
+
+def _matches_whole(short: str, text: str) -> bool:
+    """Whether a pattern matches the whole text when each hole takes any text in quotes."""
+    regex = '".*"'.join(re.escape(part) for part in short.split(_HOLE))
+    return re.fullmatch(regex, text) is not None
 
 
 def _overlap(file: str, step: StepSeen, begun: tuple[str, int]) -> SpecProblem:
