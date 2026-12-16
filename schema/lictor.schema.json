@@ -1,13 +1,21 @@
 {
   "$defs": {
-    "AcceptanceConfig": {
+    "AcceptanceChange": {
       "additionalProperties": false,
-      "description": "Configuración de la suite de aceptación (L3) que decide el proyecto.",
+      "description": "La aceptación tal como la escribe la persona: lo que no escribe sale del perfil, campo a\ncampo (0.38.0), `run` incluido; sin perfil que lo dé, la carga lo pide.",
       "properties": {
         "run": {
-          "minLength": 1,
-          "title": "Run",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run"
         },
         "timeout_s": {
           "default": 600,
@@ -49,10 +57,7 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "run"
-      ],
-      "title": "AcceptanceConfig",
+      "title": "AcceptanceChange",
       "type": "object"
     },
     "ApiConfig": {
@@ -728,7 +733,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.\n\nUna clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`\nsobre los del perfil (`ControlChange`), y `paths`, que se escribe clave a clave\n(`PathsChange`).",
+  "description": "lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.\n\nUna clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`\nsobre los del perfil (`ControlChange`), y `paths` y `acceptance`, que se escriben clave a\nclave (`PathsChange`, `AcceptanceChange`).",
   "properties": {
     "suppressions": {
       "items": {
@@ -807,7 +812,7 @@
     "acceptance": {
       "anyOf": [
         {
-          "$ref": "#/$defs/AcceptanceConfig"
+          "$ref": "#/$defs/AcceptanceChange"
         },
         {
           "type": "null"
