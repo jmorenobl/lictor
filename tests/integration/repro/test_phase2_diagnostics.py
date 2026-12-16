@@ -3,11 +3,16 @@
 Lowered: e12 (what `condense_error` keeps) is a table in `tests/unit/test_rules.py`; the M4 pause
 for the quota is `test_a_paused_run_exits_by_why_it_stopped_and_records_it` in
 `tests/unit/test_cli_resume.py`, and the graph's interrupt `test_graph_mode_rate_limit_and_resume`.
+The exits of M4 that aren't the class's cell (a green run, a quarantine, a spec conflict, a seal
+broken mid-run) are `tests/integration/test_graph_exits.py` and the terminal's line
+`test_m4_a_finished_run_says_its_reason_on_stdout_if_green_and_as_an_error_if_not`; a refused
+resume is `test_cli_resume.py` (the configuration's refusal and `_refuse_resume`); each call's raw
+output is `test_implement_scenario.py`, `test_run_files.py` and `test_agent_events.py`; a passing
+measure (d30) is `test_results.py`, `test_verify_attempt.py` and `test_build_report.py`.
 The red check's rejections are `tests/unit/test_check_red.py`: d11 and M4 (the scenario no test
 executes, in the event and its file) `test_d11_m4_…`, e11 (only the offender named) `test_e11_…`.
 """
 
-import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +21,6 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from lictor.adapters.config.loader import load_config
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.usecases.verify_attempt import VerifyAttempt, VerifyAttemptRequest
@@ -35,8 +39,6 @@ from tests.integration.repro.harness import (
     events_of,
     git,
     good_driver,
-    good_impl_leaving,
-    no_op_change,
     require,
     run_lictor,
     write,
@@ -164,20 +166,6 @@ def test_d30_failed_measure_control_is_recorded(make_project: ProjectFactory) ->
     assert len(outputs) == 3, "una verificación machacó la salida de otra"
 
 
-@pytest.mark.mechanism("controls/measure-recorded")
-def test_d30_passing_measure_control_is_recorded_too(make_project: ProjectFactory) -> None:
-    passing = {**MEASURE_CONTROL, "run": "sh -c 'echo todo-bien'"}
-    root: Path = make_project(extra_controls=[passing])
-
-    outcome = run_lictor(root, Agent())
-
-    require(outcome == Outcome(0), f"measure no debe bloquear: {outcome}")
-    record = events_of(root, "verify.finished")[0]["data"]["controls"]["mutacion"]
-    assert record["passed"] is True
-    assert "todo-bien" in (root / record["output_path"]).read_text(encoding="utf-8")
-    assert "mutacion" in (root / ".lictor" / "report.md").read_text(encoding="utf-8")
-
-
 def _stop_reason(root: Path, name: str = "run.finished") -> dict[str, Any]:
     events = events_of(root, name)
     require(events, f"la ejecución debía dejar {name}")
@@ -202,111 +190,3 @@ def test_m4_exhausted_driver_explains_the_exit(
     assert MISSING in data["reason"]
     assert data["reason"] in capsys.readouterr().err
     assert data["reason"] in (root / ".lictor" / "report.md").read_text(encoding="utf-8")
-
-
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
-def test_m4_quarantine_exit_names_the_scenario(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_project()
-
-    def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        if scenario_id != "IVA-001":
-            # The rest of the run mustn't meet IVA-001: it would leave its quarantine (S70).
-            good_impl_leaving("IVA-001")(task, scenario_id)
-
-    outcome = run_lictor(root, Agent(impl=impl))
-
-    require(outcome == Outcome(30), f"se esperaba exit 30: {outcome}")
-    assert "IVA-001" in capsys.readouterr().err
-    assert "IVA-001" in _stop_reason(root)["reason"]
-
-
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
-def test_m4_spec_conflict_keeps_the_agents_reason(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_project()
-
-    # The conflict stands only if the attempt fails its verification (F54): one that passes is
-    # green, whatever its text says. This attempt leaves the stub as it was.
-    def impl(task: AgentTask, scenario_id: str, attempt: int = 1) -> None:
-        if scenario_id == "IVA-001":
-            no_op_change(task)
-        else:
-            good_impl_leaving("IVA-001")(task, scenario_id, attempt)
-
-    agent = Agent(impl=impl)
-    agent.executor.scenario_modes["IVA-001"] = "conflict"
-
-    outcome = run_lictor(root, agent)
-
-    require(outcome == Outcome(11), f"se esperaba exit 11: {outcome}")
-    assert "IVA-001" in capsys.readouterr().err
-    event = events_of(root, "scenario.quarantined")[0]
-    assert "contradictorio" in event["data"]["last_error"]
-    assert "contradictorio" in (root / ".lictor" / "report.md").read_text(encoding="utf-8")
-
-
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
-def test_m4_green_run_says_so(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_project()
-
-    outcome = run_lictor(root, Agent())
-
-    require(outcome == Outcome(0), f"se esperaba exit 0: {outcome}")
-    assert "3 escenarios en verde" in capsys.readouterr().out
-
-
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
-def test_m4_refused_resume_is_recorded(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_project()
-    run_lictor(root, Agent(impl=lambda _t, _s, _a: "rate_limited"))
-    capsys.readouterr()
-    config = json.loads((root / "lictor.json").read_text(encoding="utf-8"))
-    config["limits"] = {"max_attempts": load_config(root).limits.max_attempts + 1}
-    write(root, "lictor.json", json.dumps(config))
-
-    outcome = run_lictor(root, Agent())
-
-    require(outcome == Outcome(10), f"se esperaba exit 10: {outcome}")
-    data = _stop_reason(root, "run.stopped")
-    assert data["exit_code"] == 10
-    assert "lictor.json" in data["reason"]
-    assert "lictor.json" in capsys.readouterr().err
-
-
-@pytest.mark.mechanism("lifecycle/exits-explain-themselves")
-def test_m4_seal_broken_mid_run_explains_itself(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """A change after L0-rutas can't be the agent's, so it stops the run instead of reverting."""
-    feature = tmp_path / "demo-iva" / "features" / "iva.feature"
-    edit = {
-        "id": "edicion",
-        "level": "L2",
-        "run": f"sh -c 'echo \"# cambiado\" >> {feature}'",
-        "report": "exit-code",
-    }
-    root = make_project(extra_controls=[edit])
-
-    outcome = run_lictor(root, Agent())
-
-    require(outcome == Outcome(10), f"se esperaba exit 10: {outcome}")
-    assert "cambiaron" in _stop_reason(root)["reason"]
-    assert "cambiaron" in capsys.readouterr().err
-
-
-@pytest.mark.mechanism("lifecycle/evidence")
-def test_m4_each_agent_call_keeps_its_own_raw_output(make_project: ProjectFactory) -> None:
-    root = make_project()
-
-    run_lictor(root, Agent())
-
-    raws = [e["data"]["raw"] for e in events_of(root, "agent.finished")]
-    assert len(set(raws)) == len(raws), f"un intento pisó el crudo de otro: {raws}"
-    assert all((root / raw).is_file() for raw in raws)

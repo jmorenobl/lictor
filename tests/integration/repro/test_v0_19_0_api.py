@@ -8,6 +8,12 @@ discarded at `L0-regresión`.
 
 Only what the base had counts: the template's `iva.hello`, which the driver's stubs replace, and a
 module `iva.extra` committed before the run. What the run itself creates (`iva.general`) is new.
+
+Lowered: the variants of the PR cell are `VerifyAttempt`'s with the API's base
+(`test_api_baseline.py`: in `measure` a green passes, what `api.accepted` names doesn't block, a
+refactor that breaks what its green didn't is discarded), the domain's (`test_api.py`) and the
+report's section (`test_build_report.py`); what breaks between two real trees is
+`test_lictor_api.py`.
 """
 
 from pathlib import Path
@@ -17,7 +23,6 @@ import pytest
 from lictor.application.ports import AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
-    MODULE_PATH,
     Agent,
     Outcome,
     events_of,
@@ -25,9 +30,7 @@ from tests.integration.repro.harness import (
     git,
     good_impl,
     green_ids,
-    planted_impl,
     run_lictor,
-    with_refactor,
     write,
 )
 
@@ -68,38 +71,6 @@ def _broken(record: dict[str, object], key: str = "broken") -> set[tuple[str, st
     return {(b["name"], b["change"]) for b in api[key]}
 
 
-@pytest.mark.mechanism("controls/api")
-def test_a_green_that_breaks_the_api_passes_in_measure_and_the_report_names_it(
-    make_project: ProjectFactory,
-) -> None:
-    def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        good_impl(task, scenario_id)
-        write(task.cwd, EXTRA_PATH, BROKEN)
-
-    root = _project(make_project)
-    base = git(root, "rev-parse", "HEAD").strip()
-
-    assert run_lictor(root, Agent(impl=impl)) == Outcome(0)
-
-    assert green_ids(root) == ALL
-    records = _api_records(root)
-    assert records
-    assert all(r["mode"] == "measure" for r in records)
-    last = records[-1]["api"]
-    assert isinstance(last, dict)
-    assert last["base"] == base
-    assert _broken(records[-1]) == {
-        ("iva.extra.tasa", "param_removed"),
-        (DRIVER_BREAK, "removed"),
-    }
-    # The base is measured once, in the first verification that ran the control.
-    assert len(list((root / ".lictor" / "runs").rglob("api-base.json"))) == 1
-    report = (root / ".lictor" / "report.md").read_text(encoding="utf-8")
-    section = report.split("## API pública")[1].split("\n## ")[0]
-    assert "- `iva.extra.tasa`: pierde el parámetro pais" in section
-    assert false_greens(root) == []
-
-
 @pytest.mark.mechanism("controls/api", pr=True)
 def test_a_blocking_api_control_fails_the_attempt_and_the_retry_hears_what_broke(
     make_project: ProjectFactory,
@@ -123,58 +94,4 @@ def test_a_blocking_api_control_fails_the_attempt_and_the_retry_hears_what_broke
     assert "LICTOR: SPEC_CONFLICT" in retry
     assert "No quites ni cambies de forma incompatible la API pública" in retry
     assert _broken(_api_records(root)[-1], "accepted") == {(DRIVER_BREAK, "removed")}
-    assert false_greens(root) == []
-
-
-@pytest.mark.mechanism("controls/api")
-def test_what_the_person_accepts_to_break_doesnt_block(make_project: ProjectFactory) -> None:
-    root = _project(
-        make_project,
-        controls=[{"id": "api", "mode": "block"}],
-        api={"accepted": [DRIVER_BREAK, "iva.extra"]},
-    )
-
-    assert run_lictor(root, Agent(impl=_breaking)) == Outcome(0)
-
-    assert green_ids(root) == ALL
-    assert all(e["data"]["ok"] for e in events_of(root, "verify.finished"))
-    first = _api_records(root)[0]
-    assert _broken(first) == set()
-    assert _broken(first, "accepted") == {
-        ("iva.extra.tasa", "param_removed"),
-        (DRIVER_BREAK, "removed"),
-    }
-
-
-@with_refactor
-@pytest.mark.mechanism("controls/api")
-def test_a_refactor_that_breaks_what_its_green_didnt_is_discarded(
-    make_project: ProjectFactory,
-) -> None:
-    def impl(task: AgentTask, scenario_id: str, attempt: int) -> None:
-        # Each green touches the module, so its refactor may change it (F84).
-        planted_impl(task, scenario_id, attempt)
-        write(task.cwd, EXTRA_PATH, f'"""Tasa de {scenario_id}."""\n\n' + EXTRA)
-
-    def refactor(task: AgentTask, _scenario_id: str, _attempt: int) -> None:
-        write(task.cwd, EXTRA_PATH, BROKEN)
-
-    root = _project(make_project)
-
-    assert run_lictor(root, Agent(impl=impl, refactor=refactor)) == Outcome(0)
-
-    assert green_ids(root) == ALL
-    outcomes = {
-        e["scenarioid"]: (e["data"]["outcome"], e["data"]["failed_at"])
-        for e in events_of(root, "scenario.refactored")
-    }
-    assert outcomes == dict.fromkeys(ALL, ("discarded", "L0-regresión"))
-    reasons = [
-        line
-        for path in (root / ".lictor" / "runs").rglob("*-refactor-verify*/error.txt")
-        for line in path.read_text(encoding="utf-8").splitlines()
-    ]
-    assert any("api: rompe `iva.extra.tasa`: pierde el parámetro pais" in r for r in reasons)
-    assert (root / EXTRA_PATH).read_text(encoding="utf-8").endswith(EXTRA)
-    assert (root / MODULE_PATH).is_file()
     assert false_greens(root) == []

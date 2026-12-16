@@ -3,6 +3,11 @@
 `suite` names every test and loads every helper, so whatever asks «which control runs this?»
 must ask only of the controls that ran: in a run, never of a `check` control. These cases run
 with the whole configuration of `lictor init`, where `suite` is on.
+
+Lowered: a run asks what its controls ran, never `suite` (H2), in
+`tests/integration/test_graph_unexecuted.py`, with the mark `addopts` selects by in
+`test_lictor_survey.py` and the verdict in `test_unexecuted.py`. What `check --base` ran, and so
+vouches for, is `test_check_working_tree.py`, and what it names it didn't run `test_unexecuted.py`.
 """
 
 from pathlib import Path
@@ -10,7 +15,6 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from lictor.application.ports import AgentTask
 from lictor.cli import app
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
@@ -18,13 +22,8 @@ from tests.integration.repro.harness import (
     DRIVER_PATH,
     GOOD_3,
     MODULE_PATH,
-    Agent,
-    Outcome,
     all_controls,
-    events_of,
     git,
-    good_impl,
-    run_lictor,
     write,
 )
 
@@ -33,7 +32,6 @@ CI = (
     "      - run: uv run pytest tests/integration\n"
 )
 INTEGRATION = "import iva\n\n\ndef test_integra() -> None:\n    assert iva is not None\n"
-SLOW_TEST = "import pytest\n\n\n@pytest.mark.lento\ndef test_lento() -> None:\n    assert True\n"
 # A sealed driver that uses what the next pytest removes: the acceptance tolerates it.
 WARNING_DRIVER = DRIVER.replace(
     "def total_es(calculo, esperado):\n",
@@ -77,27 +75,6 @@ def test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_n
     assert "✓ Momento de los controles: suite solo corre en `lictor check`" in output
 
 
-def _deselected_by_a_mark(task: AgentTask, scenario_id: str, _attempt: int = 1) -> None:
-    good_impl(task, scenario_id)
-    write(task.cwd, "tests/unit/test_lento.py", SLOW_TEST)
-
-
-@all_controls
-@pytest.mark.mechanism("controls/unexecuted")
-def test_a_run_tells_a_test_its_controls_named_and_never_ran(make_project: ProjectFactory) -> None:
-    """H2: `unit` deselects it by a mark; `suite` would run it, but not in a run."""
-    root = make_project()
-    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
-    write(root, "pyproject.toml", pyproject + 'addopts = "-m \'not lento\'"\nmarkers = ["lento"]\n')
-    _commit(root, "chore: deselecciona lento")
-
-    outcome = run_lictor(root, Agent(impl=_deselected_by_a_mark))
-
-    assert outcome == Outcome(0)
-    (found,) = [event["data"] for event in events_of(root, "run.unexecuted")]
-    assert {"path": "tests/unit/test_lento.py", "kind": "sin_ejecutar"} in found["files"]
-
-
 @all_controls
 @pytest.mark.mechanism("check/suite", pr=True)
 def test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance(
@@ -115,28 +92,3 @@ def test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptanc
     assert acceptance[0] == 0, acceptance[1]
     assert suite[0] == 0, suite[1]
     assert "✓ suite (solo en check)" in suite[1]
-
-
-@all_controls
-@pytest.mark.mechanism("check/suite")
-def test_check_base_tells_what_it_ran_and_names_what_it_didnt(make_project: ProjectFactory) -> None:
-    """A whole `check --base` ran `suite`: what a run leaves to `check` isn't a blind spot of
-    `check`; narrowed to `lint`, it says which test commands it left out."""
-    root = make_project()
-    write(root, MODULE_PATH, GOOD_3)
-    write(root, DRIVER_PATH, DRIVER)
-    _commit(root, "feat: hecho a mano")
-    base = git(root, "rev-parse", "HEAD").strip()
-    write(root, "tests/integration/test_integra.py", INTEGRATION)
-    write(root, "tests/unit/test_ok2.py", "def test_ok2() -> None:\n    assert True\n")
-    _commit(root, "test: integracion")
-
-    whole = _cli(root, "check", "--base", base)
-    narrowed = _cli(root, "check", "--base", base, "--control", "lint")
-
-    assert whole[0] == 0, whole[1]
-    assert "✓ suite (solo en check)" in whole[1]
-    assert "test_integra.py" not in whole[1]
-    assert "test_ok2.py" not in whole[1]
-    assert narrowed[0] == 0, narrowed[1]
-    assert "Esta verificación no ejecutó unit y suite" in narrowed[1]

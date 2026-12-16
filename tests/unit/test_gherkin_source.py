@@ -676,6 +676,31 @@ def test_scenario_text_of_the_last_scenario_runs_to_the_end(tmp_path: Path) -> N
     assert "IVA general" not in text
 
 
+def test_d27_a_doc_string_doesnt_truncate_the_scenario(tmp_path: Path) -> None:
+    """d27: a doc string that looks like a scenario and a tag doesn't end the scenario, nor makes
+    it run into the next one. It was in repro as `agent/prompt-content`'s cell, without a run."""
+    content = '''# language: es
+Característica: X
+
+  @IVA-1
+  Escenario: uno
+    Dado a
+      """
+      Escenario: texto
+      @OTRO
+      """
+    Entonces b
+
+  @IVA-10
+  Escenario: diez
+    Dado secreto
+'''
+    text = _text_of(tmp_path, content, "IVA-1")
+
+    assert "Entonces b" in text
+    assert "Dado secreto" not in text
+
+
 def test_scenario_text_finds_the_exact_id_not_a_prefix(tmp_path: Path) -> None:
     content = """Feature: X
   @IVA-10

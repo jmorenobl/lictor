@@ -155,7 +155,7 @@ def test_d17_collateral_green_skips_the_agent(make_project: ProjectFactory) -> N
     assert "Lictor-Collateral" in git(root, "log", "--format=%B")
 
 
-@pytest.mark.mechanism("agent/prompt-content")
+@pytest.mark.mechanism("agent/prompt-content", pr=True)
 def test_d28_driver_prompt_lists_existing_greens(make_project: ProjectFactory) -> None:
     root = make_project()
     require(run_lictor(root, Agent()) == Outcome(0), "la primera pasada debía quedar verde")
