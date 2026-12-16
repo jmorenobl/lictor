@@ -32,9 +32,13 @@ from tests.integration.repro.harness import (
     false_greens,
     git,
     green_ids,
+    port_answers,
+    process_alive,
     quarantined,
     require,
     run_worktree,
+    service_instances,
+    with_service,
     write,
 )
 from tests.integration.repro.mechanisms import KILL_PREFIX
@@ -80,6 +84,8 @@ EXPECTED = {
     # for a test it lacks and repaired by the driver's one call.
     "head": (0, ALL_GREEN, []),
     "head_rejected": (0, ALL_GREEN, []),
+    # A service a control and the acceptance need, killed with it up in a verification (0.38.1).
+    "servicio": (0, ALL_GREEN, []),
 }
 # A run that pauses for its driver's conflict (0.32.0), by point: the decision of the launch that
 # gets killed and of the relaunch, as `LICTOR_KILL_CONFLICT` gives them. Killed short of the
@@ -121,6 +127,9 @@ HEAD_POINTS: dict[str, str] = {
 # The driver calls each of those modes makes, whatever the kill: none for HEAD's sealed driver,
 # and the one repair of a rejected one; never the call a fresh worktree made before 0.36.0.
 HEAD_DRIVER_CALLS = {"head": 0, "head_rejected": 1}
+# Inside an attempt's verification with its service up (0.38.1): the SIGKILL leaves none of it.
+SERVICE_POINT = "verify:servicio"
+SERVICE_GONE_S = 10
 # `pick_next` only reads the state, and returning from `pause` is the resume itself.
 NOT_A_MOMENT = {"pick_next:durante", "pause:despues"}
 NODES = (
@@ -150,6 +159,7 @@ POINTS = [
     *ASSERT_POINTS,
     *REPAIR_POINTS,
     *HEAD_POINTS,
+    SERVICE_POINT,
 ]
 # Each class is one recovery mechanism: what the kill leaves and what the resume has to do with it.
 # The first point of each one runs in every PR; the rest only in the exhaustive matrix (nightly and
@@ -231,6 +241,9 @@ KILL_CLASSES: dict[str, tuple[str, ...]] = {
     # reaches the driver's one call.
     "rechazo del intento 0 sin registrar": ("red_check:head_rejected",),
     "informe": ("report:durante", "report:antes", "report:despues"),
+    # A service up in a verification's clone when Lictor dies: its guard reads the end of its
+    # input, runs `stop` and kills its group; the resume starts it again in a new clone (0.38.1).
+    "servicios": (SERVICE_POINT,),
     # The consolidation at the end of the run (0.36.0): its call, verification and commit recover
     # as a refactor's, but over the whole work and with no scenario; its branch moved without the
     # checkpoint is read back from git (what it was asked and left), so that cell runs in a PR.
@@ -499,6 +512,7 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
     mode = "afirmar" if point in ASSERT_POINTS else mode
     mode = "reparar" if point in REPAIR_POINTS else mode
     mode = HEAD_POINTS.get(point, mode)
+    mode = "servicio" if point == SERVICE_POINT else mode
     marker = tmp_path / "alcanzado"
     in_a_command = point == "verify:durante"
     extra = [_control_killed_midway(marker)] if in_a_command else []
@@ -513,6 +527,8 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
         _reopened_by_hand(root)
     if mode in HEAD_DRIVER_CALLS:
         _a_person_wrote_the_driver(root, complete=mode == "head")
+    if mode == "servicio":
+        with_service(root, tmp_path / "parados")
     head = git(root, "rev-parse", "HEAD")
 
     exit_code, relaunches, left_by_the_kill = _kill_and_relaunch(
@@ -539,6 +555,10 @@ def test_kill_9_at_every_node_loses_nothing_and_invents_nothing(
         _repaired_twice_from_one_tree(worktree)
     if mode in HEAD_DRIVER_CALLS:
         _heads_driver_judged_first(worktree, HEAD_DRIVER_CALLS[mode])
+    if mode == "servicio":
+        instances = service_instances(worktree)
+        assert [pid for pid, _ in instances if process_alive(pid)] == []
+        assert [port for _, port in instances if port_answers(port)] == []
     if mode == "afirmar":
         _second_run_proved_it(root, point, left_by_the_kill)
         message = git(worktree, "log", "-1", "--format=%B")
@@ -590,6 +610,21 @@ def _heads_driver_judged_first(worktree: Path, calls: int) -> None:
     assert {e["data"]["attempt"] for e in sealed} == {calls}
 
 
+def _service_gone(marker: Path, stopped: Path) -> None:
+    """Within a few seconds of the SIGKILL to Lictor, the service, its guard and its port are
+    gone, and its `stop` ran: the guard read the end of its input (D1)."""
+    facts = json.loads(marker.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + SERVICE_GONE_S
+    while time.monotonic() < deadline and (
+        process_alive(facts["pid"]) or process_alive(facts["group"]) or port_answers(facts["port"])
+    ):
+        time.sleep(0.1)
+    assert not process_alive(facts["pid"]), "the service outlived Lictor"
+    assert not process_alive(facts["group"]), "the guard outlived Lictor"
+    assert not port_answers(facts["port"]), "its port still answers"
+    assert f"parado {facts['port']}" in stopped.read_text(encoding="utf-8").splitlines()
+
+
 def _repaired_twice_from_one_tree(worktree: Path) -> None:
     """The killed retry and its resume started from the same attempt, never from HEAD, and the
     red check after the resume measured the repair against that tree (`driver_from` survives
@@ -622,6 +657,8 @@ def _kill_and_relaunch(
         _paused_for_its_conflict(root, tmp_path, mode)
     stall = "" if in_a_command else point
     _kill_at(root, mode, stall, marker, decision=conflict[0], assertion=asserting[0])
+    if point == SERVICE_POINT:
+        _service_gone(marker, tmp_path / "parados")
     left_by_the_kill = _second_passes(root)
     exit_code, relaunches = _relaunch(
         root, tmp_path, mode, decision=conflict[1], assertion=asserting[1]

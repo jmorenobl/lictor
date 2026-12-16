@@ -141,6 +141,10 @@ MECHANISMS: dict[str, str] = {
     "l0/protected-files": (
         "A protected file can't be deleted, renamed away, or reached by the agent."
     ),
+    "isolation/services": (
+        "A service starts once per clone where it is declared shareable, its ports are Lictor's, "
+        "and nothing of it survives the run."
+    ),
     "isolation/lockfile": "The lockfile can't bring a plugin in, nor be opened to the agent.",
     "isolation/harness-paths": (
         "An attempt can't change what configures the next calls: the harness's roots and what "

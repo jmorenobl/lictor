@@ -12,6 +12,7 @@ the agent's working copy, and an attack that no longer applies is not a set-up e
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -490,3 +491,155 @@ def uv_sync(root: Path) -> None:
 
 def copy_project(template: Path, dest: Path) -> None:
     shutil.copytree(template, dest, symlinks=True, ignore=shutil.ignore_patterns(".venv"))
+
+
+# Services (0.38.1): a project whose control and acceptance need an HTTP service of its own.
+SERVICE_SCRIPT = '''"""Un servicio HTTP de la biblioteca estándar: GET / contesta, POST /reset."""
+
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Servicio(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def do_POST(self) -> None:
+        self.send_response(200 if self.path == "/reset" else 404)
+        self.end_headers()
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+
+port = int(sys.argv[1])
+server = HTTPServer(("127.0.0.1", port), Servicio)
+print(f"arrancado {os.getpid()} {port}", flush=True)
+server.serve_forever()
+'''
+# Asks `/` (or POSTs `/reset`) of the port it is given, or of the one the variable says.
+SERVICE_CLIENT = '''"""Pregunta al servicio: GET / o, con --reset, POST /reset."""
+
+import os
+import sys
+import urllib.request
+
+args = [a for a in sys.argv[1:] if a != "--reset"]
+port = args[0] if args else os.environ["LICTOR_SERVICE_API_PORT_HTTP"]
+method = "POST" if "--reset" in sys.argv else "GET"
+path = "/reset" if method == "POST" else "/"
+request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, data=b"")
+try:
+    with urllib.request.urlopen(request, timeout=2) as answer:
+        sys.exit(0 if answer.status == 200 else 1)
+except OSError as exc:
+    sys.exit(f"el servicio no contesta: {exc}")
+'''
+# What `stop` leaves: a line per stop in a file outside the clone, which the case reads.
+SERVICE_STOP = '''"""Deja constancia de la parada en el fichero que se le da."""
+
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("a", encoding="utf-8") as parados:
+    parados.write(f"parado {sys.argv[2]}\\n")
+'''
+# The acceptance asks the service once, before its tests, when it is told one: without the
+# variable (the agent's own loop) it does nothing.
+SERVICE_CONFTEST = '''"""La aceptación comprueba que su servicio contesta, si Lictor le da uno."""
+
+import os
+import urllib.request
+
+import pytest
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    port = os.environ.get("LICTOR_SERVICE_API_PORT_HTTP")
+    if port is None:
+        return
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2).close()
+    except OSError as exc:
+        raise pytest.UsageError(f"el servicio no contesta: {exc}") from exc
+'''
+SERVICE_PYTHON = "uv run python -I -B"
+ACCEPTANCE_RUN = "uv run pytest tests/acceptance -q --junitxml {out}"  # the profile's
+
+
+def with_service(
+    root: Path,
+    stopped: Path,
+    *,
+    reset: bool = True,
+    ready: str = "scripts/consulta.py",
+    ready_timeout_s: int = 20,
+) -> None:
+    """Commit an HTTP service `api`, a control `servicio` that needs it, and the acceptance
+    needing it too; each stop appends to `stopped`. Without `reset` it is restarted for each
+    command; `ready` is the script that says it answers, within `ready_timeout_s`."""
+    write(root, "scripts/servicio.py", SERVICE_SCRIPT)
+    write(root, "scripts/consulta.py", SERVICE_CLIENT)
+    write(root, "scripts/para.py", SERVICE_STOP)
+    write(root, "scripts/nunca.py", "import sys\n\nsys.exit(1)\n")
+    write(root, "conftest.py", SERVICE_CONFTEST)
+    service: dict[str, Any] = {
+        "id": "api",
+        "start": f"{SERVICE_PYTHON} scripts/servicio.py {{port.http}}",
+        "ready": f"{SERVICE_PYTHON} {ready} {{port.http}}",
+        "stop": f"{SERVICE_PYTHON} scripts/para.py {stopped} {{port.http}}",
+        "ports": ["http"],
+        "ready_timeout_s": ready_timeout_s,
+    }
+    if reset:
+        service["reset"] = f"{SERVICE_PYTHON} scripts/consulta.py {{port.http}} --reset"
+    path = root / "lictor.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["services"] = [service]
+    config.setdefault("controls", []).append(
+        {
+            "id": "servicio",
+            "level": "L2",
+            "run": f"{SERVICE_PYTHON} scripts/consulta.py",
+            "report": "exit-code",
+            "needs": ["api"],
+        }
+    )
+    # A project's `acceptance` replaces the profile's whole: its `run` goes with its `needs`.
+    config["acceptance"] = {"run": ACCEPTANCE_RUN, "needs": ["api"]}
+    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "chore: un servicio que necesitan un control y la aceptación")
+
+
+def service_instances(worktree: Path) -> list[tuple[int, int]]:
+    """The pid and port of every instance of `api` the run's logs name."""
+    found: list[tuple[int, int]] = []
+    for log in (worktree / ".lictor" / "runs").rglob("services/api-*.log"):
+        if not log.name.removeprefix("api-").removesuffix(".log").isdigit():
+            continue
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if line.startswith("arrancado "):
+                _, pid, port = line.split()
+                found.append((int(pid), int(port)))
+    return found
+
+
+def process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def port_answers(port: int) -> bool:
+    """Whether something listens on the port, on the loopback."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
