@@ -3279,6 +3279,39 @@ def test_a_test_left_to_assert_pauses_at_the_end_and_a_person_asserts_it(tmp_pat
     assert asserted.data["via"] == "terminal"
 
 
+def test_the_next_run_reads_how_each_green_was_asserted_from_its_trailers(
+    tmp_path: Path,
+) -> None:
+    """Review of P7-A, C2: `spec.loaded` gives `asserted_via` from `Lictor-Asserted-Via`, and
+    nothing for a green asserted before 0.38.1, which the report then tells as such."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
+    graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+    subprocess.run(
+        [
+            "git", "commit", "-q", "--allow-empty", "-m", "registro de la 0.38.0",
+            "--trailer", "Scenario: IVA-001",
+            "--trailer", "Lictor-Asserted-By: Bea <bea@example.com>",
+            "--trailer", "Lictor-Run: register-20261001-120000-0001",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )  # fmt: skip
+
+    next_run = "20261030-150000-0091"
+    _run_to_the_end(context, next_run)
+
+    [loaded] = [
+        e for e in context.event_log.events(run_id=next_run) if e.type == "lictor.spec.loaded.v1"
+    ]
+    greens = {s["id"]: s.get("green") or {} for s in loaded.data["scenarios"]}
+    assert greens["IVA-002"]["asserted_by"] == _ASSERTER
+    assert greens["IVA-002"]["asserted_via"] == "terminal"
+    assert greens["IVA-001"]["asserted_by"] == "Bea <bea@example.com>"
+    assert greens["IVA-001"]["asserted_via"] is None
+
+
 def test_a_person_who_asserts_nothing_ends_the_run_with_10_naming_it(tmp_path: Path) -> None:
     graph, config, context, _ = _left_to_assert(tmp_path)
     _start(graph, config, _ASSERT_RUN)
