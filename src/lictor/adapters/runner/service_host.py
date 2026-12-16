@@ -42,9 +42,11 @@ _LICTOR_ROOT = Path(service_guard.__file__).resolve().parents[3]
 
 def guard_command() -> list[str]:
     """The guard's command: this interpreter, isolated and without bytecode, importing Lictor
-    from where this process does."""
+    from where this process does. Installed, that directory is already on the path, which stays
+    as it is: nothing goes before the standard library."""
+    root = str(_LICTOR_ROOT)
     code = (
-        f"import sys; sys.path.insert(0, {str(_LICTOR_ROOT)!r}); "
+        f"import sys; {root!r} in sys.path or sys.path.insert(0, {root!r}); "
         f"from {GUARD_MODULE} import main; sys.exit(main())"
     )
     return [sys.executable, "-I", "-B", "-c", code]
