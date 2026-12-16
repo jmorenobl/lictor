@@ -962,6 +962,20 @@ def recorded_duration(
     return sum(durations)
 
 
+def recorded_failed(recorded: RecordedControl) -> bool:
+    """Whether a recorded control's result is a failure: anything but a pass or a skip, a state
+    it changed included."""
+    match recorded:
+        case RecordedSkipped():
+            return False
+        case RecordedExecuted(judgement=RecordedJudged() as judged):
+            return not judged.passed
+        case RecordedRead() as read:
+            return not read.passed
+        case _:
+            return True
+
+
 def nothing_to_measure(entry: ControlEntry) -> bool:
     """Whether a coverage control's report measured nothing: a project with no code yet (S18).
 

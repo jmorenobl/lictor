@@ -2734,6 +2734,20 @@ def test_two_executions_of_the_same_tree_tell_the_last_and_time_both(tmp_path: P
     assert "- **unit**: correcto, 7 s" in section
     assert "Se ejecutaron 2 veces sobre el mismo árbol" in section
     assert "| unit | 2 |" in _section(report, "Duración de los controles")
+    # No scenario's verification: the report's times tell both executions apart.
+    assert "- **Duración total**: agente 0 s, verificación 0 s, final del run 12 s" in report
+    assert "- **Tiempo en tests**: verificación 0 s, final del run 12 s." in report
+
+
+def test_a_run_whose_end_ran_nothing_tells_no_time_of_it(tmp_path: Path) -> None:
+    odd = _run_verified("r/run-stage")
+    events = [
+        _started(run_controls=_RUN_CONTROLS),
+        replace(odd, data={**odd.data, "duration_ms": "9"}),
+        _event("lictor.run.finished.v1", {"exit_code": 0, "run_unchecked": []}),
+    ]
+
+    assert "final del run" not in _section(_report(tmp_path, events), "Pirámide de tests")
 
 
 def test_the_report_suggests_the_runs_end_for_a_heavy_control_that_never_failed(

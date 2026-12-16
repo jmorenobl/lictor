@@ -499,3 +499,47 @@ def test_the_pyramid_reads_the_runs_end_reports_through_the_one_resolver(tmp_pat
     [finished] = _events(tmp_path, "lictor.run.finished.v1")
     layers = {layer["control"]: layer for layer in finished["pyramid"]["layers"]}
     assert layers["integracion"]["tests"] == 2
+
+
+class SlowEndRunner(EndRunner):
+    """The command of the run's end takes 5 s by its clock."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        output = super().run(cmd, cwd, timeout_s, env)
+        if "end-runner" in " ".join(str(c) for c in cmd):
+            return replace(output, duration_ms=5_000)
+        return output
+
+
+def test_a_run_control_above_its_suite_budget_is_told_and_never_fails_the_run(
+    tmp_path: Path,
+) -> None:
+    """The suite's budget at the run's end: its one execution above it runs once, blocks
+    nothing and ends in 0; the journal keeps the budget, and the report counts it and its time."""
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    base = _setup_test_environment(tmp_path, executor)
+    runner = SlowEndRunner(tmp_path)
+    end = replace(END_CONTROL, budget_s=1)
+    context = _with_run_stage(base, runner)
+    place = cast(VerifyRun, context.verify_run).place
+    context = replace(
+        context, run_controls=(end,), verify_run=VerifyRun(place, (*base.controls, end))
+    )
+
+    final = _run(context, "20261216-100000-0010")
+
+    assert final["exit_code"] == 0, final["exit_reason"]
+    assert len(runner.end_calls) == 1
+    [verified] = _events(tmp_path, RUN_VERIFIED)
+    assert verified["blocked"] == []
+    assert verified["controls"]["lint"]["budget_s"] == 1
+    report = (tmp_path / ".lictor" / "report.md").read_text("utf-8")
+    assert "| lint | 1 s | 1 | 1 | 5 s |" in report
+    assert "- **Por encima del presupuesto de la suite**: lint (1 de 1" in report
+    assert "final del run 5 s" in report

@@ -316,12 +316,17 @@ def whole_run_ms(acceptance_ms: Sequence[int]) -> int | None:
     return median_low(acceptance_ms) if acceptance_ms else None
 
 
-def time_in_tests_line(verify_ms: int, red_ms: int, whole_runs: int, whole_ms: int | None) -> str:
-    """How much of the run went to running tests: the verifications, the red checks and, an
-    estimate, the agent's runs of the whole acceptance at what one costs (`whole_run_ms`)."""
+def time_in_tests_line(
+    verify_ms: int, red_ms: int, whole_runs: int, whole_ms: int | None, end_ms: int = 0
+) -> str:
+    """How much of the run went to running tests: the verifications, the red checks, the controls
+    of the run's end (`end_ms`, no scenario's) and, an estimate, the agent's runs of the whole
+    acceptance at what one costs (`whole_run_ms`)."""
     line = f"- **Tiempo en tests**: verificación {duration_text(verify_ms)}"
     if red_ms:
         line += f", rojo {duration_text(red_ms)}"
+    if end_ms:
+        line += f", final del run {duration_text(end_ms)}"
     if whole_runs and whole_ms is not None:
         line += (
             f"; el agente corrió la aceptación entera {whole_runs} veces, unos "

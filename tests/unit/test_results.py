@@ -64,6 +64,7 @@ from lictor.domain.results import (
     reader_outcome,
     recorded_controls,
     recorded_duration,
+    recorded_failed,
     recorded_from_failed_run,
     verification_duration,
     whole_acceptance_ms,
@@ -750,3 +751,26 @@ def test_a_whole_acceptance_tells_its_cost_only_when_it_ended() -> None:
     assert whole_acceptance_ms(AcceptanceRun(ended, Crashed("caída"))) is None
     assert whole_acceptance_ms(AcceptanceRun(cut, report)) is None
     assert whole_acceptance_ms(None) is None
+
+
+@pytest.mark.parametrize(
+    ("outcome", "failed"),
+    [
+        (Skipped("no toca"), False),
+        (NotExecuted("borrado"), True),
+        (_TAMPERED, True),
+        (_judged(None, Passed()), False),
+        (_FAILED, True),
+    ],
+)
+def test_a_recorded_control_failed_unless_it_passed_or_was_skipped(
+    outcome: CommandOutcome, failed: bool
+) -> None:
+    [recorded] = recorded_controls({"x": control_record(_entry(outcome))}).values()
+
+    assert recorded_failed(recorded) is failed
+
+
+def test_a_recorded_reader_failed_by_its_own_verdict() -> None:
+    assert recorded_failed(RecordedRead("block", "unit", False, "Sin informe", None)) is True
+    assert recorded_failed(RecordedRead("measure", "unit", True, None, None)) is False
