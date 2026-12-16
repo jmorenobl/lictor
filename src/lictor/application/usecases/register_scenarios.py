@@ -21,7 +21,7 @@ from lictor.application.usecases.assert_scenarios import (
     ProbeClass,
     ProbeRequest,
 )
-from lictor.domain.assertion import STOPPING, assertion_text, problem_text
+from lictor.domain.assertion import STOPPING, Asserter, Via, assertion_text, problem_text
 from lictor.domain.conflict_pause import split_ids
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
 from lictor.domain.model import PreconditionProblem, Scenario
@@ -149,10 +149,12 @@ class RegisterScenarios:
             return None
         return self.asserting.commit_proved(plan.probe, plan.proved, plan.run_id, "register")
 
-    def execute(self, plan: RegistrationPlan) -> str | None:
-        """Commit what the person asserted and move the branch to it: the commit, or None."""
+    def execute(self, plan: RegistrationPlan, via: Via) -> str | None:
+        """Commit what was asserted, answered the way `via` says, and move the branch to it: the
+        commit, or None."""
         if plan.probe is None or not plan.unproved:
             return None
+        asserter = Asserter(plan.identity, via)
         return self.asserting.commit_asserted(
-            plan.probe, plan.unproved, plan.identity, plan.run_id, "register"
+            plan.probe, plan.unproved, asserter, plan.run_id, "register"
         )

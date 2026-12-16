@@ -2671,7 +2671,8 @@ class _GraphNodes:
         nobody judged: 10.
         """
         decision = AssertionDecision.of(state.get("assertion_decision"))
-        if decision is None or not decision.asserted:
+        asserter = decision.asserter() if decision is not None else None
+        if decision is None or asserter is None:
             return {}
         asserted = list(decision.asserted)
         greens = {"status": dict.fromkeys(asserted, "green"), "agent_signal": None}
@@ -2681,7 +2682,7 @@ class _GraphNodes:
         already = self._registered_at_head(state, asserted)
         if all(sid in already and already[sid].asserted_by for sid in asserted):
             registered = Registered(self.ctx.vcs.get_head_sha(), run_id, "pause")
-            self.ctx.assert_scenarios.announce_asserted(registered, probe, asserted, decision.by)
+            self.ctx.assert_scenarios.announce_asserted(registered, probe, asserted, asserter)
             return {**greens, "anchor": self._anchor()}
         vcs = self.ctx.vcs
         if vcs.get_tree("HEAD") != vcs.get_tree(probe.rev):
@@ -2689,7 +2690,7 @@ class _GraphNodes:
                 state, int(ExitCode.PRECONDITION), moved_reason(asserted, probe.rev), at="assertion"
             )
         try:
-            self.ctx.assert_scenarios.commit_asserted(probe, asserted, decision.by, run_id, "pause")
+            self.ctx.assert_scenarios.commit_asserted(probe, asserted, asserter, run_id, "pause")
         except CandidateError as exc:
             return {
                 "agent_signal": "blocked",
@@ -2778,7 +2779,9 @@ def _green_of(
         return {}
     record = records[sid]
     green = {"commit": record.commit, "by_lictor": record.by_lictor, "run": record.run}
-    return {"green": {**green, "asserted_by": record.asserted_by}}
+    return {
+        "green": {**green, "asserted_by": record.asserted_by, "asserted_via": record.asserted_via}
+    }
 
 
 def _last_idle(state: GraphState) -> int:

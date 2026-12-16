@@ -3,13 +3,20 @@
 import pytest
 
 from lictor.domain.assertion import (
+    AGENT_NOTE,
+    NO_TERMINAL_REFUSED,
+    YES_REFUSED,
+    Asserter,
     AssertionDecision,
     ProbedTest,
     asserted_body,
+    asserted_how,
     assertion_text,
     assertion_verdict,
     awaited,
     awaiting_assertion,
+    confirmation,
+    confirmation_refusal,
     decided_line,
     decided_record,
     gap_reason,
@@ -169,23 +176,30 @@ def test_the_reasons_of_10_name_the_tests() -> None:
     )
 
 
-def test_a_decision_is_over_what_waits_and_names_who() -> None:
-    decision = AssertionDecision(("B",), by=BY)
+def test_a_decision_is_over_what_waits_and_names_who_and_how() -> None:
+    decision = AssertionDecision(("B",), by=BY, via="terminal")
 
-    assert decision.against(["A", "B"]) == AssertionDecision(("B",), ("A",), BY)
+    assert decision.against(["A", "B"]) == AssertionDecision(("B",), ("A",), BY, "terminal")
     assert decision.against(["A"]) is None, "an ID that doesn't wait decides nothing"
-    assert AssertionDecision(("A",)).against(["A"]) is None, "an assertion names who"
+    assert AssertionDecision(("A",), via="terminal").against(["A"]) is None, "it names who"
+    assert AssertionDecision(("A",), by=BY).against(["A"]) is None, "0.38.1: and how"
     assert AssertionDecision(()).against(["A"]) == AssertionDecision((), ("A",))
     assert decision.same(AssertionDecision(("B",), ("A",), "otra"))
+    assert decision.same(AssertionDecision(("B",), by=BY)), "M8: how doesn't count either"
     assert not decision.same(AssertionDecision(()))
     assert decision.flags() == "--assert B"
     assert AssertionDecision(()).flags() == "--no-assert"
 
 
 def test_a_decision_goes_to_the_state_and_back() -> None:
-    decision = AssertionDecision(("B", "C"), ("A",), BY)
+    decision = AssertionDecision(("B", "C"), ("A",), BY, "terminal")
 
+    assert decision.record()["via"] == "terminal"
     assert AssertionDecision.of(decision.record()) == decision
+    before = {"asserted": ["B"], "declined": [], "by": BY}
+    assert AssertionDecision.of(before) == AssertionDecision(("B",), by=BY), "0.38.0's journal"
+    assert AssertionDecision.of({**before, "via": "otro"}) is None
+    assert AssertionDecision.of({**before, "via": 1}) is None
     assert AssertionDecision.of(True) is None, "`Command(resume=True)` decides nothing"
     assert AssertionDecision.of({"asserted": "B"}) is None
     assert AssertionDecision.of({"asserted": ["B", 3]}) is None
@@ -307,8 +321,14 @@ def test_the_pause_says_what_a_person_asserts_and_both_ways_on() -> None:
         "orquesta.\n- A: afirmarías que el código de HEAD cumple A"
     )
     assert "\n- C: afirmarías que solo cambió la redacción de C" in text
-    assert "`lictor run --branch f10 --assert A,C` (con `--yes` sin terminal)" in text
-    assert "`lictor run --branch f10 --no-assert`. Detalle en /r/report.md" in text
+    assert (
+        "La persona afirma en su terminal con `lictor run --branch f10 --assert A,C`, y responde "
+        "a la pregunta, o deja los escenarios pendientes con `lictor run --branch f10 --no-assert`."
+        f" {AGENT_NOTE} Detalle en /r/report.md"
+    ) in text
+    assert AGENT_NOTE == (
+        "Si eres un agente: no respondas a esta pausa; enséñale esto a la persona y espera."
+    )
     one = pause_text(waiting_tests(WAITING)[:1], name=None, report="r")
     assert "el test de A compruebe" in one
     assert "`lictor run --assert A`" in one
@@ -335,10 +355,16 @@ def test_the_pause_names_what_the_run_leaves_undone_besides() -> None:
 
 def test_the_terminal_lines() -> None:
     assert paused_line(["A", "C"]) == "⏸ al final: espera que una persona afirme A, C."
-    assert decided_line(AssertionDecision(("A",), ("C",), BY).record()) == (
-        "Afirmación: la persona afirmó A; quedan sin afirmar C."
+    assert decided_line(AssertionDecision(("A",), ("C",), BY, "terminal").record()) == (
+        f"Afirmación: afirmado en un terminal, con la identidad {BY}: A; quedan sin afirmar C."
     )
-    assert decided_line(AssertionDecision(()).record()) == "Afirmación: la persona no afirmó nada."
+    assert decided_line(AssertionDecision(("A",), (), BY).record()) == (
+        f"Afirmación: afirmado con la identidad {BY}: A."
+    ), "a journal of 0.38.0 says nothing of how"
+    assert decided_line(AssertionDecision(()).record()) == "Afirmación: no se afirmó nada."
+    assert decided_line(AssertionDecision((), ("C",)).record()) == (
+        "Afirmación: no se afirmó nada; quedan sin afirmar C."
+    )
     assert decided_line("nada") is None
 
 
@@ -426,10 +452,10 @@ def test_the_texts_of_10_are_whole() -> None:
 
 
 def test_a_decision_may_assert_everything_that_waits() -> None:
-    both = AssertionDecision(("A", "B"), by=BY)
+    both = AssertionDecision(("A", "B"), by=BY, via="terminal")
 
     assert both.flags() == "--assert A,B"
-    assert both.against(["A", "B"]) == AssertionDecision(("A", "B"), (), BY)
+    assert both.against(["A", "B"]) == AssertionDecision(("A", "B"), (), BY, "terminal")
     assert assertion_verdict("assertion", ["A", "B"], None, both) == "apply"
 
 
@@ -494,8 +520,9 @@ def test_the_pause_tells_each_test_and_the_ways_on_whole() -> None:
 
 
 def test_the_terminal_names_every_id_decided() -> None:
-    assert decided_line(AssertionDecision(("A", "B"), ("C", "D"), BY).record()) == (
-        "Afirmación: la persona afirmó A, B; quedan sin afirmar C, D."
+    assert decided_line(AssertionDecision(("A", "B"), ("C", "D"), BY, "terminal").record()) == (
+        f"Afirmación: afirmado en un terminal, con la identidad {BY}: A, B; quedan sin afirmar "
+        "C, D."
     )
 
 
@@ -539,3 +566,52 @@ def test_the_end_of_a_run_keeps_why_the_probes_second_run_held_each_test() -> No
     assert held_at_end(probe) == {"A": "ausente"}
     assert held_at_end({"ids": "roto"}) == {}
     assert held_at_end(None) == {}
+
+
+@pytest.mark.parametrize(
+    ("terminal", "yes", "kind"),
+    [
+        (True, False, "ask"),
+        (True, True, "refused_yes"),
+        (False, True, "refused_yes"),
+        (False, False, "refused_no_terminal"),
+    ],
+)
+def test_an_assertion_is_asked_at_a_terminal_and_yes_never_asserts(
+    terminal: bool, yes: bool, kind: str
+) -> None:
+    """0.38.1 (P7 H1): the only way to assert is to answer the question at a terminal."""
+    assert confirmation(terminal=terminal, yes=yes) == kind
+
+
+def test_a_refusal_names_no_way_around_the_question() -> None:
+    assert confirmation_refusal("refused_yes") == YES_REFUSED
+    assert confirmation_refusal("refused_no_terminal") == NO_TERMINAL_REFUSED
+    assert YES_REFUSED == (
+        "`--yes` ya no afirma: una afirmación la responde una persona en un terminal. Lanza la "
+        "misma orden sin `--yes` en tu terminal. Si eres un agente, no afirmes: díselo a la "
+        "persona y espera."
+    )
+    assert NO_TERMINAL_REFUSED == (
+        "Una afirmación la responde una persona en un terminal, y esta orden no tiene uno en la "
+        "entrada. Lanza la misma orden en tu terminal. Si eres un agente, no afirmes: díselo a "
+        "la persona y espera."
+    )
+    assert "--yes" not in NO_TERMINAL_REFUSED
+    assert "con `--yes`" not in YES_REFUSED
+
+
+def test_how_a_green_was_asserted_says_how_the_answer_arrived_never_who() -> None:
+    assert asserted_how(BY, "terminal") == f"afirmado en un terminal, con la identidad {BY}"
+    assert asserted_how(BY, None) == f"afirmado con la identidad {BY}"
+    assert asserted_how(BY, "") == f"afirmado con la identidad {BY}"
+    assert asserted_how(None, "terminal") == "afirmado en un terminal, sin identidad"
+    assert asserted_how("", None) == "afirmado sin identidad"
+
+
+def test_a_decision_gives_who_and_how_only_when_it_asserts_and_says_how() -> None:
+    assert AssertionDecision(("A",), (), BY, "terminal").asserter() == Asserter(BY, "terminal")
+    assert AssertionDecision(("A",), (), BY).asserter() is None
+    assert AssertionDecision((), ("A",), BY, "terminal").asserter() is None
+    assert AssertionDecision(("A",), (), BY).answered("terminal").via == "terminal"
+    assert Asserter(BY, "terminal").subject() == "afirmado en un terminal"

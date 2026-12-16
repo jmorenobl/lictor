@@ -3258,7 +3258,7 @@ def test_a_test_left_to_assert_pauses_at_the_end_and_a_person_asserts_it(tmp_pat
     }
     assert "IVA-002" not in context.vcs.get_trailers("Scenario"), "nothing green before a person"
 
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
 
     assert final["exit_code"] == ExitCode.OK
@@ -3266,13 +3266,17 @@ def test_a_test_left_to_assert_pauses_at_the_end_and_a_person_asserts_it(tmp_pat
     message = _last_message(tmp_path)
     assert "Scenario: IVA-002" in message
     assert f"Lictor-Asserted-By: {_ASSERTER}" in message
+    assert "Lictor-Asserted-Via: terminal" in message
     assert f"Lictor-Run: {_ASSERT_RUN}" in message
+    assert message.startswith("test(IVA-002): afirmado en un terminal\n")
     assert "IVA-002: test `test_iva_002`; pasó en " in message
     [decided] = _assertion_events(context, "lictor.assertion.decided.v1")
     assert decided.data["asserted"] == ["IVA-002"]
     assert decided.data["waiting"] == ["IVA-002"]
+    assert decided.data["via"] == "terminal"
     [asserted] = _assertion_events(context, "lictor.scenario.asserted.v1")
     assert asserted.data["by"] == _ASSERTER
+    assert asserted.data["via"] == "terminal"
 
 
 def test_a_person_who_asserts_nothing_ends_the_run_with_10_naming_it(tmp_path: Path) -> None:
@@ -3291,9 +3295,18 @@ def test_a_person_who_asserts_nothing_ends_the_run_with_10_naming_it(tmp_path: P
     assert context.vcs.get_head_sha() == head
 
 
-@pytest.mark.parametrize("answer", [True, {"asserted": ["IVA-009"], "by": _ASSERTER}])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        True,
+        {"asserted": ["IVA-009"], "by": _ASSERTER, "via": "terminal"},
+        {"asserted": ["IVA-002"], "by": _ASSERTER},
+    ],
+    ids=["not-a-decision", "not-waiting", "without-how"],
+)
 def test_an_answer_that_isnt_a_decision_pauses_again(tmp_path: Path, answer: object) -> None:
-    """M5: only a person's decision over what waits lets the run go on."""
+    """M5: only a decision over what waits lets the run go on; since 0.38.1, one that asserts
+    says how it was answered."""
     graph, config, context, _ = _left_to_assert(tmp_path)
     _start(graph, config, _ASSERT_RUN)
 
@@ -3437,7 +3450,7 @@ def test_a_kill_after_the_assertion_commit_resumes_without_committing_it_again(
     _start(graph, config, _ASSERT_RUN)
     probing = cast(_Probing, context.assert_scenarios)
     probing.crash, probing.before_events = "asserted", before_events
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     with pytest.raises(_KilledError):
         graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
     head = context.vcs.get_head_sha()
@@ -3485,7 +3498,7 @@ def test_a_reopened_scenario_a_person_registered_before_is_asserted_again(
     paused = _start(graph, config, _ASSERT_RUN)
 
     assert paused["assertion_probe"]["ids"]["IVA-002"]["kind"] == "respecified"
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
 
     assert final["exit_code"] == ExitCode.OK
@@ -3954,7 +3967,7 @@ def test_a_paused_run_keeps_what_waits_across_a_resume(tmp_path: Path) -> None:
     )
     assert again.get_state(config).values["person_waits"] == _WAITING_RECORD
 
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     final = again.invoke(Command(resume=answer), config=config, durability=DURABILITY)
 
     assert final["exit_code"] == ExitCode.OK

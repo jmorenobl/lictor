@@ -19,7 +19,8 @@ interrupt not reached yet; `pause:decision`, the decision applied and not yet in
 and `pick_next:decidida`, the first step after its checkpoint. In the mode `afirmar` (0.33.0) the
 code already meets IVA-001, registered by hand before its specification changed: a fresh driver
 seals without it, and the run pauses at its end for a person's assertion; `LICTOR_KILL_ASSERT` is
-the assertion it is launched with, as `--assert <ID> --yes` gives it (`none` for `--no-assert`).
+the assertion it is launched with, as `--assert <ID>` answered «y» at a terminal gives it (`none`
+for `--no-assert`).
 Its points: `red_check:sin_afirmar`, the seal that left it to assert not yet in the checkpoint;
 `assert_scenarios:despues`, the probe at the end done; `pause:afirmacion`, the assertion applied
 and its event written, not yet in the checkpoint; `commit_assertions:despues`, the branch
@@ -349,13 +350,15 @@ def _decision() -> Decision | None:
 
 
 def _assertion() -> cli._Assertion | None:
-    """The assertion `LICTOR_KILL_ASSERT` gives, as `--assert <ID> --yes` or `--no-assert`."""
+    """The assertion `LICTOR_KILL_ASSERT` gives, as `--assert <ID>` or `--no-assert`; the seam
+    of the answer says «y», as someone at a terminal would (0.38.1)."""
     given = os.environ.get("LICTOR_KILL_ASSERT", "")
     if not given:
         return None
+    vars(cli)["_asked_at_terminal"] = lambda: True
     if given == "none":
-        return cli._Assertion(None, no_assert=True, yes=True)
-    return cli._Assertion(split_ids([given]), yes=True)
+        return cli._Assertion(None, no_assert=True)
+    return cli._Assertion(split_ids([given]))
 
 
 def main(args: list[str]) -> int:

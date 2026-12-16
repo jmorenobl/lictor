@@ -14,6 +14,7 @@ from lictor.domain.assertion import (
     AWAITING_ASSERTION,
     SCENARIO_ASSERTED,
     AssertionDecision,
+    asserted_how,
     waiting_tests,
 )
 from lictor.domain.assertion import decided_line as assertion_decided_line
@@ -712,8 +713,8 @@ class RunProgress:
     def _asserted(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
         self.asserted.append(sid)
-        by = event.data.get("by")
-        return [f"{sid}: verde, afirmado por {by or 'la persona'}; Lictor no lo ha probado."]
+        how = asserted_how(event.data.get("by"), event.data.get("via"))
+        return [f"{sid}: verde, {how}; Lictor no lo ha probado."]
 
     def _conflict_decided(self, event: Event) -> list[str]:
         self.held = _strings(event.data.get("held"))
@@ -924,8 +925,8 @@ def _awaiting_line(view: StatusView) -> list[str]:
         waiting = waiting_tests(view.values.get("assertion_probe"))
         return [
             "Pausada al final: Lictor no pudo probar "
-            f"{', '.join(test.sid for test in waiting)}, y lo afirma una persona, nunca el "
-            "agente que orquesta."
+            f"{', '.join(test.sid for test in waiting)}, y lo afirma una persona en su terminal, "
+            "nunca el agente que orquesta."
         ]
     if not awaiting_decision(view.next_nodes, view.values):
         return []
@@ -1104,7 +1105,7 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     if sid in view.by_hand:
         label = "registrado a mano"
     elif sid in view.asserted:
-        label = "afirmado por una persona"
+        label = "afirmado"
     if sid == current and _step(view) in _REFACTOR_NODES:
         label = f"{label}, refactor en curso" if label else "refactor en curso"
     return label

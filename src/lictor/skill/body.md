@@ -397,8 +397,8 @@ ejecutar, y el run lo salta.
    comprueba: díselo a la persona antes del primer run.
    Antes de redactar sobre código que ya existe, repasa con la persona qué hace ya (sus tests, el
    código) y marca en el borrador los escenarios que lo describen: si el perfil no los prueba, el
-   run se los preguntará cuando acabe lo demás. `lictor register <ID>…`, lanzado por la persona, hace lo mismo
-   fuera de un run, pero solo con un test del escenario ya en HEAD y con el entorno de
+   run se los preguntará cuando acabe lo demás. `lictor register <ID>…`, lanzado por la persona en su terminal, hace
+   lo mismo fuera de un run, pero solo con un test del escenario ya en HEAD y con el entorno de
    verificación: registra lo que la interfaz prueba y pide afirmar el resto; sin test, o con uno
    que falla o no comprueba el resultado, no registra nada.
 5. Antes de dar el comando, compara `features/` y `hints` con las instrucciones del proyecto, y
@@ -438,8 +438,8 @@ ejecutar, y el run lo salta.
   «Verdes colaterales», «Refactors» (cómo acabó cada uno, dónde falló el descartado y qué dejó
   abierto, con el motivo que dio), «Diseño» (lo que queda por cerrar en lo que escribió el
   trabajo, o por qué no se midió) y
-  «Verdes registrados a mano» (afirmados por una persona, en un run o con `lictor register`, o
-  commits a mano).
+  «Verdes registrados a mano» (afirmados en un terminal, en un run o con `lictor register`, con
+  la identidad de git de quien respondió; o commits a mano).
 - Si hace falta más: `.lictor/runs/<run_id>/<escenario o driver>/`, con el prompt de cada intento
   (`NNN-implement.prompt.md`), la salida cruda y, por verificación, `NNN-verify/error.txt`.
   `.lictor/journal.jsonl` es la bitácora de eventos.
@@ -458,7 +458,7 @@ ejecutar, y el run lo salta.
 |---|---|---|
 | 0 | Todo en verde | Si la última línea empieza por «Nada pendiente»: no había nada que escribir, ningún agente trabajó y esta ejecución no añadió commits a la rama; decírselo a la persona. Si el motivo dice que la rama tiene commits que su checkout no tiene (de una ejecución anterior o suyos), revisarlos con ella para que los integre; si no lo dice, no pedirle que la integre. Si el motivo ofrece `lictor retire <nombre>`, eso retira el worktree. Si no, revisar con la persona el código y el driver de la rama `lictor/<nombre>`, y que la integre. Si la última línea dice «El driver declaró un conflicto… y se selló igual», revisar antes con ella esos escenarios: «Conflictos declarados» en el informe dice qué choca y por qué. Si el informe tiene «Código anterior reescrito por la implementación», revisar esas líneas con ella: «con el que el driver declaró el conflicto» marca código de un escenario que el driver nombró |
 | 1 | Error interno de Lictor | No es del proyecto: guarda la salida y `.lictor/journal.jsonl`, y avisa |
-| 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime; si dice que se paró antes de avanzar la rama, es una pausa: resolverlo y volver a lanzar `lictor run`. Si no: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un driver que agotó sus intentos con tests por corregir (el motivo nombra cada test y su causa), escenarios que la persona no afirmó en la pausa del final (quedan pendientes: el run siguiente en ese worktree vuelve a preguntar), o un test por afirmar que ya no se puede preguntar (no pasa, no existe, no comprueba el resultado o es de dos escenarios): el motivo dice cuál y qué hacer |
+| 10 | Hay que cambiar algo del proyecto | Leer el motivo, que el run imprime; si dice que se paró antes de avanzar la rama, es una pausa: resolverlo y volver a lanzar `lictor run`. Si no: árbol sucio en el worktree, una rama que ya existe, una ejecución que ya no se puede reanudar (el motivo da la orden que la reemplaza), varias ejecuciones que reanudar sin `--branch`, configuración, un feature inválido, el sello alterado, una ruta que solo puede tocar una persona, un driver que agotó sus intentos con tests por corregir (el motivo nombra cada test y su causa), escenarios que no se afirmaron en la pausa del final (quedan pendientes: el run siguiente en ese worktree vuelve a preguntar), o un test por afirmar que ya no se puede preguntar (no pasa, no existe, no comprueba el resultado o es de dos escenarios): el motivo dice cuál y qué hacer |
 | 11 | Pausa: el driver se selló con un conflicto en un escenario pendiente, y la ejecución espera una decisión de la persona (`lictor status` dice «espera tu decisión»); o, al final, con todo lo demás hecho, hay tests que pasan y Lictor no pudo probar, y la ejecución espera que una persona los afirme («espera tu afirmación»). Final: el agente declaró un conflicto de especificación, el driver uno entre dos reglas que no puede cumplir a la vez, o la persona retuvo escenarios | En la pausa del conflicto, seguir «Un conflicto del driver espera una decisión», y en la del final, «Una afirmación espera a una persona», más abajo. Si ha terminado, leer el motivo en el informe y revisar con la persona los escenarios, las dos reglas que nombra el driver o los retenidos (corregir su `.feature` antes de otro run) |
 | 30 | Cuarentena: tras agotar los intentos, o (`sin_cambios`) tras dos intentos seguidos sin cambiar nada ni declarar un conflicto | Con `sin_cambios` (la clase de la cuarentena, no el nivel `L0-sin-cambios`), leer en «Cuarentenas» lo que respondió el agente: si pregunta algo, la persona lo decide en la especificación o en `hints` y lanza `lictor run --new`; ese texto sale en toda cuarentena cuyo último intento no cambió nada. «Intentos fallidos por nivel» y `error.txt`; el motivo `driver_sospechoso` apunta al driver, y `driver_declarado` dice que el agente culpa al driver sellado: la persona integra la rama del run, corrige el driver en el checkout sin tocar el escenario y lanza `lictor run --new`. Si la cuarentena dice que el intento rompió el test de un escenario que espera afirmación, mirar ese primero. Solo cuenta lo que sigue en cuarentena: una que el código de un verde o un refactor posterior hizo pasar sale sola («Salieron de cuarentena»). Un intento que solo fallaba en un control con `agent_fix` lo arregla Lictor una vez; «Arreglos de Lictor» dice cuáles salvó y, de uno descartado, qué ficheros tocaba fuera del intento, para ajustar su `agent_fix` |
 | 40 | El entorno no deja ejecutar | `lictor doctor` dice qué; no es culpa de ningún escenario. Si el agente no está disponible o no se pudo lanzar su proceso, el run queda en pausa y `lictor run` lo reanuda una vez corregido (en el segundo caso el motivo trae el error del sistema, y relanzar lo repite hasta corregirlo); si falló al arrancar, antes de ningún agente, el run ha terminado |
@@ -493,14 +493,16 @@ la segunda, y otra distinta sale con 10.
 en HEAD y que Lictor no pudo probar que comprueben el resultado: un resultado de la interfaz que no
 se puede alterar, un perfil sin impostor de la interfaz o un escenario reabierto (solo la persona
 sabe si el cambio fue de redacción). La afirmación es de la persona: **el agente que orquesta nunca
-elige `--assert` ni `--no-assert` por ella**. Antes de preguntarle:
+elige `--assert` ni `--no-assert` por ella, ni lanza la orden que afirma**. Una afirmación solo se
+acepta respondiendo a la pregunta en un terminal: sin terminal, la orden sale con 10 y no escribe
+nada. Antes de que la persona responda:
 1. Lee con ella lo que imprime la pausa (o `lictor status --json`, en `awaiting_assertion`): por
    cada escenario, su test y por qué Lictor no pudo probarlo. Abre el test en la rama del run y
    comprueba con ella que mira el resultado que pide el escenario.
-2. Explícale las dos salidas y espera su respuesta:
-   - Afirmar: `lictor run --branch <nombre> --assert <ID>[,<ID>]` (con `--yes` si no hay
-     terminal). Entran en verde en un commit con su identidad; los que no nombre quedan sin
-     afirmar.
+2. Explícale las dos salidas, prepárale la orden y espera:
+   - Afirmar: la persona lanza en su terminal `lictor run --branch <nombre> --assert <ID>[,<ID>]`
+     y responde a la pregunta. Entran en verde en un commit que dice que se afirmó en un
+     terminal, con su identidad de git; los que no nombre quedan sin afirmar.
    - No afirmar ninguno: `lictor run --branch <nombre> --no-assert`. Quedan pendientes y el run
      acaba con 10; el siguiente en ese worktree vuelve a preguntar. Para que un driver nuevo lo
      juzgue de nuevo, `lictor run --new --branch <nombre> --replace` desde el checkout; juzga el

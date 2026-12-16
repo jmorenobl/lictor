@@ -14,9 +14,13 @@ from typer.testing import CliRunner
 
 from lictor import cli
 from lictor.application.events import new_event
+from lictor.application.spec_history import GreenRecord
 from lictor.domain.assertion import (
+    AGENT_NOTE,
     ASSERTION_DECIDED,
     NO_RUN_TO_ASSERT,
+    NO_TERMINAL_REFUSED,
+    YES_REFUSED,
     AssertionDecision,
     decided_record,
 )
@@ -68,7 +72,7 @@ def _paused(**changes: Any) -> Any:
 
 
 def _assert(
-    asserted: list[str] | None = None, *, no_assert: bool = False, yes: bool = True
+    asserted: list[str] | None = None, *, no_assert: bool = False, yes: bool = False
 ) -> cli._Answer:
     return cli._Answer(None, cli._Assertion.of(asserted, no_assert=no_assert, yes=yes))
 
@@ -86,6 +90,26 @@ def named(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_run_name", lambda _root: "f10")
 
 
+@dataclass
+class _Terminal:
+    """The seam of the answer (0.38.1): what someone at a terminal answers, None without one;
+    and how many times they were asked."""
+
+    answer: bool | None = True
+    asked: int = 0
+
+    def __call__(self) -> bool | None:
+        self.asked += 1
+        return self.answer
+
+
+@pytest.fixture(autouse=True)
+def terminal(monkeypatch: pytest.MonkeyPatch) -> _Terminal:
+    seam = _Terminal()
+    monkeypatch.setattr(cli, "_asked_at_terminal", seam)
+    return seam
+
+
 def test_the_assertion_pause_exits_11_and_says_both_ways_on(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -98,8 +122,10 @@ def test_the_assertion_pause_exits_11_and_says_both_ways_on(
     assert (stop["pause"], stop["waiting"]) == ("awaiting_assertion", ["B", "C"])
     assert runtime.build_report.runs == ["r1"]
     err = capsys.readouterr().err
-    assert "`lictor run --branch f10 --assert B,C` (con `--yes` sin terminal)" in err
+    assert "La persona afirma en su terminal con `lictor run --branch f10 --assert B,C`" in err
     assert "`lictor run --branch f10 --no-assert`" in err
+    assert AGENT_NOTE in err
+    assert "--yes" not in err
     assert (
         "- C: afirmarías que solo cambió la redacción de C; su test `test_c` sigue pasando." in err
     )
@@ -155,29 +181,33 @@ def test_a_resume_without_an_answer_repeats_the_pause_and_writes_nothing(
     assert "--assert B,C" in capsys.readouterr().err
 
 
-def test_an_assertion_is_the_pauses_answer_and_names_who(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_an_assertion_answered_at_a_terminal_is_the_pauses_answer_with_who_and_how(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal
 ) -> None:
     runtime = _runtime()
 
     code, graph = _resume(runtime, tmp_path, _paused(), _assert(["B"]))
 
     assert code == 0
+    assert terminal.asked == 1
+    told = {"asserted": ["B"], "declined": [], "by": ANA, "via": "terminal"}
     [command] = graph.invoked
-    assert command.resume == {"asserted": ["B"], "declined": [], "by": ANA}
+    assert command.resume == told
     [resumed] = runtime.event_log.recorded
-    assert resumed.data["assertion"] == {"asserted": ["B"], "declined": [], "by": ANA}
+    assert resumed.data["assertion"] == told
     out = capsys.readouterr().out
     assert "- Afirmas que el código de HEAD cumple B y su test `test_b` lo comprueba" in out
     assert "Quedan sin afirmar: C." in out
 
 
-def test_no_assert_decides_none(tmp_path: Path) -> None:
+def test_no_assert_decides_none_without_asking(tmp_path: Path, terminal: _Terminal) -> None:
+    terminal.answer = None
     code, graph = _resume(_runtime(), tmp_path, _paused(), _assert(no_assert=True))
 
     assert code == 0
+    assert terminal.asked == 0
     [command] = graph.invoked
-    assert command.resume == {"asserted": [], "declined": [], "by": ""}
+    assert command.resume == {"asserted": [], "declined": [], "by": "", "via": ""}
 
 
 def test_ids_that_dont_wait_are_10_and_write_nothing(
@@ -193,18 +223,78 @@ def test_ids_that_dont_wait_are_10_and_write_nothing(
     assert "D no espera afirmación en esta ejecución; la esperan B, C." in capsys.readouterr().err
 
 
-def test_without_a_terminal_only_yes_asserts(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@dataclass(frozen=True)
+class _Refused:
+    """A way an assertion is refused: what the terminal answers, `--yes`, whether it was asked,
+    and what the refusal says (nothing beyond «nada afirmado» for a «n»)."""
+
+    answer: bool | None
+    yes: bool
+    asked: int
+    told: str | None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _Refused(None, yes=True, asked=0, told=YES_REFUSED),
+        _Refused(None, yes=False, asked=1, told=NO_TERMINAL_REFUSED),
+        _Refused(False, yes=False, asked=1, told=None),
+        _Refused(True, yes=True, asked=0, told=YES_REFUSED),
+    ],
+    ids=["yes-without-terminal", "no-terminal", "terminal-says-no", "yes-at-a-terminal"],
+)
+def test_only_a_yes_answered_at_a_terminal_asserts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal, case: _Refused
 ) -> None:
+    """0.38.1 (P7 H1): `--yes` no longer asserts, with a terminal or without one, and nothing
+    asserts without one: 10, the journal without `assertion.decided`, the pause goes on."""
+    terminal.answer = case.answer
     runtime = _runtime()
 
-    code, graph = _resume(runtime, tmp_path, _paused(), _assert(["B"], yes=False))
+    code, graph = _resume(runtime, tmp_path, _paused(), _assert(["B"], yes=case.yes))
 
     assert code == 10
+    assert terminal.asked == case.asked
     assert graph.invoked == []
+    assert runtime.event_log.recorded == []
     err = capsys.readouterr().err
-    assert "Sin terminal para confirmarlo: vuelve a lanzarlo con --yes." in err
     assert "No se ha afirmado nada: la pausa sigue." in err
+    if case.told is not None:
+        assert f"Error: {case.told}" in err
+
+
+def test_the_question_goes_to_stderr_and_only_at_a_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seam itself: no terminal in the input, no question; at one, «¿Lo afirmas?» on stderr,
+    so a redirected stdout doesn't hide it."""
+    monkeypatch.undo()
+    asked: list[dict[str, Any]] = []
+
+    def confirm(text: str, **options: Any) -> bool:
+        asked.append({"text": text, **options})
+        return True
+
+    monkeypatch.setattr(cli.typer, "confirm", confirm)
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: False)))
+
+    assert cli._asked_at_terminal() is None
+    assert asked == []
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
+
+    assert cli._asked_at_terminal() is True
+    assert asked == [{"text": "¿Lo afirmas?", "default": False, "err": True}]
+
+
+@pytest.mark.parametrize("command", ["run", "register"])
+def test_the_help_doesnt_offer_yes(command: str) -> None:
+    """Still recognised, so an older skill hears why; never offered."""
+    result = CliRunner().invoke(cli.app, [command, "--help"])
+
+    assert result.exit_code == 0
+    assert "--yes" not in result.stdout
 
 
 def test_the_journals_decision_answers_a_pause_a_kill_left_before_its_checkpoint(
@@ -212,14 +302,15 @@ def test_the_journals_decision_answers_a_pause_a_kill_left_before_its_checkpoint
 ) -> None:
     """Applied again, given or not, without asking again."""
     runtime = _runtime()
-    decided = decided_record(AssertionDecision(("B",), ("C",), ANA), "h1", ["B", "C"])
+    decision = AssertionDecision(("B",), ("C",), ANA, "terminal")
+    decided = decided_record(decision, "h1", ["B", "C"])
     runtime.event_log.append(new_event(runtime.clock, ASSERTION_DECIDED, "r1", data=decided))
 
     code, graph = _resume(runtime, tmp_path, _paused(), _assert())
 
     assert code == 0
     [command] = graph.invoked
-    assert command.resume == {"asserted": ["B"], "declined": ["C"], "by": ANA}
+    assert command.resume == decision.record()
 
 
 def test_another_assertion_than_the_journals_is_10(tmp_path: Path) -> None:
@@ -326,7 +417,7 @@ def test_status_json_names_each_test_waiting_and_why() -> None:
         max_driver_attempts=2,
     )
 
-    payload = cli._status_payload(view, [])
+    payload = cli._status_payload(view, cli._People())
 
     assert payload["awaiting_assertion"] == [
         {"id": "B", "test": "test_b", "why": "el perfil no tiene impostor de la interfaz"},
@@ -337,9 +428,14 @@ def test_status_json_names_each_test_waiting_and_why() -> None:
             "de un test que no detecta el cambio",
         },
     ]
-    assert payload["asserted_by_person"] == ["A"]
+    assert payload["asserted"] == []
+    people = cli._People(asserted=({"id": "A", "by": ANA, "via": "terminal"},))
+    assert cli._status_payload(view, people)["asserted"] == [
+        {"id": "A", "by": ANA, "via": "terminal"}
+    ]
+    assert "asserted_by_person" not in payload
     done = StatusView("r1", [], {"status": {}}, RunProgress(), frozenset(), 3, 2)
-    assert cli._status_payload(done, [])["awaiting_assertion"] is None
+    assert cli._status_payload(done, cli._People())["awaiting_assertion"] is None
 
 
 def test_status_names_the_person_tests_that_still_wait() -> None:
@@ -355,14 +451,14 @@ def test_status_names_the_person_tests_that_still_wait() -> None:
     }
     view = StatusView("r1", [], values, RunProgress(), frozenset(), 3, 2)
 
-    payload = cli._status_payload(view, [])
+    payload = cli._status_payload(view, cli._People())
 
     assert payload["person_tests"] == [
         {"classname": "tests.p.test_b", "control": "personas", "waits": "B", "held": "falla"}
     ]
     assert "Tests de la persona: 1 módulo esperan a B" in describe_status(view)
     none = StatusView("r1", [], {"status": {}}, RunProgress(), frozenset(), 3, 2)
-    assert cli._status_payload(none, [])["person_tests"] == []
+    assert cli._status_payload(none, cli._People())["person_tests"] == []
     assert not any(line.startswith("Tests de la persona") for line in describe_status(none))
 
 
@@ -392,3 +488,26 @@ def test_a_pause_without_the_runs_end_asks_git_nothing() -> None:
             raise AssertionError(name)
 
     assert _with_run_stage(_NoGit(), {"status": {}}) == "En pausa."
+
+
+def test_status_tells_each_asserted_green_with_who_and_how() -> None:
+    """0.38.1: `asserted` gives git's identity and how the answer arrived; `via` None for a
+    green asserted before 0.38.1, which carries no `Lictor-Asserted-Via`."""
+    records = {
+        "A": GreenRecord("a", None, "r1", ANA, "terminal"),
+        "B": GreenRecord("b", None, "r1", ANA),
+        "C": GreenRecord("c", None),
+        "D": GreenRecord("d", None, "r1"),
+    }
+    runtime = SimpleNamespace(spec_history=SimpleNamespace(records=lambda: records))
+
+    asserted, people = cli._greens_of_people(cast(Any, runtime))
+
+    assert asserted == {"A", "B"}
+    assert people == cli._People(
+        by_hand=("C",),
+        asserted=(
+            {"id": "A", "by": ANA, "via": "terminal"},
+            {"id": "B", "by": ANA, "via": None},
+        ),
+    )
