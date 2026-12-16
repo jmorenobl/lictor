@@ -1,4 +1,8 @@
-"""Phase 5 (A2, M2, M3, A7): the sealed oracle is valid and scenarios move through it soundly."""
+"""Phase 5 (A2, M2, M3, A7): the sealed oracle is valid and scenarios move through it soundly.
+
+Lowered: d17's new run, which registers the collateral green in its baseline, is
+`test_d17_a_new_run_finds_a_collateral_green_in_git` (`test_graph_collateral.py`).
+"""
 
 from pathlib import Path
 
@@ -149,23 +153,6 @@ def test_d17_collateral_green_skips_the_agent(make_project: ProjectFactory) -> N
     require("IVA-001" in green_ids(root), "IVA-001 debía quedar verde")
     assert "IVA-002" not in agent.calls
     assert "Lictor-Collateral" in git(root, "log", "--format=%B")
-
-
-@pytest.mark.mechanism("oracle/collateral-green")
-def test_d17_new_run_registers_collateral_green_in_baseline(make_project: ProjectFactory) -> None:
-    root = make_project()
-
-    def impl(task: AgentTask, scenario_id: str, _attempt: int) -> None:
-        if scenario_id != "IVA-001":
-            raise KeyboardInterrupt
-        write(task.cwd, MODULE_PATH, GOOD_2)
-
-    agent = Agent(impl=impl)
-    require(run_lictor(root, agent).killed, "la ejecución debía morir tras IVA-001")
-
-    second = run_lictor(root, agent, new=True)
-
-    assert second.exit_code != 10, second
 
 
 @pytest.mark.mechanism("agent/prompt-content")
