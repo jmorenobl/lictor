@@ -24,7 +24,7 @@ import lictor.orchestration.graph as graph_module
 from lictor.adapters.agents.fake import IDLE_ANSWER, FakeExecutor, FakeMode
 from lictor.adapters.config.models import CommandControlConfig
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
@@ -50,7 +50,11 @@ from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.refactor_scenario import RefactorScenario
 from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
-from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.application.verification_env import (
+    ServiceHosting,
+    VerificationEnvironment,
+    VerificationEnvSpec,
+)
 from lictor.bootstrap import BootstrapResult
 from lictor.domain.budget import Budget
 from lictor.domain.controls import CommandControl
@@ -85,6 +89,7 @@ from lictor.domain.model import (
 from lictor.domain.progress import node_text
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
+from lictor.domain.services import Service
 from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
@@ -4364,3 +4369,61 @@ def test_a_command_a_hook_rewrote_for_the_consolidation_pauses_with_its_remedies
     _assert_the_hooks_pause(paused)
     assert paused["resume_to"] == "consolidate"
     assert executor.calls[-1] == "consolidation"
+
+
+# Services (0.38.1): what needs one starts it; without `needs`, nothing changes.
+_DB = Service("db", "serve", "listo")
+
+
+def _served_run(
+    root: Path, needs: tuple[str, ...], *, declared: bool = True
+) -> tuple[GraphContext, FakeServiceHost, list[str]]:
+    """A good run in `root`, with `db` declared and the acceptance needing `needs`; it gives the
+    context, the host and every prompt."""
+    root.mkdir(parents=True)
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        # The scratch of each call has a name of its own: only the rest is compared.
+        prompts.append(re.sub(r"/lictor-[^/]+/tools-[^/]+/", "/<tools>/", task.prompt))
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = _setup_test_environment(root, executor)
+    host = FakeServiceHost()
+    if declared:
+        red = context.check_red.environment
+        red.spec = replace(red.spec, services=ServiceHosting((_DB,), host))
+        verifying = context.verify_attempt.environment
+        assert isinstance(verifying, PlainEnvironment)
+        verifying.declared = (_DB,)
+        verifying.host = host
+    context = replace(context, acceptance_needs=needs)
+    assert _run_to_the_end(context, "run-servicios").get("exit_code") == 0
+    return context, host, prompts
+
+
+def test_without_needs_the_journal_and_the_prompts_are_those_of_before(tmp_path: Path) -> None:
+    before, _, told_before = _served_run(tmp_path / "antes" / "p", (), declared=False)
+    after, host, told_after = _served_run(tmp_path / "ahora" / "p", ())
+
+    assert host.calls == []
+    assert told_after == told_before
+    events = after.event_log.events(run_id="run-servicios")
+    assert [e.type for e in events] == [
+        e.type for e in before.event_log.events(run_id="run-servicios")
+    ]
+    assert [e for e in events if "services" in e.data] == []
+
+
+def test_what_the_acceptance_needs_starts_in_every_verification_and_red_run(
+    tmp_path: Path,
+) -> None:
+    context, host, _ = _served_run(tmp_path / "p", ("db",))
+
+    events = context.event_log.events(run_id="run-servicios")
+    finished = [e.data for e in events if e.type == VERIFY_FINISHED]
+    assert finished
+    assert all(data["services"]["db"]["starts"] >= 1 for data in finished)
+    [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
+    assert measured["services"]["db"]["starts"] >= 1
+    assert host.running == 0

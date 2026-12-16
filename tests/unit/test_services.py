@@ -35,10 +35,14 @@ from lictor.domain.services import (
     service_env,
     service_not_ready,
     service_problems,
+    service_programs,
     service_start_failed,
+    service_troubles,
     service_unavailable,
     service_untold,
     service_uses_record,
+    service_warnings,
+    services_report,
     start_ended,
     stop_forced,
     unported,
@@ -417,3 +421,101 @@ def test_the_texts() -> None:
         service_untold("api", "r") == "la aceptación no dijo nada: el servicio 'api' no estuvo. r"
     )
     assert head_service_failed("r").startswith("r\nEl rojo necesita")
+
+
+def test_doctor_looks_for_every_order_of_every_service() -> None:
+    assert service_programs([API, DB]) == {
+        "start del servicio 'api'": "python api.py {port.http}",
+        "ready del servicio 'api'": "python ready.py {port.http}",
+        "start del servicio 'db'": "python db.py",
+        "ready del servicio 'db'": "python db_ready.py",
+        "reset del servicio 'db'": "python db_reset.py",
+    }
+
+
+def test_a_well_declared_service_warns_of_nothing() -> None:
+    consumers = [_c("int", "api"), _c(ACCEPTANCE_ID)]
+
+    assert service_warnings([API], consumers, interface_impostor=True) == []
+
+
+@pytest.mark.parametrize(
+    ("service", "consumers", "warned"),
+    [
+        (API, [_c("int")], "no lo necesita ninguna orden: no se arranca nunca."),
+        (API_RESET, [_c("int", "api")], "no declara ports: dos runs a la vez chocarían"),
+        (API_FREE, [_c("int", "api")], "es stateless: una orden ve lo que dejó la anterior"),
+        (API, [_c("a", "api"), _c("b", "api")], "lo necesitan 2 órdenes y no tiene reset"),
+    ],
+)
+def test_doctor_warns_of_what_a_service_would_cost_or_leak(
+    service: Service, consumers: list[Consumer], warned: str
+) -> None:
+    warnings = service_warnings([service], consumers, interface_impostor=False)
+
+    assert any(warned in warning for warning in warnings), warnings
+    assert all(warning.startswith("El servicio 'api'") for warning in warnings)
+
+
+def test_a_service_that_nothing_needs_warns_only_of_that() -> None:
+    warnings = service_warnings([API_FREE], [_c("int")], interface_impostor=False)
+
+    assert warnings == ["El servicio 'api' no lo necesita ninguna orden: no se arranca nunca."]
+
+
+@pytest.mark.parametrize(
+    ("impostor", "needs", "warned"),
+    [(True, ("api",), True), (False, ("api",), False), (True, (), False)],
+)
+def test_the_interface_impostor_doesnt_reach_the_acceptances_services(
+    impostor: bool, needs: tuple[str, ...], warned: bool
+) -> None:
+    consumers = [_c("int", "api"), Consumer(ACCEPTANCE_ID, needs)]
+
+    warnings = service_warnings([API], consumers, interface_impostor=impostor)
+
+    assert any("El impostor de la interfaz no entra" in w for w in warnings) is warned
+
+
+def test_the_report_tells_each_services_starts_per_verification_and_its_troubles() -> None:
+    verifications = [
+        [ServiceUse("db", starts=1, resets=2, start_ms=2000)],
+        [ServiceUse("db", starts=2, start_ms=4000, died=1), ServiceUse("api", starts=1)],
+    ]
+    red = [ServiceUse("db", starts=3, start_ms=3000, forced_stops=1)]
+
+    lines = services_report(verifications, red)
+
+    assert lines == [
+        "- **db**: 2 verificaciones; arranques por verificación 1.5 de media, 2 como máximo; "
+        "limpiezas por verificación 1.0 de media, 2 como máximo; arranque medio 1.5 s; "
+        "arranques en el rojo 3; muertes 1; paradas forzadas 1",
+        "- **api**: 1 verificaciones; arranques por verificación 1.0 de media, 1 como máximo; "
+        "arranque medio 0.0 s",
+    ]
+
+
+def test_a_service_only_the_red_started_is_told_by_its_red() -> None:
+    lines = services_report([], [ServiceUse("db", starts=2, start_ms=1000, guard_lost=1)])
+
+    assert lines == [
+        "- **db**: arranque medio 0.5 s; arranques en el rojo 2; guardianes perdidos 1"
+    ]
+
+
+def test_without_services_the_report_has_no_line_of_them() -> None:
+    assert services_report([], []) == []
+    assert services_report([[]], []) == []
+
+
+def test_a_person_hears_at_once_a_death_a_forced_stop_or_a_lost_guard() -> None:
+    uses = [
+        ServiceUse("db", starts=1, resets=3, reset_failed=1),
+        ServiceUse("api", starts=1, died=1, forced_stops=2),
+        ServiceUse("cola", guard_lost=1),
+    ]
+
+    assert service_troubles(uses) == [
+        "El servicio 'api': muertes 1, paradas forzadas 2",
+        "El servicio 'cola': guardianes perdidos 1",
+    ]

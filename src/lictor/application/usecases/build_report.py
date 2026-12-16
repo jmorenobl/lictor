@@ -111,6 +111,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
+from lictor.domain.services import services_report, uses_from_record
 from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
@@ -1544,6 +1545,9 @@ class BuildReport:
             "already_met": [],
             "driver_names": [],
             "durations": Durations(),
+            # What the services did (0.38.1): per verification, and in the red's runs.
+            "service_verifications": [],
+            "service_red": [],
             "turns": Turns(),
             "harness": HarnessReport(),
             # Every conflict the calls declared, and what became of each (N1).
@@ -1754,6 +1758,7 @@ class BuildReport:
         info["probe_crowded"] = crowded_from_record(ev.data.get("crowded")) or ()
 
     def _on_driver_measured(self, ev: Event, info: dict[str, Any]) -> None:
+        info["service_red"].extend(uses_from_record(ev.data.get("services")))
         measures = measures_from_record(ev.data)
         if measures is not None:
             attempt = ev.data.get("attempt")
@@ -1879,6 +1884,8 @@ class BuildReport:
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
         name, label, owner = _verification_of(info, ev, refactor=refactor)
         info["held"].verified(name, ev.data)
+        if uses := uses_from_record(ev.data.get("services")):
+            info["service_verifications"].append(uses)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info["durations"], controls, acceptance)
@@ -2022,6 +2029,12 @@ class BuildReport:
                 *["", "## API pública", *_api_section(info["api"], info["api_cited"])],
                 *["", f"## {UNEXECUTED_TITLE}", *_unexecuted_section(info)],
             ]
+        )
+
+        lines.extend(
+            _section(
+                "Servicios", services_report(info["service_verifications"], info["service_red"])
+            )
         )
 
         lines.extend(["", "## Controles en medición"])

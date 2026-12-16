@@ -13,6 +13,7 @@ import pytest
 from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, project_harness
 from lictor.adapters.agents.fake import FakeExecutor
+from lictor.adapters.runner.fake import FakeRunner
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
@@ -28,7 +29,7 @@ from lictor.application.usecases.preconditions import (
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.api import ApiBase
 from lictor.domain.blind_spots import StartRules
-from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
+from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import Generated
 from lictor.domain.harness_paths import HARNESS_PATHS_CHECK, in_reach_warning, uncommitted_warning
@@ -47,7 +48,8 @@ from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol
-from lictor.domain.rules import NO_COMMITS
+from lictor.domain.rules import NO_COMMITS, precondition_exit_code
+from lictor.domain.services import Consumer, Service
 from lictor.domain.survey import (
     LaunchedProgram,
     ProjectMetadata,
@@ -55,6 +57,7 @@ from lictor.domain.survey import (
     SurveyedTests,
     SurveyReport,
 )
+from tests.environments import PlainEnvironment
 
 HEALTHY = Health(ok=True, cli_version="2.1.0", auth_status="subscription")
 NAMES = [
@@ -1581,3 +1584,107 @@ def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: P
     [warning] = _by_name(report)[HARNESS_CHECK].warnings
     assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
     assert report.ignored_allow == {".claude/settings.local.json": 3}
+
+
+# Services (0.38.1): their programs, what would collide or leak, and their start on HEAD (D6).
+_DB = Service("db", "herramienta serve {port.p}", "herramienta ready", ports=("p",))
+
+
+def _with_services(
+    tmp_path: Path,
+    bin_dir: Path,
+    *,
+    acceptance: tuple[str, ...] = ("db",),
+    declared: Service = _DB,
+) -> tuple[_Parts, PlainEnvironment]:
+    parts = _with_contract(tmp_path, bin_dir)
+    plain = PlainEnvironment(FakeRunner(), services=(declared,))
+    parts.environment.services.side_effect = plain.services
+    parts.environment.ensure.return_value = None
+    parts.use_case.services = (declared,)
+    parts.use_case.service_consumers = (Consumer(ACCEPTANCE_ID, acceptance),)
+    return parts, plain
+
+
+def test_without_services_doctor_has_no_check_of_them(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _with_contract(tmp_path, bin_dir)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert preconditions.SERVICES not in [check.name for check in report.checks]
+    parts.environment.services.assert_not_called()
+
+
+def test_a_service_whose_program_is_missing_cant_start(tmp_path: Path, bin_dir: Path) -> None:
+    parts, _ = _with_services(tmp_path, bin_dir, declared=replace(_DB, start="ausente serve"))
+
+    report = parts.use_case.execute(RUN)
+
+    [services] = [check for check in report.checks if check.name == preconditions.SERVICES]
+    [problem] = services.problems
+    assert problem.kind == "environment"
+    assert "'ausente'" in problem.message
+    assert "start del servicio 'db'" in problem.message
+
+
+def test_doctor_warns_of_a_service_without_ports(tmp_path: Path, bin_dir: Path) -> None:
+    parts, _ = _with_services(
+        tmp_path, bin_dir, declared=replace(_DB, start="herramienta serve", ports=())
+    )
+
+    report = parts.use_case.execute(RUN)
+
+    [services] = [check for check in report.checks if check.name == preconditions.SERVICES]
+    assert services.problems == ()
+    assert "dos runs a la vez chocarían" in services.warnings[0]
+
+
+def test_a_service_only_the_acceptance_needs_starts_once_on_head(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, plain = _with_services(tmp_path, bin_dir)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    names = [check.name for check in report.checks]
+    assert names.count(preconditions.SERVICES) == 1
+    assert _by_name(report)[preconditions.SERVICES].problems == ()
+    assert plain.host.calls == [("start", "db"), ("alive", "db"), ("alive", "db"), ("stop", "db")]
+    assert plain.host.running == 0
+    assert (tmp_path / "s" / "servicios").is_dir()
+
+
+def test_a_service_that_doesnt_start_on_head_stops_the_run_before_any_call(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, plain = _with_services(tmp_path, bin_dir)
+    plain.host.refused.add("db")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    [services] = [check for check in report.checks if check.name == preconditions.SERVICES]
+    [problem] = services.problems
+    assert problem.kind == "config"
+    assert "El servicio 'db' no arrancó" in problem.message
+    assert "no lo declares todavía en needs" in problem.message
+    assert precondition_exit_code(report.problems) == 10
+    assert plain.host.running == 0
+
+
+def test_a_service_the_controls_on_head_started_isnt_started_again(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, plain = _with_services(tmp_path, bin_dir, acceptance=())
+    lint = replace(_blocking("lint"), needs=("db",))
+    parts.use_case.head_controls = [lint]
+    parts.use_case.service_consumers = (Consumer("lint", ("db",)),)
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    checks = _by_name(report)
+    assert checks[preconditions.HEAD_CONTROLS].problems == ()
+    assert checks[preconditions.SERVICES].problems == ()
+    assert [call for call in plain.host.calls if call[0] == "start"] == [("start", "db")]
+    assert not (tmp_path / "s" / "servicios").exists()

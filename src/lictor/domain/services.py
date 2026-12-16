@@ -329,6 +329,67 @@ def merge_uses(a: Sequence[ServiceUse], b: Sequence[ServiceUse]) -> tuple[Servic
     return tuple(merged.values())
 
 
+def services_report(
+    verifications: Sequence[Sequence[ServiceUse]], red: Sequence[ServiceUse]
+) -> list[str]:
+    """The report's lines of each service: its starts and resets per verification, what a start
+    took, its starts in the red, and what went wrong. Nothing without a service."""
+    lines: list[str] = []
+    red_uses = {use.id: use for use in merge_uses(red, ())}
+    names = list(dict.fromkeys([u.id for uses in verifications for u in uses] + list(red_uses)))
+    for name in names:
+        per = [use for uses in verifications for use in uses if use.id == name]
+        whole = merge_uses(per, [red_uses[name]] if name in red_uses else [])[0]
+        parts = []
+        if per:
+            parts.append(f"{len(per)} verificaciones")
+            parts.append(f"arranques por verificación {_mean_max([u.starts for u in per])}")
+            if any(u.resets for u in per):
+                parts.append(f"limpiezas por verificación {_mean_max([u.resets for u in per])}")
+        if whole.starts:
+            parts.append(f"arranque medio {whole.start_ms / whole.starts / 1000:.1f} s")
+        if name in red_uses:
+            parts.append(f"arranques en el rojo {red_uses[name].starts}")
+        parts.extend(
+            f"{label} {getattr(whole, field)}"
+            for field, label in _TROUBLES
+            if getattr(whole, field)
+        )
+        lines.append(f"- **{name}**: " + "; ".join(parts))
+    return lines
+
+
+_TROUBLES: Final = (
+    ("died", "muertes"),
+    ("reset_failed", "limpiezas fallidas"),
+    ("forced_stops", "paradas forzadas"),
+    ("failed_stops", "paradas que fallaron"),
+    ("guard_lost", "guardianes perdidos"),
+)
+
+
+def _mean_max(values: Sequence[int]) -> str:
+    return f"{sum(values) / len(values):.1f} de media, {max(values)} como máximo"
+
+
+def service_troubles(uses: Sequence[ServiceUse]) -> list[str]:
+    """What a person should hear at once of a verification's services: a death, a forced stop
+    or a lost guard, one line per service."""
+    return [
+        f"El servicio '{use.id}': "
+        + ", ".join(f"{label} {getattr(use, f)}" for f, label in _ALARMS if getattr(use, f))
+        for use in uses
+        if use.troubled
+    ]
+
+
+_ALARMS: Final = (
+    ("died", "muertes"),
+    ("forced_stops", "paradas forzadas"),
+    ("guard_lost", "guardianes perdidos"),
+)
+
+
 # What a declaration can't say. Each problem is one text; the loader raises them together.
 
 
@@ -413,6 +474,56 @@ def _port_in_command(owner: str) -> str:
 def unported(services: Sequence[Service], needs: Collection[str]) -> tuple[str, ...]:
     """The services of `needs` that declare no port: two runs of them at once would collide."""
     return tuple(s.id for s in services if s.id in needs and not s.ports)
+
+
+def service_programs(services: Sequence[Service]) -> dict[str, str]:
+    """Each order of each service, by a label that completes «el comando …»: `doctor` looks for
+    the first word of each where the commands look for theirs."""
+    return {
+        f"{name} del servicio '{service.id}'": command
+        for service in services
+        for name, command in service.commands
+    }
+
+
+def service_warnings(
+    services: Sequence[Service], consumers: Sequence[Consumer], *, interface_impostor: bool
+) -> list[str]:
+    """What `doctor` warns of the services, stopping nothing: what would collide, leak, never
+    start or cost a start per command, and what the interface's impostor can't reach (D8)."""
+    warnings: list[str] = []
+    for service in services:
+        users = [c.id for c in consumers if service.id in c.needs]
+        warnings.extend(_service_warnings(service, users))
+    acceptance = next((c for c in consumers if c.id == ACCEPTANCE_ID), None)
+    if interface_impostor and acceptance is not None and acceptance.needs:
+        warnings.append(
+            "El impostor de la interfaz no entra en los servicios de la aceptación: lo que corre "
+            "en ellos queda sin probar por la interfaz y, si un escenario solo pasa por ahí, va a "
+            "la aserción de una persona, nunca a un verde."
+        )
+    return warnings
+
+
+def _service_warnings(service: Service, users: Sequence[str]) -> list[str]:
+    name = f"El servicio '{service.id}'"
+    if not users:
+        return [f"{name} no lo necesita ninguna orden: no se arranca nunca."]
+    warnings: list[str] = []
+    if not service.ports:
+        warnings.append(
+            f"{name} no declara ports: dos runs a la vez chocarían en el puerto que fije."
+        )
+    if service.sharing == "stateless":
+        warnings.append(
+            f"{name} es stateless: una orden ve lo que dejó la anterior en la misma verificación."
+        )
+    if service.sharing == "restart" and len(users) > 1:
+        warnings.append(
+            f"{name} lo necesitan {len(users)} órdenes y no tiene reset: se arranca una vez por "
+            "orden; con reset, una por verificación."
+        )
+    return warnings
 
 
 # The texts, in Spanish, for the agent and the person.

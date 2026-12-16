@@ -303,6 +303,21 @@ def test_a_failed_verification_says_where() -> None:
     assert lines == ["A-001: el intento 1 falló en L1-lint.", "A-001: el intento 2 falló."]
 
 
+def test_a_service_that_died_or_was_stopped_by_force_is_told_at_once() -> None:
+    """0.38.1: the verification's result stands; the person hears what its services did."""
+    verified = _verified("A-001", 1, ok=False, failed_at="L1-lint")
+    services = {"db": {"starts": 1, "died": 1}, "api": {"starts": 1, "forced_stops": 1}}
+    troubled = replace(verified, data={**verified.data, "services": services})
+    calm = replace(verified, data={**verified.data, "services": {"db": {"starts": 2}}})
+
+    assert _lines(RunProgress(), troubled) == [
+        "⚠ El servicio 'db': muertes 1",
+        "⚠ El servicio 'api': paradas forzadas 1",
+        "A-001: el intento 1 falló en L1-lint.",
+    ]
+    assert _lines(RunProgress(), calm) == ["A-001: el intento 1 falló en L1-lint."]
+
+
 def test_collateral_greens_go_on_one_line_once_they_end() -> None:
     progress = RunProgress()
 

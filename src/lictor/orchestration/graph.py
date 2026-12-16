@@ -302,6 +302,7 @@ from lictor.domain.rules import (
 )
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
+from lictor.domain.services import service_uses_record
 from lictor.domain.stages import ResultBranch, committed_greens, final_reason, with_sentence
 from lictor.domain.unexecuted import UNEXECUTED, UNREAD_BY_PROFILE, unexecuted_record
 
@@ -561,6 +562,8 @@ class GraphContext:
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
+    # The services the acceptance needs (0.38.1): each verification and red run starts them.
+    acceptance_needs: Sequence[str] = ()
     # The branch of a linked worktree, which the person integrates, as the run starts (its end
     # fills `reached_end` and `empty`); None in a normal checkout.
     result: ResultBranch | None = None
@@ -1277,6 +1280,7 @@ class _GraphNodes:
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     acceptance_run=self.ctx.acceptance_run,
+                    acceptance_needs=tuple(self.ctx.acceptance_needs),
                     driver_fresh=state.get("driver_fresh", True),
                     driver_attempts=state.get("driver_attempts", 1),
                     from_head=_from_head(state),
@@ -1595,6 +1599,7 @@ class _GraphNodes:
                 **self._write_rules(),
                 controls=self.ctx.controls,
                 acceptance_run=self.ctx.acceptance_run,
+                acceptance_needs=tuple(self.ctx.acceptance_needs),
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=green_ids,
                 collateral_candidates=collateral_candidates(
@@ -1865,6 +1870,7 @@ class _GraphNodes:
                 **self._write_rules(),
                 controls=self.ctx.controls,
                 acceptance_run=self.ctx.acceptance_run,
+                acceptance_needs=tuple(self.ctx.acceptance_needs),
                 acceptance_timeout_s=self.ctx.acceptance_timeout_s,
                 green_scenario_ids=[sid for sid, st in status.items() if st == "green"],
                 collateral_candidates=collateral_candidates(
@@ -2228,6 +2234,8 @@ class _GraphNodes:
                     "tree": res.candidate.tree if res.candidate else None,
                     "collateral": list(res.collateral),
                     "fixed": res.fixed.record() if res.fixed else None,
+                    # What its services did (0.38.1): nothing without one, as before.
+                    **({"services": service_uses_record(res.services)} if res.services else {}),
                     # The consolidation's has no scenario: its phase says whose it is (0.36.0).
                     **({"phase": CONSOLIDATION} if sid == CONSOLIDATION else {}),
                     **_held_passed(state, res),

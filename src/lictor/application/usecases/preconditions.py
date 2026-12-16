@@ -8,7 +8,7 @@ import os
 import posixpath
 import shutil
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -106,6 +106,18 @@ from lictor.domain.rules import (
     retired_text,
 )
 from lictor.domain.run_branches import uncommitted_left_out
+from lictor.domain.services import (
+    PROBE_ID,
+    Consumer,
+    Service,
+    ServiceDown,
+    ServiceUse,
+    head_service_failed,
+    needed_ids,
+    service_programs,
+    service_warnings,
+    unprobed,
+)
 from lictor.domain.sources import SOURCES_CHECK, SourcesFacts, sources_check
 from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import check_controls_warning, profile_check_controls_note
@@ -147,6 +159,7 @@ NO_CODE_YET = (
 AGENT_COMMANDS = "Órdenes del agente"
 SCENARIOS_UNLOADED = "no comprobado: los escenarios no cargan"
 NO_COMMITS_SKIP = "no comprobado: el repositorio no tiene commits"
+SERVICES = "Servicios"
 
 
 @dataclass(frozen=True)
@@ -321,6 +334,11 @@ class CheckPreconditions:
     paths_writable: Sequence[str] = ()
     paths_driver: Sequence[str] = ()
     driver_exempt_paths: Sequence[str] = ()
+    # The services declared and every command that may need one, at any stage (0.38.1), with
+    # whether the interface's impostor proves: it can't reach a service (D8).
+    services: Sequence[Service] = ()
+    service_consumers: Sequence[Consumer] = ()
+    interface_impostor: bool = False
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
@@ -349,12 +367,20 @@ class CheckPreconditions:
         checks.append(
             self._commands(req, lambda program: self._found(environment, program, has_commits))
         )
+        if self.services:
+            checks.append(self._services(environment, has_commits=has_commits))
         built, spots, api_start, proof = self._environment(
             environment, req, checks, scratch_ok=not scratch.problems, has_commits=has_commits
         )
         checks.extend(built)
         return PreconditionsReport(
-            tuple(checks), cli_version, spots, api_start, proof, _ignored_allow(harness), paths
+            _one_services_check(checks),
+            cli_version,
+            spots,
+            api_start,
+            proof,
+            _ignored_allow(harness),
+            paths,
         )
 
     def _harness_checks(
@@ -647,6 +673,50 @@ class CheckPreconditions:
             warnings=tuple(f"{p.message} {CHECK_STAGE_ONLY}" for p in later if p.kind != "config"),
         )
 
+    def _services(
+        self, environment: VerificationEnvironment, *, has_commits: bool
+    ) -> PreconditionCheck:
+        """Whether each service's orders can start, and what would collide, leak or cost; that
+        they start on HEAD is checked with the controls there (D6)."""
+        problems = missing_executables(
+            service_programs(self.services),
+            lambda program: self._found(environment, program, has_commits),
+        )
+        warnings = service_warnings(
+            self.services, self.service_consumers, interface_impostor=self.interface_impostor
+        )
+        return PreconditionCheck(SERVICES, tuple(problems), warnings=tuple(warnings))
+
+    def _probe_services(
+        self, environment: VerificationEnvironment, survey_dir: Path, uses: Sequence[ServiceUse]
+    ) -> PreconditionCheck | None:
+        """Start and stop once on HEAD each service some command needs that the controls there
+        neither started nor saw fail (D6): one that doesn't start makes the first red impossible.
+        """
+        tried = [use.id for use in uses if use.starts or use.broken]
+        left = unprobed(tried, needed_ids(self.service_consumers, self.services))
+        if not left:
+            return None
+        evidence = survey_dir / PROBE_ID
+        shutil.rmtree(evidence, ignore_errors=True)
+        evidence.mkdir(parents=True)
+        snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
+        with (
+            verification_tree(self.vcs, "HEAD", self.project_root) as tree,
+            environment.services(tree, [Consumer(PROBE_ID, left)], evidence) as session,
+        ):
+            if not isinstance(session.before(PROBE_ID), ServiceDown):
+                session.after(PROBE_ID)
+        snapshot.verify_and_restore()
+        problems = [
+            PreconditionProblem("config", head_service_failed(use.broken))
+            for use in session.uses
+            if use.broken is not None
+        ]
+        if snapshot.changes:
+            problems.append(PreconditionProblem("config", head_tampered(snapshot.changes)))
+        return PreconditionCheck(SERVICES, tuple(problems))
+
     def _identity(self) -> PreconditionCheck:
         try:
             self.vcs.committer_identity()
@@ -766,7 +836,10 @@ class CheckPreconditions:
         checks, spots = self._start_contract(environment, req)
         if req.survey_dir is None:
             return checks, spots, None, None
-        checks.append(self._head_controls(environment, req, req.survey_dir))
+        head, uses = self._head_controls(environment, req, req.survey_dir)
+        checks.append(head)
+        if (probed := self._probe_services(environment, req.survey_dir, uses)) is not None:
+            checks.append(probed)
         api_start = None
         if self.api is not None and self.api.ref is not None:
             api_check, api_start = self._api_against_base(
@@ -868,7 +941,7 @@ class CheckPreconditions:
 
     def _head_controls(
         self, environment: VerificationEnvironment, req: PreconditionsRequest, survey_dir: Path
-    ) -> PreconditionCheck:
+    ) -> tuple[PreconditionCheck, tuple[ServiceUse, ...]]:
         """Run on a clean clone of HEAD the controls that block, as the first attempt would.
 
         What fails there is the project's before any agent touches it: a path its tests need, a
@@ -879,7 +952,7 @@ class CheckPreconditions:
         notes = (head_not_started(left_out),) if left_out else ()
         if not blocking or self.readers is None:
             skipped = NONE_STARTS if notes else "ningún control bloquea"
-            return PreconditionCheck(HEAD_CONTROLS, skipped=skipped)
+            return PreconditionCheck(HEAD_CONTROLS, skipped=skipped), ()
         evidence = survey_dir / "controles"
         shutil.rmtree(evidence, ignore_errors=True)
         evidence.mkdir(parents=True)
@@ -887,7 +960,7 @@ class CheckPreconditions:
         with verification_tree(self.vcs, "HEAD", self.project_root) as tree:
             waits = self._head_waits(tree)
             if isinstance(waits, PreconditionCheck):
-                return waits
+                return waits, ()
             result = CheckProject(
                 EnvironmentRunner(environment), self.readers, environment
             ).execute(
@@ -922,7 +995,8 @@ class CheckPreconditions:
         if tampered := environment.ensure(_env_id(req)):
             problems.append(PreconditionProblem("environment", tampered))
         waiting = all_waits(result.controls)
-        return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
+        check = PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
+        return check, result.services
 
     def _head_waits(self, tree: Path) -> WaitRules | PreconditionCheck | None:
         """What is due on HEAD (ADR-0026): its greens in git, as `load_spec` classifies them;
@@ -1008,6 +1082,20 @@ def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:
     if spots.in_ci is not None:
         seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci.detail))
     return seen
+
+
+def _one_services_check(checks: Sequence[PreconditionCheck]) -> tuple[PreconditionCheck, ...]:
+    """The checks with «Servicios» once, where it first is: its start on HEAD (D6) joins it."""
+    found = [check for check in checks if check.name == SERVICES]
+    if not found:
+        return tuple(checks)
+    joined = replace(
+        found[0],
+        problems=tuple(p for check in found for p in check.problems),
+        warnings=tuple(w for check in found for w in check.warnings),
+    )
+    kept = [joined if check is found[0] else check for check in checks]
+    return tuple(check for check in kept if check.name != SERVICES or check is joined)
 
 
 def _env_id(req: PreconditionsRequest) -> str:

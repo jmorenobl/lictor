@@ -183,6 +183,7 @@ from lictor.domain.run_standing import (
     standing_note,
     unlinked_note,
 )
+from lictor.domain.services import stop_forced
 from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
 from lictor.domain.verdicts import Passed
@@ -599,6 +600,7 @@ def check(
             *_check_output(res.check, only_here),
             *_acceptance_notes(res),
             *_unexecuted_output(res.unexecuted),
+            *_service_notes(res),
         )
         for line in told:
             typer.echo(line)
@@ -613,6 +615,11 @@ def check(
         return 0
 
     _safe_run(_execute)
+
+
+def _service_notes(res: CheckWorkingTreeResult) -> list[str]:
+    """A stop that had to kill its service's group (0.38.1): nothing else of services."""
+    return [f"⚠ {stop_forced(use.id)}" for use in res.check.services if use.forced_stops]
 
 
 def _acceptance_notes(res: CheckWorkingTreeResult) -> list[str]:

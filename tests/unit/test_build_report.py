@@ -2629,3 +2629,19 @@ def test_the_report_records_the_agents_harness_and_says_it_doesnt_verify_it(
     assert "- Contexto al empezar: 18000 tokens" in section
     assert "- IVA-001, intento 1: skills +deploy" in section
     assert "- implementación: turnos de subagentes: claude-sonnet-5-5 2" in section
+
+
+def test_the_report_tells_what_the_services_did_and_nothing_without_them(tmp_path: Path) -> None:
+    """0.38.1: per service, its starts per verification and in the red, and what went wrong."""
+    served = _verify_event({}, services={"db": {"starts": 2, "start_ms": 3000, "died": 1}})
+    measured = _event(
+        "lictor.driver.measured.v1", {"attempt": 1, "services": {"db": {"starts": 3}}}
+    )
+
+    report = _report(tmp_path, [measured, served])
+    plain = _report(tmp_path, [_verify_event({})])
+
+    assert "## Servicios" in report
+    assert "- **db**: 1 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "arranques en el rojo 3; muertes 1" in report
+    assert "Servicios" not in plain
