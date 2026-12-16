@@ -77,8 +77,12 @@ class PlainEnvironment:
         if not any(consumer.needs for consumer in consumers):
             yield NO_SERVICES
             return
+        clock = _Clock()
         session = ServiceSession(
-            self, SessionPlan(self.declared, consumers, tree, log_dir, extra_env), sleep=_no_wait
+            self,
+            SessionPlan(self.declared, consumers, tree, log_dir, extra_env),
+            sleep=clock.sleep,
+            clock=clock.now,
         )
         self.sessions.append(session)
         try:
@@ -126,5 +130,15 @@ class PlainEnvironment:
         return self.host.stop(running.handle)
 
 
-def _no_wait(seconds: float) -> None:
-    """A test never waits between two tries of `ready`."""
+class _Clock:
+    """A test's time: it moves only when the session waits between two tries of `ready`, so
+    nothing a session measures depends on how fast the machine runs the test."""
+
+    def __init__(self) -> None:
+        self._now = 0.0
+
+    def now(self) -> float:
+        return self._now
+
+    def sleep(self, seconds: float) -> None:
+        self._now += seconds
