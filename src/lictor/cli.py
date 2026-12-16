@@ -581,6 +581,7 @@ def check(
                         run=config.acceptance.run,
                         timeout_s=config.acceptance.timeout_s,
                         failure_exit_codes=tuple(config.acceptance.failure_exit_codes),
+                        needs=tuple(config.acceptance.needs),
                     ),
                     levels=[lvl.strip() for lvl in level.split(",")] if level else None,
                     control_ids=control or None,

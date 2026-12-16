@@ -19,7 +19,7 @@ from lictor.application.control_reports import (
     take_turn,
 )
 from lictor.application.integrity import describe_tampering
-from lictor.application.ports import CommandRunner, ReportReaders
+from lictor.application.ports import CommandRunner, ReportReaders, ServiceGate, ServiceOpener
 from lictor.application.run_files import (
     CHECK_DIR,
     aside_dir,
@@ -27,10 +27,12 @@ from lictor.application.run_files import (
     relative_to_project,
     save_output,
 )
+from lictor.application.service_session import NO_OPENER
 from lictor.domain.api import ApiBase, broken_reason
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
     Added,
+    CheckSelection,
     Control,
     ControlMode,
     RunStep,
@@ -66,6 +68,7 @@ from lictor.domain.rules import (
     plugin_skip_reason,
     render_full_error,
 )
+from lictor.domain.services import Consumer, ServiceDown, ServiceUse, service_unavailable
 from lictor.domain.verdicts import (
     Execution,
     Failed,
@@ -103,6 +106,7 @@ class CheckAcceptanceSpec:
     run: str
     timeout_s: int = 600
     failure_exit_codes: Sequence[int] = (1,)
+    needs: Sequence[str] = ()  # the services it needs (0.38.1)
 
 
 @dataclass(frozen=True)
@@ -156,6 +160,8 @@ class CheckProjectResult:
     failures: tuple[ControlFailure, ...] = ()
     # The coverage controls that measured nothing: a project with no code yet (S18).
     not_measured: tuple[str, ...] = ()
+    # What each service the commands needed did (0.38.1); empty without one.
+    services: tuple[ServiceUse, ...] = ()
 
     @property
     def blocked(self) -> tuple[ControlFailure, ...]:
@@ -177,9 +183,12 @@ class CheckProject:
         self,
         runner: CommandRunner,
         readers: ReportReaders,
+        services: ServiceOpener = NO_OPENER,
     ) -> None:
         self.runner = runner
         self.readers = readers
+        # Who opens the services the selected commands need, in the tree they run in (0.38.1).
+        self.services = services
 
     def execute(self, req: CheckProjectRequest) -> CheckProjectResult:
         """Run the selected controls, then acceptance; stop at the first blocking failure.
@@ -190,6 +199,19 @@ class CheckProject:
         installed = req.installed_plugins
         selection = check_selection(req.controls, req.levels, req.control_ids, installed)
         steps = verification_steps(selection.controls, req.controls, installed)
+        plan = _consumers(steps, req.acceptance if selection.acceptance else None)
+        tree = req.tree or req.project_root
+        with self.services.services(tree, plan, self._evidence_dir(req)) as session:
+            done = self._execute(req, steps, selection, session)
+        return replace(done, services=session.uses) if session.uses else done
+
+    def _execute(
+        self,
+        req: CheckProjectRequest,
+        steps: Sequence[Step],
+        selection: CheckSelection,
+        session: ServiceGate,
+    ) -> CheckProjectResult:
         entries: list[ControlEntry] = []
         readings = Readings()
         lent: dict[str, str] = {}
@@ -197,7 +219,9 @@ class CheckProject:
         failures: list[ControlFailure] = []
 
         for step in steps:
-            ctrl_run = take_turn(step, readings, lambda run: self._control(req, run, readings))
+            ctrl_run = take_turn(
+                step, readings, lambda run: self._control(req, run, readings, session)
+            )
             entries.append(ctrl_run.entry)
             if note := lent_note(step, ctrl_run.entry):
                 lent[step.control.id] = note
@@ -214,19 +238,11 @@ class CheckProject:
             and selection.acceptance
             and (first_failure is None or req.keep_going)
         ):
-            accepted = self._run_acceptance(req, req.acceptance)
-            verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
-            if isinstance(verdict, Failed):
-                failure = Block(verdict.reason, acceptance_cases(accepted))
-                first_failure = first_failure or (ACCEPTANCE_ID, failure)
-                failures.append(
-                    ControlFailure(ACCEPTANCE_ID, "block", failure.reason, failure.cases)
-                )
-                path = self._evidence_dir(req) / f"{ACCEPTANCE_ID}.error.txt"
-                path.write_text(
-                    render_full_error(ACCEPTANCE_ID, failure.reason, failure.cases),
-                    encoding="utf-8",
-                )
+            accepted, failed = self._acceptance_turn(req, req.acceptance, session)
+            if failed is not None:
+                first_failure = first_failure or (ACCEPTANCE_ID, failed)
+                failures.append(ControlFailure(ACCEPTANCE_ID, "block", failed.reason, failed.cases))
+                self._write_error(req, ACCEPTANCE_ID, failed.reason, failed.cases)
 
         done = CheckProjectResult(
             ok=True,
@@ -248,8 +264,34 @@ class CheckProject:
         )
         return replace(done, ok=False, failed_at=failed_at, condensed_error=condensed)
 
-    def _control(self, req: CheckProjectRequest, step: RunStep, readings: Readings) -> ControlRun:
-        """Skip a control whose path the tree lacks and HEAD never had; fail one it removed."""
+    def _acceptance_turn(
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, session: ServiceGate
+    ) -> tuple[AcceptanceRun | None, Block | None]:
+        """The acceptance's run, if it ran, and why it fails, if it does: a service it needs that
+        isn't there leaves it unrun (0.38.1)."""
+        ran = self._run_acceptance(req, acceptance, session)
+        if isinstance(ran, ServiceDown):
+            return None, Block(service_unavailable(ACCEPTANCE_ID, ran.service, ran.reason))
+        verdict = CheckProjectResult(ok=True, acceptance=ran).acceptance_verdict
+        if isinstance(verdict, Failed):
+            return ran, Block(verdict.reason, acceptance_cases(ran))
+        return ran, None
+
+    def _write_error(
+        self,
+        req: CheckProjectRequest,
+        failed_at: str,
+        reason: str,
+        cases: Sequence[TestCaseResult],
+    ) -> None:
+        path = self._evidence_dir(req) / f"{failed_at}.error.txt"
+        path.write_text(render_full_error(failed_at, reason, cases), encoding="utf-8")
+
+    def _control(
+        self, req: CheckProjectRequest, step: RunStep, readings: Readings, session: ServiceGate
+    ) -> ControlRun:
+        """Skip a control whose path the tree lacks and HEAD never had; fail one it removed; leave
+        unrun, with why, one whose service isn't there."""
         ctrl = step.control
         tree = req.tree or req.project_root
         if step.missing is not None:
@@ -266,17 +308,24 @@ class CheckProject:
                     f"el control {ctrl.id} ya no puede ejecutarse"
                 )
                 return not_run(step, NotExecuted(reason), readings)
+        told = session.before(ctrl.id)
+        if isinstance(told, ServiceDown):
+            reason = service_unavailable(ctrl.id, told.service, told.reason)
+            return not_run(step, NotExecuted(reason), readings)
 
         def execute(
             command: Sequence[str], timeout_s: int
         ) -> tuple[CommandOutput, tuple[str, ...]]:
             # `check` keeps no snapshot: nothing it runs is trusted to leave the state alone.
-            env = (req.waits.env if req.waits is not None else {}) or None
+            due = dict(req.waits.env) if req.waits is not None else {}
+            env = {**due, **told} or None
             return self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s, env=env), ()
 
         evidence = partial(self._evidence, req)
         judging = Judging(self.readers, req.api_base, closed_work=req.closed_work, waits=req.waits)
-        return run_control(step, judging, evidence, execute, readings)
+        ran = run_control(step, judging, evidence, execute, readings)
+        session.after(ctrl.id)
+        return ran
 
     def _judge_turn(
         self, req: CheckProjectRequest, step: Step, ctrl_run: ControlRun
@@ -335,20 +384,32 @@ class CheckProject:
         )
 
     def _run_acceptance(
-        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec
-    ) -> AcceptanceRun:
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, session: ServiceGate
+    ) -> AcceptanceRun | ServiceDown:
         """The acceptance is judged as in a run: a report it can trust, then its cases."""
+        told = session.before(ACCEPTANCE_ID)
+        if isinstance(told, ServiceDown):
+            return told
         evidence = self._evidence(req, ACCEPTANCE_ID)
         command = fill_report_paths([(acceptance.run, evidence.report)])
         tree = req.tree or req.project_root
         cmd_out = self.runner.run(
-            cmd=command, cwd=tree, timeout_s=acceptance.timeout_s, env=ACCEPTANCE_ENV
+            cmd=command, cwd=tree, timeout_s=acceptance.timeout_s, env={**ACCEPTANCE_ENV, **told}
         )
+        session.after(ACCEPTANCE_ID)
         save_output(evidence.log, command, cmd_out)
         junit = self.readers.junit.read(evidence.report)
         execution = Execution.of(cmd_out, acceptance.timeout_s)
         ran = Ran(tuple(command), execution, relative_to_project(evidence.log, req.project_root))
         return AcceptanceRun(ran, trust(junit, execution, acceptance.failure_exit_codes))
+
+
+def _consumers(steps: Sequence[Step], acceptance: CheckAcceptanceSpec | None) -> list[Consumer]:
+    """The commands a `check` runs, in their order, each with the services it needs."""
+    found = [Consumer(s.control.id, s.control.needs) for s in steps if isinstance(s, RunStep)]
+    if acceptance is not None:
+        found.append(Consumer(ACCEPTANCE_ID, tuple(acceptance.needs)))
+    return found
 
 
 def _blocking(outcome: Consequence) -> Block | None:

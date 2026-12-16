@@ -36,6 +36,7 @@ from lictor.application.run_files import (
     new_step_dir,
     save_output,
     verification_tree,
+    write_text,
 )
 from lictor.application.spec_history import ASSERTED_TRAILER, RUN_TRAILER
 from lictor.application.verification_env import VerificationEnvironment
@@ -92,6 +93,8 @@ class AssertionAcceptance:
     # The `attempt` controls: the blocking JUnit ones run again for what a person's test waits
     # for (ADR-0026, point 3).
     controls: Sequence[Control] = ()
+    # The services the acceptance needs (0.38.1).
+    acceptance_needs: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -252,6 +255,7 @@ class AssertScenarios:
             oracle=accepting.oracle,
             link=accepting.link,
             targets_variable=accepting.targets_variable,
+            acceptance_needs=accepting.acceptance_needs,
         )
 
     def _acceptance(
@@ -260,10 +264,15 @@ class AssertScenarios:
         """The whole acceptance in a clean clone of `rev`, each asked scenario's test in it."""
         out_file = step_dir / "acceptance.xml"
         with verification_tree(self.vcs, rev, self.project_root) as clone:
-            command, output, tampered = self.interface.run_suite(setup, out_file, clone)
-        save_output(step_dir / "acceptance.log", command, output)
-        if tampered:
-            return ProbeError("L0-estado", describe_tampering(tampered))
+            ran = self.interface.run_suite(setup, out_file, clone)
+        if ran.tampered:
+            return ProbeError("L0-estado", describe_tampering(ran.tampered))
+        if ran.down is not None or ran.output is None:
+            # The probe told nothing (D7): no test of it is judged, as with a fallen suite.
+            write_text(step_dir / "acceptance.log", f"No se ejecutó: {ran.untold}\n")
+            return ProbeError("servicio", ran.untold or "")
+        output = ran.output
+        save_output(step_dir / "acceptance.log", ran.command, output)
         execution = Execution.of(output, setup.acceptance_timeout_s)
         trusted = trust(self.reader.read(out_file), execution, setup.acceptance_failure_exit_codes)
         if isinstance(trusted, Crashed):

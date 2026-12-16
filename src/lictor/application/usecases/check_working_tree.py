@@ -126,7 +126,7 @@ class CheckWorkingTree:
         self.evidence_dir.mkdir(parents=True)
         with self.environment.throwaway(subject.rev, self.evidence_dir) as environment:
             environment.ensure(req.run_id)
-            check = CheckProject(EnvironmentRunner(environment), self.readers)
+            check = CheckProject(EnvironmentRunner(environment), self.readers, environment)
             api_base = self._api_base(base, environment)
             with verification_tree(self.vcs, subject.rev, self.project_root) as tree:
                 pending, note = self._acceptance_state(req, tree)

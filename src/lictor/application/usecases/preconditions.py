@@ -888,7 +888,9 @@ class CheckPreconditions:
             waits = self._head_waits(tree)
             if isinstance(waits, PreconditionCheck):
                 return waits
-            result = CheckProject(EnvironmentRunner(environment), self.readers).execute(
+            result = CheckProject(
+                EnvironmentRunner(environment), self.readers, environment
+            ).execute(
                 CheckProjectRequest(
                     project_root=self.project_root,
                     controls=self.head_controls,

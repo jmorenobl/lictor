@@ -19,7 +19,7 @@ aside (D5 of the review).
 import contextlib
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
@@ -111,6 +111,23 @@ class NoServices:
 
 
 NO_SERVICES = NoServices()
+
+
+class NoOpener:
+    """Opens no service for anybody: for whoever runs commands that can need none."""
+
+    @contextlib.contextmanager
+    def services(
+        self,
+        tree: Path,
+        consumers: Sequence[Consumer],
+        log_dir: Path,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> Iterator[NoServices]:
+        yield NO_SERVICES
+
+
+NO_OPENER = NoOpener()
 
 
 @dataclass

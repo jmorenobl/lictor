@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -25,7 +25,11 @@ from lictor.application.usecases.check_red import (
     CheckRed,
     CheckRedRequest,
 )
-from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.application.verification_env import (
+    ServiceHosting,
+    VerificationEnvironment,
+    VerificationEnvSpec,
+)
 from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import (
     DeclaredConflict,
@@ -47,6 +51,7 @@ from lictor.domain.person_tests import DUE_VARIABLE, WaitingTest, WaitRules
 from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
+from lictor.domain.services import Service
 from tests.readers import all_readers
 
 
@@ -3779,3 +3784,182 @@ def test_a_green_broken_on_head_without_a_seal_is_told_as_such(
 
     assert str(raised.value).splitlines()[0] == headline
     assert "test_iva_002" in str(raised.value)
+
+
+# Services (0.38.1): a service the acceptance needs that didn't start or died tells nothing (D7).
+_DB = Service("db", "serve", "listo")
+
+
+class _ServedRunner:
+    """Answers the service's `ready` itself; every other command goes to `inner`, and
+    `on_suite` hears the number of each run of the acceptance before it runs."""
+
+    def __init__(self, inner: CommandRunner, on_suite: Callable[[int], None]) -> None:
+        self.inner = inner
+        self.on_suite = on_suite
+        self.suites = 0
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        if cmd[0] == "listo":
+            return CommandOutput(0, "", "")
+        self.suites += 1
+        self.on_suite(self.suites)
+        return self.inner.run(cmd, cwd, timeout_s, env)
+
+
+def _served(use_case: CheckRed, dies_at: int | None = None) -> FakeServiceHost:
+    """Give the use case's environment the service `db`; the run number `dies_at` sees it die."""
+    host = FakeServiceHost()
+    environment = use_case.environment
+    environment.spec = replace(environment.spec, services=ServiceHosting((_DB,), host))
+
+    def on_suite(number: int) -> None:
+        if dies_at is not None and number == dies_at - 1:
+            host.dies_first["db"] = 1  # alive while it gets ready, dead when the run ends
+
+    environment.runner = _ServedRunner(environment.runner, on_suite)
+    return host
+
+
+def test_a_service_that_doesnt_start_over_the_driver_rejects_it_by_its_class(
+    tmp_path: Path,
+) -> None:
+    use_case, request, event_log, spec_source, runner = _real_check(
+        tmp_path, _REPORT_RED, 1, acceptance_needs=("db",)
+    )
+    host = _served(use_case)
+    host.refused.add("db")
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert "El servicio 'db' no arrancó sobre el commit del driver" in (result.last_error or "")
+    assert _rejection(event_log).data["reason"] == "servicio"
+    spec_source.write_seal.assert_not_called()
+    assert runner.paths == []  # the acceptance never ran
+    assert host.running == 0
+
+
+def test_a_driver_with_its_service_up_is_sealed_as_without_it(tmp_path: Path) -> None:
+    use_case, request, _, spec_source, _ = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), acceptance_needs=("db",)
+    )
+    host = _served(use_case)
+
+    assert use_case.execute(request).ok is True
+
+    spec_source.write_seal.assert_called_once()
+    assert [call for call in host.calls if call[0] == "start"] == [("start", "db")] * 3
+    assert host.running == 0
+
+
+def test_a_constant_whose_service_died_tells_nothing_and_catches_nothing(tmp_path: Path) -> None:
+    """`return None` would catch IVA-001, but its service died: a dead backend fails a Then's
+    assertion, and that would be a false catch (D7)."""
+    use_case, request, _, spec_source, _ = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), acceptance_needs=("db",)
+    )
+    host = _served(use_case, dies_at=2)
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert result.rejection is not None
+    assert result.rejection.tests == (("IVA-001", "stub_impostor"),)  # nothing caught it
+    assert result.rejection.accepted == ("IVA-002",)
+    spec_source.write_seal.assert_not_called()
+    assert host.running == 0
+
+
+def _declared_check(tmp_path: Path, reports: dict[str, tuple[str, int]], **overrides: Any) -> Any:
+    """The driver's own constants (ADR-0021): a stub declaring the variants `1` and `2`."""
+    stub = 'def general():\n    raise RuntimeError("lictor: no implementado")  # lictor-impostor: '
+    checked = _impostor_check(
+        tmp_path, reports, impostors=None, declared_impostors=True, **overrides
+    )
+
+    def export(_rev: str, dest: Path) -> None:
+        (dest / "src").mkdir(parents=True)
+        (dest / "src" / "iva.py").write_text(f"{stub}return 1 | return 2\n", encoding="utf-8")
+        (dest / "tests" / "acceptance").mkdir(parents=True)
+        (dest / "tests" / "acceptance" / "test_iva.py").write_text(
+            "def stub():\n    raise NotImplementedError\n", encoding="utf-8"
+        )
+
+    vcs = checked[0].vcs
+    assert isinstance(vcs, MagicMock)
+    vcs.export_tree.side_effect = export
+    return checked
+
+
+def test_a_declared_variant_whose_service_died_leaves_its_tests_unjudged(tmp_path: Path) -> None:
+    red = _case_xml("test_iva_001", "assertion", message="lictor: no implementado")
+    reports = {
+        "no implementado": (_suite(red, _case_xml("test_iva_002", "not_implemented")), 1),
+        "return 1": (_suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002")), 1),
+        "return 2": (_suite(_case_xml("test_iva_001"), _case_xml("test_iva_002")), 0),
+    }
+    use_case, request, _, spec_source, _ = _declared_check(
+        tmp_path, reports, acceptance_needs=("db",)
+    )
+    host = _served(use_case, dies_at=2)
+
+    result = use_case.execute(request)
+
+    assert result.ok is False
+    assert result.rejection is not None
+    # `return 1` would catch IVA-001: its run told nothing, so it stays unjudged, never caught.
+    assert result.rejection.tests == (("IVA-001", "basic_impostor"), ("IVA-002", "basic_impostor"))
+    error = result.last_error or ""
+    assert "sin las demás no se puede juzgar" in error
+    assert "Con la primera constante de cada stub la aceptación no dijo nada" in error
+    assert "cada stub va solo en su línea" not in error
+    spec_source.write_seal.assert_not_called()
+    assert host.running == 0
+
+
+@pytest.mark.parametrize("dies_at", [2, 3])
+def test_an_interface_run_whose_service_died_proves_nothing(tmp_path: Path, dies_at: int) -> None:
+    """The control or a mode of the interface's impostor whose service died told nothing."""
+    use_case, request, _, spec_source, _, vcs = _interface_check(
+        tmp_path, _proved_reports(), acceptance_needs=("db",)
+    )
+    host = _served(use_case, dies_at=dies_at)
+
+    result = use_case.execute(request)
+
+    assert (result.ok, result.failed_at) == (False, "impostor")
+    mode = "control" if dies_at == 2 else "mas"
+    assert f"modo {mode} del impostor: la aceptación no dijo nada" in (result.last_error or "")
+    assert vcs.commit_tree.call_count == 1  # the driver's commit, never a registration
+    spec_source.write_seal.assert_not_called()
+    assert host.running == 0
+
+
+def test_the_measures_tell_what_the_services_of_the_red_did(tmp_path: Path) -> None:
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), acceptance_needs=("db",)
+    )
+    _served(use_case)
+
+    assert use_case.execute(request).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["services"] == {"db": {"starts": 3}}
+
+
+def test_a_red_without_services_measures_what_it_always_did(tmp_path: Path) -> None:
+    use_case, request, event_log, _, _ = _impostor_check(tmp_path, _caught_by_a_constant_each())
+    host = _served(use_case)
+
+    assert use_case.execute(request).ok is True
+
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert "services" not in measured.data
+    assert host.calls == []

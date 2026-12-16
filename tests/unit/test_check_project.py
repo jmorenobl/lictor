@@ -17,7 +17,9 @@ from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import DUE_VARIABLE, PersonTests, WaitRules
 from lictor.domain.reports import CoverageReport
 from lictor.domain.results import Executed, Judged, Read, from_failed_run
+from lictor.domain.services import Service
 from lictor.domain.stages import CHECK
+from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
 
@@ -736,3 +738,84 @@ def test_nothing_to_measure_blocks_once_a_scenario_was_green(tmp_path: Path) -> 
     assert not result.ok
     assert result.not_measured == ()
     assert [f.id for f in result.blocked] == ["coverage"]
+
+
+# Services (0.38.1): `check` starts what its commands need, in its own tree, with no snapshot.
+_DB = Service("db", "serve {port}", "listo", ports=("port",))
+
+
+def _served(runner: FakeRunner) -> PlainEnvironment:
+    return PlainEnvironment(runner, services=(_DB,))
+
+
+def test_a_control_that_needs_a_service_hears_its_port(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    environment = _served(runner)
+    controls = [
+        CommandControl(id="lint", level="L1", run="echo lint", report="exit-code"),
+        CommandControl(id="api", level="L2", run="echo api", report="exit-code", needs=("db",)),
+    ]
+
+    res = CheckProject(runner, all_readers(), environment).execute(
+        CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    )
+
+    assert res.ok is True
+    [lint, ready, api] = runner.calls
+    assert lint["env"] is None
+    assert ready["cmd"] == ["listo"]
+    assert api["env"] == {"LICTOR_SERVICE_DB_PORT_PORT": "40000"}
+    assert [use.id for use in res.services] == ["db"]
+    assert environment.host.running == 0
+
+
+def test_a_service_that_doesnt_start_leaves_its_control_unrun(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    environment = _served(runner)
+    environment.host.refused.add("db")
+    controls = [
+        CommandControl(id="api", level="L2", run="echo api", report="exit-code", needs=("db",)),
+    ]
+
+    res = CheckProject(runner, all_readers(), environment).execute(
+        CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    )
+
+    assert res.ok is False
+    assert res.failed_at == "api"
+    assert "'db'" in (res.condensed_error or "")
+    assert runner.calls == []
+    assert "no arrancó" in (res.services[0].broken or "")
+
+
+def test_an_acceptance_whose_service_doesnt_start_never_runs(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    environment = _served(runner)
+    environment.host.refused.add("db")
+
+    res = CheckProject(runner, all_readers(), environment).execute(
+        CheckProjectRequest(
+            project_root=tmp_path,
+            controls=[],
+            acceptance=CheckAcceptanceSpec(run="echo test {out}", needs=("db",)),
+            installed_plugins=(),
+        )
+    )
+
+    assert (res.ok, res.failed_at, res.acceptance) == (False, "acceptance", None)
+    assert "'db'" in (res.condensed_error or "")
+    assert runner.calls == []
+
+
+def test_without_needs_check_opens_no_service(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    environment = _served(runner)
+    controls = [CommandControl(id="lint", level="L1", run="echo lint", report="exit-code")]
+
+    res = CheckProject(runner, all_readers(), environment).execute(
+        CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    )
+
+    assert res.ok is True
+    assert res.services == ()
+    assert environment.host.calls == []

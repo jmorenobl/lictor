@@ -139,6 +139,12 @@ def unjudged_reason(variant: int, why: str) -> str:
     )
 
 
+def service_unjudged_reason(variant: int, why: str) -> str:
+    """Why a variant left tests unjudged when a service its run needed wasn't there (0.38.1):
+    nothing the driver wrote, so no word on the stubs' form."""
+    return f"{_with(variant)} {why}"
+
+
 def ambiguous_variant_reason(variant: int, why: str) -> str:
     """Why a variant whose report maps a scenario to several cases rejects the driver (G1)."""
     return f"{_with(variant)} la aceptación da varios casos de un escenario. {why}"
