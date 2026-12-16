@@ -434,7 +434,9 @@ def _holder(
     tmp_path: Path, mode: str, names: list[str]
 ) -> tuple[subprocess.Popen[bytes], list[int]]:
     script = tmp_path / "holder.py"
-    script.write_text(HOLDER)
+    # Lictor imported from where this test imports it, as the guard does.
+    root = str(Path(lictor.__file__).resolve().parent.parent)
+    script.write_text(f"import sys; sys.path.insert(0, {root!r})\n" + HOLDER)
     proc = subprocess.Popen(
         [sys.executable, str(script), str(tmp_path), mode, *names],
         stdin=subprocess.DEVNULL,
