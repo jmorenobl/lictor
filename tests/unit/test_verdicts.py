@@ -7,6 +7,7 @@ rule on its own, so mutation testing reaches them.
 import pytest
 
 from lictor.domain.model import CommandOutput, TestCaseResult
+from lictor.domain.person_tests import WaitRules, judge_person_tests
 from lictor.domain.reports import (
     CoverageReport,
     InvalidReport,
@@ -343,3 +344,20 @@ def test_a_case_that_waits_for_a_scenario_is_no_skip() -> None:
         "Se saltaron 1 casos y el control admite 0:\n  - test_espera: otro"
     )
     assert enforce_max_skipped(Passed(), report, 1, {("m", "test_espera")}) == Passed()
+
+
+def test_a_skip_that_shares_the_name_of_a_case_that_waited_counts_with_it() -> None:
+    """A mark on a name two cases have fails its control, so neither waits: both are skips."""
+    cases = (
+        TestCaseResult(
+            "test_y", classname="test", status="skipped", message="lictor: espera a MAX-002"
+        ),
+        TestCaseResult("test_y", classname="test", status="skipped", message="otra razón"),
+    )
+    report = JUnitReport(cases)
+    people = judge_person_tests(cases, WaitRules.of([], ["MAX-002"]))
+
+    assert people.waiting_identities == frozenset()
+    verdict = enforce_max_skipped(Passed(), report, 1, people.waiting_identities)
+    assert isinstance(verdict, Failed)
+    assert verdict.reason.startswith("Se saltaron 2 casos y el control admite 1:")
