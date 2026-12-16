@@ -387,8 +387,25 @@ def test_steps_of_another_kind_or_equal_or_cut_mid_word_are_no_warning(other: St
         ('the value at "repeat" is 2', 'the value at "runs.0.seconds" is 2.0', False),
         # Matched whole, but it doesn't begin as the short one does.
         ('a "1" b', 'a "x" c "y" b', False),
+        # What isn't a hole is literal: a regex's own characters match only themselves.
+        ('cuesta "5" (aprox.)', 'cuesta "5" (aprox.) y "2" (aprox.)', True),
+        ('pesa "5" kg.', 'pesa "5" kg. y "2" kgs', False),
+        ('vale "5" [eur', 'vale "5" [eur y "2" [eur', True),
+        # A parameter of an outline without quotes is no hole: it is read as written.
+        ('el total es "5" <moneda>', 'el total es "5" <moneda> y "2"', False),
     ],
-    ids=["S9", "hueco final", "0 y 0.0", "22 y 220", "2 y 2.0", "casa sin empezar igual"],
+    ids=[
+        "S9",
+        "hueco final",
+        "0 y 0.0",
+        "22 y 220",
+        "2 y 2.0",
+        "casa sin empezar igual",
+        "paréntesis y punto literales",
+        "el punto no es un comodín",
+        "corchete sin cerrar",
+        "parámetro sin comillas",
+    ],
 )
 def test_a_step_is_warned_only_if_the_shorter_pattern_matches_its_whole_text(
     short: str, long: str, warned: bool
