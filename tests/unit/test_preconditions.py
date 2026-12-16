@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,6 +14,8 @@ import pytest
 from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, project_harness
 from lictor.adapters.agents.fake import FakeExecutor
+from lictor.adapters.spec.gherkin_source import GherkinSource
+from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
@@ -1581,3 +1584,101 @@ def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: P
     [warning] = _by_name(report)[HARNESS_CHECK].warnings
     assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
     assert report.ignored_allow == {".claude/settings.local.json": 3}
+
+
+# F07 of 0.2.0: `doctor` checks the features with the rule `load_spec` uses, every problem at once.
+# Real features and a real repository: the repro cases of `test_v0_2_0_doctor_features.py` but the
+# run's refusal came down here.
+_IVA = (
+    "# language: es\nCaracterística: IVA\n\n  @IVA-001\n  Escenario: General\n"
+    "    Dado una factura con importe 100\n    Entonces el total es 121\n"
+)
+_BROKEN = (
+    "# language: es\nCaracterística: IVA\n\n"
+    "  @IVA-001\n  Escenario: General\n    Dado un importe\n    Entonces 121\n\n"
+    "  @IVA-001\n  Escenario: Repetido\n    Dado un importe\n    Entonces 121\n\n"
+    "  Escenario: Sin ID\n    Dado un importe\n    Entonces 121\n\n"
+    "  @IVA-004\n  Esquema del escenario: Varios\n    Dado un importe <i>\n    Entonces <t>\n\n"
+    "    Ejemplos:\n      | i | t |\n      | 1 | 2 |\n"
+)
+_DRAFT = "# language: es\n# pendiente\n"
+_NO_SCENARIOS = "# language: es\nCaracterística: Pendiente\n"
+
+
+def _doctor_features(
+    tmp_path: Path, bin_dir: Path, features: dict[str, str]
+) -> dict[str, PreconditionCheck]:
+    root = tmp_path / "proyecto"
+    for name, text in features.items():
+        (root / "features").mkdir(parents=True, exist_ok=True)
+        (root / "features" / name).write_text(text, encoding="utf-8")
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "Ana"],
+        ["config", "user.email", "ana@example.com"],
+        ["add", "-A"],
+        ["commit", "-q", "--allow-empty", "-m", "features"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    parts = _parts(root, bin_dir)
+    parts.use_case.vcs = GitCli(root)
+    parts.use_case.spec_source = GherkinSource()
+    request = PreconditionsRequest(run_id="r1", environment="none", features=True)
+    return {check.name: check for check in parts.use_case.execute(request).checks}
+
+
+def _read(texts: Sequence[str], expected: Sequence[str]) -> bool:
+    """Each text says what was expected, followed by its fix (`test_spec_rules.py` has them
+    whole)."""
+    return len(texts) == len(expected) and all(map(str.startswith, texts, expected))
+
+
+def test_f07_doctor_lists_every_problem_of_the_features(tmp_path: Path, bin_dir: Path) -> None:
+    checks = _doctor_features(tmp_path, bin_dir, {"iva.feature": _BROKEN, "vacio.feature": _DRAFT})
+
+    found = checks["Escenarios"]
+    assert {p.kind for p in found.problems} == {"config"}
+    assert _read(
+        [p.message for p in found.problems],
+        [
+            "features/iva.feature:10: el escenario «Repetido» usa el ID @IVA-001, que ya tiene "
+            "features/iva.feature:5",
+            "features/iva.feature:14: el escenario «Sin ID» no tiene ID",
+            "features/iva.feature:19: el escenario «Varios» es un Esquema del escenario "
+            "(Scenario Outline), que Lictor no admite",
+        ],
+    )
+    assert _read(found.warnings, ["features/vacio.feature: está vacío"])
+
+
+def test_f07_empty_features_are_warnings_and_stop_nothing(tmp_path: Path, bin_dir: Path) -> None:
+    """A draft left in `features/` demands nothing: `doctor` tells, and `load_spec` skips it
+    (`test_load_skips_an_empty_feature_file`)."""
+    drafts = {"iva.feature": _IVA, "borrador.feature": _DRAFT, "pendiente.feature": _NO_SCENARIOS}
+
+    found = _doctor_features(tmp_path, bin_dir, drafts)["Escenarios"]
+
+    assert found.problems == ()
+    assert _read(
+        found.warnings,
+        [
+            "features/borrador.feature: está vacío",
+            "features/pendiente.feature:2: la característica «Pendiente» no tiene escenarios",
+        ],
+    )
+
+
+def test_f07_only_empty_features_stop_the_run(tmp_path: Path, bin_dir: Path) -> None:
+    found = _doctor_features(tmp_path, bin_dir, {"borrador.feature": _DRAFT})["Escenarios"]
+
+    assert _read([p.message for p in found.problems], ["features/: no hay ningún escenario"])
+    assert _read(found.warnings, ["features/borrador.feature: está vacío"])
+
+
+def test_f07_valid_features_pass_and_tell_the_order_of_the_pending(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    checks = _doctor_features(tmp_path, bin_dir, {"iva.feature": _IVA})
+
+    assert (checks["Escenarios"].problems, checks["Escenarios"].warnings) == ((), ())
+    assert checks[preconditions.SCENARIO_ORDER].detail is not None
