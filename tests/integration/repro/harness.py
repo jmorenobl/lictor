@@ -497,8 +497,17 @@ def copy_project(template: Path, dest: Path) -> None:
 SERVICE_SCRIPT = '''"""Un servicio HTTP de la biblioteca estándar: GET / contesta, POST /reset."""
 
 import os
+import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Servidor(HTTPServer):
+    def server_bind(self) -> None:
+        # Sin socket.getfqdn, que HTTPServer pide de su dirección antes de escuchar: en macOS esa
+        # búsqueda inversa puede tardar más que el ready_timeout_s del servicio.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Servicio(BaseHTTPRequestHandler):
@@ -516,7 +525,7 @@ class Servicio(BaseHTTPRequestHandler):
 
 
 port = int(sys.argv[1])
-server = HTTPServer(("127.0.0.1", port), Servicio)
+server = Servidor(("127.0.0.1", port), Servicio)
 print(f"arrancado {os.getpid()} {port}", flush=True)
 server.serve_forever()
 '''
