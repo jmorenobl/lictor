@@ -66,6 +66,7 @@ from lictor.domain.results import (
     recorded_duration,
     recorded_from_failed_run,
     verification_duration,
+    whole_acceptance_ms,
 )
 from lictor.domain.verdicts import NOTHING_MEASURED, Crashed, Execution, Failed, Passed, Reported
 
@@ -705,3 +706,16 @@ def test_a_fix_that_failed_says_how() -> None:
 
 def test_a_verify_result_has_no_fix_by_default() -> None:
     assert VerifyResult(ok=True).fixed is None
+
+
+def test_a_whole_acceptance_tells_its_cost_only_when_it_ended() -> None:
+    """0.38.0: the agent's prompt hears a run that ended; a cut or crashed one says nothing."""
+    report = Reported(JUnitReport((_PASS,)))
+    ended = Ran(("s",), Execution(1, 600, duration_ms=67_000), "r/a.log")
+    cut = Ran(("s",), Execution(-9, 600, timed_out=True, duration_ms=600_000), "r/a.log")
+
+    assert whole_acceptance_ms(AcceptanceRun(ended, report)) == 67_000
+    assert whole_acceptance_ms(AcceptanceRun(ended, Unjudged(("x",)))) == 67_000
+    assert whole_acceptance_ms(AcceptanceRun(ended, Crashed("caída"))) is None
+    assert whole_acceptance_ms(AcceptanceRun(cut, report)) is None
+    assert whole_acceptance_ms(None) is None

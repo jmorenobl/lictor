@@ -42,6 +42,11 @@
           ],
           "default": null,
           "title": "Agent Select"
+        },
+        "agent_whole": {
+          "default": true,
+          "title": "Agent Whole",
+          "type": "boolean"
         }
       },
       "required": [

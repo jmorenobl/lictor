@@ -14,6 +14,7 @@ from lictor.domain.driver_measures import (
     crowded_record,
     crowded_text,
     interface_measures,
+    last_red_ms,
     lone_catches,
     measures_from_record,
     measures_record,
@@ -545,3 +546,12 @@ def test_the_runs_that_weren_t_alone_are_told_as_a_fact() -> None:
         "Ejecuciones que debían juzgar solos los tests nuevos y corrieron más: "
         "`impostor-1-solos` corrió 17 tests de 1, `interfaz-mas` corrió 17 tests de 2."
     )
+
+
+def test_the_reds_own_run_tells_what_the_whole_acceptance_costs() -> None:
+    """0.38.0: the last run of the red phase, never an impostor's or the interface's."""
+    assert last_red_ms([("red", 30_000), ("stubs", 5_000), ("red", 31_000), ("gherkin", 9)]) == (
+        31_000
+    )
+    assert last_red_ms([("stubs", 5_000)]) is None
+    assert last_red_ms([]) is None

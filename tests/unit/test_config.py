@@ -819,6 +819,31 @@ def test_a_project_may_write_its_own_selector_or_none(tmp_path: Path) -> None:
     assert none.acceptance.agent_select is None
 
 
+def test_the_agent_runs_the_whole_acceptance_unless_the_person_says_otherwise(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: `acceptance.agent_whole`, true by default, false only when the person writes it."""
+    assert load_config(_project(tmp_path)).acceptance.agent_whole is True
+    inherited = _project_acceptance(tmp_path, {"run": "x {out}"})
+    off = _project_acceptance(tmp_path, {"run": "x {out}", "agent_whole": False})
+
+    assert inherited.acceptance.agent_whole is True
+    assert off.acceptance.agent_whole is False
+    assert off.acceptance.agent_select == "-k test_{scenario_name}"
+
+
+def test_a_profile_cannot_declare_whether_the_agent_runs_the_whole_acceptance() -> None:
+    """It is the person's bet (note 04): no profile turns it off, nor writes it at all."""
+    data = load_profile("python-uv").model_dump(mode="json")
+    assert "agent_whole" not in data["acceptance"]
+    data["acceptance"]["agent_whole"] = True
+
+    with pytest.raises(
+        ValidationError, match=r"Un perfil no puede declarar acceptance\.agent_whole"
+    ):
+        Profile.model_validate(data)
+
+
 @pytest.mark.parametrize(
     ("select", "says"),
     [
@@ -1480,6 +1505,15 @@ def test_fingerprint_ignores_the_selector_of_the_agents_loop(tmp_path: Path) -> 
     assert _fingerprint(_project(tmp_path, acceptance={"run": run, "agent_select": None})) == before
     changed = {"run": run.replace("-q", "-x")}
     assert _fingerprint(_project(tmp_path, acceptance=changed)) != before
+
+
+def test_fingerprint_ignores_whether_the_agent_runs_the_whole_acceptance(tmp_path: Path) -> None:
+    """0.38.0: the verification runs it all the same; changing it mid-run lets it resume."""
+    run = "uv run pytest tests/acceptance -q --junitxml {out}"
+    before = _fingerprint(_project(tmp_path, acceptance={"run": run}))
+
+    off = {"run": run, "agent_whole": False}
+    assert _fingerprint(_project(tmp_path, acceptance=off)) == before
 
 
 @pytest.mark.parametrize("keep", [0, -1])

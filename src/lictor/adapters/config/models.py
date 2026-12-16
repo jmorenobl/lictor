@@ -303,6 +303,14 @@ def needs_plugins_message() -> str:
     )
 
 
+def agent_whole_message() -> str:
+    """Why a profile can't declare `acceptance.agent_whole`: only the person writes it (0.38.0)."""
+    return (
+        "Un perfil no puede declarar acceptance.agent_whole: si el agente ejecuta la aceptación "
+        "entera lo decide la persona en su lictor.json."
+    )
+
+
 def agent_commands_message() -> str:
     """Why `lictor.json` can't list the agent's commands: they come from the controls (F83)."""
     return (
@@ -360,6 +368,10 @@ class AcceptanceConfig(BaseModel):
     # it: the verification runs the whole acceptance. A project that writes its own `acceptance`
     # inherits the profile's unless it writes another, or `null` to go without.
     agent_select: str | None = None
+    # Whether the implementer checks its work with the whole acceptance too (0.38.0). False takes
+    # it out of its commands and its tools, only when it has an order for its scenario: the
+    # verification runs it anyway. Only the person writes it, never a profile.
+    agent_whole: bool = True
 
     @model_validator(mode="after")
     def _validate_agent_select(self) -> Self:
@@ -415,6 +427,16 @@ class ProfileAcceptance(AcceptanceConfig):
 
     # The plugins its driver can't do without, each with how a person adds it (ADR-0015).
     needs_plugins: dict[str, str] = Field(default_factory=dict)
+    # Never written by a profile, and never dumped: a profile's acceptance always lets it.
+    agent_whole: bool = Field(default=True, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_agent_whole(cls, data: object) -> object:
+        """Whether the agent runs the whole acceptance is the person's bet, never a profile's."""
+        if isinstance(data, dict) and "agent_whole" in data:
+            raise ValueError(agent_whole_message())
+        return data
 
 
 class SurveyAdvice(BaseModel):

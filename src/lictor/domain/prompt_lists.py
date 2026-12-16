@@ -163,23 +163,75 @@ def driver_pending_list(pending: Sequence[PendingScenario]) -> str:
     return f"{head}\n{groups}\n\n"
 
 
-def loop_rule(scenario_check: str | None, after_acceptance: bool) -> str:
-    """What the implementer runs while it works: its scenario's test, not the whole acceptance.
+# The ms of the last whole run of the acceptance Lictor made in the run, or None before any.
+type AcceptanceCost = int | None
+
+# From how long a whole acceptance the agent hears its cost: below it there is nothing to save,
+# and the prompts of small projects stay as they were (0.38.0).
+COST_TOLD_MS: Final = 10_000
+
+
+def told_seconds(cost: AcceptanceCost) -> int | None:
+    """The seconds of the acceptance the prompt tells, rounded, or None below `COST_TOLD_MS`."""
+    if cost is None or cost < COST_TOLD_MS:
+        return None
+    return (cost + 500) // 1000  # half up: 66.5 s is 67, never the even neighbour
+
+
+def _again(after_acceptance: bool) -> str:
+    if not after_acceptance:
+        return ""
+    return " Si el intento anterior falló en otro escenario, compruébalo también."
+
+
+def loop_rule(
+    scenario_check: str | None, after_acceptance: bool, cost: AcceptanceCost = None
+) -> str:
+    """What the agent runs while it works: its scenario's test, not the whole acceptance.
 
     Each whole run grew with the project, and the verification repeats it anyway (principle 6 of
     the test pattern). A selector that picks nothing falls back to the whole acceptance. After a
     failure in the acceptance, the scenario that broke is checked too: the narrowed run misses it.
+    From `COST_TOLD_MS` the agent hears what the whole acceptance costs, and to run it once, at
+    the end (0.38.0): it ran it almost once a call without knowing.
     """
-    if scenario_check is None:
-        return ""
-    again = (
-        " Si el intento anterior falló en otro escenario, compruébalo también."
-        if after_acceptance
-        else ""
+    seconds = told_seconds(cost)
+    if seconds is None:
+        if scenario_check is None:
+            return ""
+        return (
+            f"- Mientras trabajas, comprueba el escenario con `{scenario_check}`; si no selecciona "
+            f"ningún test, usa la aceptación entera.{_again(after_acceptance)}\n"
+        )
+    told = (
+        f"- La aceptación entera tarda ahora unos {seconds} s, y Lictor la ejecuta cuando "
+        "termines. Ejecútala una sola vez, al final"
     )
+    if scenario_check is None:
+        return f"{told}.\n"
     return (
-        f"- Mientras trabajas, comprueba el escenario con `{scenario_check}`; si no selecciona "
-        f"ningún test, usa la aceptación entera.{again}\n"
+        f"{told}; mientras trabajas, comprueba el escenario con `{scenario_check}`; si no "
+        f"selecciona ningún test, usa la aceptación entera.{_again(after_acceptance)}\n"
+    )
+
+
+def whole_rule(
+    cost: AcceptanceCost, whole: bool, scenario_check: str | None, after_acceptance: bool
+) -> str:
+    """The implementer's loop when the person turned off its whole acceptance, or nothing.
+
+    Only with an order for its scenario: without one the agent would be left with nothing to
+    check its work with, so `acceptance.agent_whole` false changes nothing then. In place of
+    `loop_rule`, so the prompt never says both to run the whole once and not to run it.
+    """
+    if whole or scenario_check is None:
+        return ""
+    seconds = told_seconds(cost)
+    takes = f"tarda unos {seconds} s y " if seconds is not None else ""
+    return (
+        f"- Mientras trabajas y antes de terminar, comprueba el escenario con `{scenario_check}`. "
+        f"No ejecutes la aceptación entera: {takes}Lictor la ejecuta cuando termines. Si rompes "
+        f"otro escenario, lo sabrás en el siguiente intento.{_again(after_acceptance)}\n"
     )
 
 

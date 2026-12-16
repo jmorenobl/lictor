@@ -448,6 +448,15 @@ def verification_duration(
     return sum(durations)
 
 
+def whole_acceptance_ms(acceptance: AcceptanceRun | None) -> int | None:
+    """How long a whole run of the acceptance took, for the agent's prompt (0.38.0), or None
+    when there was none or it didn't end: a cut or crashed suite says nothing of its cost."""
+    if acceptance is None or isinstance(acceptance.judgement, Crashed):
+        return None
+    execution = acceptance.ran.execution
+    return None if execution.timed_out else execution.duration_ms
+
+
 # The journal's projection of each result, and how it reads back.
 
 type JudgementKind = Literal["judged", "unjudged"]

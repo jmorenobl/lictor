@@ -124,6 +124,10 @@ próxima versión de pytest que salte al importar un fichero del driver, al reco
 use el proyecto: si cambia `acceptance.run` (otra carpeta, `-n auto`), lo hereda igual. Si sus tests
 no se llaman `test_<id>`, escribe otro selector en `lictor.json` o `"agent_select": null`, y el
 agente usará la aceptación entera. La verificación ejecuta siempre la aceptación entera.
+Cuando la aceptación tarda 10 s o más, el prompt dice cuánto y pide ejecutarla una sola vez, al
+final. Con `"agent_whole": false` en `acceptance`, el implementador ni la ejecuta ni la tiene en su
+lista: comprueba solo su escenario, y si rompe otro verde lo ve la verificación, a costa de un
+intento. Lo decide la persona; sin `agent_select` no tiene efecto y `doctor` avisa.
 
 **`lint` y `format` miran todo el proyecto**, también ficheros de la persona y los bloques de código
 de los `.md` (ruff los formatea). Si fallan en HEAD por un fichero fuera de `paths.writable`, solo

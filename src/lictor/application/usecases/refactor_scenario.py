@@ -59,10 +59,12 @@ from lictor.domain.model import (
 )
 from lictor.domain.open_findings import OpenFinding
 from lictor.domain.prompt_lists import (
+    AcceptanceCost,
     filled,
     forbidden_rule,
     greens_rule,
     guarded_rule,
+    loop_rule,
     suppressions_rule,
 )
 from lictor.domain.refactor import (
@@ -141,6 +143,7 @@ class RefactorScenarioRequest:
     code_paths: CodePaths = NO_CODE
     # What its verification has due, which its process gets too: the greens (ADR-0026).
     due: Sequence[str] | None = None
+    acceptance_ms: AcceptanceCost = None  # the last whole acceptance of the run (0.38.0)
     # The run's last declaration of the harness, which the call's is compared with (0.37.0).
     last_harness: HarnessDeclaration | None = None
 
@@ -222,6 +225,8 @@ class RefactorCallRequest(CallRequest, Protocol):
     def baseline(self) -> Mapping[str, Measure]: ...
     @property
     def agent_failures(self) -> int: ...
+    @property
+    def acceptance_ms(self) -> AcceptanceCost: ...
 
 
 @dataclass(frozen=True)
@@ -298,6 +303,8 @@ def refactor_replacements(
         "{regla_borrar}": remove_text(tools.remove),
         "{regla_verdes}": greens_rule(len(request.green_ids), "refactor")
         + guarded_rule(request.guarded_ids),
+        # No order for a scenario: what the whole acceptance costs, from `COST_TOLD_MS` (0.38.0).
+        "{bucle}": loop_rule(None, False, request.acceptance_ms),
         **agent_command_lines(
             tools.call_rules(request.allowed_tools, files),
             request.check_commands,

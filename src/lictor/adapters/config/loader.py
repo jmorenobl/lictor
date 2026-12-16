@@ -1195,9 +1195,10 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # So are the blind spots a person accepts: only the reports read them (ADR-0015).
     # The budget is each invocation's own: a resume may bring another (S61). The selector of the
     # agent's loop decides nothing, and one that selects nothing is found mid-run: fixing it
-    # mustn't keep the run from resuming. Nor do the agent's turn limits change what a green
-    # proves: whoever sees a cut call in a pause raises its role's and resumes; the journal keeps
-    # each call's limit, so the report stays exact.
+    # mustn't keep the run from resuming. Nor does whether the agent runs the whole acceptance
+    # (0.38.0): the verification runs it all the same. Nor do the agent's turn limits change what
+    # a green proves: whoever sees a cut call in a pause raises its role's and resumes; the
+    # journal keeps each call's limit, so the report stays exact.
     project = config.model_dump(
         mode="json",
         exclude={
@@ -1205,7 +1206,7 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "retention": True,
             "blind_spots": True,
             "limits": {"budget"},
-            "acceptance": {"agent_select"},
+            "acceptance": {"agent_select", "agent_whole"},
         },
     )
     return {"config": project, "defences": resolved}
