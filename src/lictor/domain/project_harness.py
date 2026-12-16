@@ -10,6 +10,7 @@ the `allow` rules of the project's settings, which a run doesn't apply (D6).
 from dataclasses import dataclass
 from typing import Final
 
+from lictor.domain.harness import AGENT_ROLE_VARIABLE
 from lictor.domain.harness_record import ACCOUNT_UNSEEN, ignored_allow_text
 
 HARNESS_CHECK: Final = "Arnés del agente"
@@ -17,6 +18,13 @@ HARNESS_CHECK: Final = "Arnés del agente"
 PROMPT_UNCOUNTED: Final = (
     "no cuenta tus instrucciones de usuario, las descripciones de skills y subagentes ni los "
     "esquemas de los MCP; el contexto real de la primera llamada sale en el informe del run"
+)
+# What the person's settings bring that `doctor` doesn't read, and what it may cost a run (0.37.1).
+USER_SETTINGS_UNSEEN: Final = (
+    "los hooks y las reglas de tus ajustes de usuario (`~/.claude/settings.json`) llegan al "
+    "agente y `doctor` no los lee: si un hook reescribe una orden que Lictor concede, el run se "
+    "detiene con 40 (`harness_blocked`); haz que no reescriba órdenes cuando "
+    f"`{AGENT_ROLE_VARIABLE}` está definida"
 )
 
 
@@ -65,7 +73,7 @@ def harness_detail(harness: ProjectHarness) -> str:
     return (
         "el agente corre con tu arnés (skills, subagentes, plugins, MCP y hooks); Lictor excluye "
         f"su skill y registra lo que el arnés declara en la primera llamada; {instructions}; "
-        f"{ACCOUNT_UNSEEN}"
+        f"{ACCOUNT_UNSEEN}; {USER_SETTINGS_UNSEEN}"
     )
 
 

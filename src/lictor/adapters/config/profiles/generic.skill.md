@@ -255,10 +255,13 @@ func TestElDominioNoImportaLosAdaptadores(t *testing.T) {
 ```
 
 - En Node, el test va dentro de `describe('<ruta del fichero>')`: desde Node 24.21 y 26.8, el
-  reportero JUnit da esa ruta como `classname` de su caso. Antes (Node 22, 25, 24.0–24.20 y
-  26.0–26.7), el `classname` es siempre `test`, con `describe` o sin él: el implementador oye
-  «test (1 caso)», y dos ficheros con un caso del mismo nombre son el mismo caso para Lictor, así
-  que con esos Node el nombre de cada caso es único en el proyecto.
+  reportero JUnit da esa ruta como `classname` de su caso. Node 22 y 25 nunca nombran el
+  `describe`, ni 24.0–24.20 ni 26.0–26.7: su `classname` es siempre `test`, con `describe` o sin
+  él, y el implementador oye «test (1 caso)». Con esos Node, el nombre de cada caso lleva la ruta
+  de su fichero, p. ej. `test('reglas/capas.test.mjs: el dominio no importa los adaptadores',
+  …)`, para que sea único en el proyecto. Con cualquier Node, un test que espera cuya clase y
+  nombre comparte otro caso del informe falla su control: Lictor no sabría cuál de ellos corre
+  después.
 
 <!-- ejemplo: reglas/capas.test.mjs -->
 ```js

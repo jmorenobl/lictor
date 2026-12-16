@@ -1,5 +1,7 @@
 """How `lictor check` shows a reader: «lee unit», its score, the mark and its control's log."""
 
+from dataclasses import replace
+
 from lictor.application.usecases.check_project import CheckProjectResult, ControlFailure
 from lictor.application.usecases.check_working_tree import CheckWorkingTreeResult
 from lictor.cli import _acceptance_notes, _check_lines, _check_output, _unexecuted_output
@@ -152,7 +154,7 @@ def test_check_tells_the_cases_that_wait_under_their_control() -> None:
     """ADR-0026: with work open, what waits is information, not a failure."""
     rules = WaitRules.of(["A-1"], ["A-1", "B-1"])
     case = TestCaseResult("t", classname="m", status="skipped", message="lictor: espera a B-1")
-    report = JUnitReport((case, case))
+    report = JUnitReport((case, replace(case, name="u")))
     people = judge_person_tests(report.cases, rules)
     entry = CommandEntry(_UNIT, Executed(_RAN, Judged(report, Passed(), people)))
 

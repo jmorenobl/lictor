@@ -18,7 +18,8 @@ its report.
   what the `node` on the PATH gives, as the skill tells it.
 
 Without the tools, each case skips locally and fails with `LICTOR_REQUIRE_TOOLCHAINS=1`, as in the
-CI's job of the toolchains, which pins a Node of each line that names the `describe`. The gates job
+CI's job of the toolchains, which pins a Node of each line that names the `describe`; there a Node
+that doesn't fails each Node case, instead of passing by `test`. The gates job
 and the self-verification collect it too: without `gotestsum` the Go cases skip, and the Node ones
 run on the runner's default Node (22 on ubuntu-24.04), which gives `test`.
 """
@@ -121,6 +122,11 @@ def _node_class_name() -> str:
     version = subprocess.run(
         ["node", "--version"], capture_output=True, text=True, timeout=30, check=True
     ).stdout
+    if os.environ.get("LICTOR_REQUIRE_TOOLCHAINS") == "1":
+        assert _names_its_describe(version), (
+            f"node {version.strip()} no nombra el describe en su informe JUnit, y el job de "
+            "toolchains tiene que probar uno que sí (24.21+ o 26.8+)"
+        )
     return "reglas/capas.test.mjs" if _names_its_describe(version) else "test"
 
 

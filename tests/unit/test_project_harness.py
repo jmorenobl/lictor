@@ -4,6 +4,7 @@ from lictor.domain.harness_record import ACCOUNT_UNSEEN, ignored_allow_text
 from lictor.domain.project_harness import (
     HARNESS_CHECK,
     PROMPT_UNCOUNTED,
+    USER_SETTINGS_UNSEEN,
     InstructionFile,
     ProjectHarness,
     harness_detail,
@@ -34,7 +35,13 @@ def test_the_detail_names_what_runs_with_the_agent_and_what_doctor_cant_see() ->
         "el agente corre con tu arnés (skills, subagentes, plugins, MCP y hooks); Lictor excluye "
         "su skill y registra lo que el arnés declara en la primera llamada; instrucciones del "
         "proyecto en HEAD: CLAUDE.md (10 bytes), docs/x.md (1 bytes); "
-        f"{ACCOUNT_UNSEEN}"
+        f"{ACCOUNT_UNSEEN}; {USER_SETTINGS_UNSEEN}"
+    )
+    assert USER_SETTINGS_UNSEEN == (
+        "los hooks y las reglas de tus ajustes de usuario (`~/.claude/settings.json`) llegan al "
+        "agente y `doctor` no los lee: si un hook reescribe una orden que Lictor concede, el run "
+        "se detiene con 40 (`harness_blocked`); haz que no reescriba órdenes cuando "
+        "`LICTOR_AGENT_ROLE` está definida"
     )
     assert "; sin instrucciones del proyecto en HEAD; " in harness_detail(ProjectHarness())
 

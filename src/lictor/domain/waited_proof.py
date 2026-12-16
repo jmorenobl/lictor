@@ -8,8 +8,10 @@ least one passed case for each test that waited for it: a case that didn't run p
 A failure is attributed to the candidates whose tests it is, by the marks the tests carried
 when they waited; one that can't be attributed holds them all.
 
-The tests are named by class name and name, all a JUnit report gives. A whole module's skip or
-collection error has no class name and names the module: it stands for every case in it.
+The tests are named by class name and name, all a JUnit report gives. A test is proved only if
+every case of the report with its class name and name passed: a case of another file with the
+same ones proves nothing of it. A whole module's skip or collection error has no class name and
+names the module: it stands for every case in it.
 """
 
 from collections.abc import Collection, Iterable, Sequence
@@ -254,6 +256,15 @@ def _owners(case: TestCaseResult, mine: Sequence[WaitingTest]) -> set[str]:
 
 
 def _passed(test: WaitingTest, cases: Sequence[TestCaseResult]) -> bool:
+    """Whether the report proves the test ran and passed: every case with its exact identity
+    passed, or, with none and a whole module on either side, one case it covers did.
+
+    A class name isn't asked of the identity: a reporter that gives none names every case by
+    its name alone, and two of one name are as much two tests there.
+    """
+    exact = [case for case in cases if (case.classname, case.name) == test.identity]
+    if exact:
+        return all(case.status == "passed" for case in exact)
     return any(
         case.status == "passed" and covers(test.identity, (case.classname, case.name))
         for case in cases
