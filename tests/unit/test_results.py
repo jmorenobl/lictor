@@ -705,3 +705,34 @@ def test_a_fix_that_failed_says_how() -> None:
 
 def test_a_verify_result_has_no_fix_by_default() -> None:
     assert VerifyResult(ok=True).fixed is None
+
+
+# The suite's budget (0.38.0): kept with the run it ran with, and only when it has one.
+
+
+def test_a_record_without_a_budget_is_the_record_of_before() -> None:
+    record = control_record(_entry(_judged(JUnitReport((_PASS,)), Passed())))
+    assert "budget_s" not in record
+    assert "budget_s" not in (
+        acceptance_record(AcceptanceRun(_RAN, Reported(JUnitReport((_PASS,))))) or {}
+    )
+
+
+def test_a_control_with_a_budget_keeps_it_beside_its_duration() -> None:
+    control = CommandControl("x", "L1", "cmd", "junit", budget_s=30)
+    record = control_record(CommandEntry(control, _judged(JUnitReport((_PASS,)), Passed())))
+
+    recorded = control_from_record(json.loads(json.dumps(record)))
+
+    assert record["budget_s"] == 30
+    assert isinstance(recorded, RecordedExecuted)
+    assert recorded.ran == replace(_RECORDED_RUN, budget_s=30)
+
+
+def test_the_acceptance_keeps_its_budget_when_it_has_one() -> None:
+    record = acceptance_record(AcceptanceRun(_RAN, Reported(JUnitReport((_PASS,)))), 60)
+
+    recorded = acceptance_from_record(json.loads(json.dumps(record)))
+
+    assert recorded is not None
+    assert recorded.ran.budget_s == 60

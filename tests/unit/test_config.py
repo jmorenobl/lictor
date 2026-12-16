@@ -80,7 +80,7 @@ from lictor.adapters.config.profiles.python_uv import (
 from lictor.adapters.config.profiles.python_uv.lictor_project_path import (
     pytest_load_initial_conftests,
 )
-from lictor.domain.controls import AgentCommands, AgentFix, agent_commands
+from lictor.domain.controls import AgentCommands, AgentFix, CommandControl, agent_commands
 from lictor.domain.errors import ConfigError, ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
@@ -2490,3 +2490,71 @@ def test_needing_a_plugin_needs_a_way_to_list_them() -> None:
 
     with pytest.raises(ValidationError, match="needs_plugins necesita"):
         Profile.model_validate(data)
+
+
+# The suite's budget (0.38.0): the person writes it; no profile does.
+
+
+def test_a_control_and_the_acceptance_take_a_budget_below_their_timeout(tmp_path: Path) -> None:
+    root = _project(
+        tmp_path,
+        controls=[{"id": "unit", "budget_s": 30}],
+        acceptance={"run": "uv run pytest tests/acceptance --junitxml {out}", "budget_s": 60},
+    )
+
+    config = load_config(root)
+
+    unit = next(c for c in config.controls if c.id == "unit")
+    assert isinstance(unit, CommandControlConfig)
+    assert unit.budget_s == 30
+    resolved = domain_control(unit)
+    assert isinstance(resolved, CommandControl)
+    assert resolved.budget_s == 30
+    assert config.acceptance.budget_s == 60
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"controls": [{"id": "unit", "budget_s": 600}]},  # its timeout is 600
+        {"controls": [{"id": "unit", "timeout_s": 20, "budget_s": 30}]},
+        {"acceptance": {"run": "x {out}", "timeout_s": 60, "budget_s": 60}},
+    ],
+)
+def test_a_budget_the_timeout_never_lets_show_is_refused(
+    tmp_path: Path, fields: dict[str, object]
+) -> None:
+    with pytest.raises(ConfigError, match="budget_s"):
+        load_config(_project(tmp_path, **fields))
+
+
+@pytest.mark.parametrize("budget", [0, -5])
+def test_a_budget_is_positive(tmp_path: Path, budget: int) -> None:
+    with pytest.raises(ConfigError):
+        load_config(_project(tmp_path, controls=[{"id": "unit", "budget_s": budget}]))
+
+
+def test_a_reader_has_no_budget_its_run_is_its_read_controls(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="budget_s"):
+        load_config(_project(tmp_path, controls=[{"id": "coverage", "budget_s": 30}]))
+
+
+def test_no_profile_declares_a_budget(tmp_path: Path) -> None:
+    config = load_config(_project(tmp_path))
+    assert all(getattr(c, "budget_s", None) is None for c in config.controls)
+    assert config.acceptance.budget_s is None
+
+
+def test_fingerprint_ignores_the_suites_budget(tmp_path: Path) -> None:
+    """Whoever sees it warned mid-run adjusts it and resumes: it changes no green's meaning."""
+    acceptance = {"run": "uv run pytest tests/acceptance --junitxml {out}"}
+    before = _fingerprint(_project(tmp_path, acceptance=acceptance))
+
+    budgeted = _project(
+        tmp_path,
+        controls=[{"id": "unit", "budget_s": 30}],
+        acceptance={**acceptance, "budget_s": 60},
+    )
+    assert _fingerprint(budgeted) == before
+    timed = _project(tmp_path, controls=[{"id": "unit", "timeout_s": 300}], acceptance=acceptance)
+    assert _fingerprint(timed) != before

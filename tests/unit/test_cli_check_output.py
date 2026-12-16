@@ -7,6 +7,7 @@ from lictor.application.usecases.check_working_tree import CheckWorkingTreeResul
 from lictor.cli import _acceptance_notes, _check_lines, _check_output, _unexecuted_output
 from lictor.domain.api import API_ACCEPT_HINT
 from lictor.domain.controls import Added, CommandControl, ReaderControl
+from lictor.domain.durations import OverBudget
 from lictor.domain.model import TestCaseResult
 from lictor.domain.person_tests import SHALLOW_DUE, WaitRules, judge_person_tests
 from lictor.domain.reports import (
@@ -168,3 +169,24 @@ def test_check_says_why_nothing_was_due() -> None:
     result = CheckWorkingTreeResult("HEAD", CheckProjectResult(ok=True), due_note=SHALLOW_DUE)
 
     assert _acceptance_notes(result) == [f"\n{SHALLOW_DUE}"]
+
+
+def test_check_tells_a_control_above_its_suite_budget_under_its_line() -> None:
+    """0.38.0: with work open it would fail; with it closed, a second run below it passes."""
+    entry = CommandEntry(_UNIT, Executed(_RAN, Judged(JUnitReport(()), Passed())))
+    opened = CheckProjectResult(
+        ok=True, controls=(entry,), over_budget=(OverBudget("unit", 30, 41_000),)
+    )
+    noise = replace(opened, over_budget=(OverBudget("unit", 30, 41_000, 20_000),))
+    failed = replace(opened, over_budget=(OverBudget("unit", 30, 41_000, 39_000, failed=True),))
+
+    assert _check_output(opened, set()) == [
+        "✓ unit (7ms)",
+        "  ⚠ por encima de su presupuesto de la suite (41 s de 30 s): con el trabajo cerrado "
+        "fallaría",
+    ]
+    assert _check_output(noise, set())[1] == (
+        "  ⚠ por encima de su presupuesto de la suite (41 s de 30 s); la segunda ejecución, "
+        "20 s, no: pasa"
+    )
+    assert _check_output(failed, set()) == ["✓ unit (7ms)"]

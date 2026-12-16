@@ -1752,3 +1752,34 @@ def test_the_terminal_names_the_harness_and_warns_of_what_it_refused_once() -> N
     )
     assert first[1].startswith("⚠ driver: tu arnés denegó `uv run ruff check`")
     assert again == []
+
+
+def _budgeted(scenario: str, attempt: int, duration_ms: int, *, ok: bool = True) -> Event:
+    """A verification whose `lint` ran with a suite budget of 30 s (0.38.0)."""
+    event = _verified(
+        scenario, attempt, ok=ok, failed_at=None if ok else "acceptance", duration_ms=duration_ms
+    )
+    controls = {"lint": {**event.data["controls"]["lint"], "budget_s": 30}}
+    return replace(event, data={**event.data, "controls": controls})
+
+
+def test_the_terminal_warns_once_per_control_above_its_suite_budget() -> None:
+    progress = RunProgress()
+    progress.observe(_spec("A-1", "A-2"))
+
+    first = _lines(progress, _budgeted("A-1", 1, 41_000, ok=False))
+    again = _lines(progress, _budgeted("A-1", 2, 45_000))
+    within = _lines(RunProgress(), _budgeted("A-2", 1, 29_000))
+
+    assert first == [
+        "⚠ lint pasó de su presupuesto de la suite: 41 s de 30 s. El run sigue; con el trabajo "
+        "cerrado, lictor check fallaría.",
+        "A-1: el intento 1 falló en acceptance.",
+    ]
+    assert not any("presupuesto" in line for line in again)
+    assert within == []
+
+
+def test_without_a_budget_the_terminal_says_what_it_said() -> None:
+    progress = RunProgress()
+    assert _lines(progress, _verified("A-1", 1, ok=True, duration_ms=10**9)) == []

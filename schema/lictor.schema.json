@@ -42,6 +42,20 @@
           ],
           "default": null,
           "title": "Agent Select"
+        },
+        "budget_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el informe lo cuenta. Solo `lictor check`, con el trabajo cerrado, ejecuta otra vez lo que pasa de él y falla si las dos ejecuciones pasan. Menor que timeout_s, que es lo único que corta: al menos el doble de la mediana que da report.md.",
+          "title": "Budget S"
         }
       },
       "required": [
@@ -375,6 +389,20 @@
           "default": null,
           "description": "Los casos saltados que `lictor check` admite en el informe JUnit de este control; los intentos de un run admiten cualquiera. Para un control cuyos tests se saltan mientras no existe lo que comprueban: al cerrar el hito, ninguno puede seguir saltado (0).",
           "title": "Max Skipped"
+        },
+        "budget_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el informe lo cuenta. Solo `lictor check`, con el trabajo cerrado, ejecuta otra vez lo que pasa de él y falla si las dos ejecuciones pasan. Menor que timeout_s, que es lo único que corta: al menos el doble de la mediana que da report.md.",
+          "title": "Budget S"
         }
       },
       "required": [

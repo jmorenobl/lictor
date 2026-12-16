@@ -123,6 +123,12 @@ class WaitRules:
     def hash(self) -> str | None:
         return due_hash(self.due)
 
+    @property
+    def open_work(self) -> bool:
+        """Whether the work is open: a scenario of `features/` isn't due yet. Without knowing
+        what is due (a shallow clone), every scenario is, and the work reads as closed."""
+        return self.due is not None and bool(self.scenarios - self.due)
+
     def proving_with(self, candidates: Iterable[str]) -> "WaitRules":
         """The rules of a second run over these candidates: due, and held by a skip again."""
         found = frozenset(candidates)

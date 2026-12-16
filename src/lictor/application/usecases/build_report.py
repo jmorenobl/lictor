@@ -1,7 +1,7 @@
 """BuildReport use case for generating .lictor/report.md from event log."""
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -47,7 +47,7 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
 from lictor.domain.duplication import describe_duplication
-from lictor.domain.durations import Durations
+from lictor.domain.durations import Budgets, Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport
@@ -80,6 +80,16 @@ from lictor.domain.proof_level import (
     level_name,
     proof_from_record,
     unchecked_lines,
+)
+from lictor.domain.pyramid import (
+    FailedCost,
+    Pyramid,
+    TrendPoint,
+    pyramid_from_record,
+    pyramid_lines,
+    time_in_tests_line,
+    trend_of,
+    whole_run_ms,
 )
 from lictor.domain.refactor import (
     NOTHING_ADDED,
@@ -885,16 +895,30 @@ def _turns_call(role: str, scenario: str | None, data: Mapping[str, Any]) -> Tur
 
 
 def _note_durations(
-    durations: Durations,
+    info: Mapping[str, Any],
     controls: Mapping[str, RecordedControl],
     acceptance: RecordedAcceptance | None,
 ) -> None:
-    """How long each command of a verification took, the acceptance's included (S14)."""
+    """How long each command of a verification took, the acceptance's included (S14), and
+    against the suite budget it ran with (0.38.0)."""
+    durations: Durations = info["durations"]
+    budgets: Budgets = info["budgets"]
     for control_id, recorded in controls.items():
         if isinstance(recorded, RecordedExecuted):
             durations.add(control_id, recorded.ran.duration_ms)
+            budgets.add(control_id, recorded.ran.duration_ms, recorded.ran.budget_s)
     if acceptance is not None:
         durations.add(ACCEPTANCE_ID, acceptance.ran.duration_ms)
+        budgets.add(ACCEPTANCE_ID, acceptance.ran.duration_ms, acceptance.ran.budget_s)
+
+
+def _note_trend(info: dict[str, Any], acceptance: RecordedAcceptance | None) -> None:
+    """A whole acceptance that reported: how long it took, and how many greens there were."""
+    if acceptance is None or acceptance.judgement != "reported":
+        return
+    took = acceptance.ran.duration_ms
+    info["acceptance_ms"].append(took)
+    info["trend"].append(TrendPoint(len(_greens(info)), took))
 
 
 def _created_lines(sealed: Mapping[str, Any]) -> list[str]:
@@ -1516,7 +1540,8 @@ class BuildReport:
             "quarantines": {},
             "released": [],  # what left its quarantine in this run (S70)
             "fixes": [],  # Lictor's fixes of an attempt (S71)
-            "failed_by_level": defaultdict(int),
+            # The failed attempts by level, and the verification each paid (0.38.0).
+            "failed_cost": FailedCost(),
             "attempts": [],
             "check_controls": [],
             "blind_spots": None,
@@ -1544,6 +1569,11 @@ class BuildReport:
             "already_met": [],
             "driver_names": [],
             "durations": Durations(),
+            # Each command against its suite budget, and the acceptance's growth (0.38.0).
+            "budgets": Budgets(),
+            "trend": [],
+            "acceptance_ms": [],
+            "pyramid": None,
             "turns": Turns(),
             "harness": HarnessReport(),
             # Every conflict the calls declared, and what became of each (N1).
@@ -1802,6 +1832,7 @@ class BuildReport:
         if isinstance(totals, dict):
             info["totals"] = totals
         info["design_open"] = design_of(ev.data.get("design_open"), ev.data.get("design_gap"))
+        info["pyramid"] = pyramid_from_record(ev.data.get("pyramid"))
 
     @staticmethod
     def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
@@ -1881,12 +1912,13 @@ class BuildReport:
         info["held"].verified(name, ev.data)
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
-        _note_durations(info["durations"], controls, acceptance)
+        _note_durations(info, controls, acceptance)
 
         # A refactor's failure costs no attempt: it is told in its own section.
         failed_at = ev.data.get("failed_at")
         if not ev.data.get("ok") and not refactor and failed_at:
-            info["failed_by_level"][str(failed_at)] += 1
+            info["failed_cost"].add(str(failed_at), recorded_duration(controls, acceptance))
+        _note_trend(info, acceptance)
 
         attempt = f"{attempt} ({label})" if refactor else attempt
         outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
@@ -1974,6 +2006,7 @@ class BuildReport:
             *info["conflicts"].summary_lines(),
             *info["green_rewrites"].summary_lines(),
             *_fix_summary(info["fixes"]),
+            *info["budgets"].summary_lines(),
             *_proof_summary(info["proof"]),
         ]
         lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
@@ -2088,8 +2121,10 @@ def _agent_sections(info: Mapping[str, Any]) -> list[str]:
     """How long the controls took, and what the agent spent, its turns and its harness."""
     return [
         *["", "## Duración de los controles", *info["durations"].lines()],
+        *["", "## Presupuesto de la suite", *info["budgets"].lines()],
+        *["", "## Pirámide de tests", *_pyramid_section(info)],
         *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],
-        *["", "## Turnos del agente", *info["turns"].lines()],
+        *["", "## Turnos del agente", *info["turns"].lines(whole_run_ms(info["acceptance_ms"]))],
         *["", f"## {HARNESS_TITLE}", *info["harness"].lines()],
     ]
 
@@ -2152,16 +2187,39 @@ def _unexecuted_section(info: Mapping[str, Any]) -> list[str]:
 
 def _attempt_sections(info: dict[str, Any]) -> list[str]:
     """The failed attempts by level and, if any attempt was verified, the table of them."""
-    failed = sorted(info["failed_by_level"].items())
-    lines = [
-        "",
-        "## Intentos fallidos por nivel",
-        *([f"- **{lvl}**: {count}" for lvl, count in failed] or ["- *Sin fallos registrados.*"]),
-    ]
+    lines = ["", "## Intentos fallidos por nivel", *info["failed_cost"].lines()]
     if info["attempts"]:
         lines.extend(["", "## Verificaciones", "| Escenario | Intento | Resultado | Error |"])
         lines.extend(["|---|---|---|---|", *info["attempts"]])
     return lines
+
+
+def _pyramid_section(info: Mapping[str, Any]) -> list[str]:
+    """The layers of the last verification that passed, the acceptance's growth in the run, and
+    how much of the run went to running tests (0.38.0). It only reads: nothing depends on it."""
+    pyramid: Pyramid | None = info["pyramid"]
+    if pyramid is not None:
+        lines = pyramid_lines(pyramid)
+    elif info["reached_finish"]:
+        lines = ["- *Ninguna verificación aceptada: no hay pirámide que medir.*"]
+    else:
+        lines = ["- *El run no ha terminado: se dirá cuando termine.*"]
+    trend = trend_of(info["trend"])
+    owners = _owner_totals(
+        [
+            *info["scenarios"].values(),
+            info["driver"],
+            *info["refactors"].values(),
+            info["consolidation"],
+        ]
+    )
+    time_line = time_in_tests_line(
+        int(owners["verify_ms"]),
+        sum(took for _, took in info["red_checks"]),
+        info["turns"].whole_acceptance_runs,
+        whole_run_ms(info["acceptance_ms"]),
+    )
+    return [*lines, "", *([trend.line()] if trend else []), time_line]
 
 
 def _registered_where(data: Mapping[str, object]) -> str:
