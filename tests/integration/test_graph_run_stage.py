@@ -448,3 +448,49 @@ def test_every_route_lands_on_an_edge_of_its_node(tmp_path: Path) -> None:
                 assert target in set(cast(dict[str, str], pick.ends)), state
         [end] = builder.branches["verify_run"].values()
         assert END in set(cast(dict[str, str], end.ends))
+
+
+class JUnitEndRunner(EndRunner):
+    """The command of the run's end writes a JUnit report of two passing tests to its `{out}`."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        args = [str(c) for c in cmd]
+        if "end-runner" in " ".join(args):
+            Path(args[-1]).write_text(
+                '<testsuites><testsuite><testcase name="test_a" classname="tests.unit.t"/>'
+                '<testcase name="test_b" classname="tests.unit.t"/></testsuite></testsuites>',
+                encoding="utf-8",
+            )
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def test_the_pyramid_reads_the_runs_end_reports_through_the_one_resolver(tmp_path: Path) -> None:
+    """The pyramid of `run.finished` and the survey of what no control executed read one
+    resolver of the final HEAD's JUnit: a `run` control's report, from the run's end."""
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    base = _setup_test_environment(tmp_path, executor)
+    runner = JUnitEndRunner(tmp_path)
+    end = CommandControl(
+        id="integracion", level="L2", run="true end-runner {out}", report="junit", stage="run"
+    )
+    context = _with_run_stage(base, runner)
+    place = cast(VerifyRun, context.verify_run).place
+    context = replace(
+        context,
+        readers=all_readers(),
+        run_controls=(end,),
+        verify_run=VerifyRun(place, (*base.controls, end)),
+    )
+
+    final = _run(context, "20261216-100000-0001")
+
+    assert final["exit_code"] == 0
+    [finished] = _events(tmp_path, "lictor.run.finished.v1")
+    layers = {layer["control"]: layer for layer in finished["pyramid"]["layers"]}
+    assert layers["integracion"]["tests"] == 2

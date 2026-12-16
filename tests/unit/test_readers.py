@@ -258,3 +258,24 @@ def test_mutation_that_cannot_be_read_is_invalid(tmp_path: Path, raw: bytes, rea
     report = MutationReader().read(_write(tmp_path, "score.json", raw))
     assert isinstance(report, InvalidReport)
     assert report.reason.startswith(reason)
+
+
+@pytest.mark.parametrize(
+    ("time", "seconds"),
+    [
+        ('time="1.25"', 1.25),
+        ('time="0"', 0.0),
+        ("", None),  # absent: unknown, never 0 s
+        ('time="rápido"', None),
+        ('time="-1"', None),
+        ('time="nan"', None),
+        ('time="inf"', None),
+    ],
+)
+def test_junit_reads_how_long_each_case_took(
+    tmp_path: Path, time: str, seconds: float | None
+) -> None:
+    """The measured pyramid (0.38.0): a case that gives no time doesn't count as 0 s."""
+    xml = f'<testsuite name="unit"><testcase name="t" classname="c" {time}/></testsuite>'
+    [case] = _junit(tmp_path, xml).cases
+    assert case.seconds == seconds

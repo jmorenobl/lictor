@@ -34,6 +34,7 @@ from lictor.domain.consolidation import (
     outcome_text,
     stop_text,
 )
+from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.declared_conflict import (
     conflict_from_record,
     conflict_subject,
@@ -67,6 +68,7 @@ from lictor.domain.refactor import REFACTORED, Outside, skip_reason_of
 from lictor.domain.reports import ApiBreak
 from lictor.domain.results import (
     VERIFY_FINISHED,
+    RecordedAcceptance,
     RecordedControl,
     RecordedExecuted,
     RecordedJudged,
@@ -77,6 +79,7 @@ from lictor.domain.results import (
 from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
 from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.verdicts import budget_seconds, over_budget
 
 DRIVER_OWNER: Final[str] = "driver"
 
@@ -415,6 +418,8 @@ class RunProgress:
     _api_known: set[str] = field(default_factory=set)
     # What the person's harness declared and refused, told as it comes (0.37.0).
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
+    # The controls already told above their suite budget: once each per run (0.38.0).
+    _over_budget: set[str] = field(default_factory=set)
 
     def _all_spend(self) -> list[Spend]:
         return [*self._spend.values(), *self._refactor_spend.values()]
@@ -577,6 +582,29 @@ class RunProgress:
         controls = recorded_controls(event.data.get("controls"))
         acceptance = acceptance_from_record(event.data.get("acceptance"))
         self._owner(event).verify_ms += recorded_duration(controls, acceptance)
+        over = self._over_budget_lines(controls, acceptance)
+        return [*over, *self._verify_outcome(event, controls)]
+
+    def _over_budget_lines(
+        self, controls: Mapping[str, RecordedControl], acceptance: RecordedAcceptance | None
+    ) -> list[str]:
+        """The first run of each control above its suite budget (0.38.0): told, never a failure."""
+        runs = [(cid, c.ran) for cid, c in controls.items() if isinstance(c, RecordedExecuted)]
+        if acceptance is not None:
+            runs.append((ACCEPTANCE_ID, acceptance.ran))
+        lines = []
+        for cid, ran in runs:
+            if cid in self._over_budget or not over_budget(ran.duration_ms, ran.budget_s):
+                continue
+            self._over_budget.add(cid)
+            lines.append(
+                f"⚠ {cid} pasó de su presupuesto de la suite: {budget_seconds(ran.duration_ms)} "
+                f"de {ran.budget_s} s. El run sigue; con el trabajo cerrado, lictor check fallaría."
+            )
+        return lines
+
+    def _verify_outcome(self, event: Event, controls: Mapping[str, RecordedControl]) -> list[str]:
+        """What a verification tells of its attempt: Lictor's fix, and a failure."""
         # A refactor that fails tells it once, with `scenario.refactored`.
         if event.data.get("ok") and event.data.get("role") != REFACTOR_ROLE:
             self._api_broken[str(event.scenarioid)] = api_warning(

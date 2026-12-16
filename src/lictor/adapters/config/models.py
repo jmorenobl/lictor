@@ -345,6 +345,25 @@ def survey_message() -> str:
     )
 
 
+BUDGET_DESCRIPTION = (
+    "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla "
+    "por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el "
+    "informe lo cuenta. Solo `lictor check`, con el trabajo cerrado, ejecuta otra vez lo que pasa "
+    "de él y falla si las dos ejecuciones pasan. Menor que timeout_s, que es lo único que corta: "
+    "al menos el doble de la mediana que da report.md."
+)
+
+
+def _check_budget(owner: str, budget_s: int | None, timeout_s: int) -> None:
+    """A budget the timeout would never let show is no budget."""
+    if budget_s is not None and budget_s >= timeout_s:
+        msg = (
+            f"{owner} declara budget_s={budget_s}, que no es menor que su timeout_s={timeout_s}: "
+            "el corte llegaría antes de que el presupuesto se viera. Baja budget_s o sube timeout_s"
+        )
+        raise ValueError(msg)
+
+
 class AcceptanceConfig(BaseModel):
     """Configuración de la suite de aceptación (L3) que decide el proyecto."""
 
@@ -361,6 +380,12 @@ class AcceptanceConfig(BaseModel):
     # it: the verification runs the whole acceptance. A project that writes its own `acceptance`
     # inherits the profile's unless it writes another, or `null` to go without.
     agent_select: str | None = None
+    budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
+
+    @model_validator(mode="after")
+    def _validate_budget(self) -> Self:
+        _check_budget("La aceptación", self.budget_s, self.timeout_s)
+        return self
 
     @model_validator(mode="after")
     def _validate_agent_select(self) -> Self:
@@ -741,6 +766,7 @@ class CommandControlConfig(BaseModel):
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
+    budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -755,6 +781,7 @@ class CommandControlConfig(BaseModel):
             raise ValueError(msg)
         _check_min_score(self.id, self.report, self.min_score)
         _check_max_skipped(self.id, self.report, self.max_skipped)
+        _check_budget(f"El control '{self.id}'", self.budget_s, self.timeout_s)
         if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
             raise ValueError(complexity_limit_message(self.id, self.report))
         return self
@@ -867,6 +894,7 @@ def domain_control(control: CommandControlConfig | ReaderControlConfig) -> Contr
         limit=control.limit,
         grants_agent=control.agent,
         max_skipped=control.max_skipped,
+        budget_s=control.budget_s,
         **_shared(control),
     )
 
@@ -989,6 +1017,7 @@ class ControlChange(BaseModel):
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
+    budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod

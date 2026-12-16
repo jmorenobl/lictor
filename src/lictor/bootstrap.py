@@ -721,6 +721,8 @@ def bootstrap_runtime(
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         agent_files=tuple(defences.verification.files),
         harness=harness_closure,
+        readers=readers,
+        acceptance_budget_s=active_config.acceptance.budget_s,
     )
 
     return BootstrapResult(

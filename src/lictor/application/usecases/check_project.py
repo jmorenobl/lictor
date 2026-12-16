@@ -16,6 +16,7 @@ from lictor.application.control_reports import (
     lent_note,
     not_run,
     run_control,
+    second_path,
     take_turn,
 )
 from lictor.application.integrity import describe_tampering
@@ -38,6 +39,8 @@ from lictor.domain.controls import (
     check_selection,
     verification_steps,
 )
+from lictor.domain.durations import OverBudget
+from lictor.domain.errors import InternalLictorError
 from lictor.domain.model import CommandOutput, TestCaseResult
 from lictor.domain.person_tests import WaitRules
 from lictor.domain.reports import ApiComparison
@@ -69,8 +72,12 @@ from lictor.domain.rules import (
 from lictor.domain.verdicts import (
     Execution,
     Failed,
+    Passed,
     Verdict,
     acceptance_check_verdict,
+    budget_reason,
+    enforce_budget,
+    over_budget,
     trust,
 )
 
@@ -103,6 +110,7 @@ class CheckAcceptanceSpec:
     run: str
     timeout_s: int = 600
     failure_exit_codes: Sequence[int] = (1,)
+    budget_s: int | None = None  # the suite's budget (0.38.0)
 
 
 @dataclass(frozen=True)
@@ -156,6 +164,8 @@ class CheckProjectResult:
     failures: tuple[ControlFailure, ...] = ()
     # The coverage controls that measured nothing: a project with no code yet (S18).
     not_measured: tuple[str, ...] = ()
+    # What ran above its budget, with the work closed or open (0.38.0).
+    over_budget: tuple[OverBudget, ...] = ()
 
     @property
     def blocked(self) -> tuple[ControlFailure, ...]:
@@ -191,6 +201,7 @@ class CheckProject:
         selection = check_selection(req.controls, req.levels, req.control_ids, installed)
         steps = verification_steps(selection.controls, req.controls, installed)
         entries: list[ControlEntry] = []
+        overs: list[OverBudget] = []
         readings = Readings()
         lent: dict[str, str] = {}
         first_failure: tuple[str, Block] | None = None
@@ -199,6 +210,7 @@ class CheckProject:
         for step in steps:
             ctrl_run = take_turn(step, readings, lambda run: self._control(req, run, readings))
             entries.append(ctrl_run.entry)
+            overs.extend(_told(ctrl_run.over_budget))
             if note := lent_note(step, ctrl_run.entry):
                 lent[step.control.id] = note
             found, failure = self._judge_turn(req, step, ctrl_run)
@@ -214,18 +226,12 @@ class CheckProject:
             and selection.acceptance
             and (first_failure is None or req.keep_going)
         ):
-            accepted = self._run_acceptance(req, req.acceptance)
-            verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
-            if isinstance(verdict, Failed):
-                failure = Block(verdict.reason, acceptance_cases(accepted))
+            accepted, over, failure = self._acceptance_turn(req, req.acceptance)
+            overs.extend(over)
+            if failure is not None:
                 first_failure = first_failure or (ACCEPTANCE_ID, failure)
                 failures.append(
                     ControlFailure(ACCEPTANCE_ID, "block", failure.reason, failure.cases)
-                )
-                path = self._evidence_dir(req) / f"{ACCEPTANCE_ID}.error.txt"
-                path.write_text(
-                    render_full_error(ACCEPTANCE_ID, failure.reason, failure.cases),
-                    encoding="utf-8",
                 )
 
         done = CheckProjectResult(
@@ -236,6 +242,7 @@ class CheckProject:
             lent=lent,
             failures=tuple(failures),
             not_measured=_not_measured(entries, req.unstarted),
+            over_budget=tuple(overs),
         )
         if first_failure is None:
             return done
@@ -334,6 +341,57 @@ class CheckProject:
             evidence_dir / f"{step_id}.xml", evidence_dir / f"{step_id}.log", req.project_root
         )
 
+    def _acceptance_turn(
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec
+    ) -> tuple[AcceptanceRun, tuple[OverBudget, ...], Block | None]:
+        """The acceptance, how it went against its budget, and what of it fails `check`: a case
+        that failed, a report it can't trust, or two runs above its budget. A failure is left
+        whole beside its log."""
+        accepted = self._run_acceptance(req, acceptance)
+        verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
+        over = self._acceptance_budget(req, acceptance, accepted, verdict)
+        overs = _told(over)
+        if isinstance(verdict, Failed):
+            reason = verdict.reason
+        elif over is not None and over.failed:
+            reason = _over_reason(over)
+        else:
+            return accepted, overs, None
+        failure = Block(reason, acceptance_cases(accepted))
+        path = self._evidence_dir(req) / f"{ACCEPTANCE_ID}.error.txt"
+        path.write_text(
+            render_full_error(ACCEPTANCE_ID, failure.reason, failure.cases), encoding="utf-8"
+        )
+        return accepted, overs, failure
+
+    def _acceptance_budget(
+        self,
+        req: CheckProjectRequest,
+        acceptance: CheckAcceptanceSpec,
+        accepted: AcceptanceRun,
+        verdict: Verdict | None,
+    ) -> OverBudget | None:
+        """The acceptance against its budget, as a control's (`run_control`): told with work
+        open; with it closed, run once more, timed and never read, failed if both were above.
+        One that failed, or crashed, says why itself."""
+        budget, first = acceptance.budget_s, accepted.ran.execution.duration_ms
+        if not req.closed_work or not isinstance(verdict, Passed):
+            return None
+        if budget is None or not over_budget(first, budget):
+            return None
+        over = OverBudget(ACCEPTANCE_ID, budget, first)
+        if not Judging(self.readers, closed_work=True, waits=req.waits).budget_decides:
+            return over
+        evidence = self._evidence(req, ACCEPTANCE_ID)
+        command = fill_report_paths([(acceptance.run, second_path(evidence.report))])
+        tree = req.tree or req.project_root
+        second = self.runner.run(
+            cmd=command, cwd=tree, timeout_s=acceptance.timeout_s, env=ACCEPTANCE_ENV
+        )
+        save_output(second_path(evidence.log), command, second)
+        decided = enforce_budget(verdict, first, second.duration_ms, budget)
+        return replace(over, second_ms=second.duration_ms, failed=isinstance(decided, Failed))
+
     def _run_acceptance(
         self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec
     ) -> AcceptanceRun:
@@ -362,6 +420,18 @@ def _blocking(outcome: Consequence) -> Block | None:
             return Block(describe_tampering(changes))
         case _:
             assert_never(outcome)
+
+
+def _told(over: OverBudget | None) -> tuple[OverBudget, ...]:
+    """What went above its budget, to tell: nothing if nothing did."""
+    return () if over is None else (over,)
+
+
+def _over_reason(over: OverBudget) -> str:
+    """Why the acceptance failed by time: both its runs against its budget."""
+    if over.second_ms is None:
+        raise InternalLictorError("La aceptación falló por un presupuesto sin segunda ejecución")
+    return budget_reason(over.first_ms, over.second_ms, over.budget_s)
 
 
 def _not_measured(entries: Sequence[ControlEntry], unstarted: bool) -> tuple[str, ...]:

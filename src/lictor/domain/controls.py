@@ -59,6 +59,9 @@ class CommandControl:
     grants_agent: bool = True
     # The skipped cases `lictor check` admits of a JUnit report; an attempt admits any (S33).
     max_skipped: int | None = None
+    # The seconds its command should take: the suite's budget (0.38.0). A run only tells it; only
+    # `lictor check` with the work closed fails it, after two runs above it.
+    budget_s: int | None = None
 
     def __post_init__(self) -> None:
         if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):

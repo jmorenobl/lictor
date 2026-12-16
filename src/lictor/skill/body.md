@@ -375,6 +375,11 @@ ejecutar, y el run lo salta.
        `lictor doctor` lo recuerda con un ⚠;
      - si `lictor check` falla después de un run, los escenarios siguen en verde y el arreglo es
        suyo, como una CI que falla después de fusionar.
+   - **Lo que debería tardar la suite** (`budget_s`, en un control o en `acceptance`), si la
+     persona quiere vigilarlo: al menos el doble de la mediana de «Duración de los controles» de
+     `report.md`, y menor que `timeout_s`. Un run nunca falla por él: lo avisa y lo cuenta;
+     `lictor check` con el hito cerrado falla tras dos ejecuciones por encima. «Pirámide de tests»
+     de `report.md` dice cuántos tests y segundos tiene cada capa y cuáles cuestan más.
 2. Pide a la persona que haga el commit: el run parte del último commit, y lo que no esté
    confirmado no entra. Conviene commitear también `.claude/skills/lictor/`: el esbozo lo comparte
    el equipo y el agente de Lictor no lo carga.
