@@ -2679,8 +2679,7 @@ class _GraphNodes:
         raw = state.get("assertion_probe") or {}
         probe = AssertionProbe.of(raw, {test.sid: test for test in waiting_tests(raw)})
         run_id = state["run_id"]
-        already = self._registered_at_head(state, asserted)
-        if all(sid in already and already[sid].asserted_by for sid in asserted):
+        if self._asserted_at_head(state, asserted):
             registered = Registered(self.ctx.vcs.get_head_sha(), run_id, "pause")
             self.ctx.assert_scenarios.announce_asserted(registered, probe, asserted, asserter)
             return {**greens, "anchor": self._anchor()}
@@ -2698,6 +2697,12 @@ class _GraphNodes:
                 "resume_to": "commit_assertions",
             }
         return {**greens, "anchor": self._anchor()}
+
+    def _asserted_at_head(self, state: GraphState, asserted: Sequence[str]) -> bool:
+        """Whether HEAD is this run's own commit asserting each one: a kill cut the pass after
+        it (M2, N1)."""
+        already = self._registered_at_head(state, asserted)
+        return all(sid in already and already[sid].asserted_by for sid in asserted)
 
     def verify_run(self, state: GraphState) -> dict[str, Any]:
         """Run the controls of the run's end once over its HEAD (0.38.0, ADR-0007).
