@@ -7,6 +7,23 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.38.0] - 2026-12-16
+
+El paso 4 de la CI, en lo que la medida sostiene: el momento `run` para un control lento que no
+define el verde (enmienda de ADR-0007, salida 20), el presupuesto de la suite y la pirámide de
+tests medidos en el informe y en `doctor`, y el agente que oye lo que cuesta la aceptación entera.
+«Primero lo que decide» no se construye: en 318 verificaciones reales solo 7 fallaron en la
+aceptación. Los servicios y el rojo en paralelo van en versiones aparte.
+
+### Al actualizar desde la 0.37.1
+
+- **Un run a medias de la 0.37 no se reanuda:** la huella gana campos. Termínalo o retíralo antes
+  de actualizar.
+- **Código de salida nuevo, 20:** el run terminó su trabajo y falla un control del final del run.
+  Solo sale si declaras algún control con `"stage": "run"`; sin escribirlo, nada cambia.
+- **`run.finished` gana `pyramid` en el journal,** aunque no escribas nada nuevo: si lees el
+  journal con otra herramienta, cuenta con esa clave.
+
 ### Añadido
 
 - `budget_s`, el presupuesto de la suite, en un control de orden y en `acceptance`: los segundos
