@@ -160,6 +160,44 @@ escribe la persona, con su ruta exacta en `paths.protected`.
 escribe el agente. Que la CI del otro motor los quite por nombre, o que los escriba la persona;
 `doctor` avisa si `hints` pide la marca.
 
+**Un servicio que necesitan los tests** (una API, una base de datos, una cola): decláralo en
+`services` y di quién lo necesita con `needs`, y Lictor lo arranca en el clon de cada
+verificación, con puertos suyos, y lo para al acabar, también si Lictor muere. Sin `services`
+nada cambia.
+
+```json
+"services": [
+  {
+    "id": "api",
+    "start": "uv run python -I -B scripts/servicio.py --puerto {port.http}",
+    "ready": "uv run python -I -B scripts/listo.py {port.http}",
+    "reset": "uv run python -I -B scripts/limpia.py {port.http}",
+    "ports": ["http"]
+  }
+],
+"controls": [{"id": "integracion", "level": "L2", "run": "...", "report": "junit", "needs": ["api"]}],
+"acceptance": {"run": "...", "needs": ["api"]}
+```
+
+- El puerto llega a las órdenes por la variable `LICTOR_SERVICE_API_PORT_HTTP` (en mayúsculas
+  el `id` y el nombre del puerto); `{port.http}` solo vale en las órdenes del propio servicio.
+- Con `reset` se arranca una vez por verificación y se limpia antes de cada orden que lo usa;
+  con `"stateless": true`, una vez y sin limpiar; sin ninguno, una vez por orden.
+- `ready` termina con 0 cuando el servicio contesta: Lictor lo pregunta hasta `ready_timeout_s`.
+- Lo que el servicio deje en disco, bajo su `HOME` o el clon: el temporal del sistema lo comparte
+  con las órdenes y con otro run a la vez.
+- Lictor arranca `start` en un grupo de procesos que lidera su guardián: un script que limpia a
+  sus hijos con `kill -- -$$` no los encuentra, y no hace falta; al parar, el guardián mata el
+  grupo entero.
+- Un servicio que necesita alguna orden arranca una vez en HEAD antes del primer intento: si no
+  arranca, `doctor` y el run salen con 10. Si el servicio aún no existe en HEAD, no lo declares
+  todavía en `needs`.
+- `acceptance` del proyecto sustituye a la del perfil entera: con `needs`, copia también su `run`.
+- Un control con `agent_fix` no puede tener `needs` (el arreglo corre en un clon aparte, sin
+  servicios).
+- El impostor de la interfaz no entra en el servicio: lo que solo corre ahí no lo prueba, y lo
+  afirma una persona; `doctor` lo avisa.
+
 **Plugins de pytest:** cada plugin instalado en el grupo por defecto carga en todas las órdenes de
 pytest de la verificación, `unit` y la aceptación incluidas (no hay `PYTEST_ADDOPTS` que lo
 evite). Uno que cambia el orden o la semilla (`pytest-randomly`) va en un grupo que no se instala
