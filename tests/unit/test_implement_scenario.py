@@ -312,6 +312,50 @@ def test_without_a_narrowed_check_the_loop_says_nothing(tmp_path: Path) -> None:
     assert "{bucle}" not in prompt
 
 
+def test_the_cost_of_the_whole_acceptance_is_told_from_ten_seconds(tmp_path: Path) -> None:
+    """0.38.0: below ten seconds the prompt is the one of before; from them, the cost."""
+    check = "make acc SCENARIO=IVA-001"
+    _, quick, _ = _execute(
+        tmp_path, AgentResult(status="ok"), scenario_check=check, acceptance_ms=9_999
+    )
+    _, slow, _ = _execute(
+        tmp_path, AgentResult(status="ok"), scenario_check=check, acceptance_ms=67_200
+    )
+
+    assert (
+        f"\n- Mientras trabajas, comprueba el escenario con `{check}`; si no selecciona ningún "
+        "test, usa la aceptación entera.\n- Antes de terminar"
+    ) in quick.run.call_args.args[0].prompt
+    assert "tarda ahora" not in quick.run.call_args.args[0].prompt
+    prompt = slow.run.call_args.args[0].prompt
+    assert "- La aceptación entera tarda ahora unos 67 s, y Lictor la ejecuta cuando termines." in (
+        prompt
+    )
+    assert f"mientras trabajas, comprueba el escenario con `{check}`" in prompt
+
+
+def test_the_whole_acceptance_turned_off_is_told_only_with_an_order(tmp_path: Path) -> None:
+    check = "make acc SCENARIO=IVA-001"
+    _, off, _ = _execute(
+        tmp_path,
+        AgentResult(status="ok"),
+        scenario_check=check,
+        acceptance_ms=67_000,
+        agent_whole=False,
+    )
+    _, blind, _ = _execute(
+        tmp_path, AgentResult(status="ok"), acceptance_ms=67_000, agent_whole=False
+    )
+
+    prompt = off.run.call_args.args[0].prompt
+    assert "No ejecutes la aceptación entera: tarda unos 67 s" in prompt
+    assert "Ejecútala una sola vez" not in prompt
+    # Without an order for its scenario, the agent keeps the whole acceptance.
+    told = blind.run.call_args.args[0].prompt
+    assert "No ejecutes la aceptación entera" not in told
+    assert "Ejecútala una sola vez, al final." in told
+
+
 def test_prompt_falls_back_when_the_profile_has_no_commands(tmp_path: Path) -> None:
     _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
 

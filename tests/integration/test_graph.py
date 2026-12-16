@@ -487,6 +487,104 @@ def test_the_implementer_hears_the_acceptance_narrowed_to_its_scenario(tmp_path:
     assert "comprueba el escenario con `acceptance-runner -k test_iva_002`" in prompts["IVA-002"]
 
 
+def _slow_acceptance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The acceptance takes 30 s before any scenario is implemented and 45 s once IVA-001 is."""
+    original = DynamicTestRunner.run
+
+    def run(
+        self: DynamicTestRunner,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        output = original(self, cmd, cwd, timeout_s, env)
+        if "acceptance-runner" not in " ".join(str(c) for c in cmd):
+            return output
+        code = cwd / "src" / "iva.py"
+        done = code.is_file() and "IVA-001: OK" in code.read_text(encoding="utf-8")
+        return replace(output, duration_ms=45_000 if done else 30_000)
+
+    monkeypatch.setattr(DynamicTestRunner, "run", run)
+
+
+def test_each_prompt_tells_the_last_whole_acceptance_the_run_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.38.0: the first scenario hears the red's, the next one its verification's."""
+    _slow_acceptance(monkeypatch)
+    prompts: dict[str, str] = {}
+
+    def keep(task: AgentTask, scenario_id: str | None, _calls: int) -> None:
+        if task.role == "implement" and scenario_id is not None:
+            prompts[scenario_id] = task.prompt
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    final = _run_to_the_end(_setup_test_environment(tmp_path, executor), "run-cost")
+
+    assert final.get("exit_code") == 0
+    assert "La aceptación entera tarda ahora unos 30 s" in prompts["IVA-001"]
+    assert "La aceptación entera tarda ahora unos 45 s" in prompts["IVA-002"]
+    # Kept in the checkpoint's state, which a resume reads.
+    assert final["acceptance_ms"] == 45_000
+
+
+def test_the_whole_acceptance_turned_off_leaves_the_implementer_its_scenarios_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.38.0: out of its checks and its tools; the driver keeps the whole acceptance."""
+    _slow_acceptance(monkeypatch)
+    tasks: list[AgentTask] = []
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        tasks.append(task)
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = replace(
+        _setup_test_environment(tmp_path, executor),
+        acceptance_select="-k test_{scenario_name}",
+        allowed_tools=["Bash(acceptance-runner -k:*)"],
+        agent_whole=False,
+    )
+
+    assert _run_to_the_end(context, "run-off").get("exit_code") == 0
+    driver = next(t for t in tasks if t.role == "driver")
+    implement = next(t for t in tasks if t.role == "implement")
+    assert "Bash(acceptance-runner)" in driver.allowed_tools
+    assert "Bash(acceptance-runner)" not in implement.allowed_tools
+    assert "No ejecutes la aceptación entera: tarda unos 30 s" in implement.prompt
+    assert "  - `acceptance-runner -k test_iva_001`" in implement.prompt
+    assert "  - `acceptance-runner`\n" not in implement.prompt
+
+
+def test_without_the_field_and_under_ten_seconds_prompts_and_journal_are_as_before(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: a project that writes nothing new, with a quick acceptance, hears what it heard:
+    no prompt and no event names the cost or `agent_whole`."""
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        prompts.append(task.prompt)
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = replace(
+        _setup_test_environment(tmp_path, executor),
+        acceptance_select="-k test_{scenario_name}",
+        allowed_tools=["Bash(acceptance-runner:*)"],
+    )
+
+    assert _run_to_the_end(context, "run-before").get("exit_code") == 0
+    assert prompts
+    for prompt in prompts:
+        assert "tarda ahora" not in prompt
+        assert "No ejecutes la aceptación entera" not in prompt
+        assert "{bucle}" not in prompt
+    journal = (tmp_path / ".lictor" / "journal.jsonl").read_text(encoding="utf-8")
+    assert "acceptance_ms" not in journal
+    assert "agent_whole" not in journal
+
+
 def test_each_call_takes_its_roles_turn_limit_and_the_refactors_request_too(
     tmp_path: Path,
 ) -> None:

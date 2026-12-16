@@ -52,6 +52,7 @@ from lictor.domain.controls import (
     command_controls,
     granted_tools,
     unrunnable_by_agent,
+    whole_without_check,
 )
 from lictor.domain.durations import head_budget_lines
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
@@ -306,6 +307,7 @@ class CheckPreconditions:
     env_prepared: bool = True
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it in the agent's loop, if anything
+    agent_whole: bool = True  # whether the implementer runs the whole acceptance (0.38.0)
     agent_tools: Sequence[str] = ()
     # The driver's prompt at its worst, and what bounds it: measured before any call (0.26.0).
     driver_prompt: Callable[[], str] | None = None
@@ -811,6 +813,8 @@ class CheckPreconditions:
         tools = granted_tools(self.head_controls, self.acceptance_run, self.agent_tools, found)
         unrunnable = unrunnable_by_agent(
             self.head_controls, self.acceptance_run, tools, found, self.acceptance_select
+        ) + whole_without_check(
+            self.acceptance_run, self.acceptance_select, tools, self.agent_whole
         )
         if unrunnable:
             checks.append(PreconditionCheck(AGENT_COMMANDS, warnings=unrunnable))

@@ -1294,6 +1294,26 @@ def test_what_every_attempt_runs_is_granted_and_an_opt_out_is_not_warned_of(
     )
 
 
+def test_the_whole_acceptance_turned_off_without_an_order_is_told_in_the_agents_commands(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """0.38.0: without an order for the scenario `agent_whole` false does nothing, and `doctor`
+    says so; with one, nothing is told."""
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.proof = _BARE
+    parts.use_case.acceptance_run = "gotestsum --junitfile {out} -- ./acceptance/..."
+    parts.use_case.agent_tools = ["Bash(gotestsum:*)"]
+    parts.use_case.agent_whole = False
+
+    blind = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))
+    parts.use_case.acceptance_select = "-run {scenario_name}"
+    narrowed = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path))
+
+    [told] = _by_name(blind)[preconditions.AGENT_COMMANDS].warnings
+    assert told.startswith("acceptance.agent_whole es false, pero el agente no tiene orden")
+    assert preconditions.AGENT_COMMANDS not in _by_name(narrowed)
+
+
 def test_a_proved_level_with_nothing_missing_passes_saying_it(
     tmp_path: Path, bin_dir: Path
 ) -> None:

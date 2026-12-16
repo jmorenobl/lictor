@@ -26,11 +26,27 @@ en su significado se anota en «Cambiado».
   que costaron, estimado, las veces que cada papel ejecutó la aceptación entera. `lictor doctor`
   da las capas de HEAD. Un caso sin tiempo en su informe no cuenta como 0 s: la capa dice cuántos
   no lo dan. Lictor no cambia de capa ningún test: dice cuáles cuestan.
+- El agente oye lo que cuesta la aceptación entera. Cuando tarda 10 s o más, el prompt del
+  implementador, del refactor y de la consolidación dice cuánto tardó la última vez que Lictor la
+  ejecutó en el run, y pide ejecutarla una sola vez, al final. En 28 runs reales el agente la
+  ejecutó 564 veces para 318 verificaciones, sin saber lo que costaba. Con una aceptación más
+  rápida los prompts no cambian.
+- `acceptance.agent_whole` (por defecto `true`, lo de siempre). Con `false`, el implementador
+  comprueba solo su escenario: la aceptación entera sale de sus comprobaciones y no se le concede
+  su regla exacta. Necesita `acceptance.agent_select`; sin una orden para el escenario no tiene
+  efecto y `doctor` lo avisa. La verificación ejecuta siempre la aceptación entera, así que un
+  verde vale lo mismo; si el agente rompe otro escenario lo ve la verificación, a costa de un
+  intento. Un perfil no puede declararlo, y cambiarlo a mitad de un run no impide reanudar.
 
 ### Cambiado
 
 - `run.finished` gana `pyramid` en el journal, también sin ningún campo nuevo en `lictor.json`:
   cuentas y sumas por capa y, como mucho, 10 tests y 10 escenarios, nunca los casos.
+- La sección `acceptance` de `lictor.json` hereda del perfil campo a campo: lo que no escribe,
+  `run` y `timeout_s` incluidos, es lo del perfil. Escribir solo `"agent_whole": false` ya no
+  obliga a copiar `run`. Con un perfil sin aceptación (`generic`), `run` sigue siendo obligatorio
+  y su falta sale con el código 10 y un mensaje que lo dice. Un fichero que ya cargaba resuelve
+  igual y con la misma huella.
 
 ## [0.37.1] - 2026-12-16
 
