@@ -103,10 +103,6 @@ WITH_REFACTOR = {
     "test_v0_21_0_refactor_scope": (
         "test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_green_stays",
     ),
-    # S70 after a refactor: the code its refactor leaves releases a quarantine (0.31.0).
-    "test_v0_31_0_quarantine": (
-        "test_a_quarantine_a_later_refactors_code_meets_leaves_it_as_a_collateral",
-    ),
     # The threshold as goal, the delete command and what stays open (0.36.0).
     "test_v0_36_0_design": (
         "test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays",

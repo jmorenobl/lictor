@@ -9,6 +9,8 @@ broken mid-run) are `tests/integration/test_graph_exits.py` and the terminal's l
 resume is `test_cli_resume.py` (the configuration's refusal and `_refuse_resume`); each call's raw
 output is `test_implement_scenario.py`, `test_run_files.py` and `test_agent_events.py`; a passing
 measure (d30) is `test_results.py`, `test_verify_attempt.py` and `test_build_report.py`.
+The red check's rejections are `tests/unit/test_check_red.py`: d11 and M4 (the scenario no test
+executes, in the event and its file) `test_d11_m4_…`, e11 (only the offender named) `test_e11_…`.
 """
 
 import sys
@@ -31,11 +33,9 @@ from tests.integration.repro.harness import (
     DRIVER_PATH,
     GOOD_BY_SCENARIO,
     MODULE_PATH,
-    NEGATIVE_CHECK,
     STUB,
     Agent,
     Outcome,
-    error_block,
     events_of,
     git,
     good_driver,
@@ -57,45 +57,6 @@ UNLINKED_DRIVER = DRIVER.replace(
     '@scenario(FEATURE, "Importe negativo")\ndef test_iva_003', "def test_otro"
 )
 MISSING = "Ningún test ejecuta el escenario 'IVA-003'"
-
-
-@pytest.mark.mechanism("oracle/red-check")
-def test_d11_rejected_driver_is_told_which_test_is_missing(make_project: ProjectFactory) -> None:
-    root = make_project()
-
-    def driver(task: AgentTask, attempt: int) -> None:
-        good_driver(task)
-        if attempt == 1:
-            write(task.cwd, DRIVER_PATH, UNLINKED_DRIVER)
-
-    agent = Agent(driver=driver)
-    run_lictor(root, agent)
-
-    require(len(agent.prompts["driver"]) > 1, "el driver debía reintentarse")
-    assert MISSING in error_block(agent.prompts["driver"][1])
-
-
-@pytest.mark.mechanism("oracle/red-check")
-def test_e11_red_rule_names_the_offender_and_only_it(make_project: ProjectFactory) -> None:
-    root = make_project()
-
-    def driver(task: AgentTask, attempt: int) -> None:
-        good_driver(task)
-        if attempt == 1:
-            # A new test that passes with the stubs proves nothing: the agent can fix it.
-            write(task.cwd, DRIVER_PATH, DRIVER.replace(NEGATIVE_CHECK, "assert True"))
-
-    agent = Agent(driver=driver)
-    run_lictor(root, agent)
-
-    require(len(agent.prompts["driver"]) > 1, "el driver debía reintentarse")
-    block = error_block(agent.prompts["driver"][1])
-    assert "test_iva_003" in block
-    assert "test_iva_001" not in block, "lista un rojo legítimo"
-    [rejected, *_] = events_of(root, "driver.rejected")
-    # 0.33.0: judged test by test, the rejection names the test to fix and nothing else.
-    assert rejected["data"]["reason"] == "escenarios"
-    assert rejected["data"]["scenarios"]["IVA-003"]["verdict"] == "to_fix"
 
 
 @pytest.mark.mechanism("controls/crashed-suite", pr=True)
@@ -141,27 +102,6 @@ def test_d25_dirty_tree_exit_explains_itself(make_project: ProjectFactory) -> No
 
     require(result.exit_code == 10, f"se esperaba exit 10: {result.exit_code}")
     assert result.output.strip(), "exit 10 sin mensaje"
-
-
-@pytest.mark.mechanism("oracle/red-check")
-def test_m4_rejected_driver_leaves_an_event_and_the_full_error(
-    make_project: ProjectFactory,
-) -> None:
-    root = make_project()
-
-    def driver(task: AgentTask, attempt: int) -> None:
-        good_driver(task)
-        if attempt == 1:
-            write(task.cwd, DRIVER_PATH, UNLINKED_DRIVER)
-
-    run_lictor(root, Agent(driver=driver))
-
-    rejected = events_of(root, "driver.rejected")
-    require(len(rejected) == 1, f"se esperaba un rechazo: {rejected}")
-    data = rejected[0]["data"]
-    assert data["attempt"] == 1
-    assert MISSING in data["error"]
-    assert MISSING in (root / data["error_path"]).read_text(encoding="utf-8")
 
 
 @pytest.mark.mechanism("lifecycle/evidence", pr=True)

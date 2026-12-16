@@ -1,4 +1,8 @@
-"""Phase 4: what earlier phases left noted, measured with the real flow."""
+"""Phase 4: what earlier phases left noted, measured with the real flow.
+
+Lowered: a new run after a collateral green needs no trailer by hand (D5 of phase 5) is
+`test_d17_a_new_run_finds_a_collateral_green_in_git` (`test_graph_collateral.py`).
+"""
 
 import json
 from pathlib import Path
@@ -9,8 +13,6 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.model import AgentStatus, AgentTask
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
-    GOOD_2,
-    MODULE_PATH,
     Agent,
     Outcome,
     events_of,
@@ -59,34 +61,6 @@ def test_new_run_after_a_profile_change_gets_through(
     assert "--new" in refused
 
     assert run_lictor(root, agent, new=True) == Outcome(0)
-    assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
-    assert false_greens(root) == []
-
-
-@pytest.mark.mechanism("oracle/collateral-green")
-def test_new_run_after_a_collateral_green_needs_no_trailer_by_hand(
-    make_project: ProjectFactory, tmp_path: Path
-) -> None:
-    """Phase 4 left the way out in the message; Phase 5 (D5) records the collateral by itself."""
-    root = make_project()
-
-    def impl(task: AgentTask, scenario_id: str, attempt: int) -> AgentStatus | None:
-        if scenario_id == "IVA-001":
-            write(task.cwd, MODULE_PATH, GOOD_2)
-            return None
-        if scenario_id == "IVA-003":
-            return "rate_limited"
-        good_impl(task, scenario_id, attempt)
-        return None
-
-    agent = Agent(impl=impl)
-    require(run_lictor(root, agent) == Outcome(50), "la ejecución debía quedar pausada")
-    _edit_profile(tmp_path)
-    require(run_lictor(root, agent) == Outcome(10), "reanudar debía rechazarse")
-
-    assert run_lictor(root, Agent(), new=True) == Outcome(0)
-
-    assert "IVA-002" not in agent.calls
     assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
     assert false_greens(root) == []
 
