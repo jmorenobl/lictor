@@ -34,6 +34,7 @@ from lictor.domain.consolidation import (
     outcome_text,
     stop_text,
 )
+from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.declared_conflict import (
     conflict_from_record,
     conflict_subject,
@@ -67,15 +68,20 @@ from lictor.domain.refactor import REFACTORED, Outside, skip_reason_of
 from lictor.domain.reports import ApiBreak
 from lictor.domain.results import (
     VERIFY_FINISHED,
+    RecordedAcceptance,
     RecordedControl,
     RecordedExecuted,
     RecordedJudged,
+    RecordedSkipped,
     acceptance_from_record,
     recorded_controls,
     recorded_duration,
+    recorded_failed,
 )
 from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
+from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.verdicts import budget_seconds, over_budget
 
 DRIVER_OWNER: Final[str] = "driver"
 
@@ -99,6 +105,7 @@ _NODE_TEXT: Final[Mapping[str, str]] = {
     "consolidate": "consolidar el diseño del trabajo",
     "verify_consolidation": "verificar la consolidación",
     "commit_consolidation": "confirmar la consolidación",
+    "verify_run": "comprobar los controles del final del run",
     "quarantine": "poner en cuarentena",
     "pause": "pausa",
     "assert_scenarios": "probar lo que queda por afirmar",
@@ -413,6 +420,8 @@ class RunProgress:
     _api_known: set[str] = field(default_factory=set)
     # What the person's harness declared and refused, told as it comes (0.37.0).
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
+    # The controls already told above their suite budget: once each per run (0.38.0).
+    _over_budget: set[str] = field(default_factory=set)
 
     def _all_spend(self) -> list[Spend]:
         return [*self._spend.values(), *self._refactor_spend.values()]
@@ -488,6 +497,7 @@ class RunProgress:
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
             CONSOLIDATED: self._consolidated,
+            RUN_VERIFIED: self._run_verified,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
@@ -574,6 +584,38 @@ class RunProgress:
         controls = recorded_controls(event.data.get("controls"))
         acceptance = acceptance_from_record(event.data.get("acceptance"))
         self._owner(event).verify_ms += recorded_duration(controls, acceptance)
+        over = self._over_budget_lines(controls, acceptance)
+        return [*over, *self._verify_outcome(event, controls)]
+
+    def _over_budget_lines(
+        self, controls: Mapping[str, RecordedControl], acceptance: RecordedAcceptance | None
+    ) -> list[str]:
+        """The first run of each control above its suite budget (0.38.0): told, never a failure."""
+        runs = [(cid, c.ran) for cid, c in controls.items() if isinstance(c, RecordedExecuted)]
+        if acceptance is not None:
+            runs.append((ACCEPTANCE_ID, acceptance.ran))
+        lines = []
+        for cid, ran in runs:
+            if cid in self._over_budget or not over_budget(ran.duration_ms, ran.budget_s):
+                continue
+            self._over_budget.add(cid)
+            lines.append(
+                f"⚠ {cid} pasó de su presupuesto de la suite: {budget_seconds(ran.duration_ms)} "
+                f"de {ran.budget_s} s. El run sigue; con el trabajo cerrado, lictor check fallaría."
+            )
+        return lines
+
+    def _run_verified(self, event: Event) -> list[str]:
+        """The check at the run's end (0.38.0): what went above its suite budget there, told as
+        in any verification and once per control, then a line per control."""
+        controls = recorded_controls(event.data.get("controls"))
+        return [
+            *self._over_budget_lines(controls, None),
+            *_run_stage_lines(controls, event.data.get("reasons")),
+        ]
+
+    def _verify_outcome(self, event: Event, controls: Mapping[str, RecordedControl]) -> list[str]:
+        """What a verification tells of its attempt: Lictor's fix, and a failure."""
         # A refactor that fails tells it once, with `scenario.refactored`.
         if event.data.get("ok") and event.data.get("role") != REFACTOR_ROLE:
             self._api_broken[str(event.scenarioid)] = api_warning(
@@ -777,6 +819,29 @@ class RunProgress:
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
             f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
         ]
+
+
+def _run_stage_lines(controls: Mapping[str, RecordedControl], raw: object) -> list[str]:
+    """A line per control of the check at the run's end, as `report.md` tells each."""
+    reasons = raw if isinstance(raw, Mapping) else {}
+    return [_run_stage_line(cid, recorded, reasons.get(cid)) for cid, recorded in controls.items()]
+
+
+def _run_stage_line(control_id: str, recorded: RecordedControl, why: object) -> str:
+    """✗ with why it blocks; ⚠ for one that was skipped, which checked nothing, and for one that
+    fails where it only measures; ✓ otherwise."""
+    if why is not None:
+        return f"✗ Final del run: {control_id}, {why}."
+    if isinstance(recorded, RecordedSkipped):
+        return f"⚠ Final del run: {control_id}, omitido. {recorded.reason}."
+    took = (
+        f", {duration_text(recorded.ran.duration_ms)}"
+        if isinstance(recorded, RecordedExecuted)
+        else ""
+    )
+    if recorded_failed(recorded):
+        return f"⚠ Final del run: {control_id}, falla en medición{took}."
+    return f"✓ Final del run: {control_id}{took}."
 
 
 @dataclass(frozen=True)

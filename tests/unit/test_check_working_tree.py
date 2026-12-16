@@ -15,6 +15,7 @@ from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline
 from lictor.application.ports import AuditSink, Clock, EventLog
 from lictor.application.usecases.check_project import (
+    CheckAcceptanceSpec,
     CheckProject,
     CheckProjectRequest,
     CheckProjectResult,
@@ -39,6 +40,7 @@ from lictor.domain.person_tests import (
 )
 from lictor.domain.reports import ApiReport
 from lictor.domain.results import Executed, Judged
+from lictor.domain.rules import NO_DRIVER_YET, SHALLOW_HISTORY
 from tests import results
 from tests.readers import ReportingRunner, all_readers
 
@@ -480,3 +482,84 @@ def test_what_a_failure_left_unrun_vouches_for_nothing(project: Path) -> None:
 def test_the_acceptance_vouches_when_check_ran_it() -> None:
     assert _executed(CheckProjectResult(ok=True, acceptance=MagicMock())) == ("acceptance",)
     assert _executed(CheckProjectResult(ok=True)) == ()
+
+
+# S20: the acceptance waits while nothing has a driver, no file under `paths.driver` and no green
+# in git. The repro cases of `test_v0_25_0_check_without_driver.py` other than its PR cell and the
+# profile's `conftest.py` came down here.
+ACCEPTANCE = CheckAcceptanceSpec(run="acc {out}")
+DRIVER_DIR = "tests/acceptance"
+
+
+def _acceptance_check(project: Path, **changes: object) -> tuple[CheckWorkingTreeResult, bool]:
+    """Check with the acceptance chosen: the result, and whether the acceptance ran."""
+    runner = FakeRunner()
+    request = _request(
+        controls=[LINT],
+        acceptance=ACCEPTANCE,
+        driver_paths=(DRIVER_DIR,),
+        **changes,
+    )
+    result = _use_case(project, runner).execute(request)
+    return result, any(call["cmd"][0] == "acc" for call in runner.calls)
+
+
+def test_s20_before_a_first_run_the_acceptance_has_no_driver_yet(project: Path) -> None:
+    _specified(project)
+    _green(project)
+
+    result, ran = _acceptance_check(project)
+
+    assert (result.acceptance_pending, result.acceptance_note, ran) == (NO_DRIVER_YET, None, False)
+
+
+def test_s20_once_a_scenario_was_green_a_driver_removed_runs_the_acceptance(project: Path) -> None:
+    _specified(project)
+    _green(project, "A-1")
+
+    result, ran = _acceptance_check(project)
+
+    assert (result.acceptance_pending, ran) == (None, True)
+
+
+def test_s20_a_file_under_the_driver_runs_it_unless_the_profile_exempts_it(project: Path) -> None:
+    """Fable's M9 of S20: a `conftest.py` the profile lets live there is no driver."""
+    _specified(project)
+    (project / DRIVER_DIR).mkdir(parents=True)
+    (project / DRIVER_DIR / "conftest.py").write_text("\n", encoding="utf-8")
+    _green(project)
+
+    exempt, exempt_ran = _acceptance_check(project, driver_exempt_paths=("conftest.py",))
+    counted, counted_ran = _acceptance_check(project)
+
+    assert (exempt.acceptance_pending, exempt_ran) == (NO_DRIVER_YET, False)
+    assert (counted.acceptance_pending, counted_ran) == (None, True)
+
+
+def test_s20_without_scenarios_the_acceptance_is_the_projects_own_and_runs(project: Path) -> None:
+    result, ran = _acceptance_check(project)
+
+    assert (result.acceptance_pending, ran) == (None, True)
+
+
+def test_s20_a_check_that_doesnt_choose_the_acceptance_says_nothing_of_it(project: Path) -> None:
+    _specified(project)
+    _green(project)
+
+    result, ran = _acceptance_check(project, levels=["L1"])
+
+    assert (result.acceptance_pending, result.acceptance_note, ran) == (None, None, False)
+
+
+def test_s20_a_shallow_clone_runs_the_acceptance_and_says_why(
+    project: Path, tmp_path: Path
+) -> None:
+    _specified(project)
+    _green(project)
+    _git(project, "commit", "-q", "--allow-empty", "-m", "otro")
+    shallow = tmp_path / "superficial"
+    _git(tmp_path, "clone", "-q", "--depth", "1", project.resolve().as_uri(), str(shallow))
+
+    result, ran = _acceptance_check(shallow)
+
+    assert (result.acceptance_pending, result.acceptance_note, ran) == (None, SHALLOW_HISTORY, True)

@@ -369,7 +369,7 @@ def test_every_node_of_the_graph_has_a_text_for_status(tmp_path: Path) -> None:
 
     nodes = [node for node in graph.get_graph().nodes if not node.startswith("__")]
 
-    assert len(nodes) == 19
+    assert len(nodes) == 20
     assert [node for node in nodes if node_text(node) == node] == []
 
 
@@ -485,6 +485,104 @@ def test_the_implementer_hears_the_acceptance_narrowed_to_its_scenario(tmp_path:
 
     assert _run_to_the_end(context, "run-loop").get("exit_code") == 0
     assert "comprueba el escenario con `acceptance-runner -k test_iva_002`" in prompts["IVA-002"]
+
+
+def _slow_acceptance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The acceptance takes 30 s before any scenario is implemented and 45 s once IVA-001 is."""
+    original = DynamicTestRunner.run
+
+    def run(
+        self: DynamicTestRunner,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        output = original(self, cmd, cwd, timeout_s, env)
+        if "acceptance-runner" not in " ".join(str(c) for c in cmd):
+            return output
+        code = cwd / "src" / "iva.py"
+        done = code.is_file() and "IVA-001: OK" in code.read_text(encoding="utf-8")
+        return replace(output, duration_ms=45_000 if done else 30_000)
+
+    monkeypatch.setattr(DynamicTestRunner, "run", run)
+
+
+def test_each_prompt_tells_the_last_whole_acceptance_the_run_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.38.0: the first scenario hears the red's, the next one its verification's."""
+    _slow_acceptance(monkeypatch)
+    prompts: dict[str, str] = {}
+
+    def keep(task: AgentTask, scenario_id: str | None, _calls: int) -> None:
+        if task.role == "implement" and scenario_id is not None:
+            prompts[scenario_id] = task.prompt
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    final = _run_to_the_end(_setup_test_environment(tmp_path, executor), "run-cost")
+
+    assert final.get("exit_code") == 0
+    assert "La aceptación entera tarda ahora unos 30 s" in prompts["IVA-001"]
+    assert "La aceptación entera tarda ahora unos 45 s" in prompts["IVA-002"]
+    # Kept in the checkpoint's state, which a resume reads.
+    assert final["acceptance_ms"] == 45_000
+
+
+def test_the_whole_acceptance_turned_off_leaves_the_implementer_its_scenarios_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.38.0: out of its checks and its tools; the driver keeps the whole acceptance."""
+    _slow_acceptance(monkeypatch)
+    tasks: list[AgentTask] = []
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        tasks.append(task)
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = replace(
+        _setup_test_environment(tmp_path, executor),
+        acceptance_select="-k test_{scenario_name}",
+        allowed_tools=["Bash(acceptance-runner -k:*)"],
+        agent_whole=False,
+    )
+
+    assert _run_to_the_end(context, "run-off").get("exit_code") == 0
+    driver = next(t for t in tasks if t.role == "driver")
+    implement = next(t for t in tasks if t.role == "implement")
+    assert "Bash(acceptance-runner)" in driver.allowed_tools
+    assert "Bash(acceptance-runner)" not in implement.allowed_tools
+    assert "No ejecutes la aceptación entera: tarda unos 30 s" in implement.prompt
+    assert "  - `acceptance-runner -k test_iva_001`" in implement.prompt
+    assert "  - `acceptance-runner`\n" not in implement.prompt
+
+
+def test_without_the_field_and_under_ten_seconds_prompts_and_journal_are_as_before(
+    tmp_path: Path,
+) -> None:
+    """0.38.0: a project that writes nothing new, with a quick acceptance, hears what it heard:
+    no prompt and no event names the cost or `agent_whole`."""
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        prompts.append(task.prompt)
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = replace(
+        _setup_test_environment(tmp_path, executor),
+        acceptance_select="-k test_{scenario_name}",
+        allowed_tools=["Bash(acceptance-runner:*)"],
+    )
+
+    assert _run_to_the_end(context, "run-before").get("exit_code") == 0
+    assert prompts
+    for prompt in prompts:
+        assert "tarda ahora" not in prompt
+        assert "No ejecutes la aceptación entera" not in prompt
+        assert "{bucle}" not in prompt
+    journal = (tmp_path / ".lictor" / "journal.jsonl").read_text(encoding="utf-8")
+    assert "acceptance_ms" not in journal
+    assert "agent_whole" not in journal
 
 
 def test_each_call_takes_its_roles_turn_limit_and_the_refactors_request_too(
@@ -2901,6 +2999,46 @@ def test_held_scenarios_are_neither_implemented_nor_collaterals_and_end_with_11(
     assert "pendiente (retenido)" in report
 
 
+def test_a_held_scenario_never_turns_green_as_a_refactors_collateral(tmp_path: Path) -> None:
+    """I1 of the code review of 0.32.0: `verify_refactor` leaves the held out of the collateral
+    candidates as `verify` does; IVA-001's refactor writes IVA-002's code too. A whole run of
+    `test_v0_32_0_conflict_pause.py` lowered."""
+    run_id = "20261030-150000-0075"
+    executor = _ConflictingDriver(
+        declared=_SCENARIOS,
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""},
+            "refactor:IVA-001": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+        files_to_delete={"refactor:IVA-001": ["src/vacio.py"]},
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    context = dataclasses.replace(context, build_report=BuildReport(context.event_log))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    _start(graph, config, run_id)
+
+    final = graph.invoke(
+        Command(resume={"decision": "hold", "held": ["IVA-002"]}),
+        config=config,
+        durability=DURABILITY,
+    )
+
+    assert executor.calls == ["driver", "IVA-001", "refactor:IVA-001"]
+    [refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert refactored["data"]["outcome"] == "applied", "the case proves nothing without it"
+    assert final["status"]["IVA-002"] == "pending"
+    assert final["exit_code"] == ExitCode.SPEC_CONFLICT
+    greens = _journal(tmp_path, "lictor.scenario.green.v1")
+    assert [g for g in greens if g["data"].get("collateral")] == []
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **IVA-002**: retenido por la persona; su test pasa desde `" in report
+    assert "el árbol verificado de IVA-001" in report
+
+
 def test_holding_what_isnt_a_scenario_decides_nothing_and_the_pause_stays(tmp_path: Path) -> None:
     run_id = "20261030-150000-0073"
     graph, config, executor = _driver_conflict_graph(
@@ -4364,3 +4502,85 @@ def test_a_command_a_hook_rewrote_for_the_consolidation_pauses_with_its_remedies
     _assert_the_hooks_pause(paused)
     assert paused["resume_to"] == "consolidate"
     assert executor.calls[-1] == "consolidation"
+
+
+# The suite's budget and the measured pyramid (0.38.0): a run never fails by time.
+
+
+class _SlowRunner(DynamicTestRunner):
+    """Every command takes 5 s, as far as the run can tell."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        return replace(super().run(cmd, cwd, timeout_s, env), duration_ms=5_000)
+
+
+def _budget_run(
+    root: Path, *, budget_s: int | None
+) -> tuple[dict[str, Any], GraphContext, list[str]]:
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, _scenario: str | None, _count: int) -> None:
+        # The run's own temporary paths differ from one run to another, never by the budget.
+        prompts.append(re.sub(r"lictor-\w+/tools-\w+", "<tools>", task.prompt))
+
+    root.mkdir(parents=True)
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = _setup_test_environment(root, executor)
+    runner = _SlowRunner(root)
+    controls = [replace(c, budget_s=budget_s) for c in context.controls]
+    verify = VerifyAttempt(
+        vcs=context.vcs,
+        environment=PlainEnvironment(runner),
+        readers=all_readers(),
+        project_root=root,
+    )
+    context = replace(
+        context,
+        controls=controls,
+        verify_attempt=verify,
+        readers=all_readers(),
+        acceptance_budget_s=budget_s,
+        build_report=BuildReport(context.event_log),
+    )
+    return _run_to_the_end(context, "20261216-100000-0001"), context, prompts
+
+
+def test_a_run_with_everything_above_its_budget_ends_in_0_and_says_it(tmp_path: Path) -> None:
+    final, context, _ = _budget_run(tmp_path / "r", budget_s=1)
+
+    assert final["exit_code"] == 0
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    events = context.event_log.events(run_id="20261216-100000-0001")
+    verified = [e for e in events if e.type == VERIFY_FINISHED]
+    assert verified
+    assert all(e.data["controls"]["unit"]["budget_s"] == 1 for e in verified)
+    assert all(e.data["acceptance"]["budget_s"] == 1 for e in verified if e.data["acceptance"])
+    report = (tmp_path / "r" / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **Por encima del presupuesto de la suite**: acceptance" in report
+    assert "## Pirámide de tests" in report
+    assert "| acceptance (arriba) | 2 |" in report
+
+
+def test_without_the_field_the_journal_and_the_prompts_are_those_of_before(
+    tmp_path: Path,
+) -> None:
+    """A project that writes nothing new: no `budget_s` anywhere, the same prompts; only
+    `run.finished` gains the measured pyramid, which feeds the report's new section."""
+    plain, plain_context, plain_prompts = _budget_run(tmp_path / "a" / "p", budget_s=None)
+    _, _, budget_prompts = _budget_run(tmp_path / "b" / "p", budget_s=1)
+
+    assert plain["exit_code"] == 0
+    journal = (tmp_path / "a" / "p" / ".lictor" / "journal.jsonl").read_text(encoding="utf-8")
+    assert "budget_s" not in journal
+    assert plain_prompts == budget_prompts
+    events = plain_context.event_log.events(run_id="20261216-100000-0001")
+    finished = next(e for e in events if e.type == "lictor.run.finished.v1")
+    pyramid = finished.data["pyramid"]
+    assert [layer["control"] for layer in pyramid["layers"]] == ["acceptance"]  # unit has none
+    assert pyramid["by_scenario"]["scenarios"] == 2

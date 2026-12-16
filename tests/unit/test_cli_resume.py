@@ -31,7 +31,7 @@ from lictor.domain.declared_conflict import (
 )
 from lictor.domain.model import Event, PreconditionProblem
 from lictor.domain.progress import RunProgress, StatusView
-from lictor.domain.rules import ANCHOR_FORMAT
+from lictor.domain.rules import ANCHOR_FORMAT, run_outcome
 from lictor.domain.run_standing import refusal_text
 from lictor.resumption import resume_refusal
 
@@ -536,3 +536,26 @@ def test_status_json_gives_each_roles_calls_turns_and_cost_by_model() -> None:
             "cost_usd": 0.25,
         },
     ]
+
+
+def test_m4_a_finished_run_says_its_reason_on_stdout_if_green_and_as_an_error_if_not(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The last line of a run is its reason: a green run says so, any other names what failed.
+
+    Two whole runs of `test_phase2_diagnostics.py` lowered (M4); the reasons are `run_outcome`'s.
+    """
+    green = run_outcome({"IVA-001": "green", "IVA-002": "green", "IVA-003": "green"}, {})
+
+    assert cli._finished_exit_code({"exit_code": green[0], "exit_reason": green[1]}) == 0
+    said = capsys.readouterr()
+    assert said.out == "Ejecución completada: 3 escenarios en verde\n"
+    assert said.err == ""
+
+    code, reason = run_outcome({"IVA-001": "quarantined"}, {"IVA-001": "intentos agotados"})
+
+    assert cli._finished_exit_code({"exit_code": code, "exit_reason": reason}) == 30
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err == f"Error: {reason}\n"
+    assert "IVA-001" in said.err

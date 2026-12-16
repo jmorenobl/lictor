@@ -1,5 +1,6 @@
 """JUnit XML result reader using defusedxml."""
 
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Literal
@@ -48,7 +49,19 @@ def _parse_test_case(tc_elem: ET.Element) -> TestCaseResult:
         details=details,
         properties=_properties(tc_elem),
         skip_type=skip_type,
+        seconds=_seconds(tc_elem.attrib.get("time")),
     )
+
+
+def _seconds(raw: str | None) -> float | None:
+    """The case's `time`; absent, unreadable, infinite or negative is None, never 0 s."""
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
 def _properties(tc_elem: ET.Element) -> dict[str, str]:

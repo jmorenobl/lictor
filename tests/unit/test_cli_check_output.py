@@ -7,6 +7,7 @@ from lictor.application.usecases.check_working_tree import CheckWorkingTreeResul
 from lictor.cli import _acceptance_notes, _check_lines, _check_output, _unexecuted_output
 from lictor.domain.api import API_ACCEPT_HINT
 from lictor.domain.controls import Added, CommandControl, ReaderControl
+from lictor.domain.durations import OverBudget
 from lictor.domain.model import TestCaseResult
 from lictor.domain.person_tests import SHALLOW_DUE, WaitRules, judge_person_tests
 from lictor.domain.reports import (
@@ -29,6 +30,7 @@ from lictor.domain.results import (
     Read,
     ReaderEntry,
 )
+from lictor.domain.rules import NO_DRIVER_YET, SHALLOW_HISTORY
 from lictor.domain.unexecuted import Unexecuted, UnexecutedChanges
 from lictor.domain.verdicts import Execution, Failed, Passed
 
@@ -168,3 +170,37 @@ def test_check_says_why_nothing_was_due() -> None:
     result = CheckWorkingTreeResult("HEAD", CheckProjectResult(ok=True), due_note=SHALLOW_DUE)
 
     assert _acceptance_notes(result) == [f"\n{SHALLOW_DUE}"]
+
+
+def test_check_tells_a_control_above_its_suite_budget_under_its_line() -> None:
+    """0.38.0: with work open it would fail; with it closed, a second run below it passes."""
+    entry = CommandEntry(_UNIT, Executed(_RAN, Judged(JUnitReport(()), Passed())))
+    opened = CheckProjectResult(
+        ok=True, controls=(entry,), over_budget=(OverBudget("unit", 30, 41_000),)
+    )
+    noise = replace(opened, over_budget=(OverBudget("unit", 30, 41_000, 20_000),))
+    failed = replace(opened, over_budget=(OverBudget("unit", 30, 41_000, 39_000, failed=True),))
+
+    assert _check_output(opened, set()) == [
+        "✓ unit (7ms)",
+        "  ⚠ por encima de su presupuesto de la suite (41 s de 30 s): con el trabajo cerrado "
+        "fallaría",
+    ]
+    assert _check_output(noise, set())[1] == (
+        "  ⚠ por encima de su presupuesto de la suite (41 s de 30 s); la segunda ejecución, "
+        "20 s, no: pasa"
+    )
+    assert _check_output(failed, set()) == ["✓ unit (7ms)"]
+
+
+def test_check_says_why_the_acceptance_waits_or_why_that_cant_be_told() -> None:
+    """S20: the line of an acceptance without a driver, and the note of a shallow clone."""
+    pending = CheckWorkingTreeResult(
+        "HEAD", CheckProjectResult(ok=True), acceptance_pending=NO_DRIVER_YET
+    )
+    shallow = CheckWorkingTreeResult(
+        "HEAD", CheckProjectResult(ok=True), acceptance_note=SHALLOW_HISTORY
+    )
+
+    assert _acceptance_notes(pending) == [f"- acceptance: {NO_DRIVER_YET}"]
+    assert _acceptance_notes(shallow) == [f"  {SHALLOW_HISTORY}"]

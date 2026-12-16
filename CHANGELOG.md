@@ -7,6 +7,97 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.38.0] - 2026-12-16
+
+El paso 4 de la CI, en lo que la medida sostiene: el momento `run` para un control lento que no
+define el verde (enmienda de ADR-0007, salida 20), el presupuesto de la suite y la pirámide de
+tests medidos en el informe y en `doctor`, y el agente que oye lo que cuesta la aceptación entera.
+«Primero lo que decide» no se construye: en 318 verificaciones reales solo 7 fallaron en la
+aceptación. Los servicios y el rojo en paralelo van en versiones aparte.
+
+### Al actualizar desde la 0.37.1
+
+- **Termina o retira un run a medias de la 0.37 antes de actualizar.** La huella de un
+  `lictor.json` que ya cargaba no cambia, así que Lictor no impide reanudarlo; pero el grafo gana
+  un nodo y reanudar entre versiones no está probado.
+- **Código de salida nuevo, 20:** el run terminó su trabajo y falla un control del final del run.
+  Solo sale si declaras algún control con `"stage": "run"`; sin escribirlo, nada cambia.
+- **`run.finished` gana `pyramid` en el journal,** aunque no escribas nada nuevo: si lees el
+  journal con otra herramienta, cuenta con esa clave.
+
+### Añadido
+
+- `budget_s`, el presupuesto de la suite, en un control de orden y en `acceptance`: los segundos
+  que esa orden debería tardar. Un run nunca falla por tiempo: cada ejecución por encima queda en
+  el journal, la terminal avisa con ⚠ la primera vez y `report.md` lo cuenta en «Presupuesto de la
+  suite» y en «Resumen», también la de un control del final del run. `lictor doctor` y el arranque
+  de un run lo dicen de los controles que ejecutan en HEAD, con ✓ o ⚠ (la aceptación no corre ahí).
+  Solo `lictor check` puede fallar por él, y solo con el trabajo cerrado (ningún escenario de
+  `features/` sin su verde): ejecuta otra vez lo que pasó de su presupuesto y falla si las dos
+  ejecuciones pasan, con las dos cifras. Con trabajo abierto dice que fallaría. Tiene que ser
+  menor que `timeout_s`, que sigue siendo lo único que corta; un lector no lo admite, ningún
+  perfil lo declara y cambiarlo a mitad de un run no impide reanudar.
+- `report.md` mide la pirámide de tests, con lo que Lictor ya ejecuta. «Pirámide de tests» da los
+  tests y los segundos de cada capa (cada control JUnit, y la aceptación arriba), la media de la
+  aceptación por escenario con los 10 escenarios más lentos, los 10 tests más lentos de cualquier
+  capa, cómo creció la aceptación durante el run y cuánto del run fue ejecutar tests. «Intentos
+  fallidos por nivel» dice además la verificación que pagó cada nivel, y «Turnos del agente», lo
+  que costaron, estimado, las veces que cada papel ejecutó la aceptación entera. `lictor doctor`
+  da las capas de HEAD. Un caso sin tiempo en su informe no cuenta como 0 s: la capa dice cuántos
+  no lo dan. Lictor no cambia de capa ningún test: dice cuáles cuestan.
+- El agente oye lo que cuesta la aceptación entera. Cuando tarda 10 s o más, el prompt del
+  implementador, del refactor y de la consolidación dice cuánto tardó la última vez que Lictor la
+  ejecutó en el run, y pide ejecutarla una sola vez, al final. En 28 runs reales el agente la
+  ejecutó 564 veces para 318 verificaciones, sin saber lo que costaba. Con una aceptación más
+  rápida los prompts no cambian.
+- `acceptance.agent_whole` (por defecto `true`, lo de siempre). Con `false`, el implementador
+  comprueba solo su escenario: la aceptación entera sale de sus comprobaciones y no se le concede
+  su regla exacta. Necesita `acceptance.agent_select`; sin una orden para el escenario no tiene
+  efecto y `doctor` lo avisa. La verificación ejecuta siempre la aceptación entera, así que un
+  verde vale lo mismo; si el agente rompe otro escenario lo ve la verificación, a costa de un
+  intento. Un perfil no puede declararlo, y cambiarlo a mitad de un run no impide reanudar.
+- `"stage": "run"`, un tercer momento para un control (enmienda de ADR-0007). No corre en ningún
+  intento: el run lo ejecuta una vez cuando no queda nada por implementar ni consolidar, sobre su
+  último HEAD y en un clon limpio, y `lictor check` también. Es para un control lento que no
+  falla en los intentos y que el agente no necesita ver: en un proyecto real `unit` tardó 958 de
+  los 1.334 s de sus controles en 99 verificaciones, sin fallar en ninguna. Si falla, ningún
+  escenario se culpa, ningún verde se retira y el agente no lo oye: lo arregla la persona. Solo se
+  ejecuta si el run cambió el árbol que comprobó al empezar; el arranque de un run los ejecuta en
+  HEAD con los de cada intento, y `doctor` los cuenta con ✓. No pueden ir ahí el control `api`,
+  un control del que lee otro de cada intento (van los dos, como `unit` y `coverage` en
+  `python-uv`) ni uno donde un test de la persona espera a un escenario; ningún perfil lo declara.
+  Por defecto todo sigue en `attempt`: sin escribirlo, un run hace lo mismo que antes.
+- **Código de salida 20** (`RUN_CONTROL`): el run hizo todo su trabajo, sus verdes están en su
+  rama y un control bloqueante del final del run falla. Solo sustituye al 0: con cuarentenas sale
+  30, con un conflicto 11 y con algo sin afirmar 10, y el motivo dice el fallo igual. En un
+  worktree enlazado el motivo no invita a integrar la rama: pide arreglarlo antes. Una salida
+  anterior al final (10, 11, 40) nombra los controles `run` que deja sin comprobar, y una pausa
+  posterior dice el fallo.
+- `report.md` gana «Controles del final del run», con cada control como lo dejó su ejecución;
+  «Duración total» y «Tiempo en tests» dicen aparte lo que tardó el final del run, que no es la
+  verificación de ningún escenario. Y propone bajo «Duración de los controles» pasar a `run` un
+  control de cada intento que tardó al menos un minuto y un 5 % de la verificación en un run de
+  diez verificaciones o más sin fallar en ninguna. Lictor propone y la persona decide.
+
+### Cambiado
+
+- Con algún control en `"stage": "run"`, y solo entonces, el journal gana el evento
+  `lictor.run.verified.v1`, `run_controls` en `run.started` y `run_unchecked` en `run.finished`.
+  El grafo pasa de 19 a 20 nodos (`verify_run`).
+- `run.finished` gana `pyramid` en el journal, también sin ningún campo nuevo en `lictor.json`:
+  cuentas y sumas por capa y, como mucho, 10 tests y 10 escenarios, nunca los casos.
+- La sección `acceptance` de `lictor.json` hereda del perfil campo a campo: lo que no escribe,
+  `run` y `timeout_s` incluidos, es lo del perfil. Escribir solo `"agent_whole": false` ya no
+  obliga a copiar `run`. Con un perfil sin aceptación (`generic`), `run` sigue siendo obligatorio
+  y su falta sale con el código 10 y un mensaje que lo dice. Un fichero que ya cargaba resuelve
+  igual y con la misma huella.
+
+### Corregido
+
+- Una consolidación que para al verificarse porque no hay con qué medirla seguía por una ruta sin
+  arista en el grafo. Era casi inalcanzable (el nodo anterior hace la misma comprobación), y ahora
+  sigue al final del run como las demás; un test contrasta cada ruta con las aristas de su nodo.
+
 ## [0.37.1] - 2026-12-16
 
 Arreglos tras la 0.37.0: `doctor` da juntos los problemas de `lictor.json` y deja de avisar de

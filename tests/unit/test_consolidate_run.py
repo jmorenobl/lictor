@@ -111,6 +111,19 @@ def test_the_call_is_the_refactors_role_with_its_turns_and_evidence_of_its_own(
     assert (res.tree, res.changed, res.agent_signal) == ("arbol", True, "ok")
 
 
+def test_the_consolidation_hears_the_cost_of_the_whole_acceptance(tmp_path: Path) -> None:
+    """0.38.0: it has no scenario, so no `agent_whole`: only the cost, from ten seconds."""
+    _, quick, _, _ = _execute(tmp_path, AgentResult(status="ok"))
+    _, slow, _, _ = _execute(tmp_path, AgentResult(status="ok"), acceptance_ms=67_000)
+
+    assert "tarda ahora" not in _task(quick).prompt
+    assert "{bucle}" not in _task(quick).prompt
+    assert (
+        "- La aceptación entera tarda ahora unos 67 s, y Lictor la ejecuta cuando termines. "
+        "Ejecútala una sola vez, al final.\n- Antes de terminar, comprueba tu trabajo"
+    ) in _task(slow).prompt
+
+
 def test_the_prompt_ranks_the_projects_instructions_above_the_quality_goals(
     tmp_path: Path,
 ) -> None:

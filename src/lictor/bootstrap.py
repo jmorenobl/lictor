@@ -47,6 +47,7 @@ from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.control_reports import measuring_without
 from lictor.application.events import ObservedEventLog
 from lictor.application.harness import HarnessClosure, LocalHarness
+from lictor.application.head_run import HeadPlace
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -83,6 +84,7 @@ from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.refactor_scenario import RefactorScenario
 from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
+from lictor.application.usecases.verify_run import VerifyRun
 from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.budget import Budget
@@ -98,7 +100,7 @@ from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.rules import RedOracle, control_label, harness_exempt_message
 from lictor.domain.run_standing import WorktreeFacts
 from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
-from lictor.domain.stages import ATTEMPT, CHECK, ResultBranch
+from lictor.domain.stages import ATTEMPT, CHECK, RUN, ResultBranch
 from lictor.orchestration.graph import GraphContext, checkpoint_state, worst_driver_prompt
 
 
@@ -424,6 +426,14 @@ def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
     return replace(defences, forbidden_paths=joined)
 
 
+def _verify_run(
+    place: HeadPlace, attempt: Sequence[Control], at_end: Sequence[Control]
+) -> VerifyRun | None:
+    """What runs the controls of the run's end, with those of every attempt a `run` reader may
+    read; None without any, and the run asks nothing of it (0.38.0)."""
+    return VerifyRun(place, (*attempt, *at_end)) if at_end else None
+
+
 def bootstrap_runtime(
     project_root: Path,
     *,
@@ -476,7 +486,11 @@ def bootstrap_runtime(
     initializer = ProfileConfigInitializer()
     init_uc = InitProject(initializer=initializer)
     report_uc = BuildReport(
-        event_log=active_event_log, search=vcs, writable=active_config.paths.writable
+        event_log=active_event_log,
+        search=vcs,
+        writable=active_config.paths.writable,
+        # What the suggestion of the run's end reads (0.38.0): the controls of every attempt.
+        controls=controls_of_stage(domain_controls(active_config), ATTEMPT),
     )
 
     prepare_driver_uc = PrepareDriver(
@@ -550,11 +564,15 @@ def bootstrap_runtime(
     )
 
     # A run never runs the `check` controls (ADR-0007): it gets them apart, only to name them.
+    # The `run` ones it runs once, at its end, over its HEAD (amendment of 0.38.0).
     controls = domain_controls(active_config)
     attempt_controls = controls_of_stage(controls, ATTEMPT)
+    run_controls = controls_of_stage(controls, RUN)
     check_controls = controls_of_stage(controls, CHECK)
     # A reader runs nothing: only the controls with a command of their own need its program.
-    commands = {control_label(c.id): c.run for c in command_controls(attempt_controls)}
+    commands = {
+        control_label(c.id): c.run for c in command_controls((*attempt_controls, *run_controls))
+    }
     commands["de la aceptación"] = active_config.acceptance.run
     doctor_audit = AuditSink(
         JsonlEventLog(aside_dir(resolved_root, DOCTOR_DIR) / "journal.jsonl"), active_clock
@@ -578,12 +596,14 @@ def bootstrap_runtime(
         start_rules=_start_rules(active_config, defences),
         module_names_advice=defences.module_names_advice,
         head_controls=attempt_controls,
+        run_controls=run_controls,
         readers=readers,
         api=_api_baseline(active_config, readers),
         proof=proof_defences(defences, attempt_controls),
         env_prepared=bool(defences.verification.prepare),
         acceptance_run=active_config.acceptance.run,
         acceptance_select=active_config.acceptance.agent_select,
+        agent_whole=active_config.acceptance.agent_whole,
         agent_tools=active_config.agent_tools,
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         # From the graph's own context, defined below: it measures the prompt a call would get.
@@ -631,9 +651,14 @@ def bootstrap_runtime(
         error_max_chars=active_config.limits.error_max_chars,
         acceptance_run=active_config.acceptance.run,
         acceptance_select=active_config.acceptance.agent_select,
+        agent_whole=active_config.acceptance.agent_whole,
         acceptance_timeout_s=active_config.acceptance.timeout_s,
         controls=attempt_controls,
         check_controls=check_controls,
+        run_controls=run_controls,
+        verify_run=_verify_run(
+            HeadPlace(environment, vcs, readers, resolved_root), attempt_controls, run_controls
+        ),
         environment=environment,
         prepare_driver=prepare_driver_uc,
         check_red=check_red_uc,
@@ -701,6 +726,8 @@ def bootstrap_runtime(
         code_paths=CodePaths(tuple(defences.code_paths), tuple(defences.code_exclude)),
         agent_files=tuple(defences.verification.files),
         harness=harness_closure,
+        readers=readers,
+        acceptance_budget_s=active_config.acceptance.budget_s,
     )
 
     return BootstrapResult(

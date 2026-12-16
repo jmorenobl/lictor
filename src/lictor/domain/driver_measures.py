@@ -608,6 +608,12 @@ def red_check_phase(run_dir_name: str, step_dir_name: str) -> str:
     return "stubs"
 
 
+def last_red_ms(runs: Sequence[tuple[str, int]]) -> int | None:
+    """How long the red's own run of the acceptance took, the last one, or None: the whole
+    acceptance on the driver, which tells the agent's prompt what one costs (0.38.0)."""
+    return next((took for phase, took in reversed(runs) if phase == "red"), None)
+
+
 def red_check_timing(runs: Sequence[tuple[str, int]], duration_ms: int) -> dict[str, object]:
     """Record how long a red check took, whole and by phase, with how many runs each had (F52)."""
     phases: dict[str, dict[str, int]] = {}

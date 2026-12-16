@@ -5,9 +5,12 @@ A base just set up, with `doctor` green, made `lictor check --keep-going` fail a
 the acceptance waits while nothing has a driver: no file under `paths.driver` and no scenario ever
 green in git. Once either exists it runs; and a shallow clone, which can't see the greens, runs it
 as before and says why.
+
+Those decisions are rows of `CheckWorkingTree` (`tests/unit/test_check_working_tree.py`, `s20`)
+and of `acceptance_pending` (`tests/unit/test_rules.py`). Here stay the PR cell and the profile's
+`conftest.py`, which the CLI passes to the use case as `driver_exempt_paths`.
 """
 
-import shutil
 from pathlib import Path
 
 import pytest
@@ -15,7 +18,7 @@ from typer.testing import CliRunner, Result
 
 from lictor.cli import app
 from tests.integration.repro.conftest import ProjectFactory
-from tests.integration.repro.harness import DRIVER_PATH, Agent, Outcome, git, run_lictor, write
+from tests.integration.repro.harness import DRIVER_PATH, git, write
 
 
 def _check(root: Path, *chosen: str) -> Result:
@@ -49,60 +52,3 @@ def test_a_conftest_beside_where_the_driver_goes_is_no_driver(
     result = _check(root)
 
     assert "- acceptance: sin driver todavía" in result.output, result.output
-
-
-@pytest.mark.mechanism("check/acceptance-without-driver")
-def test_a_check_that_doesn_t_choose_the_acceptance_says_nothing_of_it(
-    make_project: ProjectFactory,
-) -> None:
-    root = make_project()
-
-    result = _check(root, "--level", "L2")
-
-    assert "Verificado:" in result.output, result.output
-    assert "acceptance" not in result.output
-
-
-@pytest.mark.mechanism("check/acceptance-without-driver")
-def test_without_scenarios_the_acceptance_is_the_project_s_own_and_runs(
-    make_project: ProjectFactory,
-) -> None:
-    """Lictor's own acceptance is its repro cases: no `features/`, no driver, and it runs."""
-    root = make_project()
-    shutil.rmtree(root / "features")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "chore: sin escenarios")
-
-    result = _check(root)
-
-    assert "sin driver todavía" not in result.output
-    assert "✗ acceptance" in result.output, result.output
-
-
-@pytest.mark.mechanism("check/acceptance-without-driver")
-def test_once_a_scenario_was_green_a_driver_removed_fails_the_check(
-    make_project: ProjectFactory,
-) -> None:
-    root = make_project()
-    assert run_lictor(root, Agent()) == Outcome(0)
-    shutil.rmtree(root / Path(DRIVER_PATH).parent)
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "chore: sin driver")
-
-    result = _check(root)
-
-    assert result.exit_code == 10, result.output
-    assert "✗ acceptance" in result.output
-
-
-@pytest.mark.mechanism("check/acceptance-without-driver")
-def test_a_shallow_clone_runs_it_and_says_why(make_project: ProjectFactory, tmp_path: Path) -> None:
-    root = make_project()
-    git(root, "commit", "-q", "--allow-empty", "-m", "chore: otro")
-    shallow = tmp_path / "superficial"
-    git(tmp_path, "clone", "-q", "--depth", "1", root.resolve().as_uri(), str(shallow))
-
-    result = _check(shallow)
-
-    assert "✗ acceptance" in result.output
-    assert "clon superficial" in result.output

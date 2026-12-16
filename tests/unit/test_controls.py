@@ -34,23 +34,28 @@ from lictor.domain.controls import (
     fix_outside,
     fixes_text,
     granted_tools,
-    lent_by_check,
+    lent_by_reader,
+    narrowed_acceptance,
     profile_fixes,
     reader_of,
     reader_problems,
     refactor_measures,
     refactor_measures_text,
+    run_selection,
     runnable_fixes,
     scenario_check,
+    stage_problems,
     unrunnable_by_agent,
     verification_steps,
     whole_acceptance_runs,
+    whole_without_check,
     without_report,
 )
 from lictor.domain.errors import ConfigError
 from lictor.domain.model import ScenarioId
-from lictor.domain.stages import ATTEMPT, CHECK, Stage
+from lictor.domain.stages import ATTEMPT, CHECK, RUN, Stage, stage_rank
 from lictor.domain.verdicts import VerdictRule
+from lictor.domain.waited_proof import junit_blocking
 
 
 def _control(control_id: str, stage: Stage = ATTEMPT) -> CommandControl:
@@ -205,7 +210,7 @@ def test_the_effective_command_of_a_read_control(
     command = effective_command(UNIT, verified, installed)
 
     assert command.configured == expected
-    assert lent_by_check(command) == lent
+    assert lent_by_reader(command) == lent
 
 
 def test_each_part_of_the_effective_command_names_whose_out_it_holds() -> None:
@@ -920,3 +925,168 @@ def test_profile_fixes_ignore_agent_tools_and_take_a_loaded_plugin() -> None:
 def test_fix_outside_is_what_the_fix_changed_beyond_the_attempt() -> None:
     assert fix_outside(["src/b.py", "src/a.py", "x.lock"], ["src/a.py", "src/b.py"]) == ["x.lock"]
     assert fix_outside(["src/a.py"], ["src/a.py", "src/c.py"]) == []
+
+
+# The moment `run` (amendment of 0.38.0 of ADR-0007).
+
+_STAGES: tuple[Stage, ...] = (ATTEMPT, RUN, CHECK)
+
+
+@pytest.mark.parametrize("read_stage", _STAGES)
+@pytest.mark.parametrize("reader_stage", _STAGES)
+def test_a_reader_runs_at_its_read_controls_moment_or_later(
+    reader_stage: Stage, read_stage: Stage
+) -> None:
+    controls: list[Control] = [
+        replace(UNIT, stage=read_stage),
+        replace(COVERAGE, stage=reader_stage),
+    ]
+
+    problems = reader_problems(controls)
+
+    if stage_rank(reader_stage) >= stage_rank(read_stage):
+        assert problems == []
+    else:
+        [problem] = problems
+        assert f'{{"id": "coverage", "stage": "{read_stage}"}}' in problem
+
+
+def test_an_attempt_reader_of_a_run_control_says_both_moments() -> None:
+    [problem] = reader_problems([replace(UNIT, stage=RUN), COVERAGE])
+
+    assert problem.startswith(
+        "El control 'coverage' corre en cada intento y lee la ejecución de 'unit', que corre al "
+        "final del run: pon 'coverage' también en run"
+    )
+
+
+def test_the_api_control_cant_run_at_the_runs_end() -> None:
+    api = CommandControl("api", "L4", "medir {out}", "api", stage=RUN)
+
+    [problem] = stage_problems([UNIT, api])
+
+    assert problem == (
+        "El control 'api' compara la API pública con la base del run y cada intento se juzga con "
+        "él: no puede correr al final del run. Déjalo en `attempt`."
+    )
+    assert stage_problems([replace(api, stage=ATTEMPT), replace(api, id="b", stage=CHECK)]) == []
+
+
+@pytest.mark.parametrize(
+    ("controls", "selected"),
+    [
+        pytest.param([UNIT, COVERAGE], (), id="no-run-control"),
+        pytest.param([replace(UNIT, stage=RUN), LINT], ("unit",), id="a-run-control"),
+        pytest.param(
+            [UNIT, replace(COVERAGE, stage=RUN)], ("unit", "coverage"), id="run-reader-of-attempt"
+        ),
+        pytest.param(
+            [replace(UNIT, stage=RUN), replace(COVERAGE, stage=RUN)],
+            ("unit", "coverage"),
+            id="run-pair",
+        ),
+        pytest.param(
+            [replace(UNIT, stage=CHECK), replace(COVERAGE, stage=CHECK), replace(LINT, stage=RUN)],
+            ("lint",),
+            id="never-a-check-control",
+        ),
+    ],
+)
+def test_the_runs_end_runs_its_controls_and_what_its_readers_read(
+    controls: list[Control], selected: tuple[str, ...]
+) -> None:
+    assert run_selection(controls) == selected
+
+
+@pytest.mark.parametrize(
+    ("unit_stage", "reader_stage", "lent"),
+    [
+        (ATTEMPT, RUN, " (con los argumentos de coverage, que corre al final del run)"),
+        (RUN, RUN, None),
+        (ATTEMPT, CHECK, " (con los argumentos de coverage, que solo corre en check)"),
+        (ATTEMPT, ATTEMPT, None),
+    ],
+)
+def test_lictor_check_marks_a_control_lent_the_arguments_of_a_later_reader(
+    unit_stage: Stage, reader_stage: Stage, lent: str | None
+) -> None:
+    unit, reader = replace(UNIT, stage=unit_stage), replace(COVERAGE, stage=reader_stage)
+
+    assert lent_by_reader(effective_command(unit, [unit, reader], COV)) == lent
+
+
+def test_nothing_of_the_agent_counts_a_run_control() -> None:
+    run_unit = replace(UNIT, stage=RUN)
+
+    assert not counts_for_agent(run_unit, COV)
+    assert junit_blocking([run_unit]) == ()
+
+
+# The whole acceptance turned off for the implementer (`acceptance.agent_whole`, 0.38.0).
+
+_ACCEPTANCE = "uv run pytest tests/acceptance --junitxml {out}"
+_NARROWED = "uv run pytest tests/acceptance -k test_iva_001"
+
+
+@pytest.mark.parametrize(
+    ("whole", "check", "expected"),
+    [
+        (True, _NARROWED, None),
+        (True, None, None),
+        (False, None, None),
+        (False, _NARROWED, _NARROWED),
+    ],
+)
+def test_only_an_order_for_the_scenario_stands_in_for_the_whole_acceptance(
+    whole: bool, check: str | None, expected: str | None
+) -> None:
+    """Invariant 3 of note 04: the agent never stays without an order to check its work."""
+    assert narrowed_acceptance(whole, check) == expected
+
+
+def test_a_narrowed_acceptance_replaces_the_whole_one_among_the_checks_and_the_tools() -> None:
+    lint = _block("lint", "make lint")
+    tools = ("Bash(uv run pytest:*)", "Bash(make lint)")
+
+    kept = agent_commands([lint], _ACCEPTANCE, tools, ())
+    narrowed = agent_commands([lint], _ACCEPTANCE, tools, (), narrowed=_NARROWED)
+
+    assert kept.checks == ("make lint", "uv run pytest tests/acceptance")
+    assert narrowed.checks == ("make lint", _NARROWED)
+    # An exact rule only: the whole acceptance's goes when it is narrowed.
+    exact = ("Bash(make lint)",)
+    assert granted_tools([lint], _ACCEPTANCE, exact, ()) == (
+        *exact,
+        "Bash(uv run pytest tests/acceptance)",
+    )
+    assert granted_tools([lint], _ACCEPTANCE, exact, (), narrowed=_NARROWED) == (
+        *exact,
+        f"Bash({_NARROWED})",
+    )
+
+
+@pytest.mark.parametrize(
+    ("select", "tools", "whole", "warned"),
+    [
+        ("-k test_{scenario_name}", ("Bash(uv run pytest:*)",), False, False),
+        (None, ("Bash(uv run pytest:*)",), False, True),
+        # The exact rule of the whole acceptance doesn't admit the narrowed order.
+        ("-k test_{scenario_name}", ("Bash(uv run pytest tests/acceptance)",), False, True),
+        (None, ("Bash(uv run pytest:*)",), True, False),
+    ],
+)
+def test_the_whole_acceptance_turned_off_without_an_order_is_warned_of(
+    select: str | None, tools: tuple[str, ...], whole: bool, warned: bool
+) -> None:
+    told = whole_without_check(_ACCEPTANCE, select, tools, whole)
+
+    assert told == (
+        (
+            "acceptance.agent_whole es false, pero el agente no tiene orden para comprobar su "
+            "escenario (falta acceptance.agent_select, o agent_tools no la admite): no tiene "
+            "efecto y el agente sigue comprobando con la aceptación entera.",
+        )
+        if warned
+        else ()
+    )
+    assert whole_without_check("", None, tools, whole=False) == ()

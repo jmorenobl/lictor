@@ -14,12 +14,12 @@ from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
 from lictor.application.harness import HarnessClosure, LocalHarnessFiles
+from lictor.application.head_run import HeadPlace, run_on_head
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
     prepare_scratch,
     relative_to_project,
-    verification_tree,
 )
 from lictor.application.skill import skill_stub_warning
 from lictor.application.spec_history import (
@@ -29,8 +29,8 @@ from lictor.application.spec_history import (
     tree_scenarios,
 )
 from lictor.application.start_survey import StartSurvey
-from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
-from lictor.application.verification_env import EnvironmentRunner, VerificationEnvironment
+from lictor.application.usecases.check_project import CheckProjectRequest, CheckProjectResult
+from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.api import UnresolvedBase, compare_api
 from lictor.domain.blind_spots import (
     BlindSpots,
@@ -43,11 +43,14 @@ from lictor.domain.blind_spots import (
     program_problems,
 )
 from lictor.domain.controls import (
+    CommandControl,
     Control,
     command_controls,
     granted_tools,
     unrunnable_by_agent,
+    whole_without_check,
 )
+from lictor.domain.durations import head_budget_lines
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.harness_paths import (
@@ -92,8 +95,10 @@ from lictor.domain.proof_level import (
     proof_level,
     warning_lines,
 )
+from lictor.domain.pyramid import doctor_detail, pyramid_of
 from lictor.domain.refactor_scope import NO_CODE, CodePaths, excluded_everything
-from lictor.domain.reports import ApiComparison, ApiReport, InvalidReport
+from lictor.domain.reports import ApiComparison, ApiReport, InvalidReport, JUnitReport
+from lictor.domain.results import Executed, Judged
 from lictor.domain.rules import (
     CHECK_STAGE_ONLY,
     NO_COMMITS,
@@ -106,12 +111,18 @@ from lictor.domain.rules import (
     retired_text,
 )
 from lictor.domain.run_branches import uncommitted_left_out
+from lictor.domain.run_stage import run_stage_waits_problem
 from lictor.domain.sources import SOURCES_CHECK, SourcesFacts, sources_check
 from lictor.domain.spec_rules import pending_order
-from lictor.domain.stages import check_controls_warning, profile_check_controls_note
+from lictor.domain.stages import (
+    check_controls_warning,
+    profile_check_controls_note,
+    run_controls_note,
+)
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
-from lictor.domain.waited_proof import all_waits
+from lictor.domain.verdicts import report_cases
+from lictor.domain.waited_proof import all_waits, waits_found
 
 # What `doctor` says of an environment it kept from a `doctor` before (G5).
 KEPT = (
@@ -128,6 +139,8 @@ BLIND_SPOTS = "Lo que los controles no ven"
 CI_TESTS = "Tests de la CI"
 SCENARIO_ORDER = "Orden de los escenarios"
 HEAD_CONTROLS = "Los controles pasan en HEAD"
+SUITE_BUDGET = "Presupuesto de la suite en HEAD"
+PYRAMID = "Pirámide de tests en HEAD"
 API_BASE = "La API frente a su base"
 NONE_STARTS = (
     "no comprobado: no arranca ningún control que bloquea, como dice «Comandos de verificación»"
@@ -284,6 +297,9 @@ class CheckPreconditions:
     # The controls a run verifies with, and how to read them: those that block must pass on HEAD
     # before any agent works, or the first attempt pays for what it can't fix.
     head_controls: Sequence[Control] = ()
+    # The controls of the run's end (0.38.0): they block on HEAD too, but nothing of the agent's
+    # (its grants, what it can't run) is computed from them.
+    run_controls: Sequence[Control] = ()
     readers: ReportReaders | None = None
     # How the base of the public API is measured, and `api.base` (H4 of 0.20.0).
     api: ApiBaseline | None = None
@@ -295,6 +311,7 @@ class CheckPreconditions:
     env_prepared: bool = True
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it in the agent's loop, if anything
+    agent_whole: bool = True  # whether the implementer runs the whole acceptance (0.38.0)
     agent_tools: Sequence[str] = ()
     # The driver's prompt at its worst, and what bounds it: measured before any call (0.26.0).
     driver_prompt: Callable[[], str] | None = None
@@ -455,7 +472,7 @@ class CheckPreconditions:
         checks: list[PreconditionCheck] = []
         if req.skill and (warning := skill_stub_warning(self.project_root)):
             checks.append(PreconditionCheck("Skill de Lictor", warnings=(warning,)))
-        if req.check_stage and self.check_stage_ids:
+        if req.check_stage and (self.check_stage_ids or self.run_controls):
             checks.append(self._check_stage())
         if req.config_advice:
             checks.extend(self._clashes())
@@ -613,16 +630,19 @@ class CheckPreconditions:
         """Warn, without stopping anything, that a run leaves some controls to `lictor check`.
 
         When every one is the profile's own `check` control, it is told with ✓: the person
-        didn't choose it, and a warning in every project would teach not to read them.
+        didn't choose it, and a warning in every project would teach not to read them. The
+        controls of the run's end are told with ✓, never ⚠: the run executes them (0.38.0).
         """
         ids = list(self.check_stage_ids)
+        run_ids = [control.id for control in self.run_controls]
+        notes = [run_controls_note(run_ids)] if run_ids else []
         if all(cid in self.profile_check_ids for cid in ids):
-            return PreconditionCheck(
-                "Momento de los controles", detail=profile_check_controls_note(ids)
-            )
+            notes += [profile_check_controls_note(ids)] if ids else []
+            return PreconditionCheck("Momento de los controles", detail=" ".join(notes))
         return PreconditionCheck(
             "Momento de los controles",
-            warnings=(check_controls_warning(list(self.check_stage_ids)),),
+            warnings=(check_controls_warning(ids),),
+            detail=" ".join(notes) or None,
         )
 
     def _commands(
@@ -766,7 +786,7 @@ class CheckPreconditions:
         checks, spots = self._start_contract(environment, req)
         if req.survey_dir is None:
             return checks, spots, None, None
-        checks.append(self._head_controls(environment, req, req.survey_dir))
+        checks.extend(self._head_controls(environment, req, req.survey_dir))
         api_start = None
         if self.api is not None and self.api.ref is not None:
             api_check, api_start = self._api_against_base(
@@ -800,6 +820,8 @@ class CheckPreconditions:
         tools = granted_tools(self.head_controls, self.acceptance_run, self.agent_tools, found)
         unrunnable = unrunnable_by_agent(
             self.head_controls, self.acceptance_run, tools, found, self.acceptance_select
+        ) + whole_without_check(
+            self.acceptance_run, self.acceptance_select, tools, self.agent_whole
         )
         if unrunnable:
             checks.append(PreconditionCheck(AGENT_COMMANDS, warnings=unrunnable))
@@ -855,57 +877,68 @@ class CheckPreconditions:
         """
         cannot_start = {
             control.id
-            for control in command_controls(self.head_controls)
+            for control in command_controls(self._on_head)
             if missing_executables(
                 {control.id: control.run},
                 lambda program: self._found(environment, program, has_commits=True),
             )
         }
-        blocking, left_out = blocking_on_head(self.head_controls, cannot_start)
+        blocking, left_out = blocking_on_head(self._on_head, cannot_start)
         if self._compares_api():
             blocking = tuple(cid for cid in blocking if not _is_api(cid, self.head_controls))
         return blocking, left_out
 
+    @property
+    def _on_head(self) -> tuple[Control, ...]:
+        """What runs on HEAD before a run: the controls of every attempt and of its end."""
+        return (*self.head_controls, *self.run_controls)
+
     def _head_controls(
         self, environment: VerificationEnvironment, req: PreconditionsRequest, survey_dir: Path
-    ) -> PreconditionCheck:
+    ) -> list[PreconditionCheck]:
         """Run on a clean clone of HEAD the controls that block, as the first attempt would.
 
         What fails there is the project's before any agent touches it: a path its tests need, a
         warning made an error, its own metadata missing, an unformatted base. Project code runs,
-        so the state is guarded as in an attempt, and the environment is checked afterwards.
+        so the state is guarded as in an attempt, and the environment is checked afterwards. The
+        `run` controls that block run there too (0.38.0): a new run starts from a HEAD they pass.
         """
         blocking, left_out = self._blocking_on_head(environment)
         notes = (head_not_started(left_out),) if left_out else ()
         if not blocking or self.readers is None:
             skipped = NONE_STARTS if notes else "ningún control bloquea"
-            return PreconditionCheck(HEAD_CONTROLS, skipped=skipped)
+            return [PreconditionCheck(HEAD_CONTROLS, skipped=skipped)]
         evidence = survey_dir / "controles"
         shutil.rmtree(evidence, ignore_errors=True)
         evidence.mkdir(parents=True)
-        snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-        with verification_tree(self.vcs, "HEAD", self.project_root) as tree:
+        stopped: list[PreconditionCheck] = []
+
+        def request(tree: Path) -> CheckProjectRequest | None:
             waits = self._head_waits(tree)
             if isinstance(waits, PreconditionCheck):
-                return waits
-            result = CheckProject(EnvironmentRunner(environment), self.readers).execute(
-                CheckProjectRequest(
-                    project_root=self.project_root,
-                    controls=self.head_controls,
-                    control_ids=blocking,
-                    tree=tree,
-                    evidence_dir=evidence,
-                    keep_going=True,
-                    installed_plugins=environment.installed_plugins,
-                    unstarted=project_unstarted(
-                        specified=specified(tree),
-                        any_green=bool(self.vcs.trailer_commits("Scenario")),
-                        shallow=self.vcs.is_shallow(),
-                    ),
-                    waits=waits,
-                )
+                stopped.append(waits)
+                return None
+            return CheckProjectRequest(
+                project_root=self.project_root,
+                controls=self._on_head,
+                control_ids=blocking,
+                tree=tree,
+                evidence_dir=evidence,
+                keep_going=True,
+                installed_plugins=environment.installed_plugins,
+                unstarted=project_unstarted(
+                    specified=specified(tree),
+                    any_green=bool(self.vcs.trailer_commits("Scenario")),
+                    shallow=self.vcs.is_shallow(),
+                ),
+                waits=waits,
             )
-        snapshot.verify_and_restore()
+
+        place = HeadPlace(environment, self.vcs, self.readers, self.project_root)
+        ran = run_on_head(place, _env_id(req), request)
+        if ran is None:
+            return stopped
+        result = ran.result
         shown = relative_to_project(evidence, self.project_root)
         problems = [
             PreconditionProblem(
@@ -913,14 +946,28 @@ class CheckPreconditions:
             )
             for failure in result.blocked
         ]
+        problems += self._run_stage_waits(result)
         if result.not_measured:
             notes = (*notes, not_measured_yet(result.not_measured))
-        if snapshot.changes:
-            problems.append(PreconditionProblem("config", head_tampered(snapshot.changes)))
-        if tampered := environment.ensure(_env_id(req)):
-            problems.append(PreconditionProblem("environment", tampered))
+        if ran.tampered:
+            problems.append(PreconditionProblem("config", head_tampered(ran.tampered)))
+        if ran.environment:
+            problems.append(PreconditionProblem("environment", ran.environment))
         waiting = all_waits(result.controls)
-        return PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
+        head = PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
+        return [head, *_suite_checks(result)]
+
+    def _run_stage_waits(self, result: CheckProjectResult) -> list[PreconditionProblem]:
+        """A `run` control can't hold a person's test that waits for a scenario: that test is
+        part of the scenario's green, which only an attempt gives (0.38.0)."""
+        run_ids = {control.id for control in self.run_controls}
+        return [
+            PreconditionProblem(
+                "config", run_stage_waits_problem(cid, [test.scenario for test in tests])
+            )
+            for cid, tests in waits_found(result.controls).items()
+            if cid in run_ids and tests
+        ]
 
     def _head_waits(self, tree: Path) -> WaitRules | PreconditionCheck | None:
         """What is due on HEAD (ADR-0026): its greens in git, as `load_spec` classifies them;
@@ -1023,3 +1070,42 @@ def _api_check(message: str, *, blocks: bool) -> PreconditionCheck:
 
 def _is_api(control_id: str, controls: Sequence[Control]) -> bool:
     return any(c.id == control_id and c.report == "api" for c in controls)
+
+
+def _suite_checks(result: CheckProjectResult) -> list[PreconditionCheck]:
+    """What HEAD's controls took against their budgets, and its layers of tests (0.38.0): facts,
+    ✓ or ⚠, never a problem. Neither shows when nothing has a budget, or no test ran."""
+    executed = [
+        (entry.control, entry.outcome)
+        for entry in result.controls
+        if isinstance(entry.control, CommandControl) and isinstance(entry.outcome, Executed)
+    ]
+    return [*_budget_check(executed), *_pyramid_check(executed)]
+
+
+type _Ran = list[tuple[CommandControl, Executed]]
+
+
+def _budget_check(executed: _Ran) -> list[PreconditionCheck]:
+    runs = [
+        (control.id, outcome.ran.execution.duration_ms, control.budget_s)
+        for control, outcome in executed
+        if control.budget_s is not None
+    ]
+    if not runs:
+        return []
+    within, over = head_budget_lines(runs)
+    if over:
+        return [PreconditionCheck(SUITE_BUDGET, warnings=tuple(over))]
+    return [PreconditionCheck(SUITE_BUDGET, detail=" · ".join(within))]
+
+
+def _pyramid_check(executed: _Ran) -> list[PreconditionCheck]:
+    reports = {
+        control.id: report_cases(outcome.judgement.report)
+        for control, outcome in executed
+        if isinstance(outcome.judgement, Judged)
+        and isinstance(outcome.judgement.report, JUnitReport)
+    }
+    pyramid = pyramid_of({cid: cases for cid, cases in reports.items() if cases}, {})
+    return [] if pyramid is None else [PreconditionCheck(PYRAMID, detail=doctor_detail(pyramid))]

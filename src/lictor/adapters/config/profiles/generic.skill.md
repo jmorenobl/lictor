@@ -20,6 +20,10 @@ Para cualquier lenguaje que deje un informe JUnit (Go, Node, Python sin `uv` o s
   comprobación, lo que en un proyecto grande cuesta minutos por llamada. No decide nada: la
   verificación ejecuta siempre la aceptación entera. Necesita una regla por prefijo en
   `agent_tools`, o `doctor` avisa.
+- **`acceptance.agent_whole: false` quita al implementador la aceptación entera** y le deja la
+  de su escenario, que necesita `agent_select`; sin ella no tiene efecto y `doctor` avisa. Es un
+  experimento de la persona, no del perfil: si rompe otro verde lo verá la verificación y le
+  costará un intento. Desde 10 s el prompt dice cuánto tarda la aceptación entera.
 - **Los stubs fallan con el texto `lictor: no implementado` y llevan sus constantes**, con la
   firma del código terminado. La línea que falla va sola dentro de su función, y acaba con un
   comentario `lictor-impostor: <A> | <B>`: dos sentencias que la sustituyen devolviendo dos

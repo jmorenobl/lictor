@@ -18,7 +18,7 @@ from lictor.domain.errors import ConfigError
 from lictor.domain.model import ScenarioId
 from lictor.domain.reports import ReportFormat
 from lictor.domain.rules import minimum_text, missing_plugin
-from lictor.domain.stages import ATTEMPT, CHECK, Stage
+from lictor.domain.stages import ATTEMPT, CHECK, RUN, Stage, stage_rank
 from lictor.domain.verdicts import VerdictRule
 
 ControlMode = Literal["block", "measure"]
@@ -59,6 +59,9 @@ class CommandControl:
     grants_agent: bool = True
     # The skipped cases `lictor check` admits of a JUnit report; an attempt admits any (S33).
     max_skipped: int | None = None
+    # The seconds its command should take: the suite's budget (0.38.0). A run only tells it; only
+    # `lictor check` with the work closed fails it, after two runs above it.
+    budget_s: int | None = None
 
     def __post_init__(self) -> None:
         if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
@@ -315,17 +318,19 @@ def agent_commands(
     acceptance_run: str,
     agent_tools: Sequence[str],
     installed: Collection[str],
+    *,
+    narrowed: str | None = None,
 ) -> AgentCommands:
     """The agent's commands, from the controls the run verifies and its acceptance (F83).
 
     A control that counts gives its fix, if it has one, and its check: with both, a fix that
     doesn't fix what the control reads shows before the verification. Only what the agent's tools
-    allow stays, each once.
+    allow stays, each once. `narrowed` (`narrowed_acceptance`) checks the acceptance in place of
+    the whole one (`acceptance.agent_whole`, 0.38.0).
     """
     counting = [c for c in controls if counts_for_agent(c, installed)]
-    return AgentCommands(
-        _fixes(counting, agent_tools), _checks(counting, acceptance_run, agent_tools)
-    )
+    acceptance = _acceptance_check(acceptance_run, narrowed)
+    return AgentCommands(_fixes(counting, agent_tools), _checks(counting, acceptance, agent_tools))
 
 
 def _fixes(counting: Sequence[Control], agent_tools: Sequence[str]) -> tuple[AgentFix, ...]:
@@ -366,11 +371,26 @@ def fix_outside(fixed: Collection[str], attempt: Collection[str]) -> list[str]:
     return sorted(set(fixed) - set(attempt))
 
 
+def narrowed_acceptance(whole: bool, scenario_check: str | None) -> str | None:
+    """What checks the acceptance in place of the whole one, or None: the order for the
+    implementer's scenario, when the person turned the whole off (`acceptance.agent_whole`,
+    0.38.0). Without that order the agent keeps the whole one: it is never left with nothing to
+    check its work with."""
+    return None if whole else scenario_check
+
+
+def _acceptance_check(acceptance_run: str, narrowed: str | None) -> str | None:
+    """How the agent checks the acceptance before it ends: narrowed, or whole."""
+    if narrowed is not None:
+        return narrowed
+    return without_report(acceptance_run) if acceptance_run else None
+
+
 def _checks(
-    counting: Sequence[Control], acceptance_run: str, agent_tools: Sequence[str]
+    counting: Sequence[Control], acceptance: str | None, agent_tools: Sequence[str]
 ) -> tuple[str, ...]:
     found = [_check_of(c) for c in counting]
-    found.append(without_report(acceptance_run) if acceptance_run else None)
+    found.append(acceptance)
     return tuple(dict.fromkeys(c for c in found if c is not None and allowed_by(c, agent_tools)))
 
 
@@ -379,6 +399,8 @@ def granted_tools(
     acceptance_run: str,
     agent_tools: Sequence[str],
     installed: Collection[str],
+    *,
+    narrowed: str | None = None,
 ) -> tuple[str, ...]:
     """The agent's tools, and an exact rule for each check that blocks every attempt (S17).
 
@@ -386,11 +408,12 @@ def granted_tools(
     written: without this a control a project added never reached the agent unless it copied the
     whole `agent_tools` of its profile. A control with `"agent": false` gets no rule, and nor
     does a command with `*`, `?` or `[`: in a rule they are wildcards, and it would admit more
-    than the command (Fable's M3 of the PR); `doctor` says it can't run it, as before.
+    than the command (Fable's M3 of the PR); `doctor` says it can't run it, as before. With an
+    acceptance `narrowed` to the scenario, the whole one gets no rule (0.38.0).
     """
     counting = [c for c in controls if counts_for_agent(c, installed) and _grants(c)]
     checks = [_check_of(c) for c in counting]
-    checks.append(without_report(acceptance_run) if acceptance_run else None)
+    checks.append(_acceptance_check(acceptance_run, narrowed))
     granted = [
         f"Bash({check})"
         for check in dict.fromkeys(c for c in checks if c is not None)
@@ -455,6 +478,22 @@ def _unnarrowed(acceptance_run: str, select: str | None, agent_tools: Sequence[s
         "mientras trabaja ejecutará la aceptación entera. Dale una regla por prefijo de la "
         "orden de la aceptación."
     ]
+
+
+def whole_without_check(
+    acceptance_run: str, select: str | None, agent_tools: Sequence[str], whole: bool
+) -> tuple[str, ...]:
+    """Why `acceptance.agent_whole` false does nothing: the agent has no order for its scenario,
+    and it never stays without one to check its work with (0.38.0)."""
+    if whole or not acceptance_run:
+        return ()
+    if scenario_check(acceptance_run, select, _SAMPLE_SCENARIO, agent_tools) is not None:
+        return ()
+    return (
+        "acceptance.agent_whole es false, pero el agente no tiene orden para comprobar su "
+        "escenario (falta acceptance.agent_select, o agent_tools no la admite): no tiene efecto "
+        "y el agente sigue comprobando con la aceptación entera.",
+    )
 
 
 _SAMPLE_SCENARIO: Final = ScenarioId("X-1")
@@ -680,7 +719,7 @@ def reader_problems(controls: Sequence[Control]) -> list[str]:
             problems.append(_reads_no_junit(reader, read))
         elif place[read.id] > place[reader.id]:
             problems.append(_reads_ahead(reader, read))
-        elif reader.stage == ATTEMPT and read.stage == CHECK:
+        elif stage_rank(reader.stage) < stage_rank(read.stage):
             problems.append(_reads_where_it_doesnt_run(reader, read))
     counts = Counter(reader.reads for reader in readers)
     for read_id, count in counts.items():
@@ -723,12 +762,45 @@ def _reads_ahead(reader: ReaderControl, read: CommandControl) -> str:
     )
 
 
+_WHEN: Mapping[Stage, str] = {
+    ATTEMPT: "corre en cada intento",
+    RUN: "corre al final del run",
+    CHECK: "solo corre en lictor check",
+}
+
+
 def _reads_where_it_doesnt_run(reader: ReaderControl, read: CommandControl) -> str:
     return (
-        f"El control '{reader.id}' corre en cada intento y lee la ejecución de '{read.id}', que "
-        f"solo corre en lictor check: pon '{reader.id}' también en check "
-        f'({{"id": "{reader.id}", "stage": "check"}}), quítalo o dale un run propio.'
+        f"El control '{reader.id}' {_WHEN[reader.stage]} y lee la ejecución de '{read.id}', que "
+        f"{_WHEN[read.stage]}: pon '{reader.id}' también en {read.stage} "
+        f'({{"id": "{reader.id}", "stage": "{read.stage}"}}), quítalo o dale un run propio.'
     )
+
+
+def stage_problems(controls: Sequence[Control]) -> list[str]:
+    """What can't run at the run's end (amendment of 0.38.0 of ADR-0007): empty if nothing.
+
+    The API control compares with the run's base and judges every attempt: the attempt's
+    warning, the implementer's mode, the seal's interface and the refactor's comparison read it.
+    """
+    return [
+        f"El control '{control.id}' compara la API pública con la base del run y cada intento "
+        "se juzga con él: no puede correr al final del run. Déjalo en `attempt`."
+        for control in controls
+        if isinstance(control, CommandControl) and control.report == "api" and control.stage == RUN
+    ]
+
+
+def run_selection(controls: Sequence[Control]) -> tuple[str, ...]:
+    """What the check at the run's end runs: the `run` controls, and the `attempt` control a
+    `run` reader reads, which runs there with the reader's arguments. Never a `check` one."""
+    run_ids = [control.id for control in controls if control.stage == RUN]
+    read = {
+        control.reads
+        for control in controls
+        if isinstance(control, ReaderControl) and control.stage == RUN
+    }
+    return tuple(c.id for c in controls if c.id in run_ids or (c.id in read and c.stage == ATTEMPT))
 
 
 # What command the read control runs, which depends only on the configuration, on where it is
@@ -816,15 +888,20 @@ def executed_as(command: EffectiveCommand, ran: bool) -> str | None:
     return f"{command.control.id} se ejecutó como: {command.configured}\n{REPORT_PATHS_NOTE}"
 
 
-def lent_by_check(command: EffectiveCommand) -> str | None:
-    """How `lictor check` marks a control that ran with the arguments of a `check` reader.
+def lent_by_reader(command: EffectiveCommand) -> str | None:
+    """How `lictor check` marks a control that ran with the arguments of a reader of a later
+    moment: a `check` reader, or a `run` one (amendment of 0.38.0).
 
-    Its run in each attempt didn't have them, so a failure here may be one the run never saw.
-    The caller only asks for a control that ran: a skipped one ran with nothing.
+    Its run in each attempt didn't have them, so a failure here may be one the attempts never
+    saw. The caller only asks for a control that ran: a skipped one ran with nothing.
     """
     reader = command.reader
-    if reader is None or reader.stage != CHECK:
+    if reader is None or reader.stage == ATTEMPT:
         return None
+    if reader.stage == RUN:
+        if command.control.stage != ATTEMPT:
+            return None
+        return f" (con los argumentos de {reader.id}, que corre al final del run)"
     return f" (con los argumentos de {reader.id}, que solo corre en check)"
 
 

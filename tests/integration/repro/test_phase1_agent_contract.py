@@ -1,4 +1,11 @@
-"""Phase 1 (A1, A6): the agent's environment and result are under control."""
+"""Phase 1 (A1, A6): the agent's environment and result are under control.
+
+Lowered: the variants of a backend that answers badly (an auth failure, the driver's backend, a
+resume that loses no attempt and tolerates one failure more) are
+`tests/integration/test_graph_backend_down.py`; an environment down on resume is
+`test_an_executor_that_isnt_ready_says_why` (`test_preconditions.py`) and
+`test_the_resume_guard_refuses_on_a_precondition_by_who_has_to_fix_it` (`test_cli_resume.py`).
+"""
 
 import json
 import sys
@@ -9,13 +16,10 @@ import pytest
 from lictor.adapters.agents.claude_cli import ClaudeCLI
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.domain.errors import ExitCode
-from lictor.domain.model import AgentResult, AgentStatus, AgentTask, Health
+from lictor.domain.model import AgentResult, AgentTask, Health
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     Agent,
-    events_of,
-    good_impl,
-    green_ids,
     quarantined,
     require,
     run_lictor,
@@ -235,71 +239,6 @@ def test_d18_backend_down_quarantines_nothing(make_project: ProjectFactory) -> N
     assert outcome.exit_code == ExitCode.ENVIRONMENT_UNAVAILABLE
 
 
-@pytest.mark.mechanism("agent/backend-down")
-def test_auth_failure_stops_at_the_first_call(make_project: ProjectFactory) -> None:
-    root = make_project()
-    agent = Agent(impl=lambda _task, _sid, _attempt: "auth")
-
-    outcome = run_lictor(root, agent)
-
-    require("IVA-001" in agent.calls, "el agente debía llegar a implementar")
-    assert outcome.exit_code == ExitCode.ENVIRONMENT_UNAVAILABLE
-    assert agent.calls.count("IVA-001") == 1
-    assert quarantined(root) == []
-
-
-@pytest.mark.mechanism("agent/backend-down")
-def test_d18_run_resumes_without_lost_attempts_once_the_backend_is_back(
-    make_project: ProjectFactory,
-) -> None:
-    root = make_project()
-    down = Agent(impl=lambda _task, _sid, _attempt: "error")
-    stopped = run_lictor(root, down)
-    require(down.calls.count("IVA-001") > 0, "el agente debía llegar a implementar")
-
-    outcome = run_lictor(root, Agent())
-
-    assert stopped.exit_code == ExitCode.ENVIRONMENT_UNAVAILABLE
-    assert outcome.exit_code == 0
-    assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
-    finished = events_of(root, "agent.finished")
-    assert [e["data"]["attempt"] for e in finished if e.get("scenarioid") == "IVA-001"][-1] == 1
-
-
-@pytest.mark.mechanism("agent/backend-down")
-def test_d18_a_resumed_run_tolerates_a_single_failure_again(
-    make_project: ProjectFactory,
-) -> None:
-    root = make_project()
-    require(
-        run_lictor(root, Agent(impl=lambda _t, _s, _a: "error")).exit_code
-        == ExitCode.ENVIRONMENT_UNAVAILABLE,
-        "la ejecución debía detenerse",
-    )
-    failures = ["error"]
-
-    def flaky(task: AgentTask, scenario_id: str, _attempt: int) -> AgentStatus | None:
-        if failures:
-            return "error" if failures.pop() else None
-        good_impl(task, scenario_id)
-        return None
-
-    outcome = run_lictor(root, Agent(impl=flaky))
-
-    assert outcome.exit_code == 0
-
-
-@pytest.mark.mechanism("agent/backend-down")
-def test_backend_down_during_the_driver_stops_the_run(make_project: ProjectFactory) -> None:
-    root = make_project()
-    agent = Agent(driver=lambda _task, _attempt: "error")
-
-    outcome = run_lictor(root, agent)
-
-    assert outcome.exit_code == ExitCode.ENVIRONMENT_UNAVAILABLE
-    assert agent.calls == ["driver", "driver"]
-
-
 def _broken_environment() -> Health:
     return Health(ok=False, cli_version="", auth_status="none", message="sin sesión")
 
@@ -309,22 +248,6 @@ def test_environment_down_at_start_exits_40_with_the_reason(
     make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = make_project()
-    agent = Agent()
-    agent.executor.health = _broken_environment
-
-    outcome = run_lictor(root, agent)
-
-    assert outcome.exit_code == 40
-    assert agent.calls == []
-    assert "sin sesión" in capsys.readouterr().err
-
-
-@pytest.mark.mechanism("lifecycle/exit-40")
-def test_environment_down_on_resume_exits_40_with_the_reason(
-    make_project: ProjectFactory, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root = make_project()
-    run_lictor(root, Agent(impl=lambda _task, _sid, _attempt: "auth"))
     agent = Agent()
     agent.executor.health = _broken_environment
 

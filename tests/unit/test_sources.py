@@ -23,6 +23,7 @@ from lictor.domain.sources import (
     expand_text,
     is_member,
     member_depths,
+    placeholder_message,
     requirement_name,
     resolve_sources,
     single_root,
@@ -497,3 +498,15 @@ def test_a_virtual_root_reaches_every_member() -> None:
 )
 def test_a_requirement_is_named_as_pep_503_compares_it(requirement: str, name: str | None) -> None:
     assert requirement_name(requirement) == name
+
+
+def test_a_placeholder_out_of_place_says_why_by_what_the_profile_resolves() -> None:
+    assert placeholder_message("agent_tools", allowed=False) == (
+        "agent_tools usa {source}, y el perfil no resuelve raíces del código: escribe las rutas "
+        "tal cual"
+    )
+    assert placeholder_message("agent_tools", allowed=True) == (
+        "agent_tools usa {source}, que solo se expande en las órdenes de los controles y de la "
+        "aceptación, en paths (writable, protected, generated), en code_paths, en hints y en el "
+        "texto de scoped_hints"
+    )

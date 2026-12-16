@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from lictor.adapters.config.models import (
     DEFAULT_MODEL,
+    PERSON_ONLY_ACCEPTANCE,
     AcceptanceConfig,
     CommandControlConfig,
     ControlChange,
@@ -75,7 +76,6 @@ DEFAULT_PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
 
 _PROFILE_FALLBACK_KEYS = (
     "paths",
-    "acceptance",
     "agent_tools",
     "hints",
     "gitignore",
@@ -390,31 +390,53 @@ def _merge_profile_defaults(
     if missing:
         raise ConfigError(missing_project_fields_message(profile, missing))
     profile_dump = profile.model_dump(mode="json")
-    inherited = profile_dump["acceptance"]
-    if inherited is not None:
-        # The driver's instructions are the profile's alone: `resolve_defences` reads them.
-        del inherited["driver_hints"]
-        del inherited["needs_plugins"]
     profile_dump["hints"] = render_hints(profile, project_root)
     merged = dict(raw_data)
     for key in _PROFILE_FALLBACK_KEYS:
         if key not in merged and profile_dump[key] is not None:
             merged[key] = profile_dump[key]
+    merged["acceptance"] = _resolve_acceptance(raw_data.get("acceptance"), profile)
     if written.paths is not None:
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
     _grant_generators(merged, written.generators)
     _apply_sources(merged, profile, project_root)
-
-    acc = merged.get("acceptance")
-    if isinstance(acc, dict) and inherited is not None:
-        # The selector narrows whatever `run` is current, so it stays valid when `run` changes.
-        merged["acceptance"] = {
-            "failure_exit_codes": inherited["failure_exit_codes"],
-            "agent_select": inherited["agent_select"],
-            **acc,
-        }
     return merged
+
+
+def _resolve_acceptance(written: object, profile: Profile) -> object:
+    """The acceptance field by field (0.38.0): each one the project doesn't write is the
+    profile's, `run` and `timeout_s` included, so writing `agent_whole` copies nothing.
+
+    The selector narrows whatever `run` is current, so it stays valid when `run` changes. What
+    only the profile declares stays out (`resolve_defences` reads the driver's instructions), and
+    so does what only the person writes, which a profile never declares. Without a `run` written
+    or given by the profile, the load says so; a `run` written as `null`, which the schema
+    admits, is a `run` not written.
+    """
+    inherited: dict[str, object] = {}
+    if profile.acceptance is not None:
+        inherited = profile.acceptance.model_dump(
+            mode="json",
+            exclude={"driver_hints", *_PROFILE_ONLY_ACCEPTANCE, *PERSON_ONLY_ACCEPTANCE},
+        )
+    if written is None:
+        return inherited
+    if not isinstance(written, dict):
+        return written
+    given = {key: value for key, value in written.items() if (key, value) != ("run", None)}
+    merged = {**inherited, **given}
+    if "run" not in merged:
+        raise ConfigError(missing_acceptance_run_message(profile.name))
+    return merged
+
+
+def missing_acceptance_run_message(profile: str) -> str:
+    """Why an acceptance without `run` doesn't load: its profile gives none to inherit."""
+    return (
+        f"Falta acceptance.run: el perfil {profile} no declara aceptación. Escribe en lictor.json "
+        "la orden que la ejecuta y deja un JUnit en {out}; lo demás de acceptance se queda."
+    )
 
 
 # Where `{source}` is expanded, and how (ADR-0027, point 2); anywhere else it is refused.
@@ -562,6 +584,7 @@ RUN_FIELDS = (
     "agent_fix",
     "agent",
     "max_skipped",
+    "budget_s",
 )
 
 
@@ -811,8 +834,7 @@ def _left_to_validate(parsed: dict[str, object], refused: Sequence[str]) -> dict
     again by pydantic: the keys that no longer exist and each field refused (`section.key`).
 
     The rest of a section stays, so a wrong value beside a refused field is told in the same
-    error. A section left empty goes whole: its `acceptance` would lack `run` only because the
-    person wrote nothing else in it.
+    error. A section left empty goes whole: the person wrote nothing else in it.
     """
     left = {
         key: value for key, value in parsed.items() if key not in ("agent_commands", "conventions")
@@ -1195,9 +1217,12 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # So are the blind spots a person accepts: only the reports read them (ADR-0015).
     # The budget is each invocation's own: a resume may bring another (S61). The selector of the
     # agent's loop decides nothing, and one that selects nothing is found mid-run: fixing it
-    # mustn't keep the run from resuming. Nor do the agent's turn limits change what a green
-    # proves: whoever sees a cut call in a pause raises its role's and resumes; the journal keeps
-    # each call's limit, so the report stays exact.
+    # mustn't keep the run from resuming. Nor does whether the agent runs the whole acceptance
+    # (0.38.0): the verification runs it all the same. Nor do the agent's turn limits change what
+    # a green proves: whoever sees a cut call in a pause raises its role's and resumes; the
+    # journal keeps each call's limit, so the report stays exact. Nor does the suite's budget
+    # (0.38.0): it never changes what a green proves, and whoever sees it warned mid-run adjusts
+    # it and resumes.
     project = config.model_dump(
         mode="json",
         exclude={
@@ -1205,7 +1230,8 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "retention": True,
             "blind_spots": True,
             "limits": {"budget"},
-            "acceptance": {"agent_select"},
+            "acceptance": {"agent_select", "agent_whole", "budget_s"},
+            "controls": {"__all__": {"budget_s"}},
         },
     )
     return {"config": project, "defences": resolved}

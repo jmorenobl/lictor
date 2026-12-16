@@ -1,6 +1,6 @@
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal, Self
@@ -29,6 +29,7 @@ from lictor.domain.controls import (
     allowed_by,
     complexity_limit_message,
     reader_problems,
+    stage_problems,
 )
 from lictor.domain.generated import generated_problem
 from lictor.domain.hints import (
@@ -303,6 +304,21 @@ def needs_plugins_message() -> str:
     )
 
 
+def agent_whole_message() -> str:
+    """Why a profile can't declare `acceptance.agent_whole`: only the person writes it (0.38.0)."""
+    return (
+        "Un perfil no puede declarar acceptance.agent_whole: si el agente ejecuta la aceptación "
+        "entera lo decide la persona en su lictor.json."
+    )
+
+
+# The fields of the acceptance only the person writes, each with why a profile can't: the profile
+# refuses them, and its dump never brings them to a project, which would look written (0.38.0).
+PERSON_ONLY_ACCEPTANCE: Final[Mapping[str, Callable[[], str]]] = {
+    "agent_whole": agent_whole_message,
+}
+
+
 def agent_commands_message() -> str:
     """Why `lictor.json` can't list the agent's commands: they come from the controls (F83)."""
     return (
@@ -344,12 +360,32 @@ def survey_message() -> str:
     )
 
 
-class AcceptanceConfig(BaseModel):
-    """Configuración de la suite de aceptación (L3) que decide el proyecto."""
+BUDGET_DESCRIPTION = (
+    "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla "
+    "por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el "
+    "informe lo cuenta. Solo `lictor check`, con el trabajo cerrado, ejecuta otra vez lo que pasa "
+    "de él y falla si las dos ejecuciones pasan. Menor que timeout_s, que es lo único que corta: "
+    "al menos el doble de la mediana que da report.md."
+)
+
+
+def _check_budget(owner: str, budget_s: int | None, timeout_s: int) -> None:
+    """A budget the timeout would never let show is no budget."""
+    if budget_s is not None and budget_s >= timeout_s:
+        msg = (
+            f"{owner} declara budget_s={budget_s}, que no es menor que su timeout_s={timeout_s}: "
+            "el corte llegaría antes de que el presupuesto se viera. Baja budget_s o sube timeout_s"
+        )
+        raise ValueError(msg)
+
+
+class AcceptanceChange(BaseModel):
+    """La aceptación tal como la escribe la persona: lo que no escribe sale del perfil, campo a
+    campo (0.38.0), `run` incluido; sin perfil que lo dé, la carga lo pide."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    run: str = Field(min_length=1)
+    run: str | None = Field(default=None, min_length=1)
     timeout_s: int = Field(default=600, gt=0)
     failure_exit_codes: list[int] = Field(default=[1], min_length=1)
     # The driver's instructions, only when the profile declares none (ADR-0020): `resolve_defences`
@@ -360,6 +396,13 @@ class AcceptanceConfig(BaseModel):
     # it: the verification runs the whole acceptance. A project that writes its own `acceptance`
     # inherits the profile's unless it writes another, or `null` to go without.
     agent_select: str | None = None
+    # Inherited from the profile like every other field; checked against the timeout once
+    # resolved, where `timeout_s` is the one that applies (`AcceptanceConfig`).
+    budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
+    # Whether the implementer checks its work with the whole acceptance too (0.38.0). False takes
+    # it out of its commands and its tools, only when it has an order for its scenario: the
+    # verification runs it anyway. Only the person writes it, never a profile.
+    agent_whole: bool = True
 
     @model_validator(mode="after")
     def _validate_agent_select(self) -> Self:
@@ -403,10 +446,23 @@ class AcceptanceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_junit_out(self) -> Self:
+        if self.run is None:
+            return self
         split_command(self.run, "acceptance")
         if "{out}" not in self.run:
             msg = "La sección acceptance debe incluir '{out}' en run: ahí deja su informe JUnit"
             raise ValueError(msg)
+        return self
+
+
+class AcceptanceConfig(AcceptanceChange):
+    """Configuración de la suite de aceptación (L3) que decide el proyecto, ya resuelta."""
+
+    run: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_budget(self) -> Self:
+        _check_budget("La aceptación", self.budget_s, self.timeout_s)
         return self
 
 
@@ -415,6 +471,18 @@ class ProfileAcceptance(AcceptanceConfig):
 
     # The plugins its driver can't do without, each with how a person adds it (ADR-0015).
     needs_plugins: dict[str, str] = Field(default_factory=dict)
+    # Never written by a profile, and never dumped: a profile's acceptance always lets it.
+    agent_whole: bool = Field(default=True, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_person_only(cls, data: object) -> object:
+        """What only the person writes is their bet, never a profile's."""
+        if isinstance(data, dict):
+            for name, message in PERSON_ONLY_ACCEPTANCE.items():
+                if name in data:
+                    raise ValueError(message())
+        return data
 
 
 class SurveyAdvice(BaseModel):
@@ -740,6 +808,7 @@ class CommandControlConfig(BaseModel):
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
+    budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -754,6 +823,7 @@ class CommandControlConfig(BaseModel):
             raise ValueError(msg)
         _check_min_score(self.id, self.report, self.min_score)
         _check_max_skipped(self.id, self.report, self.max_skipped)
+        _check_budget(f"El control '{self.id}'", self.budget_s, self.timeout_s)
         if (self.report in COMPLEXITY_REPORTS) != (self.limit is not None):
             raise ValueError(complexity_limit_message(self.id, self.report))
         return self
@@ -866,6 +936,7 @@ def domain_control(control: CommandControlConfig | ReaderControlConfig) -> Contr
         limit=control.limit,
         grants_agent=control.agent,
         max_skipped=control.max_skipped,
+        budget_s=control.budget_s,
         **_shared(control),
     )
 
@@ -988,6 +1059,7 @@ class ControlChange(BaseModel):
     agent_fix: str | None = Field(default=None, min_length=1, description=AGENT_FIX_DESCRIPTION)
     limit: int | None = Field(default=None, gt=0, description=LIMIT_DESCRIPTION)
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
+    budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -1328,6 +1400,18 @@ class Profile(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _validate_no_run_stage(self) -> Self:
+        """No profile declares a control of the run's end (amendment of 0.38.0 of ADR-0007): it
+        would change what every project's greens were verified with, unwritten by the person."""
+        for control in self.controls:
+            if control.stage == "run":
+                raise ValueError(
+                    f"El perfil {self.name} declara el control '{control.id}' con stage 'run': "
+                    "solo la persona lo decide, en su lictor.json."
+                )
+        return self
+
+    @model_validator(mode="after")
     def _validate_needs_can_be_listed(self) -> Self:
         needs = self.acceptance.needs_plugins if self.acceptance is not None else {}
         if needs and not self.verification.plugins_command:
@@ -1478,6 +1562,14 @@ class LictorConfig(ProjectDefences):
         return self
 
     @model_validator(mode="after")
+    def _validate_stages(self) -> Self:
+        """What can't run at the run's end (amendment of 0.38.0 of ADR-0007)."""
+        problems = stage_problems([domain_control(control) for control in self.controls])
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+    @model_validator(mode="after")
     def _validate_api_base(self) -> Self:
         """`api.base` is what the API control compares with: without one it decides nothing, and
         a reference that doesn't resolve would stop a run for it (M3 of 0.20.0)."""
@@ -1511,8 +1603,8 @@ class LictorFile(ProjectDefences):
     """lictor.json tal como lo escribe la persona: lo que no escribe sale del perfil al cargar.
 
     Una clave escrita sustituye entera la del perfil, salvo `controls`, que son cambios por `id`
-    sobre los del perfil (`ControlChange`), y `paths`, que se escribe clave a clave
-    (`PathsChange`).
+    sobre los del perfil (`ControlChange`), y `paths` y `acceptance`, que se escriben clave a
+    clave (`PathsChange`, `AcceptanceChange`).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -1526,7 +1618,7 @@ class LictorFile(ProjectDefences):
     blind_spots: BlindSpotsConfig = Field(default_factory=BlindSpotsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     paths: PathsChange | None = None
-    acceptance: AcceptanceConfig | None = None
+    acceptance: AcceptanceChange | None = None
     controls: list[ControlChange] = Field(default_factory=list)
     verification: ProjectVerification = Field(default_factory=ProjectVerification)
     agent_tools: list[str] | None = None

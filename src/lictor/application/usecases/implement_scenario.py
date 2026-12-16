@@ -50,6 +50,7 @@ from lictor.domain.model import (
 )
 from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
+    AcceptanceCost,
     filled,
     forbidden_rule,
     greens_rule,
@@ -57,6 +58,7 @@ from lictor.domain.prompt_lists import (
     loop_rule,
     person_tests_rule,
     suppressions_rule,
+    whole_rule,
 )
 from lictor.domain.removal import remove_text
 from lictor.domain.rules import error_for_agent
@@ -114,6 +116,10 @@ class ImplementScenarioRequest:
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
     # The acceptance narrowed to this scenario's test, for the agent's loop, or None.
     scenario_check: str | None = None
+    # How long the last whole acceptance of the run took (0.38.0), and whether the person lets
+    # the agent run it (`acceptance.agent_whole`): both only change what the prompt says.
+    acceptance_ms: AcceptanceCost = None
+    agent_whole: bool = True
     # What its verification has due, which its process gets too (ADR-0026): the greens and its
     # scenario. None: the variable is neither set nor inherited.
     due: Sequence[str] | None = None
@@ -262,7 +268,7 @@ class ImplementScenario:
             "{regla_verdes}": greens_rule(len(request.green_ids), "implement")
             + guarded_rule(request.guarded_ids),
             "{regla_tests_persona}": person_tests_rule(request.person_tests),
-            "{bucle}": loop_rule(request.scenario_check, request.failed_at == "acceptance"),
+            "{bucle}": _loop(request),
             **agent_command_lines(
                 tools.call_rules(request.allowed_tools, files),
                 request.check_commands,
@@ -282,6 +288,13 @@ class ImplementScenario:
             ),
         }
         return filled(template, replacements)
+
+
+def _loop(request: ImplementScenarioRequest) -> str:
+    """What the implementer runs while it works, and what the whole acceptance costs."""
+    after = request.failed_at == "acceptance"
+    check, cost = request.scenario_check, request.acceptance_ms
+    return whole_rule(cost, request.agent_whole, check, after) or loop_rule(check, after, cost)
 
 
 def _error_block(request: ImplementScenarioRequest) -> str:
