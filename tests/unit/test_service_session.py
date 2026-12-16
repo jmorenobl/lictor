@@ -2,6 +2,7 @@
 starts lazily, resets or restarts between commands, stops everything when it closes, retries a
 start once with new ports, and tells a command why its service isn't there."""
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -237,3 +238,66 @@ def test_what_the_session_puts_over_each_service_reaches_it(tmp_path: Path) -> N
         gate.before("db")
 
     assert env.host.launches[0].env == {"TMPDIR": "/t/x", "LICTOR_SERVICE_API_PORT_HTTP": "40000"}
+
+
+class _TimedRunner(FakeRunner):
+    """A runner whose commands take time on the session's clock: `takes[word]` seconds for each
+    command whose first word is `word`."""
+
+    def __init__(self, now: list[float], takes: dict[str, float]) -> None:
+        super().__init__()
+        self.now = now
+        self.takes = takes
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> CommandOutput:
+        self.now[0] += self.takes.get(cmd[0], 0.0)
+        return super().run(cmd, cwd, timeout_s, env, stdin)
+
+
+def _timed_session(
+    tmp_path: Path, service: Service, runner: _TimedRunner, now: list[float]
+) -> ServiceSession:
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    return ServiceSession(
+        _env(service, runner=runner),
+        SessionPlan([service], PLAN, tmp_path, tmp_path / "step"),
+        clock=lambda: now[0],
+        sleep=sleep,
+    )
+
+
+def test_a_start_is_measured_from_its_launch_to_its_ready(tmp_path: Path) -> None:
+    now = [0.0]
+    runner = _TimedRunner(now, {"ready": 0.25})
+    failed = CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0)
+    runner.queue_response(failed)
+    runner.queue_response(failed)
+    session = _timed_session(tmp_path, API_RESET, runner, now)
+
+    session.before("db")
+    session.close()
+
+    # Three tries of 0.25 s, and the two waits of 0.5 s between them.
+    assert session.uses == (ServiceUse("api", starts=1, start_ms=1750),)
+
+
+def test_a_reset_is_measured_by_what_it_took(tmp_path: Path) -> None:
+    now = [0.0]
+    runner = _TimedRunner(now, {"reset": 0.75})
+    session = _timed_session(tmp_path, API_RESET, runner, now)
+
+    for consumer in PLAN:
+        session.before(consumer.id)
+        session.after(consumer.id)
+    session.close()
+
+    assert session.uses == (ServiceUse("api", starts=1, resets=1, reset_ms=750),)
