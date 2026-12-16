@@ -562,6 +562,7 @@ RUN_FIELDS = (
     "agent_fix",
     "agent",
     "max_skipped",
+    "budget_s",
 )
 
 
@@ -1197,7 +1198,8 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # agent's loop decides nothing, and one that selects nothing is found mid-run: fixing it
     # mustn't keep the run from resuming. Nor do the agent's turn limits change what a green
     # proves: whoever sees a cut call in a pause raises its role's and resumes; the journal keeps
-    # each call's limit, so the report stays exact.
+    # each call's limit, so the report stays exact. Nor does the suite's budget (0.38.0): it never
+    # changes what a green proves, and whoever sees it warned mid-run adjusts it and resumes.
     project = config.model_dump(
         mode="json",
         exclude={
@@ -1205,7 +1207,8 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "retention": True,
             "blind_spots": True,
             "limits": {"budget"},
-            "acceptance": {"agent_select"},
+            "acceptance": {"agent_select", "budget_s"},
+            "controls": {"__all__": {"budget_s"}},
         },
     )
     return {"config": project, "defences": resolved}

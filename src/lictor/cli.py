@@ -581,6 +581,7 @@ def check(
                         run=config.acceptance.run,
                         timeout_s=config.acceptance.timeout_s,
                         failure_exit_codes=tuple(config.acceptance.failure_exit_codes),
+                        budget_s=config.acceptance.budget_s,
                     ),
                     levels=[lvl.strip() for lvl in level.split(",")] if level else None,
                     control_ids=control or None,
@@ -645,6 +646,7 @@ def _check_output(check: CheckProjectResult, only_here: Collection[str]) -> list
     """
     lines = [f"{added.sentence}." for added in check.added]
     failures = {failure.id: failure for failure in check.failures}
+    budgets = _budget_output(check)
     for entry in check.controls:
         name = entry.control.id
         stage = " (solo en check)" if name in only_here else ""
@@ -652,13 +654,23 @@ def _check_output(check: CheckProjectResult, only_here: Collection[str]) -> list
         shown = _check_lines(name, stage, entry, check.controls)
         if isinstance(entry.outcome, Executed) and name in failures:
             shown = _with_failure(shown, failures[name], entry.outcome.ran, entry.outcome)
-        lines += [*shown, *_waiting_output(entry)]
+        lines += [*shown, *budgets.get(name, []), *_waiting_output(entry)]
     if check.acceptance is not None:
         shown = _acceptance_lines(check)
         if ACCEPTANCE_ID in failures:
             shown = _with_failure(shown, failures[ACCEPTANCE_ID], check.acceptance.ran, None)
-        lines += shown
+        lines += [*shown, *budgets.get(ACCEPTANCE_ID, [])]
     return lines
+
+
+def _budget_output(check: CheckProjectResult) -> dict[str, list[str]]:
+    """What went above its budget, under its control's line (0.38.0); one that failed by it
+    already says both runs in its failure."""
+    return {
+        over.control_id: [f"  ⚠ {line}"]
+        for over in check.over_budget
+        if (line := over.line()) is not None
+    }
 
 
 def _waiting_output(entry: ControlEntry) -> list[str]:

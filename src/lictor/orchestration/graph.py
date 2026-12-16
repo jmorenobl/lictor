@@ -24,6 +24,7 @@ from lictor.application.ports import (
     Clock,
     EventLog,
     Executor,
+    ReportReaders,
     SpecSource,
     Vcs,
     VerificationCommands,
@@ -207,6 +208,7 @@ from lictor.domain.model import (
     RoleModels,
     Scenario,
     ScenarioId,
+    TestCaseResult,
     TurnLimits,
 )
 from lictor.domain.open_findings import (
@@ -233,6 +235,7 @@ from lictor.domain.person_tests import (
 from lictor.domain.progress import api_start_record
 from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.proof_level import proof_record
+from lictor.domain.pyramid import pyramid_of, pyramid_record
 from lictor.domain.refactor import (
     Added,
     Measure,
@@ -288,6 +291,7 @@ from lictor.domain.rules import (
     collateral_candidates,
     guarded_quarantine_note,
     integrated_files,
+    map_test_cases_to_scenarios,
     nothing_pending_reason,
     path_within,
     paths_only_a_person_can_change,
@@ -304,6 +308,7 @@ from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
 from lictor.domain.stages import ResultBranch, committed_greens, final_reason, with_sentence
 from lictor.domain.unexecuted import UNEXECUTED, UNREAD_BY_PROFILE, unexecuted_record
+from lictor.domain.verdicts import report_cases
 
 
 def merge_dict(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[str, Any]:
@@ -603,6 +608,10 @@ class GraphContext:
     generated: Generated = NO_GENERATED  # new files only, and their generators (ADR-0024)
     # The harness's paths, computed from HEAD when the run's preconditions are checked (P3).
     harness: HarnessClosure | None = None
+    # What reads the JUnit reports of the verified step, for the measured pyramid at the end,
+    # and the acceptance's suite budget, kept with each run of it (0.38.0).
+    readers: ReportReaders | None = None
+    acceptance_budget_s: int | None = None
 
     @property
     def refactor(self) -> bool:
@@ -874,6 +883,8 @@ class _GraphNodes:
                 # What still waits, and what the probe's second run held (ADR-0026).
                 "person_waits": state.get("person_waits") or {},
                 "waited_at_end": held_at_end(state.get("assertion_probe")),
+                # The layers of the last verification that passed, measured (0.38.0).
+                **self._pyramid(state),
             },
         )
         self.ctx.event_log.append(event)
@@ -882,6 +893,35 @@ class _GraphNodes:
                 BuildReportRequest(project_root=self.ctx.project_root, run_id=state["run_id"])
             )
         return {"exit_code": code, "exit_reason": reason}
+
+    def _pyramid(self, state: GraphState) -> dict[str, Any]:
+        """The pyramid of the verified step's JUnit reports: every JUnit control a layer, and the
+        acceptance on top, by scenario as the verification maps them (0.38.0). It only reads;
+        a run with no verification that passed has none."""
+        step, readers = state.get("verified_step"), self.ctx.readers
+        if not step or readers is None:
+            return {}
+        verified = self.ctx.project_root / step
+        reports: dict[str, tuple[TestCaseResult, ...]] = {}
+        for control in self.ctx.controls:
+            if control.report == "junit":
+                found = report_cases(readers.junit.read(verified / f"control_{control.id}.xml"))
+                if found:
+                    reports[control.id] = tuple(found)
+        accepted = tuple(report_cases(readers.junit.read(verified / "acceptance.xml")))
+        if accepted:
+            reports[ACCEPTANCE_ID] = accepted
+        try:
+            mapped = map_test_cases_to_scenarios(
+                accepted,
+                [s["id"] for s in state.get("scenarios", [])],
+                self.ctx.map_link,
+                _scenario_files(state),
+            )
+        except DriverError:
+            mapped = {}  # the end's scenarios aren't those it verified: no scenario is named
+        pyramid = pyramid_of(reports, mapped)
+        return {} if pyramid is None else {"pyramid": pyramid_record(pyramid)}
 
     def _with_design(self, reason: str, design: Design, state: GraphState, *, told: bool) -> str:
         """The reason with what stays open of the design; a run that stopped before any work,
@@ -2219,7 +2259,7 @@ class _GraphNodes:
                     "ok": res.ok,
                     "failed_at": res.failed_at,
                     "controls": control_summaries(res),
-                    "acceptance": acceptance_record(res.acceptance),
+                    "acceptance": acceptance_record(res.acceptance, self.ctx.acceptance_budget_s),
                     "reverted_files": list(res.reverted_files),
                     "error": res.condensed_error,
                     "error_path": res.error_path,

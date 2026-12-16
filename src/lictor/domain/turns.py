@@ -82,6 +82,11 @@ class Turns:
         role.whole_acceptance += call.whole_acceptance
         role.subagents += call.subagent_turns
 
+    @property
+    def whole_acceptance_runs(self) -> int:
+        """How many times the agent ran the whole acceptance in its copy, every role's."""
+        return sum(role.whole_acceptance for role in self._by_role.values())
+
     def verified(self, role: str, scenario: str | None, attempt: int) -> None:
         """Note an attempt whose verification passed: a cut call of it wasn't lost."""
         self._verified.add((role, scenario, attempt))

@@ -4364,3 +4364,85 @@ def test_a_command_a_hook_rewrote_for_the_consolidation_pauses_with_its_remedies
     _assert_the_hooks_pause(paused)
     assert paused["resume_to"] == "consolidate"
     assert executor.calls[-1] == "consolidation"
+
+
+# The suite's budget and the measured pyramid (0.38.0): a run never fails by time.
+
+
+class _SlowRunner(DynamicTestRunner):
+    """Every command takes 5 s, as far as the run can tell."""
+
+    def run(
+        self,
+        cmd: Any,
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        return replace(super().run(cmd, cwd, timeout_s, env), duration_ms=5_000)
+
+
+def _budget_run(
+    root: Path, *, budget_s: int | None
+) -> tuple[dict[str, Any], GraphContext, list[str]]:
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, _scenario: str | None, _count: int) -> None:
+        # The run's own temporary paths differ from one run to another, never by the budget.
+        prompts.append(re.sub(r"lictor-\w+/tools-\w+", "<tools>", task.prompt))
+
+    root.mkdir(parents=True)
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = _setup_test_environment(root, executor)
+    runner = _SlowRunner(root)
+    controls = [replace(c, budget_s=budget_s) for c in context.controls]
+    verify = VerifyAttempt(
+        vcs=context.vcs,
+        environment=PlainEnvironment(runner),
+        readers=all_readers(),
+        project_root=root,
+    )
+    context = replace(
+        context,
+        controls=controls,
+        verify_attempt=verify,
+        readers=all_readers(),
+        acceptance_budget_s=budget_s,
+        build_report=BuildReport(context.event_log),
+    )
+    return _run_to_the_end(context, "20261216-100000-0001"), context, prompts
+
+
+def test_a_run_with_everything_above_its_budget_ends_in_0_and_says_it(tmp_path: Path) -> None:
+    final, context, _ = _budget_run(tmp_path / "r", budget_s=1)
+
+    assert final["exit_code"] == 0
+    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
+    events = context.event_log.events(run_id="20261216-100000-0001")
+    verified = [e for e in events if e.type == VERIFY_FINISHED]
+    assert verified
+    assert all(e.data["controls"]["unit"]["budget_s"] == 1 for e in verified)
+    assert all(e.data["acceptance"]["budget_s"] == 1 for e in verified if e.data["acceptance"])
+    report = (tmp_path / "r" / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **Por encima del presupuesto de la suite**: acceptance" in report
+    assert "## Pirámide de tests" in report
+    assert "| acceptance (arriba) | 2 |" in report
+
+
+def test_without_the_field_the_journal_and_the_prompts_are_those_of_before(
+    tmp_path: Path,
+) -> None:
+    """A project that writes nothing new: no `budget_s` anywhere, the same prompts; only
+    `run.finished` gains the measured pyramid, which feeds the report's new section."""
+    plain, plain_context, plain_prompts = _budget_run(tmp_path / "a" / "p", budget_s=None)
+    _, _, budget_prompts = _budget_run(tmp_path / "b" / "p", budget_s=1)
+
+    assert plain["exit_code"] == 0
+    journal = (tmp_path / "a" / "p" / ".lictor" / "journal.jsonl").read_text(encoding="utf-8")
+    assert "budget_s" not in journal
+    assert plain_prompts == budget_prompts
+    events = plain_context.event_log.events(run_id="20261216-100000-0001")
+    finished = next(e for e in events if e.type == "lictor.run.finished.v1")
+    pyramid = finished.data["pyramid"]
+    assert [layer["control"] for layer in pyramid["layers"]] == ["acceptance"]  # unit has none
+    assert pyramid["by_scenario"]["scenarios"] == 2

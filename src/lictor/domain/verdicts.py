@@ -419,3 +419,42 @@ def enforce_min_score(verdict: Verdict, score: Score | None, minimum: float | No
         return verdict
     what = "La cobertura" if isinstance(score, CoverageScore) else "La puntuación de mutación"
     return Failed(f"{what}, {describe_score(score)}, no llega al mínimo de {floor} %")
+
+
+# The suite's budget (0.38.0): the seconds a command should take. It says; only `timeout_s` cuts.
+
+_MS_PER_S = 1000
+
+
+def over_budget(duration_ms: int, budget_s: int | None) -> bool:
+    """Whether a run took longer than its budget; without one, nothing is ever over."""
+    return budget_s is not None and duration_ms > budget_s * _MS_PER_S
+
+
+def budget_seconds(duration_ms: int) -> str:
+    """A duration in whole seconds, as the budget's lines say it: `41 s`."""
+    return f"{round(duration_ms / _MS_PER_S)} s"
+
+
+def budget_reason(first_ms: int, second_ms: int, budget_s: int) -> str:
+    """Why a control that passed fails by time: both its runs, against its budget."""
+    return (
+        f"Pasó de su presupuesto de la suite en dos ejecuciones: {budget_seconds(first_ms)} y "
+        f"{budget_seconds(second_ms)} de {budget_s} s"
+    )
+
+
+def enforce_budget(
+    verdict: Verdict, first_ms: int, second_ms: int | None, budget_s: int | None
+) -> Verdict:
+    """Fail a control that passed and took longer than its budget twice in a row.
+
+    One run above it is noise as often as not (the same code varies 1.9 times between runners), so a
+    second run decides; without one nothing changes. A control that already failed keeps its own
+    reason: time is never what a failure says when something else failed.
+    """
+    if isinstance(verdict, Failed) or second_ms is None or budget_s is None:
+        return verdict
+    if over_budget(first_ms, budget_s) and over_budget(second_ms, budget_s):
+        return Failed(budget_reason(first_ms, second_ms, budget_s))
+    return verdict

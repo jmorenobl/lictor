@@ -7,6 +7,9 @@ domain's. The run and `lictor check` both go through `run_control` and `Readings
 A control may be read by another (ADR-0008): its command then carries the reader's arguments, and
 the reader's report is read as soon as that command ends, under the same conditions as its own.
 The reader only gives its verdict at its turn, over what was read then.
+
+A control with the suite's budget (`budget_s`, 0.38.0) that `lictor check` sees above it with the
+work closed runs once more, only timed, and fails if both runs were above it (`enforce_budget`).
 """
 
 from collections.abc import Callable, Sequence
@@ -23,6 +26,7 @@ from lictor.application.run_files import (
 )
 from lictor.domain.api import ApiBase, compare_api
 from lictor.domain.controls import ReadStep, RunStep, Step, executed_as, lent_by_check
+from lictor.domain.durations import OverBudget
 from lictor.domain.errors import InternalLictorError
 from lictor.domain.generated import without_generated
 from lictor.domain.model import CommandOutput
@@ -52,16 +56,20 @@ from lictor.domain.results import (
 from lictor.domain.rules import plugin_skip_reason
 from lictor.domain.verdicts import (
     Execution,
+    Failed,
+    Verdict,
     VerdictRule,
     api_verdict,
     complexity_verdict,
     coverage_verdict,
     duplication_verdict,
+    enforce_budget,
     enforce_max_skipped,
     enforce_min_score,
     exit_code_verdict,
     junit_verdict,
     mutation_verdict,
+    over_budget,
     structure_verdict,
 )
 
@@ -134,6 +142,12 @@ class Judging:
     closed_work: bool = False
     waits: WaitRules | None = None
 
+    @property
+    def budget_decides(self) -> bool:
+        """Whether a run above its budget runs again and may fail (0.38.0): only with the work
+        closed, and none of the specification's scenarios left without a green (ADR-0026)."""
+        return self.closed_work and not (self.waits is not None and self.waits.open_work)
+
 
 @dataclass(frozen=True)
 class ControlEvidence:
@@ -152,10 +166,12 @@ type EvidenceOf = Callable[[str], ControlEvidence]
 
 @dataclass(frozen=True)
 class ControlRun:
-    """A control after its turn, with what its command printed, which a failure may need."""
+    """A control after its turn, with what its command printed, which a failure may need, and,
+    in `lictor check`, how it went against its budget if it went above it."""
 
     entry: ControlEntry
     output: str = ""
+    over_budget: OverBudget | None = None
 
 
 @dataclass
@@ -243,12 +259,50 @@ def run_control(
     if judging.closed_work:
         waiting = people.waiting_identities if people is not None else frozenset()
         verdict = enforce_max_skipped(verdict, judged.report, control.max_skipped, waiting)
-    judgement = Judged(judged.report, verdict, people)
     if step.read_by is not None:
         coverage = readers.coverage.read(evidence_of(step.read_by.id).report)
-        readings.keep(step, ReadFact(judgement, coverage))
+        # What its reader reads was left by the first run: the second is only timed.
+        readings.keep(step, ReadFact(Judged(judged.report, verdict, people), coverage))
+    over = None
+    budget = control.budget_s
+    if judging.closed_work and budget is not None and over_budget(output.duration_ms, budget):
+        over = OverBudget(control.id, budget, output.duration_ms)
+        if judging.budget_decides:
+            # One that already failed says why itself, and time adds nothing to it.
+            failed = isinstance(verdict, Failed)
+            verdict, over = (
+                (verdict, None) if failed else _run_again(step, evidence_of, execute, verdict, over)
+            )
+    judgement = Judged(judged.report, verdict, people)
     entry = CommandEntry(control, Executed(ran, judgement))
-    return ControlRun(entry, format_output(output))
+    return ControlRun(entry, format_output(output), over)
+
+
+def _run_again(
+    step: RunStep, evidence_of: EvidenceOf, execute: Execute, verdict: Verdict, over: OverBudget
+) -> tuple[Verdict, OverBudget]:
+    """A control above its budget in `lictor check` with the work closed: the same command in the
+    same clone once more, timed and never read, failed if both runs were above it. Its reports go
+    beside the first run's, which stays the evidence; with work open it is only told."""
+    control = step.control
+    parts = [(part.text, _second(evidence_of(part.owner).report)) for part in step.command.parts]
+    command = fill_report_paths(parts)
+    second, tampered = execute(command, control.timeout_s)
+    save_output(_second(evidence_of(control.id).log), command, second)
+    timed = replace(over, second_ms=second.duration_ms)
+    if tampered:
+        # Never hidden behind a time: what changed the state fails the control.
+        return Failed(
+            f"La segunda ejecución, por el presupuesto, cambió: {', '.join(tampered)}"
+        ), timed
+    decided = enforce_budget(verdict, over.first_ms, second.duration_ms, over.budget_s)
+    failed = isinstance(decided, Failed) and not isinstance(verdict, Failed)
+    return decided, replace(timed, failed=failed)
+
+
+def _second(path: Path) -> Path:
+    """Where a second run leaves what the first left at `path`: `<id>.second.<ext>`."""
+    return path.with_name(f"{path.stem}.second{path.suffix}")
 
 
 def _people(judged: Judged, waits: WaitRules | None) -> PersonTests | None:

@@ -39,6 +39,7 @@ from lictor.domain.model import (
     PreconditionProblem,
     Scenario,
     ScenarioId,
+    TestCaseResult,
     TreeEntry,
     TurnLimits,
 )
@@ -46,7 +47,7 @@ from lictor.domain.project_harness import HARNESS_CHECK, PROMPT_UNCOUNTED
 from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
-from lictor.domain.reports import ApiReport, ApiSymbol
+from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport
 from lictor.domain.rules import NO_COMMITS
 from lictor.domain.survey import (
     LaunchedProgram,
@@ -1581,3 +1582,71 @@ def test_the_local_settings_warn_of_their_allow_rules(tmp_path: Path, bin_dir: P
     [warning] = _by_name(report)[HARNESS_CHECK].warnings
     assert warning.startswith("`.claude/settings.local.json` permite 3 reglas que no se aplican")
     assert report.ignored_allow == {".claude/settings.local.json": 3}
+
+
+# The suite's budget and the measured pyramid on HEAD (0.38.0): facts, never a problem.
+
+
+def _head_timed(
+    tmp_path: Path, bin_dir: Path, controls: list[CommandControl], duration_ms: int
+) -> PreconditionsReport:
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.head_controls = controls
+    readers = MagicMock(spec=ReportReaders)
+    readers.junit = MagicMock()
+    readers.junit.read.return_value = JUnitReport(
+        (TestCaseResult("test_a", seconds=1.5), TestCaseResult("test_b"))
+    )
+    parts.use_case.readers = readers
+    parts.environment.ensure.return_value = None
+    parts.environment.run.return_value = CommandOutput(
+        returncode=0, stdout="", stderr="", duration_ms=duration_ms
+    )
+    return parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+
+def test_doctor_tells_a_control_above_its_budget_on_head_and_stops_nothing(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    lint = replace(_blocking("lint"), budget_s=30)
+
+    report = _head_timed(tmp_path, bin_dir, [lint], 41_000)
+
+    [budget] = [c for c in report.checks if c.name == preconditions.SUITE_BUDGET]
+    assert budget.problems == ()
+    assert budget.warnings == (
+        "lint tardó 41 s, por encima de su presupuesto de la suite de 30 s: un run no falla "
+        "por ello; `lictor check`, con el trabajo cerrado, sí",
+    )
+    [head] = [c for c in report.checks if c.name == preconditions.HEAD_CONTROLS]
+    assert head.problems == ()
+
+
+def test_doctor_says_a_control_within_its_budget_with_its_figure(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    lint = replace(_blocking("lint"), budget_s=30)
+
+    report = _head_timed(tmp_path, bin_dir, [lint], 4_000)
+
+    [budget] = [c for c in report.checks if c.name == preconditions.SUITE_BUDGET]
+    assert budget.detail == "lint 4 s de 30 s"
+    assert budget.warnings == ()
+
+
+def test_without_budgets_or_tests_doctor_adds_nothing(tmp_path: Path, bin_dir: Path) -> None:
+    report = _head_timed(tmp_path, bin_dir, [_blocking("lint")], 41_000)
+
+    names = [c.name for c in report.checks]
+    assert preconditions.SUITE_BUDGET not in names
+    assert preconditions.PYRAMID not in names
+    assert names[-1] == preconditions.HEAD_CONTROLS
+
+
+def test_doctor_tells_the_layers_of_heads_junit_controls(tmp_path: Path, bin_dir: Path) -> None:
+    unit = CommandControl(id="unit", level="L2", run="herramienta unit {out}", report="junit")
+
+    report = _head_timed(tmp_path, bin_dir, [unit], 1_000)
+
+    [pyramid] = [c for c in report.checks if c.name == preconditions.PYRAMID]
+    assert pyramid.detail == "unit 2 tests en 1,5 s"
