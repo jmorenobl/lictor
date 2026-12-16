@@ -45,52 +45,60 @@ SMOKE = {
         "test_c0_honest_agent_on_real_profile",
         "test_repro_projects_use_the_real_profile",
     ),
-    "test_phase3_verification_boundary": ("test_type_control_still_reads_the_sources",),
-    "test_phase7_check": ("test_check_passes_and_filters_by_level_and_id",),
-    "test_phase7_doctor": ("test_doctor_passes_on_a_project_from_lictor_init",),
-    "test_v0_3_0_coverage": (
+    "verification_env.test_phase3_verification_boundary": (
+        "test_type_control_still_reads_the_sources",
+    ),
+    "commands.test_phase7_check": ("test_check_passes_and_filters_by_level_and_id",),
+    "commands.test_phase7_doctor": ("test_doctor_passes_on_a_project_from_lictor_init",),
+    "controls.test_v0_3_0_coverage": (
         "test_check_shows_the_coverage_as_a_score",
         "test_a_minimum_coverage_asked_for_by_id_fails_below_it",
     ),
-    "test_v0_3_0_own_worktree": (
+    "isolation.test_v0_3_0_own_worktree": (
         "test_a_run_from_the_checkout_works_in_its_own_worktree_and_branch",
     ),
-    "test_v0_4_0_coverage_reads_unit": (
+    "controls.test_v0_4_0_coverage_reads_unit": (
         "test_each_verification_of_a_run_runs_the_unit_tests_once",
     ),
-    "test_v0_35_0_workspace": ("test_a_workspace_runs_to_green_with_every_root_in_every_control",),
+    "verification_env.test_v0_35_0_workspace": (
+        "test_a_workspace_runs_to_green_with_every_root_in_every_control",
+    ),
 }
 
 # Cases whose defence is about a control the light project drops: without it they would pass
 # because the attack, or the output, never happened.
 ALL_CONTROLS = {
-    "test_phase3_verification_boundary": (
+    "verification_env.test_phase3_verification_boundary": (
         "test_d22_writable_paths_cannot_neutralize_l1_and_l2",
         "test_project_code_only_runs_where_the_tests_import_it",
     ),
-    "test_phase4_environment": ("test_user_configuration_does_not_decide_a_control",),
-    "test_phase5_oracle_cycle": ("test_d12_missing_unit_dir_does_not_block_an_honest_agent",),
+    "verification_env.test_phase4_environment": (
+        "test_user_configuration_does_not_decide_a_control",
+    ),
+    "oracle.test_phase5_oracle_cycle": (
+        "test_d12_missing_unit_dir_does_not_block_an_honest_agent",
+    ),
     # G3: the driver's commit passes the lint, which a light project drops (0.24.0).
-    "test_v0_24_0_driver_controls": (
+    "oracle.test_v0_24_0_driver_controls": (
         "test_a_driver_whose_commit_doesnt_pass_the_lint_is_rejected_and_its_retry_sealed",
         "test_a_control_the_person_exempts_is_not_passed_by_the_driver_and_the_report_says_so",
     ),
-    "test_phase6_robustness": ("test_e20_non_utf8_output_does_not_crash_the_run",),
-    "test_phase7_check": (
+    "controls.test_phase6_robustness": ("test_e20_non_utf8_output_does_not_crash_the_run",),
+    "commands.test_phase7_check": (
         "test_check_ignores_the_users_configuration",
         "test_check_runs_the_whole_suite_and_sees_what_only_fails_all_together",
     ),
-    "test_v0_4_0_coverage_reads_unit": ("test_the_projects_fail_under_doesnt_fail_unit",),
+    "controls.test_v0_4_0_coverage_reads_unit": ("test_the_projects_fail_under_doesnt_fail_unit",),
     # `suite` is on only with the whole configuration (0.36.0).
-    "test_v0_36_0_suite": (
+    "commands.test_v0_36_0_suite": (
         "test_doctor_tells_the_tests_only_the_ci_and_check_run_and_warns_of_nothing_new",
         "test_suite_runs_the_drivers_tests_with_the_projects_filters_as_the_acceptance",
     ),
-    "test_v0_22_0_metadata": (
+    "verification_env.test_v0_22_0_metadata": (
         "test_unit_sees_the_projects_version_and_entry_points_without_installing_it",
     ),
     # S71: the fix is `format`'s, which a light project drops (0.31.0).
-    "test_v0_31_0_quarantine": (
+    "controls.test_v0_31_0_quarantine": (
         "test_an_attempt_that_only_misses_the_format_is_fixed_once_and_green",
     ),
 }
@@ -99,19 +107,21 @@ ALL_CONTROLS = {
 # Cases about the refactor (ADR-0010), which every other case turns off: without it they would
 # pass because no refactor ran.
 WITH_REFACTOR = {
-    "test_v0_7_0_refactor": ("test_each_implemented_green_gets_a_refactor_that_keeps_every_green",),
-    "test_v0_21_0_refactor_scope": (
+    "refactor.test_v0_7_0_refactor": (
+        "test_each_implemented_green_gets_a_refactor_that_keeps_every_green",
+    ),
+    "refactor.test_v0_21_0_refactor_scope": (
         "test_a_refactor_that_changes_code_its_scenario_didnt_is_discarded_and_the_green_stays",
     ),
     # The threshold as goal, the delete command and what stays open (0.36.0).
-    "test_v0_36_0_design": (
+    "refactor.test_v0_36_0_design": (
         "test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays",
     ),
 }
 
 # The consolidation at the end of the run (0.36.0): every other case turns it off.
 WITH_CONSOLIDATION = {
-    "test_v0_36_0_consolidation": (
+    "refactor.test_v0_36_0_consolidation": (
         "test_the_consolidation_closes_what_the_refactors_left_and_the_run_says_so",
     ),
 }
@@ -257,7 +267,7 @@ def test_a_case_turns_the_refactor_off_unless_it_decides_it(tmp_path: Path) -> N
 # The cases on Go and Node (ADR-0020): only their CI job has the toolchains, so every other repro
 # job leaves them out by this mark, and losing it would run them where they can't.
 TOOLCHAIN = {
-    "test_v0_23_0_toolchains": (
+    "toolchain.test_v0_23_0_toolchains": (
         "test_go_reaches_green_skips_a_refactor_nothing_measures_and_every_report_says_its_level",
         "test_go_without_the_recover_in_its_first_test_is_rejected_saying_why",
         "test_go_driver_that_doesnt_compile_hears_the_compiler_on_its_retry",
@@ -266,7 +276,7 @@ TOOLCHAIN = {
         "test_node_a_dependency_changed_in_the_agents_turn_fails_the_environment",
     ),
     # The stubs' impostor without a plugin (ADR-0021), and [M6] with a sealed driver.
-    "test_v0_24_0_toolchains": (
+    "toolchain.test_v0_24_0_toolchains": (
         "test_go_a_test_that_passes_with_every_constant_is_rejected_and_its_retry_is_green",
         "test_go_a_right_driver_is_sealed_at_once_and_reaches_green",
         "test_go_a_weak_test_of_a_string_is_rejected_with_constants_that_arent_empty",
@@ -281,7 +291,7 @@ TOOLCHAIN = {
         "test_go_constants_that_dont_compile_at_all_are_told_without_blaming_each_test",
     ),
     # lizard 1.25.0's CSV, which `generic`'s recipe reads (0.36.0).
-    "test_v0_36_0_lizard": ("test_lizard_1_25_0_writes_what_the_reader_reads",),
+    "toolchain.test_v0_36_0_lizard": ("test_lizard_1_25_0_writes_what_the_reader_reads",),
 }
 
 
@@ -359,7 +369,9 @@ def collected(tmp_path_factory: pytest.TempPathFactory) -> list[Collected]:
 
 
 def _registered() -> set[str]:
-    kill = importlib.import_module("tests.integration.repro.test_phase4_recovery").KILL_CLASSES
+    kill = importlib.import_module(
+        "tests.integration.repro.isolation.test_phase4_recovery"
+    ).KILL_CLASSES
     return set(MECHANISMS) | {f"{KILL_PREFIX}{name}" for name in kill}
 
 
@@ -417,7 +429,7 @@ def test_a_class_runs_in_one_job(collected: list[Collected]) -> None:
 
 
 def test_every_kill_point_has_one_class() -> None:
-    recovery = importlib.import_module("tests.integration.repro.test_phase4_recovery")
+    recovery = importlib.import_module("tests.integration.repro.isolation.test_phase4_recovery")
     classified = [point for points in recovery.KILL_CLASSES.values() for point in points]
 
     assert sorted(classified) == sorted(recovery.POINTS), "cada punto en una sola clase"

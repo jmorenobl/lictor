@@ -28,7 +28,7 @@ from tests.integration.repro.harness import (
     run_worktree,
     write,
 )
-from tests.integration.repro.test_phase4_recovery import (
+from tests.integration.repro.isolation.test_phase4_recovery import (
     ALL_GREEN,
     RESUME_TIMEOUT_S,
     _command,

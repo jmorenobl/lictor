@@ -43,7 +43,7 @@ from tests.integration.repro.harness import (
 )
 from tests.integration.repro.mechanisms import KILL_PREFIX
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 RUNNER = Path(__file__).with_name("kill_runner.py")
 REACH_TIMEOUT_S = 120
 RESUME_TIMEOUT_S = 180

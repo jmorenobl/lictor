@@ -5,7 +5,7 @@ Every repro case belongs to one class, the mechanism it proves end to end, and s
 cell in a pull request, and every other case of the class is `exhaustive` (the repro `conftest`
 marks them), so it runs every night and before a release, never in a PR. A matrix gives each of
 its cells a class with `cells`. The kill matrix's classes are `KILL_CLASSES`
-(`test_phase4_recovery.py`), prefixed by `kill/`.
+(`isolation/test_phase4_recovery.py`), prefixed by `kill/`.
 
 A class is a line here, which a review sees. `test_repro_layers.py` fails, in every gate and by
 count, if a case has no class or more than one, if a class isn't here or has no case, or if a class
