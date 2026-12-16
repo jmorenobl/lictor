@@ -34,7 +34,7 @@ The CI gives the green. Locally, run what fails fast, once; never the whole of `
 - **Closing a change, once** (about 2.5 min):
   ```bash
   uv run lictor check --level L1,L2,L4     # lint, format, types, unit, architecture, coverage without repro, audit, secrets
-  uv run pytest tests -n auto -q -m smoke  # the 8 cases with the whole configuration of `lictor init`
+  uv run pytest tests -n auto -q -m smoke  # the 10 cases with the whole configuration of `lictor init`
   ```
 - **Repro:** only the exact case (`uv run pytest <node id>`), to reproduce a failure of the CI. The files sit in a directory per mechanism family (`tests/integration/repro/<family>/`), each file whole where most of its cases belong: a directory is neither every case of an area nor cheap to run, so there is still no «repro of the area».
 
