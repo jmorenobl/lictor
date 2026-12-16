@@ -7,7 +7,7 @@ of `test_cli_conflict.py`; the repro cases prove the same end to end.
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
@@ -364,3 +364,31 @@ def test_status_names_the_person_tests_that_still_wait() -> None:
     none = StatusView("r1", [], {"status": {}}, RunProgress(), frozenset(), 3, 2)
     assert cli._status_payload(none, [])["person_tests"] == []
     assert not any(line.startswith("Tests de la persona") for line in describe_status(none))
+
+
+def _with_run_stage(vcs: object, values: dict[str, Any]) -> str:
+    runtime = SimpleNamespace(graph_context=SimpleNamespace(vcs=vcs))
+    return cli._with_run_stage_failure(cast(Any, runtime), "En pausa.", values)
+
+
+def test_a_later_pause_tells_the_failure_of_the_runs_end_over_heads_tree() -> None:
+    """0.38.0: a pause after `verify_run` says what failed at the run's end, once, while HEAD
+    keeps the tree it was checked over; over another tree it says nothing of it."""
+    record = {"head": "h1", "tree": "t1", "blocked": ["lint"], "reasons": {}, "step": "s"}
+    vcs = SimpleNamespace(get_head_sha=lambda: "h1", get_tree=lambda _rev: "t1")
+
+    told = _with_run_stage(vcs, {"run_stage": record})
+
+    assert told.startswith("En pausa.")
+    assert told.count("Falla lint") == 1
+    assert _with_run_stage(vcs, {"run_stage": record, "x": 1}) == told
+    moved = SimpleNamespace(get_head_sha=lambda: "h2", get_tree=lambda _rev: "t2")
+    assert _with_run_stage(moved, {"run_stage": record}) == "En pausa."
+
+
+def test_a_pause_without_the_runs_end_asks_git_nothing() -> None:
+    class _NoGit:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(name)
+
+    assert _with_run_stage(_NoGit(), {"status": {}}) == "En pausa."

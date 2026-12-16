@@ -206,6 +206,52 @@ def test_a_stage_that_doesnt_exist_is_refused(tmp_path: Path) -> None:
         load_config(path)
 
 
+def test_unit_and_coverage_may_run_at_the_runs_end(tmp_path: Path) -> None:
+    """Amendment of 0.38.0 of ADR-0007: the person writes it, as `check`."""
+    path = _with_controls(
+        tmp_path, [{"id": "unit", "stage": "run"}, {"id": "coverage", "stage": "run"}]
+    )
+
+    stages = {c.id: c.stage for c in load_config(path).controls}
+
+    assert (stages["unit"], stages["coverage"]) == ("run", "run")
+
+
+def test_an_attempt_reader_of_a_run_control_is_refused(tmp_path: Path) -> None:
+    path = _with_controls(tmp_path, [{"id": "unit", "stage": "run"}])
+
+    with pytest.raises(ConfigError, match=r"pon 'coverage' también en run") as raised:
+        load_config(path)
+    assert raised.value.exit_code == int(ExitCode.PRECONDITION)
+
+
+def test_the_api_control_at_the_runs_end_is_refused_at_load(tmp_path: Path) -> None:
+    """D6: every attempt is judged with it; at the run's end it would judge none."""
+    path = _with_controls(tmp_path, [{"id": "api", "stage": "run"}])
+
+    with pytest.raises(ConfigError, match=r"no puede correr al final del run") as raised:
+        load_config(path)
+    assert raised.value.exit_code == int(ExitCode.PRECONDITION)
+
+
+def test_no_profile_declares_a_control_of_the_runs_end() -> None:
+    """Amendment of 0.38.0, point 9: it would change every project's greens unwritten."""
+    raw = json.loads((DEFAULT_PROFILES_DIR / "python-uv.json").read_text("utf-8"))
+    raw["controls"][0]["stage"] = "run"
+
+    with pytest.raises(ValueError, match=r"solo la persona lo decide"):
+        Profile.model_validate(raw)
+
+
+def test_a_stage_of_the_runs_end_changes_the_fingerprint(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "r").mkdir()
+    attempt = _with_controls(tmp_path / "a", [{"id": "types"}])
+    at_end = _with_controls(tmp_path / "r", [{"id": "types", "stage": "run"}])
+
+    assert _fingerprint(attempt) != _fingerprint(at_end)
+
+
 def test_the_stage_of_a_control_enters_the_fingerprint(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "c").mkdir()

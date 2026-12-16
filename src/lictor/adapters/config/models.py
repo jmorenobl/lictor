@@ -29,6 +29,7 @@ from lictor.domain.controls import (
     allowed_by,
     complexity_limit_message,
     reader_problems,
+    stage_problems,
 )
 from lictor.domain.generated import generated_problem
 from lictor.domain.hints import (
@@ -1328,6 +1329,18 @@ class Profile(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _validate_no_run_stage(self) -> Self:
+        """No profile declares a control of the run's end (amendment of 0.38.0 of ADR-0007): it
+        would change what every project's greens were verified with, unwritten by the person."""
+        for control in self.controls:
+            if control.stage == "run":
+                raise ValueError(
+                    f"El perfil {self.name} declara el control '{control.id}' con stage 'run': "
+                    "solo la persona lo decide, en su lictor.json."
+                )
+        return self
+
+    @model_validator(mode="after")
     def _validate_needs_can_be_listed(self) -> Self:
         needs = self.acceptance.needs_plugins if self.acceptance is not None else {}
         if needs and not self.verification.plugins_command:
@@ -1475,6 +1488,14 @@ class LictorConfig(ProjectDefences):
     @model_validator(mode="after")
     def _validate_readers(self) -> Self:
         _check_readers(self.controls)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_stages(self) -> Self:
+        """What can't run at the run's end (amendment of 0.38.0 of ADR-0007)."""
+        problems = stage_problems([domain_control(control) for control in self.controls])
+        if problems:
+            raise ValueError("\n".join(problems))
         return self
 
     @model_validator(mode="after")

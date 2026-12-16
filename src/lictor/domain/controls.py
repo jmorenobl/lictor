@@ -18,7 +18,7 @@ from lictor.domain.errors import ConfigError
 from lictor.domain.model import ScenarioId
 from lictor.domain.reports import ReportFormat
 from lictor.domain.rules import minimum_text, missing_plugin
-from lictor.domain.stages import ATTEMPT, CHECK, Stage
+from lictor.domain.stages import ATTEMPT, CHECK, RUN, Stage, stage_rank
 from lictor.domain.verdicts import VerdictRule
 
 ControlMode = Literal["block", "measure"]
@@ -680,7 +680,7 @@ def reader_problems(controls: Sequence[Control]) -> list[str]:
             problems.append(_reads_no_junit(reader, read))
         elif place[read.id] > place[reader.id]:
             problems.append(_reads_ahead(reader, read))
-        elif reader.stage == ATTEMPT and read.stage == CHECK:
+        elif stage_rank(reader.stage) < stage_rank(read.stage):
             problems.append(_reads_where_it_doesnt_run(reader, read))
     counts = Counter(reader.reads for reader in readers)
     for read_id, count in counts.items():
@@ -723,12 +723,45 @@ def _reads_ahead(reader: ReaderControl, read: CommandControl) -> str:
     )
 
 
+_WHEN: Mapping[Stage, str] = {
+    ATTEMPT: "corre en cada intento",
+    RUN: "corre al final del run",
+    CHECK: "solo corre en lictor check",
+}
+
+
 def _reads_where_it_doesnt_run(reader: ReaderControl, read: CommandControl) -> str:
     return (
-        f"El control '{reader.id}' corre en cada intento y lee la ejecución de '{read.id}', que "
-        f"solo corre en lictor check: pon '{reader.id}' también en check "
-        f'({{"id": "{reader.id}", "stage": "check"}}), quítalo o dale un run propio.'
+        f"El control '{reader.id}' {_WHEN[reader.stage]} y lee la ejecución de '{read.id}', que "
+        f"{_WHEN[read.stage]}: pon '{reader.id}' también en {read.stage} "
+        f'({{"id": "{reader.id}", "stage": "{read.stage}"}}), quítalo o dale un run propio.'
     )
+
+
+def stage_problems(controls: Sequence[Control]) -> list[str]:
+    """What can't run at the run's end (amendment of 0.38.0 of ADR-0007): empty if nothing.
+
+    The API control compares with the run's base and judges every attempt: the attempt's
+    warning, the implementer's mode, the seal's interface and the refactor's comparison read it.
+    """
+    return [
+        f"El control '{control.id}' compara la API pública con la base del run y cada intento "
+        "se juzga con él: no puede correr al final del run. Déjalo en `attempt`."
+        for control in controls
+        if isinstance(control, CommandControl) and control.report == "api" and control.stage == RUN
+    ]
+
+
+def run_selection(controls: Sequence[Control]) -> tuple[str, ...]:
+    """What the check at the run's end runs: the `run` controls, and the `attempt` control a
+    `run` reader reads, which runs there with the reader's arguments. Never a `check` one."""
+    run_ids = [control.id for control in controls if control.stage == RUN]
+    read = {
+        control.reads
+        for control in controls
+        if isinstance(control, ReaderControl) and control.stage == RUN
+    }
+    return tuple(c.id for c in controls if c.id in run_ids or (c.id in read and c.stage == ATTEMPT))
 
 
 # What command the read control runs, which depends only on the configuration, on where it is
@@ -816,15 +849,20 @@ def executed_as(command: EffectiveCommand, ran: bool) -> str | None:
     return f"{command.control.id} se ejecutó como: {command.configured}\n{REPORT_PATHS_NOTE}"
 
 
-def lent_by_check(command: EffectiveCommand) -> str | None:
-    """How `lictor check` marks a control that ran with the arguments of a `check` reader.
+def lent_by_reader(command: EffectiveCommand) -> str | None:
+    """How `lictor check` marks a control that ran with the arguments of a reader of a later
+    moment: a `check` reader, or a `run` one (amendment of 0.38.0).
 
-    Its run in each attempt didn't have them, so a failure here may be one the run never saw.
-    The caller only asks for a control that ran: a skipped one ran with nothing.
+    Its run in each attempt didn't have them, so a failure here may be one the attempts never
+    saw. The caller only asks for a control that ran: a skipped one ran with nothing.
     """
     reader = command.reader
-    if reader is None or reader.stage != CHECK:
+    if reader is None or reader.stage == ATTEMPT:
         return None
+    if reader.stage == RUN:
+        if command.control.stage != ATTEMPT:
+            return None
+        return f" (con los argumentos de {reader.id}, que corre al final del run)"
     return f" (con los argumentos de {reader.id}, que solo corre en check)"
 
 

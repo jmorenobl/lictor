@@ -979,6 +979,8 @@ def run_outcome(
     reasons: dict[str, str],
     excluded: Mapping[str, str] | None = None,
     same_as_red: Sequence[str] = (),
+    *,
+    run_blocked: bool = False,
 ) -> tuple[int, str]:
     """Return the exit code of a run that reached the end, and the reason for it.
 
@@ -989,7 +991,9 @@ def run_outcome(
     person's assertion (0.33.0) comes before all of them: the run never reaches its end while a
     test is left to assert and unasked. What a person then didn't assert ends it with 10, after
     11 and 30, and every exit names it. A quarantine whose Then failed every time as at the red
-    (`same_as_red`, S69) tells the person to look at the driver.
+    (`same_as_red`, S69) tells the person to look at the driver. A blocking control of the run's
+    end that fails (`run_blocked`, amendment of 0.38.0 of ADR-0007) turns only the 0 into 20:
+    11 > 30 > 10 > 20 > 0. The final reason tells it, with any code.
     """
     held = excluded_for(excluded, "held")
     to_assert = to_assert_left(excluded, status)
@@ -1008,7 +1012,10 @@ def run_outcome(
             f"{_declared_driver_note(kept)}{_same_as_red_note(kept, same_as_red)}{note}{told} "
             f"{_REPORT_DETAIL}"
         )
-    return _finished_outcome(status, told, note)
+    code, reason = _finished_outcome(status, told, note)
+    if run_blocked and code == int(ExitCode.OK):
+        return int(ExitCode.RUN_CONTROL), reason
+    return code, reason
 
 
 def _finished_outcome(status: Mapping[str, str], told: str, note: str) -> tuple[int, str]:

@@ -2881,3 +2881,24 @@ def test_an_unlinked_test_names_every_scenario_it_is_named_after() -> None:
         "El test test_iva_001_iva_002 lleva el ID de IVA-001, IVA-002 en el nombre, pero no "
         "ejecuta ningún escenario del Gherkin: enlázalo con su escenario"
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "reasons", "excluded", "code"),
+    [
+        pytest.param({"A": "green"}, {}, {}, 20, id="0-becomes-20"),
+        pytest.param({"A": "quarantined"}, {"A": "intentos agotados"}, {}, 30, id="30-stays"),
+        pytest.param({"A": "quarantined"}, {"A": "spec_conflict"}, {}, 11, id="11-stays"),
+        pytest.param({"A": "pending"}, {}, {"A": "to_assert"}, 10, id="10-stays"),
+    ],
+)
+def test_a_failure_of_the_runs_end_turns_only_the_0_into_20(
+    status: dict[str, str], reasons: dict[str, str], excluded: dict[str, str], code: int
+) -> None:
+    """11 > 30 > 10 > 20 > 0 (amendment of 0.38.0 of ADR-0007); the reason doesn't change."""
+    blocked = run_outcome(status, reasons, excluded, run_blocked=True)
+    passed = run_outcome(status, reasons, excluded)
+
+    assert blocked[0] == code
+    assert blocked[1] == passed[1]
+    assert passed[0] == (0 if code == 20 else code)

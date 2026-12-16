@@ -363,7 +363,10 @@ ejecutar, y el run lo salta.
      tests de todos; y el de cualquier papel cuando «Turnos del agente» de `report.md` avisa de
      llamadas cerca de su límite. Cambiarlo no impide reanudar un run en pausa.
    - **Cuándo corre cada control** (`stage`). Por defecto, `"attempt"`: en cada intento de un
-     run, y el agente recibe su fallo. Con `"stage": "check"` el run no lo ejecuta y solo corre en
+     run, y el agente recibe su fallo. Con `"stage": "run"` no corre en los intentos: el run lo
+     ejecuta una vez cuando termina, sobre su último HEAD, y si falla sale con 20 sin culpar a
+     ningún escenario. Propón `run` para un control lento que nunca falla en los intentos (`report.md`
+     lo sugiere cuando lo mide). Con `"stage": "check"` el run no lo ejecuta y solo corre en
      `lictor check`. Propón `check` cuando el agente no necesita ver el fallo para corregir su
      trabajo: porque el control es demasiado lento para cada intento, o porque el agente no
      puede cambiar lo que comprueba (las dependencias, por ejemplo). Lo que el agente tiene que

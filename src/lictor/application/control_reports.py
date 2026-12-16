@@ -22,7 +22,7 @@ from lictor.application.run_files import (
     save_output,
 )
 from lictor.domain.api import ApiBase, compare_api
-from lictor.domain.controls import ReadStep, RunStep, Step, executed_as, lent_by_check
+from lictor.domain.controls import ReadStep, RunStep, Step, executed_as, lent_by_reader
 from lictor.domain.errors import InternalLictorError
 from lictor.domain.generated import without_generated
 from lictor.domain.model import CommandOutput
@@ -270,7 +270,7 @@ def lent_note(step: Step, entry: ControlEntry) -> str | None:
     """The mark of a control that ran with a `check` reader's arguments, if it ran at all."""
     if not isinstance(step, RunStep) or not isinstance(entry.outcome, Executed):
         return None
-    return lent_by_check(step.command)
+    return lent_by_reader(step.command)
 
 
 @dataclass(frozen=True)

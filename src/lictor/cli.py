@@ -164,6 +164,7 @@ from lictor.domain.run_branches import (
     uncommitted_left_out,
     unseen_commits_note,
 )
+from lictor.domain.run_stage import run_stage_failed_ids
 from lictor.domain.run_standing import (
     Awaiting,
     LeftoversKnown,
@@ -183,6 +184,7 @@ from lictor.domain.run_standing import (
     standing_note,
     unlinked_note,
 )
+from lictor.domain.stages import run_stage_failed, with_sentence
 from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
 from lictor.domain.verdicts import Passed
@@ -1092,7 +1094,12 @@ def _paused_stop(
     extra: dict[str, Any] | None = None,
 ) -> int:
     """Tell and record why a run paused, with the conflict its driver was sealed with (N1) and
-    what the person decided on it, and rebuild `report.md`, which the reason points to (P5)."""
+    what the person decided on it, and rebuild `report.md`, which the reason points to (P5).
+
+    A pause after the check at the run's end tells its failure (0.38.0): a pause is no exit, and
+    names no control left unchecked, but what failed over HEAD's tree is already known.
+    """
+    reason = _with_run_stage_failure(runtime, reason, values)
     sealed, decision = values.get("sealed_conflict"), values.get("conflict_decision")
     # Recorded first: the terminal's line of the pause (`⏸`) heads what it says (M7).
     _record_stop(runtime, run_id, code, with_decided_conflict(reason, sealed, decision), extra)
@@ -1101,6 +1108,17 @@ def _paused_stop(
         BuildReportRequest(project_root=runtime.graph_context.project_root, run_id=run_id)
     )
     return code
+
+
+def _with_run_stage_failure(runtime: BootstrapResult, reason: str, values: Any) -> str:
+    """The reason with the failure of the run's end over HEAD's tree, if any: one rule,
+    `run_stage_failed_ids`. Without that check in the state, no question to git."""
+    record = values.get("run_stage") if values else None
+    if not record:
+        return reason
+    vcs = runtime.graph_context.vcs
+    failed = run_stage_failed_ids(record, vcs.get_tree(vcs.get_head_sha()))
+    return with_sentence(reason, run_stage_failed(failed)) if failed else reason
 
 
 def _finished_exit_code(values: Any) -> int:

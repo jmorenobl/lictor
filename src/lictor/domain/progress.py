@@ -76,6 +76,7 @@ from lictor.domain.results import (
 )
 from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
+from lictor.domain.stages import RUN_VERIFIED
 
 DRIVER_OWNER: Final[str] = "driver"
 
@@ -99,6 +100,7 @@ _NODE_TEXT: Final[Mapping[str, str]] = {
     "consolidate": "consolidar el diseño del trabajo",
     "verify_consolidation": "verificar la consolidación",
     "commit_consolidation": "confirmar la consolidación",
+    "verify_run": "comprobar los controles del final del run",
     "quarantine": "poner en cuarentena",
     "pause": "pausa",
     "assert_scenarios": "probar lo que queda por afirmar",
@@ -488,6 +490,7 @@ class RunProgress:
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
             CONSOLIDATED: self._consolidated,
+            RUN_VERIFIED: _run_verified,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
             CONFLICT_DECIDED: self._conflict_decided,
@@ -777,6 +780,24 @@ class RunProgress:
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
             f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
         ]
+
+
+def _run_verified(event: Event) -> list[str]:
+    """The check at the run's end (0.38.0): a line per control, ✓ or ✗ with why."""
+    raw = event.data.get("reasons")
+    reasons = raw if isinstance(raw, Mapping) else {}
+    lines = []
+    for control_id, recorded in recorded_controls(event.data.get("controls")).items():
+        if control_id in reasons:
+            lines.append(f"✗ Final del run: {control_id}, {reasons[control_id]}.")
+            continue
+        took = (
+            f", {duration_text(recorded.ran.duration_ms)}"
+            if isinstance(recorded, RecordedExecuted)
+            else ""
+        )
+        lines.append(f"✓ Final del run: {control_id}{took}.")
+    return lines
 
 
 @dataclass(frozen=True)
