@@ -19,8 +19,6 @@
   "tests/integration/repro/test_phase1_agent_contract.py::test_environment_down_at_start_exits_40_with_the_reason": 0.152,
   "tests/integration/repro/test_phase2_diagnostics.py::test_d11_rejected_driver_is_told_which_test_is_missing": 15.258,
   "tests/integration/repro/test_phase2_diagnostics.py::test_d24_stale_report_does_not_hide_a_crashed_suite": 0.019,
-  "tests/integration/repro/test_phase2_diagnostics.py::test_d25_dirty_tree_exit_explains_itself": 0.1,
-  "tests/integration/repro/test_phase2_diagnostics.py::test_d25_invalid_spec_exit_names_the_file": 1.747,
   "tests/integration/repro/test_phase2_diagnostics.py::test_d30_failed_measure_control_is_recorded": 15.335,
   "tests/integration/repro/test_phase2_diagnostics.py::test_e11_red_rule_names_the_offender_and_only_it": 25.588,
   "tests/integration/repro/test_phase2_diagnostics.py::test_m4_every_attempt_keeps_its_own_report": 20.005,
