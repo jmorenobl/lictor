@@ -24,8 +24,10 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import IO, cast
 
+from lictor.adapters.runner import service_guard
 from lictor.adapters.runner.service_guard import DRAIN_GRACE_S
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import ServiceHandle, ServiceLaunch
@@ -33,6 +35,21 @@ from lictor.domain.errors import EnvironmentUnavailableError
 from lictor.domain.services import NotStarted, StopReport, StopStatus
 
 GUARD_MODULE = "lictor.adapters.runner.service_guard"
+# Where this process imports Lictor from: its site-packages once installed, or a source tree's
+# `src`, which an isolated interpreter wouldn't find by itself (`-I` ignores `PYTHONPATH`).
+_LICTOR_ROOT = Path(service_guard.__file__).resolve().parents[3]
+
+
+def guard_command() -> list[str]:
+    """The guard's command: this interpreter, isolated and without bytecode, importing Lictor
+    from where this process does."""
+    code = (
+        f"import sys; sys.path.insert(0, {str(_LICTOR_ROOT)!r}); "
+        f"from {GUARD_MODULE} import main; sys.exit(main())"
+    )
+    return [sys.executable, "-I", "-B", "-c", code]
+
+
 # How long the guard may take to say it started the service: an interpreter and one import.
 GUARD_HELLO_S = 10.0
 # How long the group has between SIGTERM and SIGKILL.
@@ -126,7 +143,7 @@ class SubprocessServiceHost:
         try:
             with err_path.open("wb") as err:
                 proc = subprocess.Popen(
-                    [sys.executable, "-I", "-m", GUARD_MODULE],
+                    guard_command(),
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=err,

@@ -18,8 +18,13 @@ from pathlib import Path
 
 import pytest
 
+import lictor
 from lictor.adapters.runner.capture import HEAD_BYTES, TAIL_BYTES
-from lictor.adapters.runner.service_host import GUARD_HELLO_S, GUARD_MODULE, SubprocessServiceHost
+from lictor.adapters.runner.service_host import (
+    GUARD_HELLO_S,
+    SubprocessServiceHost,
+    guard_command,
+)
 from lictor.application.ports import ServiceHandle, ServiceLaunch
 from lictor.domain.services import NotStarted
 
@@ -368,7 +373,7 @@ def test_two_services_from_two_threads_stop_one_at_a_time(
 
 def test_a_guard_whose_input_ends_before_its_order_starts_nothing(tmp_path: Path) -> None:
     done = subprocess.run(
-        [sys.executable, "-I", "-m", GUARD_MODULE],
+        guard_command(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         cwd=tmp_path,
@@ -382,7 +387,7 @@ def test_a_guard_whose_input_ends_before_its_order_starts_nothing(tmp_path: Path
 
 def test_a_guard_whose_order_is_not_one_starts_nothing(tmp_path: Path) -> None:
     done = subprocess.run(
-        [sys.executable, "-I", "-m", GUARD_MODULE],
+        guard_command(),
         input=b"no es json\n",
         capture_output=True,
         cwd=tmp_path,
@@ -468,3 +473,16 @@ def test_a_second_ctrl_c_during_the_close_leaves_each_guard_to_stop_its_service(
 
     assert _gone([*pids, *guards])
     assert all((place.here / "stop.ran").is_file() for place in places)
+
+
+def test_the_guard_imports_lictor_from_where_its_host_does(tmp_path: Path) -> None:
+    """A source tree run without installing it (Lictor verifying itself) has no `lictor` in the
+    interpreter's site-packages: the guard finds it all the same, isolated."""
+    command = guard_command()
+
+    assert command[:3] == [sys.executable, "-I", "-B"]
+    assert str(Path(lictor.__file__).resolve().parents[1]) in command[-1]
+    done = subprocess.run(
+        command, input=b"", capture_output=True, cwd=tmp_path, env={}, timeout=GONE_S, check=False
+    )
+    assert (done.returncode, done.stderr) == (0, b"")
