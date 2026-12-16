@@ -146,3 +146,55 @@ their first driver call (0,23 $ and 0,33 $, 1 min 30 s and 1 min 55 s), which ch
 in both the red then rejected HEAD's driver, so the repair call stays. Most of the time went to
 the red check's runs alone, which ran the whole acceptance (the plugin of `oracle.targets`
 selected by marks a project's `pytest_bdd_apply_tag` had removed): a separate fix.
+
+## Amendment for 0.38.1 (2026-12-16): an assertion is answered at a terminal
+
+In the real pass of 0.37.0 the orchestrating agent asserted a scenario with
+`--assert <ID> --yes`, without a terminal. It wasn't looking for a gap: Lictor told it to, twice
+(the pause said «with `--yes` without a terminal», and the refusal without a terminal said to
+launch it again with `--yes`), and the skill said it a third time. The commit, the event and the
+report then said «a person asserted», with git's identity, and nothing said that nobody had
+answered a question. Lictor asserted as a fact what it can't know, and its only check, whether
+the input is a terminal, was skipped by the option it recommended.
+
+**What Lictor knows.** It can't authenticate a person: neither git's identity, nor a terminal, nor
+an environment variable proves who decides. What it observes is how the answer arrived: someone
+answered the question at a terminal. That is what it records, and all it states.
+
+1. **An assertion is answered at a terminal.** `lictor run --assert` and `lictor register` show
+   what is asserted, test by test, and ask «¿Lo afirmas?» on stderr. Without a terminal in the
+   input they don't assert: exit 10, nothing written, and the pause goes on.
+2. **`--yes` no longer asserts**, with a terminal or without one. It replaces «(with `--yes`
+   without a terminal)» in point 4 and «it takes `--yes` to confirm without asking» in point 5.
+   The option is still recognised, hidden from the help, so that an agent with an older skill
+   hears why (10 and the reason) instead of «no such option». One rule with no cases where the
+   command would assert: there is no way to assert without answering. Where it wouldn't (with
+   `--no-assert`, or with nothing to assert) the option does nothing and isn't refused: refusing
+   it there would add exits of 10 that defend nothing. `--no-assert` asserts nothing, needs no
+   answer and doesn't change.
+3. **The record says the fact.** The decision carries `via` (`terminal`); `assertion.decided` and
+   `scenario.asserted` keep it; the commit carries `Lictor-Asserted-Via: terminal` beside
+   `Lictor-Asserted-By`, and its subject says «afirmado en un terminal». The texts say «afirmado
+   en un terminal, con la identidad X», never «la persona afirmó». A green with
+   `Lictor-Asserted-By` and no `Lictor-Asserted-Via` is told as «afirmado con la identidad X; sin
+   registro de cómo (anterior a la 0.38.1)»: Lictor neither rewrites it nor judges it. A decision
+   that asserts without saying how is no decision: the run pauses again. The resume guard still
+   looks at `Lictor-Asserted-By` alone. `status --json` gives `asserted: [{id, by, via}]` in
+   place of `asserted_by_person`.
+4. **No text of Lictor teaches `--yes`**, and a test holds it over the sources and the skill. The
+   pause speaks to whoever reads it, most often an agent: «Si eres un agente: no respondas a esta
+   pausa; enséñale esto a la persona y espera». The skill tells the agent to prepare the command
+   and wait for the person to launch it at their terminal.
+
+**What this doesn't settle.** A terminal is not a signature: an agent with a pseudo-terminal can
+answer. Under the premise of an agent that makes mistakes and doesn't look for gaps, what is
+needed is that the default way can't be taken by accident and that no text teaches it; the report
+says «Lictor registra cómo llegó la respuesta, no quién la dio». The decision on a sealed conflict
+(`--conflict`) has the same «never the orchestrating agent» and no confirmation; it creates no
+green Lictor didn't prove, and stays out of this amendment. The same `via` would fit it as is.
+
+**Not decided here: the form of an assertion without a terminal that the project allows.** Allowing
+it changes what an asserted green means, so it can't be the default. Jorge decided on 2026-12-16
+that it will exist: asked for by the person in `lictor.json` and marked on every green it makes,
+never told as answered at a terminal. Its form is the amendment of 0.38.2; the `via` of point 3
+leaves room for its second value.

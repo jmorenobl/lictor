@@ -341,11 +341,12 @@ def run_lictor(
 
     In production a normal checkout gets a worktree of its own (`run_from_checkout`); running
     in place is the same code with the git directory in one place instead of two, which the
-    linked-worktree cases of `test_v0_3_0_worktree.py` cover. `assertion` is what `--assert`,
-    `--no-assert` and `--yes` give, on a run paused for a person's assertion (0.33.0).
+    linked-worktree cases of `test_v0_3_0_worktree.py` cover. `assertion` is what `--assert` or
+    `--no-assert` give, on a run paused for a person's assertion (0.33.0), answered «y» at a
+    terminal through the seam of the answer (0.38.1).
     """
     answer = cli._Answer(None, assertion)
-    return _invoke(agent, lambda: cli._run_here(root, new, answer=answer))
+    return _invoke(agent, lambda: cli._run_here(root, new, answer=answer), at_a_terminal=True)
 
 
 def run_from_checkout(
@@ -366,13 +367,15 @@ def run_from_checkout(
     )
 
 
-def _invoke(agent: Agent, run: Callable[[], int]) -> Outcome:
+def _invoke(agent: Agent, run: Callable[[], int], *, at_a_terminal: bool = False) -> Outcome:
     def bootstrap(project_root: Path, **_kwargs: Any) -> BootstrapResult:
         return bootstrap_runtime(project_root, executor=agent.executor)
 
     outcome: Outcome
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(cli, "bootstrap_runtime", bootstrap)
+        if at_a_terminal:
+            patch.setattr(cli, "_asked_at_terminal", lambda: True)
         try:
             outcome = Outcome(run())
         except KeyboardInterrupt as exc:

@@ -16,7 +16,13 @@ from lictor.application.run_stage_report import RunStageReport
 from lictor.application.seal import hash_file, hash_tree
 from lictor.application.spec_history import by_register
 from lictor.domain.api import break_line, describe_api
-from lictor.domain.assertion import ASSERTION_DECIDED, SCENARIO_ASSERTED, AssertionDecision
+from lictor.domain.assertion import (
+    ASSERTION_DECIDED,
+    SCENARIO_ASSERTED,
+    AssertionDecision,
+    asserted_how,
+    how_note,
+)
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
     RELEASED_STUBS_NOTE,
@@ -810,9 +816,11 @@ def _journal_lines(damage: JournalDamage) -> list[str]:
 
 _RUNS_DIR = (".lictor", "runs")
 _BY_HAND_NOTE = (
-    "- *Un verde afirmado lleva `Lictor-Asserted-By`: lo afirmó esa persona, en la pausa del final "
-    "de un run o con `lictor register`. Uno sin esa marca ni `Lictor-Run` lo registró una persona "
-    "con git. La marca es informativa: cualquiera puede escribir trailers.*"
+    "- *Un verde afirmado lleva `Lictor-Asserted-By`, la identidad de git con la que se afirmó, y "
+    "desde la 0.38.1 `Lictor-Asserted-Via: terminal`: alguien respondió a la pregunta en un "
+    "terminal, en la pausa del final de un run o con `lictor register`. Lictor registra cómo llegó "
+    "la respuesta, no quién la dio. Uno sin esas marcas ni `Lictor-Run` lo registró alguien con "
+    "git. Las marcas son informativas: cualquiera puede escribir trailers.*"
 )
 _EVIDENCE_MATCHES = "- *`runs/` coincide con lo registrado en la bitácora.*"
 
@@ -961,14 +969,15 @@ def _no_commit_lines(sealed: Mapping[str, Any]) -> list[str]:
 
 
 def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | None:
-    """A green a person registered, in the three cases its trailers tell (0.33.0): asserted by
-    someone, with the run they asserted it in; by hand, without trailers; or Lictor's, None."""
+    """A green someone registered, in the cases its trailers tell (0.33.0): asserted, at a
+    terminal (0.38.1) or with nothing that says how (before it), with the run it was asserted in;
+    by hand, without trailers; or Lictor's, None. Never who gave the answer: Lictor can't know."""
     who = green.get("asserted_by")
     if who:
-        within = _asserted_within(green)
-        return (
-            f"- **{sid}**: afirmado por {who}{within} en `{commit[:12]}`; Lictor no lo ha probado"
-        )
+        via = green.get("asserted_via")
+        how, within = asserted_how(who, via), _asserted_within(green)
+        told = f"{how}{within} en `{commit[:12]}`{how_note(via)}"
+        return f"- **{sid}**: {told}; Lictor no lo ha probado"
     if green.get("by_lictor") is False:
         return f"- **{sid}**: registrado a mano en `{commit[:12]}`; Lictor no lo ha probado"
     return None
@@ -1728,7 +1737,7 @@ class BuildReport:
 
     @staticmethod
     def _on_scenario_asserted(ev: Event, info: dict[str, Any]) -> None:
-        """A green a person asserted at this run's pause (0.33.0): green, told apart, and who."""
+        """A green asserted at this run's pause (0.33.0): green, told apart, and how."""
         sid = ev.scenarioid
         commit = str(ev.data.get("commit", "-"))
         if not sid:
@@ -1737,9 +1746,11 @@ class BuildReport:
         if sid in info["scenarios"]:
             info["scenarios"][sid].update(status="green", commit=commit, asserted=True)
             info["conflicts"].scenario(sid, "verde")
+        via = ev.data.get("via")
+        how = asserted_how(ev.data.get("by"), via)
         info["by_hand"].append(
-            f"- **{sid}**: afirmado por {ev.data.get('by') or 'una persona'} en esta ejecución "
-            f"en `{commit[:12]}`; Lictor no lo ha probado: {ev.data.get('interface') or '-'}"
+            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}; Lictor no "
+            f"lo ha probado: {ev.data.get('interface') or '-'}"
         )
 
     @staticmethod

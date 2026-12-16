@@ -38,11 +38,12 @@ from lictor.application.run_files import (
     verification_tree,
     write_text,
 )
-from lictor.application.spec_history import ASSERTED_TRAILER, RUN_TRAILER
+from lictor.application.spec_history import ASSERTED_TRAILER, ASSERTED_VIA_TRAILER, RUN_TRAILER
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.application.waited_run import WaitedRun
 from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
+    Asserter,
     Moment,
     ProbedTest,
     asserted_body,
@@ -363,35 +364,39 @@ class AssertScenarios:
         self,
         probe: AssertionProbe,
         ids: Sequence[str],
-        identity: str,
+        asserter: Asserter,
         run_id: str,
         moment: Moment,
     ) -> str:
-        """One empty commit on HEAD registering what a person asserted, with what they read.
+        """One empty commit on HEAD registering what was asserted, with what was read, and how
+        the answer arrived (0.38.1).
 
         HEAD's tree is the probe's: the caller checks it, and the proved commit may sit between.
         """
         tests = [probe.tests[sid] for sid in ids]
         trailers: dict[str, str | list[str]] = {
             "Scenario": list(ids),
-            ASSERTED_TRAILER: identity,
+            ASSERTED_TRAILER: asserter.by,
+            ASSERTED_VIA_TRAILER: asserter.via,
             RUN_TRAILER: run_id,
         }
-        subject = registration_subject(list(ids), "afirmado por una persona")
+        subject = registration_subject(list(ids), asserter.subject())
         body = asserted_body(tests, probe.rev, moment)
         sha = self._commit(self.vcs.get_head_sha(), f"{subject}\n\n{body}", trailers)
-        self.announce_asserted(Registered(sha, run_id, moment), probe, ids, identity)
+        self.announce_asserted(Registered(sha, run_id, moment), probe, ids, asserter)
         return sha
 
     def announce_asserted(
-        self, registered: Registered, probe: AssertionProbe, ids: Sequence[str], identity: str
+        self, registered: Registered, probe: AssertionProbe, ids: Sequence[str], asserter: Asserter
     ) -> None:
-        """Tell the journal what the commit `sha` registered as asserted, with what the person
-        read, once per scenario; as `announce_proved`, again after a kill between both (N1)."""
+        """Tell the journal what the commit `sha` registered as asserted, with what was read and
+        how it was answered, once per scenario; as `announce_proved`, again after a kill between
+        both (N1)."""
         for test in (probe.tests[sid] for sid in ids):
             data = {
                 "commit": registered.sha,
-                "by": identity,
+                "by": asserter.by,
+                "via": asserter.via,
                 "test": test.test,
                 "passed_at": probe.rev,
                 "kind": test.kind,

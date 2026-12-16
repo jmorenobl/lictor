@@ -85,6 +85,8 @@ from lictor.domain.assertion import (
     assertion_verdict,
     awaited,
     awaiting_assertion,
+    confirmation,
+    confirmation_refusal,
     given_decision,
     last_asserted,
     unasked_note,
@@ -203,6 +205,8 @@ app = typer.Typer(
 )
 
 DEFAULT_CWD = Path(".")
+# The option is still recognised, so an agent with an older skill hears why, not «no such option».
+_YES_HELP = "Ya no afirma: una afirmación se responde en un terminal"
 
 
 def version_line(installed: str, direct_url: str | None) -> str:
@@ -880,7 +884,7 @@ def run(
     ] = False,
     yes: Annotated[
         bool,
-        typer.Option("--yes", help="Con --assert: confirmar sin preguntar lo que se afirma"),
+        typer.Option("--yes", help=_YES_HELP, hidden=True),
     ] = False,
     cwd: Annotated[
         Path,
@@ -1151,7 +1155,8 @@ def _finished_exit_code(values: Any) -> int:
 
 
 class _Assertion(NamedTuple):
-    """What `--assert`, `--no-assert` and `--yes` give a resume (0.33.0)."""
+    """What `--assert` and `--no-assert` give a resume (0.33.0), and whether the option that no
+    longer asserts came with them (0.38.1)."""
 
     asserted: tuple[str, ...] | None = None
     no_assert: bool = False
@@ -1310,7 +1315,7 @@ def _assertion_paused_again(runtime: BootstrapResult, state_snapshot: Any) -> in
 def _applied_assertion(
     decision: AssertionDecision | None, waiting: Sequence[ProbedTest], given: _Assertion | None
 ) -> AssertionDecision | int | None:
-    """The person's new assertion, confirmed; none given is none to apply."""
+    """The new assertion, answered at a terminal; none given is none to apply."""
     if decision is None or given is None:
         return decision
     return _confirmed_assertion(decision, waiting, yes=given.yes)
@@ -1319,18 +1324,42 @@ def _applied_assertion(
 def _confirmed_assertion(
     decision: AssertionDecision, waiting: Sequence[ProbedTest], *, yes: bool
 ) -> AssertionDecision | int:
-    """Show what the person asserts, each test with its why, and ask; without a terminal, only
-    `--yes` asserts (10 otherwise, nothing written)."""
+    """Show what is asserted, each test with its why, and ask at a terminal; without one, or
+    with the option that no longer asserts, 10 and nothing written (0.38.1)."""
     for test in waiting:
         if test.sid in decision.asserted:
             typer.echo(f"- Afirmas que {assertion_text(test.sid, test.test, test.kind)}.")
     declined = [test.sid for test in waiting if test.sid not in decision.asserted]
     if declined:
         typer.echo(f"Quedan sin afirmar: {', '.join(declined)}.")
-    if not decision.asserted or yes or _confirmed():
+    if not decision.asserted:
         return decision
+    if _answered_at_terminal(yes=yes):
+        return decision.answered("terminal")
     typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
     return int(ExitCode.PRECONDITION)
+
+
+def _answered_at_terminal(*, yes: bool) -> bool:
+    """Whether someone answered yes to the question at a terminal (0.38.1, ADR-0025).
+
+    The option that no longer asserts is refused before asking; so is an input that isn't a
+    terminal, where there is no one to ask. Each refusal says why on stderr."""
+    answer = None if yes else _asked_at_terminal()
+    kind = confirmation(terminal=answer is not None, yes=yes)
+    if kind != "ask":
+        typer.echo(f"Error: {confirmation_refusal(kind)}", err=True)
+        return False
+    return bool(answer)
+
+
+def _asked_at_terminal() -> bool | None:
+    """The answer to «¿Lo afirmas?» at a terminal; None without one in the input.
+
+    The question goes to stderr, so a redirected stdout doesn't hide it."""
+    if not sys.stdin.isatty():
+        return None
+    return typer.confirm("¿Lo afirmas?", default=False, err=True)
 
 
 def _recorded_assertion(
@@ -1892,7 +1921,7 @@ def register(
     ],
     yes: Annotated[
         bool,
-        typer.Option("--yes", help="Confirmar sin preguntar lo que se afirma"),
+        typer.Option("--yes", help=_YES_HELP, hidden=True),
     ] = False,
     cwd: Annotated[
         Path,
@@ -1943,9 +1972,10 @@ def register(
 
 
 def _register_planned(registering: RegisterScenarios, plan: RegistrationPlan, *, yes: bool) -> int:
-    """Register what the interface proved, said before asking; then what the person asserts.
+    """Register what the interface proved, said before asking; then what is asserted at a
+    terminal (0.38.1).
 
-    What is proved stays registered whatever the person answers: Lictor proved it (0.33.0).
+    What is proved stays registered whatever the answer: Lictor proved it (0.33.0).
     """
     proved = registering.register_proved(plan)
     if proved is not None:
@@ -1957,23 +1987,15 @@ def _register_planned(registering: RegisterScenarios, plan: RegistrationPlan, *,
         return 0
     for statement in plan.statements():
         typer.echo(f"- {statement}")
-    if not yes and not _confirmed():
+    if not _answered_at_terminal(yes=yes):
         typer.echo(f"No se ha afirmado nada: {', '.join(plan.unproved)}.", err=True)
         return int(ExitCode.PRECONDITION)
-    sha = registering.execute(plan)
+    sha = registering.execute(plan, "terminal")
     typer.echo(
-        f"Afirmados en {(sha or '')[:12]}: {', '.join(plan.unproved)}. "
-        "El informe los mostrará como afirmados por ti."
+        f"Afirmados en {(sha or '')[:12]}: {', '.join(plan.unproved)}. El informe los mostrará "
+        "como afirmados en un terminal, con tu identidad de git."
     )
     return 0
-
-
-def _confirmed() -> bool:
-    """Ask in a terminal; without one, refuse rather than assert on someone's behalf."""
-    if not sys.stdin.isatty():
-        typer.echo("Sin terminal para confirmarlo: vuelve a lanzarlo con --yes.", err=True)
-        return False
-    return typer.confirm("¿Lo afirmas?", default=False)
 
 
 @app.command()
@@ -2302,9 +2324,9 @@ def status(
             return 0
 
         run_id = current_run_file.read_text(encoding="utf-8").strip()
-        view, by_hand = _status_view(resolved_cwd, run_id, name=_run_name(resolved_cwd))
+        view, people = _status_view(resolved_cwd, run_id, name=_run_name(resolved_cwd))
         if as_json:
-            typer.echo(json.dumps(_status_payload(view, by_hand), indent=2))
+            typer.echo(json.dumps(_status_payload(view, people), indent=2))
         else:
             for line in describe_status(view):
                 typer.echo(line)
@@ -2350,10 +2372,10 @@ def _show_indexed_runs(main_root: Path, runs: list[RunEntry], *, as_json: bool) 
             continue
         verdict = resumption.resumption(run, facts) if run_standing(facts) == "goes_on" else None
         name = run.branch.removeprefix(RUN_BRANCH_PREFIX)
-        view, by_hand = _status_view(Path(run.worktree), run.run_id, verdict, name)
+        view, people = _status_view(Path(run.worktree), run.run_id, verdict, name)
         if as_json:
             payloads.append(
-                {"branch": run.branch, "worktree": run.worktree, **_status_payload(view, by_hand)}
+                {"branch": run.branch, "worktree": run.worktree, **_status_payload(view, people)}
             )
             continue
         if number:
@@ -2365,12 +2387,20 @@ def _show_indexed_runs(main_root: Path, runs: list[RunEntry], *, as_json: bool) 
         typer.echo(json.dumps({"runs": payloads}, indent=2))
 
 
+class _People(NamedTuple):
+    """The greens of people, for `status --json`: asserted, with the identity and how the answer
+    arrived (0.38.1), and registered by hand."""
+
+    by_hand: tuple[str, ...] = ()
+    asserted: tuple[dict[str, str | None], ...] = ()
+
+
 def _status_view(
     project_root: Path,
     run_id: str,
     verdict: Resumption | None = None,
     name: str | None = None,
-) -> tuple[StatusView, list[str]]:
+) -> tuple[StatusView, _People]:
     """Fold a run's checkpoint and journal, reading both without writing either.
 
     Whether an unfinished run can go on is `run`'s decision: a run of the index brings it
@@ -2394,34 +2424,38 @@ def _status_view(
     progress = RunProgress()
     for event in runtime.event_log.events(run_id=run_id):
         progress.observe(event)
-    asserted, by_hand = _greens_of_people(runtime)
+    asserted, people = _greens_of_people(runtime)
     view = StatusView(
         run_id=run_id,
         next_nodes=next_nodes,
         values=state_vals,
         progress=progress,
-        by_hand=frozenset(by_hand),
+        by_hand=frozenset(people.by_hand),
         asserted=asserted,
         max_attempts=runtime.config.limits.max_attempts,
         max_driver_attempts=runtime.config.limits.max_driver_attempts,
         resumption=verdict,
         name=name,
     )
-    return view, by_hand
+    return view, people
 
 
-def _greens_of_people(runtime: BootstrapResult) -> tuple[frozenset[str], list[str]]:
-    """The greens a person asserted, with or without its run (0.33.0), and those registered by
-    hand, whose commit lacks Lictor-Run. Informative: anyone can write a trailer."""
+def _greens_of_people(runtime: BootstrapResult) -> tuple[frozenset[str], _People]:
+    """The greens asserted, with or without their run (0.33.0), and those registered by hand,
+    whose commit lacks Lictor-Run. Informative: anyone can write a trailer."""
     records = runtime.spec_history.records()
-    asserted = frozenset(sid for sid, record in records.items() if record.asserted_by)
+    asserted = {sid: record for sid, record in records.items() if record.asserted_by}
     by_hand = sorted(
         sid for sid, record in records.items() if not record.by_lictor and sid not in asserted
     )
-    return asserted, by_hand
+    told = [
+        {"id": sid, "by": record.asserted_by, "via": record.asserted_via}
+        for sid, record in sorted(asserted.items())
+    ]
+    return frozenset(asserted), _People(tuple(by_hand), tuple(told))
 
 
-def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
+def _status_payload(view: StatusView, people: _People) -> dict[str, Any]:
     """The same as the text, for a program: the checkpoint's fields and the journal's counts."""
     values, progress = view.values, view.progress
     driver, refactor = progress.spend("driver"), progress.refactor_spend()
@@ -2461,8 +2495,10 @@ def _status_payload(view: StatusView, by_hand: list[str]) -> dict[str, Any]:
             # What turned each collateral green, or that the code already met it (0.36.0).
             "origins": {sid: origin.record() for sid, origin in progress.origins.items()},
         },
-        "registered_by_hand": by_hand,
-        "asserted_by_person": sorted(view.asserted),
+        "registered_by_hand": list(people.by_hand),
+        # Each asserted green with git's identity and how it was answered; `via` None before
+        # 0.38.1 (`Lictor-Asserted-Via` missing).
+        "asserted": list(people.asserted),
         "proof": proof_record(progress.proof) if progress.proof is not None else None,
         # What the run leaves out (0.33.0): held by a person on the driver's sealed conflict
         # (0.32.0), with 11 at the end, or sealed without, for a person to assert.

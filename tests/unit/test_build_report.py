@@ -2234,30 +2234,50 @@ def test_report_of_code_an_implementation_rewrote_before_the_base(tmp_path: Path
 
 
 def test_report_tells_the_three_cases_of_a_registered_green(tmp_path: Path) -> None:
-    """0.33.0: asserted by someone, with its run if it has one; by hand; or Lictor's."""
+    """0.33.0: asserted, with its run if it has one; by hand; or Lictor's. 0.38.1: asserted at a
+    terminal, or before 0.38.1 with nothing that says how; never «una persona»."""
 
     def green(sid: str, **marks: object) -> dict[str, object]:
         return {"id": sid, "name": sid, "file": "features/a.feature", "green": marks}
 
+    ana, bea = "Ana <ana@x>", "Bea <b@x>"
     scenarios = [
-        green("A-001", commit="a" * 40, by_lictor=True, run="r-1", asserted_by="Ana <ana@x>"),
-        green("A-002", commit="b" * 40, by_lictor=False, run=None, asserted_by="Ana <ana@x>"),
+        green("A-001", commit="a" * 40, by_lictor=True, run="r-1", asserted_by=ana),
+        green("A-002", commit="b" * 40, by_lictor=False, run=None, asserted_by=ana),
         green("A-003", commit="c" * 40, by_lictor=False, run=None, asserted_by=None),
         green("A-004", commit="d" * 40, by_lictor=True, run="r-1", asserted_by=None),
-        green("A-005", commit="e" * 40, by_lictor=True, run="register-1", asserted_by="Bea <b@x>"),
+        green("A-005", commit="e" * 40, by_lictor=True, run="register-1", asserted_by=bea),
+        green(
+            "A-006",
+            commit="6" * 40,
+            by_lictor=True,
+            run="r-1",
+            asserted_by=ana,
+            asserted_via="terminal",
+        ),
     ]
 
     report = _report(tmp_path, [_event("lictor.spec.loaded.v1", {"scenarios": scenarios})])
     section = report.split("## Verdes registrados a mano")[1].split("\n## ")[0]
 
+    unknown = "sin registro de cómo (anterior a la 0.38.1); Lictor no lo ha probado"
     assert (
-        f"- **A-001**: afirmado por Ana <ana@x> en un run en `{'a' * 12}`; Lictor no lo ha probado"
-        in section
-    )
-    assert f"- **A-002**: afirmado por Ana <ana@x> en `{'b' * 12}`" in section
+        f"- **A-001**: afirmado con la identidad {ana} en un run en `{'a' * 12}`; {unknown}"
+    ) in section
+    assert f"- **A-002**: afirmado con la identidad {ana} en `{'b' * 12}`; {unknown}" in section
     assert f"- **A-003**: registrado a mano en `{'c' * 12}`; Lictor no lo ha probado" in section
     assert "A-004" not in section
-    assert f"- **A-005**: afirmado por Bea <b@x> con `lictor register` en `{'e' * 12}`" in section
+    assert (
+        f"- **A-005**: afirmado con la identidad {bea} con `lictor register` en `{'e' * 12}`; "
+        f"{unknown}"
+    ) in section
+    assert (
+        f"- **A-006**: afirmado en un terminal, con la identidad {ana} en un run en "
+        f"`{'6' * 12}`; Lictor no lo ha probado"
+    ) in section
+    before = [line for line in section.splitlines() if line.startswith(("- **A-001", "- **A-005"))]
+    assert not any("terminal" in line or "persona" in line for line in before), before
+    assert "Lictor registra cómo llegó la respuesta, no quién la dio." in section
 
 
 def _asserted_run(decided: dict[str, object], *asserted: str) -> list[Event]:
@@ -2273,7 +2293,12 @@ def _asserted_run(decided: dict[str, object], *asserted: str) -> list[Event]:
         *(
             _event(
                 "lictor.scenario.asserted.v1",
-                {"commit": "a" * 40, "by": "Ana <ana@x>", "interface": "sin impostor"},
+                {
+                    "commit": "a" * 40,
+                    "by": "Ana <ana@x>",
+                    "via": "terminal",
+                    "interface": "sin impostor",
+                },
                 sid,
             )
             for sid in asserted
@@ -2282,8 +2307,46 @@ def _asserted_run(decided: dict[str, object], *asserted: str) -> list[Event]:
     ]
 
 
+@pytest.mark.parametrize(
+    ("via", "told"),
+    [
+        (
+            "terminal",
+            "- **A-001**: afirmado en un terminal, con la identidad Ana <ana@x> en esta ejecución "
+            f"en `{'a' * 12}`; Lictor no lo ha probado: sin impostor",
+        ),
+        (
+            None,
+            "- **A-001**: afirmado con la identidad Ana <ana@x> en esta ejecución en "
+            f"`{'a' * 12}`; sin registro de cómo (anterior a la 0.38.1); Lictor no lo ha probado: "
+            "sin impostor",
+        ),
+    ],
+    ids=["terminal", "before-0.38.1"],
+)
+def test_a_green_asserted_in_this_run_says_how_or_that_nothing_says_it(
+    tmp_path: Path, via: str | None, told: str
+) -> None:
+    """Review of P7-A, C1: ALI-013 of the real pass came from a `scenario.asserted` of 0.38.0,
+    with `by` and no `via`; its line says so, as a green read from the trailers does."""
+    data: dict[str, object] = {"commit": "a" * 40, "by": "Ana <ana@x>", "interface": "sin impostor"}
+    if via is not None:
+        data["via"] = via
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "A-001", "name": "A-001"}]}),
+        _event("lictor.scenario.asserted.v1", data, "A-001"),
+    ]
+
+    section = _section(_report(tmp_path, events), "Verdes registrados a mano")
+
+    assert told in section
+    line = next(line for line in section.splitlines() if line.startswith("- **A-001**"))
+    assert ("terminal" in line) is (via is not None)
+    assert "persona" not in line
+
+
 def test_report_counts_what_a_person_asserted_at_the_pause_as_green(tmp_path: Path) -> None:
-    """I2: the run in which the person asserts says so, and who, as its exit does."""
+    """I2: the run in which the person asserts says so, and how, as its exit does."""
     decided = {"asserted": ["A-001", "A-002"], "declined": [], "by": "Ana <ana@x>"}
 
     report = _report(tmp_path, _asserted_run(decided, "A-001", "A-002"))
@@ -2293,8 +2356,8 @@ def test_report_counts_what_a_person_asserted_at_the_pause_as_green(tmp_path: Pa
     assert "| A-001 | A-001 | verde (afirmado) |" in report
     section = _section(report, "Verdes registrados a mano")
     assert (
-        f"- **A-001**: afirmado por Ana <ana@x> en esta ejecución en `{'a' * 12}`; Lictor no lo "
-        "ha probado: sin impostor"
+        "- **A-001**: afirmado en un terminal, con la identidad Ana <ana@x> en esta ejecución en "
+        f"`{'a' * 12}`; Lictor no lo ha probado: sin impostor"
     ) in section
 
 

@@ -296,7 +296,7 @@ def test_status_json_says_what_a_paused_run_waits_for() -> None:
         name="fase10",
     )
 
-    payload = cli._status_payload(view, [])
+    payload = cli._status_payload(view, cli._People())
 
     awaiting = payload["awaiting_decision"]
     assert awaiting["pending"] == ["RIT-003"]
@@ -315,8 +315,8 @@ def test_status_json_says_what_a_paused_run_waits_for() -> None:
         max_attempts=3,
         max_driver_attempts=2,
     )
-    assert cli._status_payload(done, [])["awaiting_decision"] is None
-    assert cli._status_payload(done, [])["excluded"] == {
+    assert cli._status_payload(done, cli._People())["awaiting_decision"] is None
+    assert cli._status_payload(done, cli._People())["excluded"] == {
         "RIT-003": "held",
         "MAX-001": "to_assert",
     }

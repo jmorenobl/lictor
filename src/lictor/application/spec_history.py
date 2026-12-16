@@ -21,6 +21,9 @@ _FEATURE_SUFFIX = ".feature"
 
 RUN_TRAILER = "Lictor-Run"
 ASSERTED_TRAILER = "Lictor-Asserted-By"
+# How the assertion's answer arrived (0.38.1): `terminal`. A green with `Lictor-Asserted-By` and
+# without it was asserted before 0.38.1, and nothing says how.
+ASSERTED_VIA_TRAILER = "Lictor-Asserted-Via"
 # The `Lictor-Run` value of what `lictor register` commits: no run, but the same trailer (0.33.0).
 REGISTER_RUN_PREFIX = "register-"
 
@@ -35,14 +38,16 @@ class GreenRecord:
     """The commit that last made a scenario green, and what it demanded there.
 
     `run` is the value of its `Lictor-Run` trailer: the run that committed it, or the
-    `register-…` of `lictor register`; a person who asserted it says who in `asserted_by`. Both
-    are only informative: anyone can write a trailer.
+    `register-…` of `lictor register`; an asserted one says with whose git identity in
+    `asserted_by`, and since 0.38.1 how the answer arrived in `asserted_via`. All are only
+    informative: anyone can write a trailer.
     """
 
     commit: str
     spec_hash: str | None
     run: str | None = None
     asserted_by: str | None = None
+    asserted_via: str | None = None
 
     @property
     def by_lictor(self) -> bool:
@@ -81,8 +86,11 @@ class SpecHistory:
         latest = {sid: sha for sid, sha in latest.items() if not self._after(sha, retired.get(sid))}
         runs = {sha: run[0] for sha, run in self.trailer_commits(RUN_TRAILER) if run}
         asserted = {sha: who[0] for sha, who in self.trailer_commits(ASSERTED_TRAILER) if who}
+        via = {sha: how[0] for sha, how in self.trailer_commits(ASSERTED_VIA_TRAILER) if how}
         return {
-            sid: GreenRecord(sha, self._hashes_at(sha).get(sid), runs.get(sha), asserted.get(sha))
+            sid: GreenRecord(
+                sha, self._hashes_at(sha).get(sid), runs.get(sha), asserted.get(sha), via.get(sha)
+            )
             for sid, sha in latest.items()
         }
 

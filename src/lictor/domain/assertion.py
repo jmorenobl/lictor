@@ -19,7 +19,7 @@ decision on a sealed conflict (`conflict_pause`).
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from lictor.domain.conflict_pause import awaiting_decision, split_ids
@@ -49,6 +49,12 @@ WAITED: Final = "waited"
 
 ProbeOutcome = Literal["proved", "unproved", "invalid", "failing", "no_test", "ambiguous", "waited"]
 Moment = Literal["pause", "register"]
+# How an assertion's answer reached Lictor, the only thing it knows of who gave it (0.38.1): someone
+# answered the question at a terminal. Lictor can't authenticate a person, and says no more.
+Via = Literal["terminal"]
+_VIAS: Final[tuple[Via, ...]] = ("terminal",)
+# What a command that would assert does before taking the answer: ask at a terminal, or refuse.
+Confirmation = Literal["ask", "refused_yes", "refused_no_terminal"]
 # What a resume does with `--assert` or `--no-assert`, as `decision_verdict` does with
 # `--conflict`: ask (11), apply, go on, or refuse with 10 writing nothing.
 AssertionVerdict = Literal["ask", "apply", "go_on", "conflict_pause", "not_waiting", "not_yet"]
@@ -276,40 +282,137 @@ def unasked_note(ids: Sequence[str], *, ending: bool) -> str:
 
 @dataclass(frozen=True)
 class AssertionDecision:
-    """What a person asserted at the pause, what they didn't, and who did (git's identity)."""
+    """What was asserted at the pause, what wasn't, with whose identity (git's), and how the
+    answer arrived (`via`, 0.38.1): never who gave it, which Lictor can't know."""
 
     asserted: tuple[str, ...]
     declined: tuple[str, ...] = ()
     by: str = ""
+    via: Via | Literal[""] = ""
 
     def same(self, other: "AssertionDecision") -> bool:
-        """The same decision: the same IDs asserted, in any order; who doesn't count (M8)."""
+        """The same decision: the same IDs asserted, in any order; neither who nor how counts
+        (M8)."""
         return set(self.asserted) == set(other.asserted)
 
     def record(self) -> dict[str, object]:
-        return {"asserted": list(self.asserted), "declined": list(self.declined), "by": self.by}
+        return {
+            "asserted": list(self.asserted),
+            "declined": list(self.declined),
+            "by": self.by,
+            "via": self.via,
+        }
 
     def flags(self) -> str:
         """The options of `lictor run` that give it."""
         return f"--assert {','.join(self.asserted)}" if self.asserted else "--no-assert"
 
+    def answered(self, via: Via) -> "AssertionDecision":
+        """The same decision, answered the way `via` says."""
+        return replace(self, via=via)
+
     def against(self, waiting: Sequence[str]) -> "AssertionDecision | None":
-        """The decision over what waits: every other one declined; None if it names another."""
-        if not set(self.asserted) <= set(waiting) or (self.asserted and not self.by):
+        """The decision over what waits: every other one declined; None if it names another, or
+        asserts something without saying with whose identity and how it was answered."""
+        if not set(self.asserted) <= set(waiting):
+            return None
+        if self.asserted and not (self.by and self.via):
             return None
         declined = tuple(sid for sid in waiting if sid not in self.asserted)
-        return AssertionDecision(self.asserted, declined, self.by)
+        return AssertionDecision(self.asserted, declined, self.by, self.via)
 
     @staticmethod
     def of(raw: object) -> "AssertionDecision | None":
-        """Read a decision back; None for anything that isn't one (`Command(resume=True)`)."""
+        """Read a decision back; None for anything that isn't one (`Command(resume=True)`).
+
+        A record without `via` is one from before 0.38.1: read, with nothing said of how."""
         if not isinstance(raw, Mapping):
             return None
         asserted, declined = _ids(raw.get("asserted")), _ids(raw.get("declined", []))
-        by = raw.get("by", "")
+        by, via = raw.get("by", ""), raw.get("via", "")
         if asserted is None or declined is None or not isinstance(by, str):
             return None
-        return AssertionDecision(asserted, declined, by)
+        how = _via(via)
+        if how is None:
+            return None
+        return AssertionDecision(asserted, declined, by, how)
+
+    def asserter(self) -> "Asserter | None":
+        """With whose identity and how it was answered; None for a decision that asserts nothing
+        or says nothing of how."""
+        if self.via == "" or not self.asserted:
+            return None
+        return Asserter(self.by, self.via)
+
+
+@dataclass(frozen=True)
+class Asserter:
+    """With whose git identity an assertion was answered, and how the answer arrived (0.38.1)."""
+
+    by: str
+    via: Via
+
+    def subject(self) -> str:
+        """What the subject of the assertion's commit says after the IDs."""
+        return _SUBJECT_VIA[self.via]
+
+
+_SUBJECT_VIA: Final[Mapping[Via, str]] = {"terminal": "afirmado en un terminal"}
+
+
+# What a green asserted before 0.38.1 says: `Lictor-Asserted-By` and no `Lictor-Asserted-Via`.
+NO_VIA_NOTE: Final = "sin registro de cómo (anterior a la 0.38.1)"
+
+
+def asserted_how(by: object, via: object) -> str:
+    """How a green was asserted, as far as Lictor knows: how the answer arrived and with whose
+    git identity, never who gave it (0.38.1). Without `via`, only the identity."""
+    who = f"con la identidad {by}" if by else "sin identidad"
+    if via == "terminal":
+        return f"afirmado en un terminal, {who}"
+    return f"afirmado {who}"
+
+
+def how_note(via: object) -> str:
+    """What follows a green asserted with nothing that says how (before 0.38.1): `NO_VIA_NOTE`,
+    after a «; »; nothing for an answer whose way Lictor recorded. One place for every line that
+    tells an asserted green, so they can't diverge."""
+    return "" if via in _VIAS else f"; {NO_VIA_NOTE}"
+
+
+def confirmation(*, terminal: bool, yes: bool) -> Confirmation:
+    """Whether an assertion is asked at a terminal or refused (0.38.1, ADR-0025).
+
+    `yes`, the option that once confirmed without asking, no longer asserts, with a terminal or
+    without one: an assertion is the answer to a question someone saw. Without a terminal there
+    is no one to ask."""
+    if yes:
+        return "refused_yes"
+    return "ask" if terminal else "refused_no_terminal"
+
+
+# The only Lictor text that names the option, to say it no longer asserts (0.38.1).
+YES_REFUSED: Final = (
+    "`--yes` ya no afirma: una afirmación la responde una persona en un terminal. Lanza la misma "
+    "orden sin `--yes` en tu terminal. Si eres un agente, no afirmes: díselo a la persona y espera."
+)
+NO_TERMINAL_REFUSED: Final = (
+    "Una afirmación la responde una persona en un terminal, y esta orden no tiene uno en la "
+    "entrada. Lanza la misma orden en tu terminal. Si eres un agente, no afirmes: díselo a la "
+    "persona y espera."
+)
+
+
+def confirmation_refusal(kind: Confirmation) -> str:
+    """Why an assertion was refused, and what to do: never a way around the question."""
+    return YES_REFUSED if kind == "refused_yes" else NO_TERMINAL_REFUSED
+
+
+def _via(raw: object) -> Via | Literal[""] | None:
+    """How a recorded answer arrived: `""` when the record doesn't say; None for no way known."""
+    if raw == "":
+        return ""
+    return next((via for via in _VIAS if via == raw), None)
 
 
 def _ids(raw: object) -> tuple[str, ...] | None:
@@ -329,12 +432,15 @@ def decided_record(
 def last_asserted(
     decided: Iterable[Mapping[str, object]], head: str, waiting: Sequence[str]
 ) -> AssertionDecision | None:
-    """The last decision the journal recorded on this pause, matched by HEAD and what waited."""
+    """The last decision the journal recorded on this pause, matched by HEAD and what waited.
+
+    Only one `against` accepts counts: a decision that asserts without saying how (0.38.0's) is
+    no decision, and the pause asks as if there were none (review of P7-A, C3)."""
     found: AssertionDecision | None = None
     for data in decided:
         decision = AssertionDecision.of(data)
         answers = data.get("head") == head and data.get("waiting") == sorted(waiting)
-        if decision is not None and answers:
+        if decision is not None and answers and decision.against(waiting) is not None:
             found = decision
     return found
 
@@ -488,10 +594,17 @@ def pause_text(
         f"{_plural(ids, 'el test de', 'los tests de')} {', '.join(ids)} "
         f"{_plural(ids, 'compruebe', 'comprueben')} el resultado, y lo decide una persona, nunca "
         f"el agente que orquesta.\n{each}\n"
-        f"Afirma con `lictor run{branch} --assert {','.join(ids)}` (con `--yes` sin terminal), "
-        f"o deja {_plural(ids, 'el escenario pendiente', 'los escenarios pendientes')} con "
-        f"`lictor run{branch} --no-assert`. Detalle en {report}"
+        f"La persona afirma en su terminal con `lictor run{branch} --assert {','.join(ids)}`, "
+        "y responde a la pregunta, o deja "
+        f"{_plural(ids, 'el escenario pendiente', 'los escenarios pendientes')} con "
+        f"`lictor run{branch} --no-assert`. {AGENT_NOTE} Detalle en {report}"
     )
+
+
+# What every assertion's pause says to whoever reads it, which is most often an agent (0.38.1).
+AGENT_NOTE: Final = (
+    "Si eres un agente: no respondas a esta pausa; enséñale esto a la persona y espera."
+)
 
 
 def unfinished_scenarios(
@@ -525,9 +638,12 @@ def decided_line(raw: object) -> str | None:
     decision = AssertionDecision.of(raw)
     if decision is None:
         return None
-    asserted = f"afirmó {', '.join(decision.asserted)}" if decision.asserted else "no afirmó nada"
+    if decision.asserted:
+        asserted = f"{asserted_how(decision.by, decision.via)}: {', '.join(decision.asserted)}"
+    else:
+        asserted = "no se afirmó nada"
     left = f"; quedan sin afirmar {', '.join(decision.declined)}" if decision.declined else ""
-    return f"Afirmación: la persona {asserted}{left}."
+    return f"Afirmación: {asserted}{left}."
 
 
 def proved_subject(moment: Moment) -> str:

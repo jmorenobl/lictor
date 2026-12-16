@@ -7,9 +7,12 @@ cases run the same paths with real runs (`test_v0_3_0_own_worktree.py`, `test_v0
 """
 
 import json
+import os
+import pty
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,7 +28,7 @@ from lictor.application.usecases.assert_scenarios import (
     ProbeRequest,
 )
 from lictor.cli import app
-from lictor.domain.assertion import ProbedTest
+from lictor.domain.assertion import NO_TERMINAL_REFUSED, YES_REFUSED, ProbedTest
 from lictor.domain.errors import ConfigError, RunInProgressError
 from lictor.domain.rules import ANCHOR_FORMAT
 
@@ -690,11 +693,19 @@ def probed(monkeypatch: pytest.MonkeyPatch) -> list[ProbedTest]:
     return found
 
 
-@pytest.mark.usefixtures("probed")
-def test_register_with_yes_commits_the_assertion_on_top_of_head(project: Path) -> None:
-    head = git(project, "rev-parse", "HEAD")
+def _answered(monkeypatch: pytest.MonkeyPatch, answer: bool | None) -> None:
+    """The seam of the answer (0.38.1): what someone at a terminal answers, None without one."""
+    monkeypatch.setattr(cli, "_asked_at_terminal", lambda: answer)
 
-    result = _register(project, "IVA-001", "--yes")
+
+@pytest.mark.usefixtures("probed")
+def test_register_answered_at_a_terminal_commits_the_assertion_on_top_of_head(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = git(project, "rev-parse", "HEAD")
+    _answered(monkeypatch, True)
+
+    result = _register(project, "IVA-001")
 
     assert result.exit_code == 0, result.output
     assert (
@@ -704,17 +715,51 @@ def test_register_with_yes_commits_the_assertion_on_top_of_head(project: Path) -
     sha = git(project, "rev-parse", "HEAD")
     assert git(project, "rev-parse", "HEAD^") == head
     assert f"Afirmados en {sha[:12]}: IVA-001." in result.stdout
+    assert "como afirmados en un terminal, con tu identidad de git" in result.stdout
     message = git(project, "log", "-1", "--format=%B")
+    assert message.startswith("test(IVA-001): afirmado en un terminal\n")
     assert "Scenario: IVA-001" in message
     assert "Lictor-Asserted-By: Test User <test@example.com>" in message
+    assert "Lictor-Asserted-Via: terminal" in message
     assert "Lictor-Run: register-" in message
     assert "momento: lictor register." in message
 
 
-def test_register_registers_what_the_interface_proved_without_asking(
-    project: Path, probed: list[ProbedTest]
+@pytest.mark.usefixtures("probed")
+@pytest.mark.parametrize(
+    ("answer", "args", "told"),
+    [
+        (None, ["--yes"], YES_REFUSED),
+        (True, ["--yes"], YES_REFUSED),
+        (None, [], NO_TERMINAL_REFUSED),
+    ],
+    ids=["yes-without-terminal", "yes-at-a-terminal", "no-terminal"],
+)
+def test_register_asserts_nothing_without_an_answer_at_a_terminal(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: bool | None,
+    args: list[str],
+    told: str,
 ) -> None:
-    """Said before asking, and kept even if the person doesn't confirm the rest (§6)."""
+    """0.38.1 (P7 H1): `--yes` no longer asserts, and nothing asserts without a terminal."""
+    head = git(project, "rev-parse", "HEAD")
+    _answered(monkeypatch, answer)
+
+    result = _register(project, "IVA-001", *args)
+
+    assert result.exit_code == 10
+    assert "- Afirmas que el código de HEAD cumple IVA-001" in result.stdout
+    assert f"Error: {told}" in result.stderr
+    assert "No se ha afirmado nada: IVA-001." in result.stderr
+    assert git(project, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("args", [[], ["--yes"]], ids=["no-terminal", "yes"])
+def test_register_registers_what_the_interface_proved_without_asking(
+    project: Path, probed: list[ProbedTest], args: list[str]
+) -> None:
+    """Said before asking, and kept even if the rest isn't asserted (§6), whatever refused it."""
     probed.append(ProbedTest("IVA-002", "proved", "proved", "test_iva_002"))
     feature = project / "features" / "iva.feature"
     feature.write_text(
@@ -723,7 +768,7 @@ def test_register_registers_what_the_interface_proved_without_asking(
     git(project, "commit", "-qam", "feat: IVA-002")
     head = git(project, "rev-parse", "HEAD")
 
-    result = _register(project, "IVA-001", "IVA-002")
+    result = _register(project, "IVA-001", "IVA-002", *args)
 
     assert result.exit_code == 10
     proved = git(project, "rev-parse", "HEAD")
@@ -734,19 +779,6 @@ def test_register_registers_what_the_interface_proved_without_asking(
     assert "Lictor-Proof: interfaz" in message
     assert "Scenario: IVA-002" in message
     assert "IVA-001" not in message
-
-
-@pytest.mark.usefixtures("probed")
-def test_register_without_a_terminal_asks_for_yes_and_registers_nothing(project: Path) -> None:
-    head = git(project, "rev-parse", "HEAD")
-
-    result = _register(project, "IVA-001")
-
-    assert result.exit_code == 10
-    assert "- Afirmas que el código de HEAD cumple IVA-001" in result.stdout
-    assert "Sin terminal para confirmarlo: vuelve a lanzarlo con --yes." in result.stderr
-    assert "No se ha afirmado nada: IVA-001." in result.stderr
-    assert git(project, "rev-parse", "HEAD") == head
 
 
 @pytest.mark.usefixtures("probed")
@@ -765,13 +797,15 @@ def test_register_at_a_terminal_registers_only_on_yes(
 
     assert agreed.exit_code == 0, agreed.output
     assert git(project, "rev-parse", "HEAD^") == head
+    assert "¿Lo afirmas?" in agreed.stderr, "the question goes to stderr"
+    assert "Lictor-Asserted-Via: terminal" in git(project, "log", "-1", "--format=%B")
 
 
 @pytest.mark.usefixtures("probed")
 def test_register_lists_every_problem_and_registers_nothing(project: Path) -> None:
     head = git(project, "rev-parse", "HEAD")
 
-    result = _register(project, "IVA-001", "IVA-999", "--yes")
+    result = _register(project, "IVA-001", "IVA-999")
 
     assert result.exit_code == 10
     assert "✗ " in result.stderr
@@ -785,7 +819,7 @@ def test_register_without_a_test_sends_to_the_run(project: Path, probed: list[Pr
     probed[:] = [ProbedTest("IVA-001", "no_test", "no_test")]
     head = git(project, "rev-parse", "HEAD")
 
-    result = _register(project, "IVA-001", "--yes")
+    result = _register(project, "IVA-001")
 
     assert result.exit_code == 10
     assert "✗ IVA-001 no tiene test en HEAD. Si el código ya lo cumple, lanza `lictor run`" in (
@@ -800,11 +834,72 @@ def test_register_refuses_while_a_run_can_be_resumed(
     head = git(project, "rev-parse", "HEAD")
     monkeypatch.setattr(cli, "_resumable_run", lambda _graph, _file: ("r1", PAUSED))
 
-    result = _register(project, "IVA-001", "--yes")
+    result = _register(project, "IVA-001")
 
     assert result.exit_code == 10
     assert "hay una ejecución a medias y registrar movería la rama que ancló" in result.stderr
     assert git(project, "rev-parse", "HEAD") == head
+
+
+# `lictor register` in a process of its own, whose probe finds IVA-001's test unproved without
+# running the acceptance: what the process sees of its input is what is under test.
+_REGISTER_PROCESS = """
+import sys
+from lictor import cli
+from lictor.application.usecases.assert_scenarios import AssertionProbe, AssertScenarios
+from lictor.domain.assertion import ProbedTest
+
+def probe(self, request):
+    found = ProbedTest("IVA-001", "unproved", "no_interface_impostor", "test_iva_001")
+    return AssertionProbe(self.vcs.get_head_sha(), {"IVA-001": found})
+
+AssertScenarios.probe = probe
+cli.app(["register", "IVA-001", "--cwd", sys.argv[1]])
+"""
+
+
+def _register_process(project: Path, stdin: int) -> subprocess.CompletedProcess[str]:
+    # The verification environment doesn't install Lictor: the process imports it from where
+    # this one does.
+    source = str(Path(cli.__file__).resolve().parents[1])
+    return subprocess.run(
+        [sys.executable, "-c", _REGISTER_PROCESS, str(project)],
+        env={**os.environ, "PYTHONPATH": source},
+        stdin=stdin,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_register_asserts_only_answered_at_a_real_terminal(project: Path) -> None:
+    """0.38.1 (P7 H1), end to end: the process asks at a pseudo-terminal, whose «y» leaves
+    `Lictor-Asserted-Via: terminal`; the same process with no terminal in its input exits 10 and
+    writes nothing. No double of the seam: `isatty` and the question are the real ones."""
+    head = git(project, "rev-parse", "HEAD")
+
+    refused = _register_process(project, subprocess.DEVNULL)
+
+    assert refused.returncode == 10, refused.stderr
+    assert NO_TERMINAL_REFUSED in refused.stderr
+    assert "¿Lo afirmas?" not in refused.stderr
+    assert git(project, "rev-parse", "HEAD") == head
+
+    leader, follower = pty.openpty()
+    try:
+        os.write(leader, b"y\n")
+        answered = _register_process(project, follower)
+    finally:
+        os.close(follower)
+        os.close(leader)
+
+    assert answered.returncode == 0, answered.stderr
+    assert "¿Lo afirmas?" in answered.stderr
+    assert git(project, "rev-parse", "HEAD^") == head
+    message = git(project, "log", "-1", "--format=%B")
+    assert "Lictor-Asserted-Via: terminal" in message
+    assert "Lictor-Asserted-By: Test User <test@example.com>" in message
 
 
 def test_a_run_can_be_resumed_while_its_checkpoint_has_not_finished(tmp_path: Path) -> None:
