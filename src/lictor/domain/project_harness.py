@@ -10,6 +10,7 @@ the `allow` rules of the project's settings, which a run doesn't apply (D6).
 from dataclasses import dataclass
 from typing import Final
 
+from lictor.domain.harness import AGENT_ROLE_VARIABLE
 from lictor.domain.harness_record import ACCOUNT_UNSEEN, ignored_allow_text
 
 HARNESS_CHECK: Final = "Arnés del agente"
@@ -21,9 +22,9 @@ PROMPT_UNCOUNTED: Final = (
 # What the person's settings bring that `doctor` doesn't read, and what it may cost a run (0.37.1).
 USER_SETTINGS_UNSEEN: Final = (
     "los hooks y las reglas de tus ajustes de usuario (`~/.claude/settings.json`) llegan al "
-    "agente y `doctor` no los lee: un hook que reescriba una orden que Lictor concede para el run "
-    "con 40 (`harness_blocked`); que deje las órdenes como están cuando `LICTOR_AGENT_ROLE` está "
-    "definida"
+    "agente y `doctor` no los lee: si un hook reescribe una orden que Lictor concede, el run se "
+    "detiene con 40 (`harness_blocked`); haz que no reescriba órdenes cuando "
+    f"`{AGENT_ROLE_VARIABLE}` está definida"
 )
 
 

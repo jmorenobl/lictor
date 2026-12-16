@@ -39,8 +39,8 @@ def test_the_detail_names_what_runs_with_the_agent_and_what_doctor_cant_see() ->
     )
     assert USER_SETTINGS_UNSEEN == (
         "los hooks y las reglas de tus ajustes de usuario (`~/.claude/settings.json`) llegan al "
-        "agente y `doctor` no los lee: un hook que reescriba una orden que Lictor concede para el "
-        "run con 40 (`harness_blocked`); que deje las órdenes como están cuando "
+        "agente y `doctor` no los lee: si un hook reescribe una orden que Lictor concede, el run "
+        "se detiene con 40 (`harness_blocked`); haz que no reescriba órdenes cuando "
         "`LICTOR_AGENT_ROLE` está definida"
     )
     assert "; sin instrucciones del proyecto en HEAD; " in harness_detail(ProjectHarness())
