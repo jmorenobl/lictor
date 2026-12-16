@@ -174,3 +174,124 @@ both passed: no control of the profile runs everything together, and a run can't
 `report.md`. Lictor's own `lictor.json` drops it (its `coverage` already runs every test but
 `repro` together, and a bare `pytest` would add the whole `repro`), and so does the light project
 of the repro cases; `test_v0_36_0_suite.py` runs with it on.
+
+## Amendment for 0.38.0 (2026-12-16): a third moment, `run`
+
+**Status.** Accepted (2026-12-16), decided by Fable by delegation. It answers what points 5 and 10
+left open («`run_end` needs its answer to the failure») with the answer the consolidation and
+`suite` already gave in 0.36.0: nobody is blamed.
+
+**Does a green change meaning without the person asking?** No. The default of `stage` stays
+`attempt`, no profile declares `run` (point 9 forbids it) and Lictor's own `lictor.json` doesn't
+use it. With no `run` control a run executes exactly what 0.37.0 did: the same controls in each
+attempt, the same acceptance, the same events; the new node does nothing. With a `run` control,
+written by the person, its greens stop being verified by that control in each attempt: the same
+decision point 1 already gave her with `check`, with more protection, not less.
+
+**Context.** In a real project (sponsio, 10 runs) `unit` took 958 of the 1,334 seconds its
+controls took, 9.7 s in each of 99 verifications, and failed in none. Point 1's criterion («when
+the agent does not need to see its failure to correct its work») fits it, but the only other
+moment was `check`, where the run never executes it: the person had to choose between paying it
+in every attempt and not running it at all before the run ends.
+
+**Decision.**
+
+1. **`stage` gains `run`.** A `run` control runs once, at the end of the run, over the HEAD of its
+   branch in a clean clone, and in `lictor check`. It runs in no attempt, in no refactor, not on
+   the driver's commit and not in the second run of ADR-0026. The order of the moments is
+   `attempt` < `run` < `check` (`stage_rank`). The default stays `attempt`.
+2. **Only a control that defines no green may go there.** Four rules hold it, none of them a
+   matter of trust:
+   - the acceptance has no `stage`, as before;
+   - a reader runs at the moment of the control it reads, or later: a `lictor.json` with an
+     `attempt` reader of a `run` control exits 10 (the rule point 2 of ADR-0008 already had for
+     `check`, now over the three moments, `reader_problems`);
+   - a control where a person's test waits for a scenario (ADR-0026) is part of that scenario's
+     green: a `run` control whose report holds a case with the mark exits 10 on HEAD before the
+     run, naming the control and the scenario, and at the end of the run, where every green is
+     due, the case is overdue and fails its control;
+   - a control with `report: "api"` compares the public API with the run's base and judges each
+     attempt with it: in `run` it exits 10 at load (`stage_problems`).
+
+   Whatever else the run computes from its controls (the refactor's measures, the proof level, the
+   agent's commands and grants) it still computes from the `attempt` ones alone: a control moved to
+   `run` leaves them, and `report.md` says so.
+3. **When it runs.** After the last scenario and after the consolidation, before the pause for a
+   person's assertion (whose commits are empty, so the tree verified is the tree left), in a node
+   of its own, `verify_run`. Only when the run has `run` controls and changed its tree: an empty
+   commit (a collateral, an assertion) changes nothing a control runs, and a run that left the
+   tree it started from has HEAD, which the start contract already checked (`run_stage_due`, the
+   tree of `started_at` against HEAD's and the one already verified). Without `run` controls
+   neither the node nor the run's end asks git anything. Every `run` control runs even when one
+   fails. They get `LICTOR_DUE` with every green, as a refactor's verification does. The run
+   records `lictor.run.verified.v1`, after which a kill makes the resume run them again.
+4. **The answer to a failure: nobody is blamed.** A blocking `run` control that fails, one that
+   changes the run's state or one that leaves the environment changed:
+   - retires no green, marks no commit and moves no branch: each green is what its attempt
+     verified, and `report.md` already says with what;
+   - blames no scenario and calls no agent;
+   - ends the run with **exit 20**, a new code: «the work is on its branch and a control of the
+     run's end fails; fix it before integrating». The precedence is `11 > 30 > 10 > 20 > 0`: with
+     quarantines the run still exits 30, with scenarios held by a conflict 11, and every one
+     of those reasons carries the sentence (`final_reason`, once). A measuring control never changes
+     the exit;
+   - reaches the person in the final reason, in `report.md` («Controles del final del run») and in
+     the terminal.
+
+   The boundary with 40 has three cases. An environment that can't be built is not caught: it
+   exits 40 as in `verify`, and the checkpoint stays at `verify_run`, so `lictor run` resumes
+   there. An environment that changed before anything runs ends the run with 40, as an early
+   exit: no `run` control ran, and the reason names them. An environment that changed during or
+   after the run of the controls, or a tampered state, blocks them all: 20, with that reason,
+   since project code that ran in a control did it.
+
+   A new run on that branch finds the control red on HEAD and stops with 10, as with any blocking
+   control: unlike a `check` control (point 5), a red `run` control is not committed over.
+5. **Before a run starts.** The start contract runs on HEAD the controls that block in `attempt`
+   and in `run`. `preflight` and the resume guard look for the programs of both; `doctor` tells the
+   `run` controls with ✓ and a detail, never ⚠: the run executes them.
+6. **An exit before the end names them when the run changed its tree** (10, 11, 40). A pause is
+   not an exit: the run will execute them. A pause after the end's check tells its failure, while
+   HEAD keeps the tree it checked (`run_stage_failed_ids`).
+7. **`lictor check` runs the three moments** and doesn't mark a `run` control. `--level` and
+   `--control` choose across them; there is still no `--stage`.
+8. **Lictor suggests, the person decides.** `report.md` proposes `run` for an `attempt` control
+   that failed in no verification of a run with at least ten, that nothing of the attempt reads,
+   where no person's test waits, without `agent_fix` or `min_score`, and that took at least 60 s
+   and 5 % of the run's verification time. It says what the move costs: a failure at the end is
+   the person's to fix.
+9. **No profile declares a `run` control.** The `Profile` validator refuses it. A profile, or a
+   preset, that moved a control there would change what every project's greens were verified with
+   without the person writing it: that takes its own amendment and the person's yes.
+10. **`run_end`'s other half stays out:** giving the failure to an agent. It needs its measure
+    first: how many runs end in 20, and on what.
+11. **`lictor register` executes no control and names none.** Its commits are empty and it
+    verifies no `attempt` or `check` control either; naming the `run` ones would be the only
+    sentence about controls of a command that executes none. The next run executes them on HEAD
+    before it starts. `run --assert` resumes after `verify_run`, which ran over the same tree.
+
+**Consequences.**
+
+- A green of a run with a `run` control wasn't verified by it in its attempt; the run's end was.
+  Between the two a scenario may break it and three more be committed on top: nothing stops them,
+  and the fix is the person's. It is the risk point 1 accepted for `check`, bounded by the end of
+  the run.
+- The agent never sees a `run` control's failure, and isn't given its command.
+- The graph has 20 nodes. `ExitCode` has `RUN_CONTROL = 20`. The configuration's fingerprint
+  already holds `stage`: changing it refuses a resume.
+- `lictor check` is still «what `run` would, and what it leaves for later».
+- A run with `run` controls that ends in 0 has them green over its HEAD's tree, or didn't change
+  the tree.
+
+**Alternatives discarded.**
+
+- **Blaming the last scenario, or bisecting to the commit that broke the control.** The control
+  was red for a tree, not for a scenario; a bisection costs a run of the control per step and
+  still can't undo a green whose own verification passed.
+- **Exit 0 with a warning.** An unattended launcher would integrate a branch with a blocking
+  control red.
+- **Exit 10.** In `run`, 10 means «can't start or resume: fix the configuration»; here the run
+  did all its work.
+- **Running it after each green instead of at the end.** That is `attempt` without telling the
+  agent: the cost of one moment and the feedback of the other.
+- **Letting a profile declare it now,** for `unit` in a strict preset. Point 9.
