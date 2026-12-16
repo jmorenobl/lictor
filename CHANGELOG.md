@@ -7,14 +7,21 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.38.1] - 2026-12-16
+
 Los servicios que necesitan algunas órdenes de verificación: `services` y `needs`, con un guardián
-por instancia que los para siempre, también si Lictor muere.
+por instancia que los para siempre, también si Lictor muere. Y una afirmación de lo que Lictor no
+prueba se responde en un terminal: `--yes` ya no afirma.
 
 ### Al actualizar desde la 0.38.0
 
 - **Un run a medias de la 0.38.0 no se reanuda:** la huella gana `services` y `needs`. Termínalo o
   retíralo antes de actualizar.
 - Sin `services` en `lictor.json` nada más cambia: ningún proceso, fichero ni evento nuevo.
+- **Afirmar pide un terminal:** `run --assert` y `register` preguntan en el terminal y solo
+  afirman con un «sí» escrito allí. Con `--yes`, o sin terminal en la entrada, salen con el código
+  10 y no escriben nada. Un agente que orquesta ya no puede afirmar por la persona: prepara la
+  orden y la persona la lanza.
 
 ### Añadido
 
@@ -51,6 +58,18 @@ por instancia que los para siempre, también si Lictor muere.
 - Se rechaza al cargar: un `needs` que `services` no declara, un control con `agent_fix` y
   `needs`, el control de la API con `needs`, un lector con `needs`, `{port.…}` en la orden de un
   control o de la aceptación, `reset` con `stateless`, y `detached` sin `stop`.
+
+### Cambiado
+
+- **Una afirmación se responde en un terminal (enmienda de ADR-0025):** `--yes` deja de afirmar en
+  `run --assert` y `register`; donde no hay nada que afirmar no hace nada. Lictor registra cómo
+  llegó la respuesta (`via: terminal` en `assertion.decided` y `scenario.asserted`, el trailer
+  `Lictor-Asserted-Via` en el commit) y deja de escribir «la persona afirmó»: registra cómo
+  llegó la respuesta, no quién la dio. Ningún mensaje de Lictor ni la skill enseñan ya `--yes`.
+- El informe dice de cada verde afirmado cómo se afirmó; los afirmados antes de la 0.38.1 salen
+  «sin registro de cómo». Una decisión del journal de la 0.38.0 sin `via` no se aplica: la pausa
+  vuelve a preguntar.
+- `status --json` cambia `asserted_by_person` por `asserted`, una lista de `{id, by, via}`.
 
 ### Límites conocidos
 
