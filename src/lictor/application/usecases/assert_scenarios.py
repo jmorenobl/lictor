@@ -267,11 +267,11 @@ class AssertScenarios:
             ran = self.interface.run_suite(setup, out_file, clone)
         if ran.tampered:
             return ProbeError("L0-estado", describe_tampering(ran.tampered))
-        if ran.down is not None or ran.output is None:
+        output = ran.told
+        if output is None:
             # The probe told nothing (D7): no test of it is judged, as with a fallen suite.
             write_text(step_dir / "acceptance.log", f"No se ejecutó: {ran.untold}\n")
             return ProbeError("servicio", ran.untold or "")
-        output = ran.output
         save_output(step_dir / "acceptance.log", ran.command, output)
         execution = Execution.of(output, setup.acceptance_timeout_s)
         trusted = trust(self.reader.read(out_file), execution, setup.acceptance_failure_exit_codes)

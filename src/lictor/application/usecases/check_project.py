@@ -16,6 +16,7 @@ from lictor.application.control_reports import (
     lent_note,
     not_run,
     run_control,
+    served,
     take_turn,
 )
 from lictor.application.integrity import describe_tampering
@@ -308,10 +309,9 @@ class CheckProject:
                     f"el control {ctrl.id} ya no puede ejecutarse"
                 )
                 return not_run(step, NotExecuted(reason), readings)
-        told = session.before(ctrl.id)
-        if isinstance(told, ServiceDown):
-            reason = service_unavailable(ctrl.id, told.service, told.reason)
-            return not_run(step, NotExecuted(reason), readings)
+        told = served(step, session, readings)
+        if isinstance(told, ControlRun):
+            return told
 
         def execute(
             command: Sequence[str], timeout_s: int

@@ -334,29 +334,40 @@ def services_report(
 ) -> list[str]:
     """The report's lines of each service: its starts and resets per verification, what a start
     took, its starts in the red, and what went wrong. Nothing without a service."""
-    lines: list[str] = []
     red_uses = {use.id: use for use in merge_uses(red, ())}
     names = list(dict.fromkeys([u.id for uses in verifications for u in uses] + list(red_uses)))
+    lines: list[str] = []
     for name in names:
         per = [use for uses in verifications for use in uses if use.id == name]
-        whole = merge_uses(per, [red_uses[name]] if name in red_uses else [])[0]
-        parts = []
-        if per:
-            parts.append(f"{len(per)} verificaciones")
-            parts.append(f"arranques por verificación {_mean_max([u.starts for u in per])}")
-            if any(u.resets for u in per):
-                parts.append(f"limpiezas por verificación {_mean_max([u.resets for u in per])}")
-        if whole.starts:
-            parts.append(f"arranque medio {whole.start_ms / whole.starts / 1000:.1f} s")
-        if name in red_uses:
-            parts.append(f"arranques en el rojo {red_uses[name].starts}")
-        parts.extend(
-            f"{label} {getattr(whole, field)}"
-            for field, label in _TROUBLES
-            if getattr(whole, field)
-        )
+        in_red = red_uses.get(name)
+        whole = merge_uses(per, [in_red] if in_red is not None else [])[0]
+        parts = [*_per_verification(per), *_whole_parts(whole, in_red)]
         lines.append(f"- **{name}**: " + "; ".join(parts))
     return lines
+
+
+def _per_verification(per: Sequence[ServiceUse]) -> list[str]:
+    if not per:
+        return []
+    parts = [
+        f"{len(per)} verificaciones",
+        f"arranques por verificación {_mean_max([u.starts for u in per])}",
+    ]
+    if any(u.resets for u in per):
+        parts.append(f"limpiezas por verificación {_mean_max([u.resets for u in per])}")
+    return parts
+
+
+def _whole_parts(whole: ServiceUse, in_red: ServiceUse | None) -> list[str]:
+    parts: list[str] = []
+    if whole.starts:
+        parts.append(f"arranque medio {whole.start_ms / whole.starts / 1000:.1f} s")
+    if in_red is not None:
+        parts.append(f"arranques en el rojo {in_red.starts}")
+    parts.extend(
+        f"{label} {getattr(whole, field)}" for field, label in _TROUBLES if getattr(whole, field)
+    )
+    return parts
 
 
 _TROUBLES: Final = (
@@ -403,29 +414,38 @@ def service_problems(
 
     `acceptance_commands` are the acceptance's `run` and its `agent_select`, if any.
     """
-    problems = _declaration_problems(services)
-    known = {service.id for service in services}
     commands = [c for c in controls if isinstance(c, CommandControl)]
-    for consumer, needs in [
-        *((c.id, c.needs) for c in commands),
-        (ACCEPTANCE_ID, acceptance_needs),
-    ]:
-        problems.extend(
-            f"'{consumer}' necesita '{name}', que services no declara"
-            for name in needs
-            if name not in known
-        )
+    consumers = [*((c.id, c.needs) for c in commands), (ACCEPTANCE_ID, acceptance_needs)]
+    problems = _declaration_problems(services) + _undeclared(services, consumers)
     for control in commands:
-        if control.needs and control.agent_fix is not None:
-            problems.append(
-                f"El arreglo de '{control.id}' (agent_fix) corre sin servicios: Lictor lo aplica "
-                "en un clon aparte. Quita agent_fix, o needs."
-            )
-        texts = (control.run, control.agent_run, control.agent_fix)
-        if any(port_names(text) for text in texts if text is not None):
-            problems.append(_port_in_command(f"el control '{control.id}'"))
+        problems.extend(_control_problems(control))
     if any(port_names(text) for text in acceptance_commands):
         problems.append(_port_in_command("la aceptación"))
+    return problems
+
+
+def _undeclared(
+    services: Sequence[Service], consumers: Sequence[tuple[str, Sequence[str]]]
+) -> list[str]:
+    known = {service.id for service in services}
+    return [
+        f"'{consumer}' necesita '{name}', que services no declara"
+        for consumer, needs in consumers
+        for name in needs
+        if name not in known
+    ]
+
+
+def _control_problems(control: CommandControl) -> list[str]:
+    problems: list[str] = []
+    if control.needs and control.agent_fix is not None:
+        problems.append(
+            f"El arreglo de '{control.id}' (agent_fix) corre sin servicios: Lictor lo aplica "
+            "en un clon aparte. Quita agent_fix, o needs."
+        )
+    texts = (control.run, control.agent_run, control.agent_fix)
+    if any(port_names(text) for text in texts if text is not None):
+        problems.append(_port_in_command(f"el control '{control.id}'"))
     return problems
 
 

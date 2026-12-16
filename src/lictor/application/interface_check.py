@@ -174,6 +174,11 @@ class SuiteRun:
     down: ServiceDown | None = None
 
     @property
+    def told(self) -> CommandOutput | None:
+        """The run's output, if it told anything: none when a service it needed was down."""
+        return self.output if self.down is None else None
+
+    @property
     def untold(self) -> str | None:
         """Why the run told nothing because of a service, if that is why."""
         if self.down is None:

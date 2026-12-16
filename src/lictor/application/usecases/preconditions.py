@@ -9,6 +9,7 @@ import posixpath
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from pathlib import Path
 from typing import Literal
 
@@ -1091,11 +1092,12 @@ def _one_services_check(checks: Sequence[PreconditionCheck]) -> tuple[Preconditi
         return tuple(checks)
     joined = replace(
         found[0],
-        problems=tuple(p for check in found for p in check.problems),
-        warnings=tuple(w for check in found for w in check.warnings),
+        problems=tuple(chain.from_iterable(check.problems for check in found)),
+        warnings=tuple(chain.from_iterable(check.warnings for check in found)),
     )
-    kept = [joined if check is found[0] else check for check in checks]
-    return tuple(check for check in kept if check.name != SERVICES or check is joined)
+    first = checks.index(found[0])
+    others = [check for check in checks if check.name != SERVICES]
+    return (*others[:first], joined, *others[first:])
 
 
 def _env_id(req: PreconditionsRequest) -> str:

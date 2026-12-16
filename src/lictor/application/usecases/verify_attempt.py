@@ -20,6 +20,7 @@ from lictor.application.control_reports import (
     failure_reason,
     not_run,
     run_control,
+    served,
     take_turn,
 )
 from lictor.application.integrity import (
@@ -869,10 +870,9 @@ class VerifyAttempt:
         step_dir = self._step_dir(req)
         session, died = services
         ctrl = step.control
-        told = session.before(ctrl.id)
-        if isinstance(told, ServiceDown):
-            reason = service_unavailable(ctrl.id, told.service, told.reason)
-            return not_run(step, NotExecuted(reason), readings)
+        told = served(step, session, readings)
+        if isinstance(told, ControlRun):
+            return told
 
         def evidence_of(control_id: str) -> ControlEvidence:
             return ControlEvidence(
@@ -896,6 +896,23 @@ class VerifyAttempt:
             died[ctrl.id] = dead.reason
         return ran
 
+    def _acceptance_output(
+        self,
+        req: VerifyAttemptRequest,
+        cmd_tokens: list[str],
+        told: Mapping[str, str],
+        session: ServiceGate,
+    ) -> tuple[CommandOutput, tuple[str, ...] | None, str | None]:
+        """Run the acceptance with its services' environment: its output, what it changed if it
+        tampered, and why a service it needs died while it ran, if one did."""
+        snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
+        cmd_out = self.environment.run(
+            cmd_tokens, self._tree_dir(req), req.acceptance_timeout_s, {**ACCEPTANCE_ENV, **told}
+        )
+        changes = None if snapshot.verify_and_restore() else tuple(snapshot.changes)
+        dead = session.after(ACCEPTANCE_ID)
+        return cmd_out, changes, dead.reason if dead is not None else None
+
     def _run_acceptance(
         self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...], session: ServiceGate
     ) -> VerifyResult:
@@ -908,18 +925,11 @@ class VerifyAttempt:
         if isinstance(told, ServiceDown):
             reason = service_unavailable(ACCEPTANCE_ID, told.service, told.reason)
             return self._fail(req, _Failure("acceptance", reason, controls=controls))
-        snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-        cmd_out = self.environment.run(
-            cmd_tokens, self._tree_dir(req), req.acceptance_timeout_s, {**ACCEPTANCE_ENV, **told}
-        )
-        tampered = not snapshot.verify_and_restore()
-        dead = session.after(ACCEPTANCE_ID)
-        died = dead.reason if dead is not None else None
+        cmd_out, changes, died = self._acceptance_output(req, cmd_tokens, told, session)
         save_output(log_file, cmd_tokens, cmd_out)
         execution = Execution.of(cmd_out, req.acceptance_timeout_s)
         ran = Ran(tuple(cmd_tokens), execution, relative_to_project(log_file, self.project_root))
-        if tampered:
-            changes = tuple(snapshot.changes)
+        if changes is not None:
             tampering = _Failure(
                 "L0-estado",
                 describe_tampering(changes),
@@ -967,9 +977,7 @@ class VerifyAttempt:
 
         scenario_results: dict[str, str] = {sid: str(tc.status) for sid, tc in mapped.items()}
 
-        # A refactor has no scenario of its own to turn green: only the greens must stay green.
-        target = None if req.role == "refactor" else _scenario_str(req.scenario_id)
-        current = mapped.get(target) if target is not None else None
+        target, current = _target_case(req, mapped)
         failure = acceptance_failure(target, req.green_scenario_ids, mapped, req.guarded_ids)
         if failure is not None:
             reason, relevant_cases = failure
@@ -996,6 +1004,19 @@ class VerifyAttempt:
             acceptance=acceptance,
             scenario_results=scenario_results,
         )
+
+
+def _target_case(
+    req: VerifyAttemptRequest, mapped: Mapping[str, TestCaseResult]
+) -> tuple[str | None, TestCaseResult | None]:
+    """The scenario the attempt turns green, and its test as the acceptance reported it.
+
+    A refactor has no scenario of its own to turn green: only the greens must stay green.
+    """
+    if req.role == "refactor":
+        return None, None
+    target = _scenario_str(req.scenario_id)
+    return target, mapped.get(target)
 
 
 def _noted(reason: str, died: str | None) -> str:

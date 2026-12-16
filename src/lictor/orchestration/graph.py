@@ -498,6 +498,16 @@ class _WriteRules(TypedDict):
     harness_named: Sequence[str]
 
 
+class _Verification(TypedDict):
+    """The fields of a `VerifyAttemptRequest` that say what verifies an attempt: the controls,
+    and the acceptance with the services it needs."""
+
+    controls: Sequence[Control]
+    acceptance_run: str
+    acceptance_needs: Sequence[str]
+    acceptance_timeout_s: int
+
+
 class _AgentLimits(TypedDict):
     """How every agent call is made: with what model and tools, and for how long."""
 
@@ -1168,6 +1178,15 @@ class _GraphNodes:
             harness_named=self._harness_named(),
         )
 
+    def _verification(self) -> _Verification:
+        """What verifies an attempt, a refactor's tree or the consolidation's alike."""
+        return _Verification(
+            controls=self.ctx.controls,
+            acceptance_run=self.ctx.acceptance_run,
+            acceptance_needs=tuple(self.ctx.acceptance_needs),
+            acceptance_timeout_s=self.ctx.acceptance_timeout_s,
+        )
+
     def _harness_named(self) -> Sequence[str]:
         """The exact paths the agent's harness names, which no role may write (P3)."""
         return harness_named(self.ctx.harness)
@@ -1597,10 +1616,7 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 role="implement",
                 **self._write_rules(),
-                controls=self.ctx.controls,
-                acceptance_run=self.ctx.acceptance_run,
-                acceptance_needs=tuple(self.ctx.acceptance_needs),
-                acceptance_timeout_s=self.ctx.acceptance_timeout_s,
+                **self._verification(),
                 green_scenario_ids=green_ids,
                 collateral_candidates=collateral_candidates(
                     all_sids, status, state.get("excluded", {})
@@ -1868,10 +1884,7 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 role="refactor",
                 **self._write_rules(),
-                controls=self.ctx.controls,
-                acceptance_run=self.ctx.acceptance_run,
-                acceptance_needs=tuple(self.ctx.acceptance_needs),
-                acceptance_timeout_s=self.ctx.acceptance_timeout_s,
+                **self._verification(),
                 green_scenario_ids=[sid for sid, st in status.items() if st == "green"],
                 collateral_candidates=collateral_candidates(
                     all_sids, status, state.get("excluded", {})

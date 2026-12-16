@@ -1884,8 +1884,8 @@ class BuildReport:
             info["turns"].verified(REFACTOR_ROLE if refactor else "implement", sid, attempt)
         name, label, owner = _verification_of(info, ev, refactor=refactor)
         info["held"].verified(name, ev.data)
-        if uses := uses_from_record(ev.data.get("services")):
-            info["service_verifications"].append(uses)
+        # A verification without services adds nothing to the report's «Servicios».
+        info["service_verifications"].append(uses_from_record(ev.data.get("services")))
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info["durations"], controls, acceptance)

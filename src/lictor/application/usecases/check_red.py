@@ -469,6 +469,20 @@ def _cases_of(
     return {sid: mapped[sid] for sid in ids if sid in mapped}
 
 
+def _set_declared_variant(clone: Path, oracle: RedOracle, variant: int) -> None:
+    """Every declared stub of the code the agent may write, in `clone`, at its constant
+    `variant`."""
+    for path, _ in writable_files(clone, oracle):
+        try:
+            # Each line keeps its own end: `\r\n` stays as it was written.
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        changed, count = declared_variant(text, variant)
+        if count:
+            path.write_bytes(changed.encode("utf-8"))
+
+
 def _signs(results: Mapping[str, TestCaseResult], tree: Path, project_root: Path) -> dict[str, str]:
     """The signature of each test that failed in a run over the clean clone `tree` (S69)."""
     roots, scratch = clone_roots(tree), scratch_roots(project_root)
@@ -969,23 +983,15 @@ class CheckRed:
         run_dir = step_dir / f"impostor-{variant + 1}"
         run_dir.mkdir()
         with verification_tree(self.vcs, rev, request.project_root) as clone:
-            for path, _ in writable_files(clone, request.oracle):
-                try:
-                    # Each line keeps its own end: `\r\n` stays as it was written.
-                    text = path.read_bytes().decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                changed, count = declared_variant(text, variant)
-                if count:
-                    path.write_bytes(changed.encode("utf-8"))
+            _set_declared_variant(clone, request.oracle, variant)
             ran = self.interface.run_suite(self._setup(request), run_dir / "acceptance.xml", clone)
         broken = self._after_run(request, run_dir, ran)
         if broken is not None:
             return broken
-        if ran.down is not None or ran.output is None:
+        output = ran.told
+        if output is None:
             # Not the stubs' form: a service the run needed wasn't there (D7).
             return None, service_unjudged_reason(variant, ran.untold or ""), "", {}
-        output = ran.output
         raw_output = format_output(output)
         junit = self.reader.read(run_dir / "acceptance.xml")
         trusted = trust(
@@ -1267,10 +1273,9 @@ class CheckRed:
     ) -> tuple[CheckRedResult, _Registration | None]:
         out_file = step_dir / "acceptance.xml"
         ran = self.interface.run_suite(self._setup(request), out_file, tree)
-        output = ran.output
-        stopped = self._untrusted_run(request, step_dir, ran)
-        if stopped is not None or output is None:
-            return stopped or self._service_down(request, step_dir, ran), None
+        output = self._trusted_output(request, step_dir, ran)
+        if isinstance(output, CheckRedResult):
+            return output, None
 
         junit = self.reader.read(out_file)
         raw_output = format_output(output)
@@ -1492,9 +1497,9 @@ class CheckRed:
         broken = self._after_run(request, run_dir, ran)
         if broken is not None:
             return broken
-        if ran.down is not None or ran.output is None:
+        output = ran.told
+        if output is None:
             return {}, ran.untold, {}
-        output = ran.output
         ids = targets if targets is not None else request.all_scenario_ids
         results, problem, kept = self._impostor_results(request, run_dir, output, ids)
         if kept is not None:
@@ -1502,10 +1507,11 @@ class CheckRed:
             return _Rejection("impostor", reason, output=format_output(output))
         return results, problem, _signs(results, clone, request.project_root)
 
-    def _untrusted_run(
+    def _trusted_output(
         self, request: CheckRedRequest, step_dir: Path, ran: SuiteRun
-    ) -> CheckRedResult | None:
-        """Keep the run's log, and reject it if it tampered or a service it needs wasn't there."""
+    ) -> CommandOutput | CheckRedResult:
+        """Keep the run's log, and its output; or its rejection, if it tampered or a service it
+        needs wasn't there."""
         if ran.output is not None:
             save_output(step_dir / "acceptance.log", ran.command, ran.output)
         if ran.tampered:
@@ -1514,9 +1520,10 @@ class CheckRed:
                 self._reject(request, step_dir, _Rejection("L0-estado", reason), final=True)
                 raise DriverError(f"{reason} Ocurrió durante la aceptación.")
             return self._reject(request, step_dir, _Rejection("L0-estado", reason))
-        if ran.down is not None or ran.output is None:
+        told = ran.told
+        if told is None:
             return self._service_down(request, step_dir, ran)
-        return None
+        return told
 
     def _service_down(
         self, request: CheckRedRequest, step_dir: Path, ran: SuiteRun
