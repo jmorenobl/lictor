@@ -30,6 +30,7 @@ from lictor.domain.results import (
     Read,
     ReaderEntry,
 )
+from lictor.domain.rules import NO_DRIVER_YET, SHALLOW_HISTORY
 from lictor.domain.unexecuted import Unexecuted, UnexecutedChanges
 from lictor.domain.verdicts import Execution, Failed, Passed
 
@@ -190,3 +191,16 @@ def test_check_tells_a_control_above_its_suite_budget_under_its_line() -> None:
         "20 s, no: pasa"
     )
     assert _check_output(failed, set()) == ["✓ unit (7ms)"]
+
+
+def test_check_says_why_the_acceptance_waits_or_why_that_cant_be_told() -> None:
+    """S20: the line of an acceptance without a driver, and the note of a shallow clone."""
+    pending = CheckWorkingTreeResult(
+        "HEAD", CheckProjectResult(ok=True), acceptance_pending=NO_DRIVER_YET
+    )
+    shallow = CheckWorkingTreeResult(
+        "HEAD", CheckProjectResult(ok=True), acceptance_note=SHALLOW_HISTORY
+    )
+
+    assert _acceptance_notes(pending) == [f"- acceptance: {NO_DRIVER_YET}"]
+    assert _acceptance_notes(shallow) == [f"  {SHALLOW_HISTORY}"]

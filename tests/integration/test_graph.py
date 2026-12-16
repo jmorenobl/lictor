@@ -2999,6 +2999,46 @@ def test_held_scenarios_are_neither_implemented_nor_collaterals_and_end_with_11(
     assert "pendiente (retenido)" in report
 
 
+def test_a_held_scenario_never_turns_green_as_a_refactors_collateral(tmp_path: Path) -> None:
+    """I1 of the code review of 0.32.0: `verify_refactor` leaves the held out of the collateral
+    candidates as `verify` does; IVA-001's refactor writes IVA-002's code too. A whole run of
+    `test_v0_32_0_conflict_pause.py` lowered."""
+    run_id = "20261030-150000-0075"
+    executor = _ConflictingDriver(
+        declared=_SCENARIOS,
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n", "src/vacio.py": ""},
+            "refactor:IVA-001": {"src/iva.py": "# IVA-001: OK\n# IVA-002: OK\n"},
+        },
+        files_to_delete={"refactor:IVA-001": ["src/vacio.py"]},
+    )
+    context = _with_refactor(_with_structure(tmp_path, {}, executor))
+    context = dataclasses.replace(context, build_report=BuildReport(context.event_log))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    _start(graph, config, run_id)
+
+    final = graph.invoke(
+        Command(resume={"decision": "hold", "held": ["IVA-002"]}),
+        config=config,
+        durability=DURABILITY,
+    )
+
+    assert executor.calls == ["driver", "IVA-001", "refactor:IVA-001"]
+    [refactored] = _journal(tmp_path, "lictor.scenario.refactored.v1")
+    assert refactored["data"]["outcome"] == "applied", "the case proves nothing without it"
+    assert final["status"]["IVA-002"] == "pending"
+    assert final["exit_code"] == ExitCode.SPEC_CONFLICT
+    greens = _journal(tmp_path, "lictor.scenario.green.v1")
+    assert [g for g in greens if g["data"].get("collateral")] == []
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert "- **IVA-002**: retenido por la persona; su test pasa desde `" in report
+    assert "el árbol verificado de IVA-001" in report
+
+
 def test_holding_what_isnt_a_scenario_decides_nothing_and_the_pause_stays(tmp_path: Path) -> None:
     run_id = "20261030-150000-0073"
     graph, config, executor = _driver_conflict_graph(

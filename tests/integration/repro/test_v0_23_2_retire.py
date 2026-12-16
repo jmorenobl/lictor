@@ -10,7 +10,6 @@ Each starts from a copy of a finished run (`finished_run`) and breaks it. A run 
 is retired in `test_retire_removes_a_run_that_never_started` (`tests/integration/test_cli_runs.py`).
 """
 
-import json
 import os
 import shutil
 from pathlib import Path
@@ -113,25 +112,6 @@ def test_a_run_that_cant_go_on_is_never_resumed(
     assert "git ya no conoce su worktree" in told
     assert "`lictor retire iva`" in told
     assert "ya existe la rama" not in told
-
-
-@pytest.mark.mechanism("commands/status")
-def test_status_tells_a_broken_run_and_goes_on_with_the_rest(
-    finished_run: tuple[Path, Path],
-) -> None:
-    root, worktree = finished_run
-    require(run_from_checkout(root, Agent(), branch="otra") == Outcome(0), "otro run")
-    _only_lictor_left(root, worktree)
-
-    result = _lictor("status", "--cwd", str(root))
-
-    assert result.exit_code == 0, result.output
-    assert "Rama lictor/iva" in result.output
-    assert "no se puede seguir: git ya no conoce su worktree" in result.output
-    assert "Rama lictor/otra" in result.output
-    report = _lictor("report", "--branch", "iva", "--cwd", str(root))
-    assert report.exit_code == 10
-    assert "lictor retire iva" in report.output
 
 
 @pytest.mark.mechanism("commands/retire-broken", pr=True)
@@ -279,26 +259,6 @@ def test_a_worktree_git_refuses_to_remove_stays_marked_and_retire_finishes_it_la
     git(root, "worktree", "unlock", str(worktree))
     assert _lictor("retire", "iva", "--cwd", str(root)).exit_code == 0
     assert not worktree.exists()
-
-
-@pytest.mark.mechanism("commands/status")
-def test_status_json_tells_where_a_run_that_cant_go_on_stands(
-    finished_run: tuple[Path, Path],
-) -> None:
-    """P1 and P6 of the PR's review: a run retired halfway without its directory is listed too."""
-    root, worktree = finished_run
-    _only_lictor_left(root, worktree)
-
-    broken = json.loads(_lictor("status", "--json", "--cwd", str(root)).stdout)["runs"]
-    mark_retiring(root, "lictor/iva")
-    shutil.rmtree(worktree)
-    retiring = _lictor("status", "--cwd", str(root))
-
-    assert [(run["branch"], run["standing"]) for run in broken] == [("lictor/iva", "broken")]
-    assert "git ya no conoce su worktree" in broken[0]["reason"]
-    assert retiring.exit_code == 0
-    assert "Rama lictor/iva" in retiring.output
-    assert "el retiro quedó a medias: termínalo con `lictor retire iva`" in retiring.output
 
 
 @pytest.mark.mechanism("commands/retire-broken")

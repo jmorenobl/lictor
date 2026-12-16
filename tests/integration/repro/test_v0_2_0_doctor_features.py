@@ -2,6 +2,9 @@
 
 In the greenfield pass `romanos`, the only way to know whether a feature would load before the
 run was to call the Gherkin parser by hand. A problem was found in `load_spec`, one at a time.
+
+What `doctor` tells of each shape of features is `test_f07_*` in `tests/unit/test_preconditions.py`,
+with real features and git. Here stay the run's refusal and `doctor` asking for the features.
 """
 
 from pathlib import Path
@@ -16,7 +19,6 @@ from tests.integration.repro.harness import (
     Outcome,
     events_of,
     git,
-    green_ids,
     run_lictor,
     write,
 )
@@ -82,15 +84,6 @@ def test_f07_doctor_lists_every_problem_of_the_features(make_project: ProjectFac
     assert result.output.count("✗ Escenarios:") == len(EXPECTED)
 
 
-@pytest.mark.mechanism("start/features-checked")
-def test_f07_doctor_passes_valid_features(make_project: ProjectFactory) -> None:
-    root = make_project()
-
-    result = CliRunner().invoke(app, ["doctor", "--cwd", str(root)])
-
-    assert "✓ Escenarios" in result.output
-
-
 @pytest.mark.mechanism("start/features-checked", pr=True)
 def test_f07_run_refuses_the_same_problems_before_any_agent_call(
     make_project: ProjectFactory,
@@ -106,43 +99,3 @@ def test_f07_run_refuses_the_same_problems_before_any_agent_call(
     for line in EXPECTED:
         assert line.removeprefix("✗ Escenarios: ") in reason
     assert "vacio.feature" not in reason
-
-
-@pytest.mark.mechanism("start/features-checked")
-def test_f07_an_empty_feature_is_a_warning_and_the_run_goes_on(
-    make_project: ProjectFactory,
-) -> None:
-    """A draft left in `features/` demands nothing: `doctor` tells, and nothing stops."""
-    root = make_project()
-    write(root, "features/borrador.feature", "# language: es\n# pendiente\n")
-    write(root, "features/sin_escenarios.feature", "# language: es\nCaracterística: Pendiente\n")
-    git(root, "add", "features")
-    git(root, "commit", "-qm", "docs: borradores")
-
-    result = CliRunner().invoke(app, ["doctor", "--cwd", str(root)])
-
-    assert result.exit_code == 0, result.output
-    assert "⚠ Escenarios: features/borrador.feature: está vacío" in result.output
-    assert (
-        "⚠ Escenarios: features/sin_escenarios.feature:2: la característica «Pendiente» "
-        "no tiene escenarios" in result.output
-    )
-    assert "✓ Escenarios" not in result.output
-    assert "con avisos (⚠)" in result.output
-    assert run_lictor(root, Agent()) == Outcome(0)
-    assert green_ids(root) == ["IVA-001", "IVA-002", "IVA-003"]
-
-
-@pytest.mark.mechanism("start/features-checked")
-def test_f07_only_empty_features_stop_the_run(make_project: ProjectFactory) -> None:
-    root = make_project()
-    git(root, "rm", "-q", "features/iva.feature")
-    write(root, "features/borrador.feature", "# language: es\n# pendiente\n")
-    git(root, "add", "features")
-    git(root, "commit", "-qm", "docs: solo un borrador")
-
-    result = CliRunner().invoke(app, ["doctor", "--cwd", str(root)])
-
-    assert result.exit_code == 10, result.output
-    assert "✗ Escenarios: features/: no hay ningún escenario" in result.output
-    assert "⚠ Escenarios: features/borrador.feature: está vacío" in result.output
