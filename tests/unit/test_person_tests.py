@@ -327,6 +327,26 @@ def test_a_shared_name_in_a_second_run_fails_its_control_instead_of_holding() ->
     assert isinstance(with_overdue(Passed(), judged), Failed)
 
 
+def test_a_case_that_fails_its_control_keeps_what_it_said_and_the_rest_is_still_judged() -> None:
+    bad = _skip("lictor: espera a", name="test_bad")
+    last = _skip("lictor: espera a MAX-002", name="test_z")
+
+    judged = judge_person_tests([bad, _WAITING, _WAITING, last], RULES)
+
+    assert [(case.key, case.reason, case.overdue) for case in judged.cases] == [
+        ("tests.architecture.test_x::test_bad", "lictor: espera a", read_mark_why(bad)),
+        ("tests.architecture.test_x::test_y", "lictor: espera a MAX-002", shared_why(2)),
+        ("tests.architecture.test_x::test_y", "lictor: espera a MAX-002", shared_why(2)),
+        ("tests.architecture.test_x::test_z", "lictor: espera a MAX-002", None),
+    ]
+
+
+def read_mark_why(case: TestCaseResult) -> str:
+    mark = read_mark(case)
+    assert isinstance(mark, InvalidMark)
+    return mark.why
+
+
 def test_a_whole_module_that_skips_is_counted_by_its_own_name() -> None:
     judged = judge_person_tests([_MODULE, _WAITING], RULES)
 

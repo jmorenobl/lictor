@@ -160,6 +160,19 @@ def test_a_test_is_proved_only_if_every_case_with_its_name_passed(
     assert held_in_run([entry], waits, ["MAX-002"]) == held
 
 
+def test_a_reporter_that_gives_no_class_name_asks_every_case_of_the_name_too() -> None:
+    waits = _waits(("MAX-002", "", "t"))
+    skipped = _case("t", "skipped", classname="", message="otra razón")
+
+    assert held_in_run([_entry([_case("t", classname="")])], waits, ["MAX-002"]) == {}
+    assert held_in_run([_entry([_case("t", classname=""), skipped])], waits, ["MAX-002"]) == {
+        "MAX-002": HELD_ABSENT
+    }
+    assert held_in_run([_entry([skipped, _case("x", classname="t")])], waits, ["MAX-002"]) == {
+        "MAX-002": HELD_ABSENT
+    }
+
+
 def test_a_whole_module_is_proved_by_one_passed_case_of_it() -> None:
     waits = _waits(("MAX-002", "", "tests.a"))
     entry = _entry([_case("t"), _case("u", "skipped", message="otra razón"), _case("v")])
