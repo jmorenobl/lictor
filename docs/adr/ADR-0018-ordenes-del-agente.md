@@ -104,7 +104,8 @@ control garantice que HEAD está formateado reescribe ficheros ajenos y descarta
   con `format` apagado nada pide formatear (eran ejecuciones enteras de repro, bajadas en el paso 3
   de la CI).
 - `tests/integration/test_graph_agent_commands.py`: el grafo lleva las órdenes y las reglas de los
-  controles al prompt y a las herramientas de cada implementador.
+  controles al prompt y a las herramientas de cada implementador, y las mismas órdenes al refactor
+  de su verde.
 
 ## Enmienda de la 0.25.0 (2026-11-28): la orden de cada control que bloquea se concede tal cual
 
