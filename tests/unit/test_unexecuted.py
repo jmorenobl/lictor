@@ -351,3 +351,78 @@ def test_several_files_of_one_kind_go_on_one_line() -> None:
     assert unexecuted_lines(found) == [
         "- No es Python: ningún control lo ejecuta: `README.md`, `b.txt`"
     ]
+
+
+# Each command a test names counts, in its order (mutation margin, 0.38.2).
+
+
+def test_a_test_is_executed_by_any_command_that_ran_it_not_only_the_first() -> None:
+    report = SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=_WITH_SUITE.commands,
+        tests=(SurveyedTests("tests/unit/test_h.py", 1, run_by=("suite", "unit")),),
+    )
+    tree = FinalTree(report, BlindSpots(), _PRESENT | {"tests/unit/test_h.py"})
+
+    found = unexecuted_changes(
+        ["tests/unit/test_h.py"], tree, _RULES, {"unit": frozenset({"tests/unit/test_h.py"})}
+    )
+
+    assert found.files == ()
+
+
+def test_only_the_tests_told_unexecuted_name_the_commands_that_didnt_run() -> None:
+    spots = BlindSpots(spots=(BlindSpot("solo_check", ("tests/otros/test_e.py",), "m"),))
+    report = SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=_WITH_SUITE.commands,
+        tests=(
+            SurveyedTests("tests/otros/test_e.py", 1, run_by=("suite",)),
+            SurveyedTests("tests/integration/test_marcado.py", 2, run_by=("unit", "raro")),
+        ),
+    )
+    tree = FinalTree(report, spots, _PRESENT | {"tests/otros/test_e.py"})
+
+    found = unexecuted_changes(
+        ["tests/otros/test_e.py", "tests/integration/test_marcado.py"],
+        tree,
+        _RULES,
+        {"unit": frozenset()},
+    )
+
+    assert [f.kind for f in found.files] == ["solo_check", "sin_ejecutar"]
+    assert found.notes == (
+        "Esta verificación no ejecutó raro, así que sus tests salen como no ejecutados "
+        "si ningún otro control los ejecutó.",
+    )
+
+
+def test_a_command_nobody_understands_is_told_in_its_own_note() -> None:
+    report = SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=(*_REPORT.commands, SurveyedCommand("make", False, reason="make")),
+        tests=_REPORT.tests,
+    )
+
+    found = unexecuted_changes(
+        ["tests/integration/test_marcado.py"],
+        FinalTree(report, _SPOTS, _PRESENT),
+        _RULES,
+        {**_RAN, "make": None},
+    )
+
+    assert found.notes == (
+        "Hay comandos que no se sabe qué ejecutan: los tests que nombran no se juzgan aquí.",
+    )
+
+
+def test_a_record_read_back_skips_an_entry_that_isnt_one_and_reads_on() -> None:
+    record = {"files": ["suelto", {"path": "README.md", "kind": "no_es_codigo"}], "problem": None}
+
+    found = unexecuted_from_record(record)
+
+    assert isinstance(found, UnexecutedChanges)
+    assert found.files == (Unexecuted("README.md", "no_es_codigo"),)

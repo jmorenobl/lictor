@@ -10,7 +10,7 @@ from lictor.application.usecases.commit_green import CommitGreen, CommitGreenReq
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event, ScenarioId
-from lictor.domain.rewritten import LineOrigin
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE, LineOrigin
 
 CANDIDATE = Candidate(sha="c0ffee", tree="t1", parent="p0")
 
@@ -332,3 +332,39 @@ def test_a_consolidation_commit_rewritten_is_prior_code_with_no_owner() -> None:
     data = event_log.append.call_args[0][0].data
     assert data["rewritten"]["prior"] == {"src/b.py": [[5, 5]]}
     assert data["rewritten"].get("owners", []) == []
+
+
+# What the green names, and the base it tells by (mutation margin, 0.38.2).
+
+
+def test_the_result_names_the_scenarios_own_commit() -> None:
+    use_case, vcs, _ = _use_case()
+    vcs.parent_of.return_value = "own"
+
+    alone = use_case.execute(_request())
+    with_collateral = use_case.execute(_rewriting_request(collateral=["IVA-002"], base=None))
+
+    assert alone.scenario_commit == "c0ffee"
+    assert with_collateral.scenario_commit == "own"
+
+
+def test_the_rewritten_code_is_told_by_the_base_its_ref_and_the_drivers_commits() -> None:
+    use_case, vcs, event_log = _rewriting()
+    vcs.line_origins.return_value = [LineOrigin("tests/a.py", 4, _EARLIER, DRIVER_COMMIT_MESSAGE)]
+
+    use_case.execute(_rewriting_request(base_ref="origin/main"))
+
+    record = event_log.append.call_args[0][0].data["rewritten"]
+    assert (record["base"], record["ref"]) == ("b" * 40, "origin/main")
+    assert record["prior_driver"] == {"tests/a.py": [[4, 4]]}
+    assert record["prior"] == {}
+
+
+def test_an_unreadable_rewritten_keeps_its_base_and_its_ref() -> None:
+    use_case, vcs, event_log = _rewriting()
+    vcs.line_origins.side_effect = subprocess.CalledProcessError(128, ["git", "blame"])
+
+    use_case.execute(_rewriting_request(base_ref="origin/main"))
+
+    record = event_log.append.call_args[0][0].data["rewritten"]
+    assert (record["base"], record["ref"]) == ("b" * 40, "origin/main")
