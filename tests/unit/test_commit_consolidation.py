@@ -16,7 +16,7 @@ from lictor.domain.errors import CandidateError
 from lictor.domain.model import Candidate, Event
 from lictor.domain.open_findings import OpenFinding
 from lictor.domain.refactor import Added
-from lictor.domain.rewritten import LineOrigin
+from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE, LineOrigin
 
 CANDIDATE = Candidate(sha="c1", tree="t1", parent="head")
 _F = OpenFinding("complexity", "complexity", "src/a.py", "`f`", "src/a.py::f", 1, 20, "12")
@@ -158,3 +158,51 @@ def test_without_a_verified_candidate_or_with_another_tree_it_refuses() -> None:
     with pytest.raises(CandidateError):
         use_case.execute(_request())
     vcs.advance_head.assert_not_called()
+
+
+def test_without_a_verified_candidate_it_says_how_to_go_on() -> None:
+    use_case, _, _ = _use_case()
+
+    with pytest.raises(CandidateError) as refused:
+        use_case.execute(_request(candidate=None))
+
+    assert str(refused.value) == (
+        "No hay consolidación verificada: lanza una ejecución nueva con --new."
+    )
+
+
+def test_the_attempt_is_recorded_with_its_run_and_its_number() -> None:
+    use_case, _, event_log = _use_case()
+
+    use_case.execute(_request(run_id="r-7", attempt=3))
+
+    (event,) = _events(event_log)
+    assert (event.runid, event.data["attempt"]) == ("r-7", 3)
+
+
+def test_what_it_rewrote_is_told_from_the_base_with_the_drivers_lines_apart() -> None:
+    use_case, vcs, event_log = _use_case()
+    vcs.line_origins.return_value = [
+        LineOrigin("src/a.py", 4, "g" * 40, "feat(IVA-001): verde"),
+        LineOrigin("tests/x.py", 2, "d" * 40, DRIVER_COMMIT_MESSAGE),
+    ]
+    vcs.commits_since.return_value = frozenset({"g" * 40, "d" * 40})
+
+    use_case.execute(_request(base="base", base_ref="main"))
+
+    vcs.commits_since.assert_called_once_with("base", "head")
+    (event,) = _events(event_log)
+    told = event.data["rewritten"]
+    assert (told["base"], told["ref"]) == ("base", "main")
+    assert told["work"] == {"src/a.py": [[4, 4]]}
+    assert told["driver"] == {"tests/x.py": [[2, 2]]}
+
+
+def test_what_it_rewrote_that_cant_be_read_still_names_its_base() -> None:
+    use_case, vcs, event_log = _use_case()
+    vcs.commits_since.side_effect = subprocess.CalledProcessError(128, ["git", "rev-list"])
+
+    use_case.execute(_request(base="base", base_ref="main"))
+
+    (event,) = _events(event_log)
+    assert (event.data["rewritten"]["base"], event.data["rewritten"]["ref"]) == ("base", "main")

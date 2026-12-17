@@ -337,3 +337,57 @@ def test_a_resume_refused_says_why_in_full() -> None:
     assert problem_text("differs", Decision("dismiss")).startswith(
         "la persona ya decidió sobre el conflicto del driver de esta ejecución (`"
     )
+
+
+def test_a_dismiss_without_held_ids_reads_back_as_one() -> None:
+    assert Decision.of({"decision": "dismiss"}) == Decision("dismiss")
+
+
+def test_the_pause_and_its_line_without_a_conflict_to_name() -> None:
+    text = pause_text(None, ("RIT-003",), name="fase10", report="r")
+
+    assert text == (
+        "Ejecución detenida antes de implementar nada: el driver se selló con un conflicto . "
+        "Decide y reanuda: `lictor run --branch fase10 --conflict dismiss` (seguir así), o "
+        "`lictor run --branch fase10 --conflict hold --hold RIT-003` (retenerlos; puedes nombrar "
+        "cualquier pendiente). Para corregir los .feature: haz un commit con la corrección en tu "
+        "checkout sin integrar la rama de la ejecución y empieza de nuevo con "
+        "`lictor run --new --branch fase10 --replace`, que juzga de nuevo el driver: el de HEAD "
+        "tal como esté, si nombra todos los pendientes, o uno que escribe el agente. Detalle en r"
+    )
+    assert paused_line(None) == (
+        "⏸ driver: sellado con un conflicto ; se detiene antes de implementar: decide al reanudar."
+    )
+
+
+def test_a_hold_tells_only_the_rest_of_what_the_conflict_names_to_check() -> None:
+    held = with_decided_conflict("Fin.", SCENARIOS, Decision("hold", ("RIT-003",)).record())
+
+    assert held == (
+        "Fin.\nEl driver declaró un conflicto en RIT-003 (con CON-006) y se selló igual; la "
+        "persona retuvo RIT-003: comprueba CON-006 antes de integrar. Detalle en "
+        ".lictor/report.md"
+    )
+
+
+def test_the_note_follows_the_reason_with_its_indent_and_without_its_trailing_space() -> None:
+    noted = with_decided_conflict("  Fin.  ", SCENARIOS, Decision("dismiss").record())
+
+    assert noted.startswith("  Fin.\nEl driver declaró")
+
+
+def test_a_decision_that_doesnt_read_holds_nothing() -> None:
+    held = HeldScenarios()
+    held.decided(Decision("hold", ("A",)).record())
+    held.decided({"decision": "otra"})
+
+    assert held.held == []
+
+
+def test_a_failed_verification_or_one_without_a_commit_says_nothing_of_what_it_passed() -> None:
+    held = HeldScenarios()
+    held.verified("SUS-001", {"ok": False, "held_passed": ["A"], "candidate": "abc"})
+    assert held.passed == {}
+
+    held.verified("SUS-002", {"ok": True, "held_passed": ["A"]})
+    assert held.passed == {"A": ("SUS-002", "")}
