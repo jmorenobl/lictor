@@ -20,6 +20,7 @@ import pytest
 
 import lictor
 from lictor.adapters.runner.capture import HEAD_BYTES, TAIL_BYTES
+from lictor.adapters.runner.service_guard import DRAIN_GRACE_S
 from lictor.adapters.runner.service_host import (
     GUARD_HELLO_S,
     SubprocessServiceHost,
@@ -47,9 +48,22 @@ SERVICE = textwrap.dedent(
         stopped_first = os.path.exists(os.path.join(here, "stop.ran"))
         with open(os.path.join(here, "term.txt"), "w") as f:
             f.write("after-stop" if stopped_first else "before-stop")
+        if mode == "loud-term":
+            write_much("fin-term")
+        while mode == "flood":
+            sys.stdout.buffer.write(b"y" * 65535 + b"\\n")
         if mode != "stubborn":
             sys.exit(0)
+    def write_much(last):
+        # More than any pipe holds, in Linux and in macOS, and the line that says it got through.
+        sys.stdout.buffer.write((b"z" * 1023 + b"\\n") * 1024)
+        sys.stdout.write(last + "\\n")
+        sys.stdout.flush()
+    def on_usr1(signum, frame):
+        write_much("fin-usr1")
+        open(os.path.join(here, "written"), "w").write("1")
     signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGUSR1, on_usr1)
     if mode == "kill0":
         signal.signal(signal.SIGTERM, lambda *a: None)
         os.killpg(0, signal.SIGTERM)
@@ -78,6 +92,18 @@ SLOW_STOP = textwrap.dedent(
     open(os.path.join(sys.argv[1], "stop.began"), "w").write("1")
     time.sleep(1.5)
     open(os.path.join(sys.argv[1], "stop.ran"), "w").write("1")
+    """
+)
+# A stop that asks the service to write much and waits until it got it all through.
+LOUD_STOP = textwrap.dedent(
+    """
+    import os, signal, sys, time
+    here = sys.argv[1]
+    service = int(open(os.path.join(here, "pids.txt")).read().split()[0])
+    os.kill(service, signal.SIGUSR1)
+    deadline = time.monotonic() + 60
+    while not os.path.exists(os.path.join(here, "written")) and time.monotonic() < deadline:
+        time.sleep(0.02)
     """
 )
 DETACHED = textwrap.dedent(
@@ -128,6 +154,7 @@ class Place:
         (self.here / "service.py").write_text(SERVICE)
         (self.here / "stop.py").write_text(STOP)
         (self.here / "slow_stop.py").write_text(SLOW_STOP)
+        (self.here / "loud_stop.py").write_text(LOUD_STOP)
         (self.here / "detached.py").write_text(DETACHED)
         self.work = self.here / "work"
         self.work.mkdir()
@@ -295,6 +322,73 @@ def test_the_log_keeps_the_head_and_the_tail(host: SubprocessServiceHost, tmp_pa
     assert len(log) <= HEAD_BYTES + TAIL_BYTES + 4096
     assert b"fin\narrancado\n" in log
     assert b"bytes omitidos" in log
+
+
+def test_a_service_that_writes_much_at_its_sigterm_stops_unforced_and_its_log_keeps_the_end(
+    host: SubprocessServiceHost, tmp_path: Path
+) -> None:
+    """The guard reads the output during the grace (0.38.2): a full pipe would block the write and
+    the service would never get to end."""
+    place = Place(tmp_path)
+    handle = _start(host, place.launch("loud-term"))
+    pids = place.pids()
+
+    report = host.stop(handle)
+
+    assert (report.stop, report.forced) == ("ok", False)
+    assert _gone(pids)
+    log = place.log.read_text()
+    assert "fin-term\n" in log
+    assert "bytes omitidos" not in log
+
+
+def test_a_service_that_writes_much_while_stop_runs_lets_stop_end(
+    host: SubprocessServiceHost, tmp_path: Path
+) -> None:
+    """The guard reads the output while `stop` runs (0.38.2): a stop that waits for the service
+    would otherwise run out."""
+    place = Place(tmp_path)
+    handle = _start(host, place.launch("", stop="loud_stop.py", stop_timeout_s=10))
+    pids = place.pids()
+
+    report = host.stop(handle)
+
+    assert (report.stop, report.forced) == ("ok", False)
+    assert _gone(pids)
+    assert "fin-usr1\n" in place.log.read_text()
+
+
+def test_a_service_that_never_stops_writing_is_forced_within_its_bounds(
+    host: SubprocessServiceHost, tmp_path: Path
+) -> None:
+    """The guard's reading is bounded: a service that writes without end is cut at the grace."""
+    place = Place(tmp_path)
+    handle = _start(host, place.launch("flood"))
+    pids = place.pids()
+
+    began = time.monotonic()
+    report = host.stop(handle)
+
+    assert (report.stop, report.forced) == ("ok", True)
+    assert time.monotonic() - began < GRACE_S + DRAIN_GRACE_S + GONE_S
+    assert _gone(pids)
+    assert "arrancado" in place.log.read_text()  # the guard wrote its log, and said `stopped`
+
+
+def test_a_guard_leaves_no_empty_error_file_but_keeps_one_with_text(
+    host: SubprocessServiceHost, tmp_path: Path
+) -> None:
+    quiet, told = Place(tmp_path, "a"), Place(tmp_path, "b")
+    handles = [_start(host, place.launch()) for place in (quiet, told)]
+    err = told.log.with_name(f"{told.log.stem}.guard.err")
+    with err.open("a") as file:
+        file.write("algo\n")
+
+    for handle in handles:
+        host.stop(handle)
+
+    assert sorted(path.name for path in quiet.log.parent.iterdir()) == ["a-1.log"]
+    assert err.read_text() == "algo\n"
 
 
 def test_a_kill_of_the_group_by_the_service_does_not_kill_its_guard(

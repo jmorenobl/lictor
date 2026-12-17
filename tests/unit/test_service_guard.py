@@ -9,13 +9,16 @@ import ast
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from lictor.adapters.runner import service_guard
-from lictor.adapters.runner.service_guard import Guard, Order, read_line
+from lictor.adapters.runner.capture import Capture
+from lictor.adapters.runner.service_guard import Guard, Order, Outputs, read_line
 
 SRC = Path(service_guard.__file__).resolve().parents[2]
 
@@ -107,6 +110,67 @@ def test_a_start_that_cannot_run_is_not_started(tmp_path: Path) -> None:
     (event,) = events
     assert "not_started" in event
     assert signals == []
+
+
+def test_the_outputs_are_read_together_until_what_is_waited_for(tmp_path: Path) -> None:
+    """Two writers, one of them waited for: what both wrote while waiting is kept (0.38.2)."""
+    first, second = Capture(), Capture()
+    writers = [
+        subprocess.Popen(
+            [sys.executable, "-c", f"import sys; sys.stdout.write('{name}' * 200000)"],
+            stdout=subprocess.PIPE,
+        )
+        for name in ("a", "b")
+    ]
+    outputs = Outputs()
+    for writer, capture in zip(writers, (first, second), strict=True):
+        assert writer.stdout is not None
+        outputs.add(writer.stdout.fileno(), capture)
+
+    outputs.read(lambda: all(writer.poll() is not None for writer in writers), 30)
+
+    assert (first.total, second.total) == (200000, 200000)
+    for writer in writers:
+        assert writer.stdout is not None
+        writer.stdout.close()
+
+
+def test_reading_an_output_that_never_ends_stops_at_its_bound() -> None:
+    writer = subprocess.Popen(
+        [sys.executable, "-c", "import sys\nwhile True: sys.stdout.write('y' * 65536)"],
+        stdout=subprocess.PIPE,
+    )
+    assert writer.stdout is not None
+    outputs = Outputs()
+    capture = Capture()
+    outputs.add(writer.stdout.fileno(), capture)
+    try:
+        began = time.monotonic()
+        outputs.read(lambda: False, 0.3)
+        assert time.monotonic() - began < 2
+        assert capture.total > 0
+        assert not outputs.closed(writer.stdout.fileno())
+    finally:
+        writer.kill()
+        writer.wait()
+        writer.stdout.close()
+
+
+def test_with_nothing_left_to_read_it_still_waits_for_what_it_waits_for() -> None:
+    read, write = os.pipe()
+    os.close(write)
+    outputs = Outputs()
+    outputs.add(read, Capture())
+    began = time.monotonic()
+
+    outputs.read(lambda: time.monotonic() - began > 0.2, 5)
+
+    assert outputs.closed(read)
+    assert 0.2 < time.monotonic() - began < 2
+    os.close(read)
+    began = time.monotonic()
+    outputs.read(lambda: False, 0.2)
+    assert time.monotonic() - began >= 0.2
 
 
 def test_an_order_is_one_line_of_json_with_what_to_start() -> None:

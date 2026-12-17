@@ -9,7 +9,9 @@ every time.
 
 The stop: `stop`, if any, bounded; SIGTERM to G and a grace for the leader; the log written and
 `stopped` said; and in a `finally`, SIGKILL to G, which takes whatever is left of it and the guard
-itself. Nothing in G outlives the guard, and the guard never outlives its stop.
+itself. Nothing in G outlives the guard, and the guard never outlives its stop. All along the stop
+the guard reads the service's output, so a service that writes much as it ends doesn't block on a
+full pipe and get forced; the reading keeps the same bounds.
 
 Whatever the service sends to its group reaches the guard too (`kill 0`, a script's
 `trap 'kill 0' EXIT`). The guard survives it with empty handlers, never by ignoring the signal: an
@@ -106,17 +108,42 @@ def read_line(fd: int = 0) -> bytes | None:
     return found.split(b"\n", 1)[0]
 
 
-def _drain(fd: int, capture: Capture, grace_s: float) -> None:
-    """Read what is left of an output, for at most `grace_s`: whatever still holds it escaped."""
-    deadline = time.monotonic() + grace_s
-    while (left := deadline - time.monotonic()) > 0:
-        ready, _, _ = select.select([fd], [], [], min(left, _POLL_S))
-        if not ready:
-            continue
-        data = os.read(fd, _CHUNK)
-        if not data:
-            return
-        capture.add(data)
+class Outputs:
+    """The outputs the guard holds open, each into its capture, read together.
+
+    Whatever the guard waits for (`stop` to end, the leader to die after SIGTERM, an output to
+    close), it reads every output meanwhile: a process that writes more than a pipe holds would
+    otherwise block on its write and never get to end. The read is bounded by a deadline, so a
+    process that never stops writing is cut there as one that never stops at all.
+    """
+
+    def __init__(self) -> None:
+        self.captures: dict[int, Capture] = {}
+
+    def add(self, fd: int, capture: Capture) -> None:
+        self.captures[fd] = capture
+
+    def closed(self, fd: int) -> bool:
+        return fd not in self.captures
+
+    def forget(self, fd: int) -> None:
+        self.captures.pop(fd, None)
+
+    def read(self, done: Callable[[], bool], within_s: float) -> None:
+        """Read until `done()`, every output has ended, or `within_s` is up."""
+        deadline = time.monotonic() + within_s
+        while self.captures and not done() and (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select(list(self.captures), [], [], min(left, _POLL_S))
+            for fd in ready:
+                data = os.read(fd, _CHUNK)
+                if data:
+                    self.captures[fd].add(data)
+                else:
+                    self.forget(fd)
+        if not self.captures:
+            # Nothing left to read: what is waited for may still need its time.
+            while not done() and time.monotonic() < deadline:
+                time.sleep(_POLL_S)
 
 
 class Guard:
@@ -182,21 +209,21 @@ class Guard:
                 self.say({"exited": self.exit_code})
 
     def _stop(self, proc: subprocess.Popen[bytes], out_fd: int) -> None:
-        status = self._run_stop() if self.order.stop is not None else "none"
+        outputs = Outputs()
+        outputs.add(out_fd, self.capture)
+        status = self._run_stop(outputs) if self.order.stop is not None else "none"
         leader_alive = proc.poll() is None
         self.signal_group(signal.SIGTERM)
         forced = False
         if leader_alive:
-            try:
-                proc.wait(timeout=self.order.grace_s)
-            except subprocess.TimeoutExpired:
-                forced = True
-        _drain(out_fd, self.capture, DRAIN_GRACE_S)
+            outputs.read(lambda: proc.poll() is not None, self.order.grace_s)
+            forced = proc.poll() is None
+        outputs.read(lambda: outputs.closed(out_fd), DRAIN_GRACE_S)
         self._write_log()
         self.say({"stopped": {"stop": status, "forced": forced, "exit": self.exit_code}})
 
-    def _run_stop(self) -> str:
-        """Run `stop` in the group, bounded: ok, failed, or timeout."""
+    def _run_stop(self, outputs: Outputs) -> str:
+        """Run `stop` in the group, bounded, reading the service meanwhile: ok, failed, timeout."""
         try:
             stopper = subprocess.Popen(
                 cast(list[str], self.order.stop),
@@ -209,23 +236,18 @@ class Guard:
         except OSError as exc:
             self.stop_capture.add(f"No se pudo iniciar stop: {exc}\n".encode())
             return "failed"
-        out_fd = cast(IO[bytes], stopper.stdout).fileno()
-        deadline = time.monotonic() + self.order.stop_timeout_s
-        open_fds = [out_fd]
-        while stopper.poll() is None and time.monotonic() < deadline:
-            ready, _, _ = select.select(open_fds, [], [], _POLL_S)
-            for fd in ready:
-                data = os.read(fd, _CHUNK)
-                if data:
-                    self.stop_capture.add(data)
-                else:
-                    open_fds.clear()
-        if stopper.poll() is None:
-            stopper.kill()
-            stopper.wait()
-            return "timeout"
-        _drain(out_fd, self.stop_capture, DRAIN_GRACE_S)
-        return "ok" if stopper.returncode == 0 else "failed"
+        stop_fd = cast(IO[bytes], stopper.stdout).fileno()
+        outputs.add(stop_fd, self.stop_capture)
+        try:
+            outputs.read(lambda: stopper.poll() is not None, self.order.stop_timeout_s)
+            if stopper.poll() is None:
+                stopper.kill()
+                stopper.wait()
+                return "timeout"
+            outputs.read(lambda: outputs.closed(stop_fd), DRAIN_GRACE_S)
+            return "ok" if stopper.returncode == 0 else "failed"
+        finally:
+            outputs.forget(stop_fd)
 
     def _write_log(self) -> None:
         text = self.capture.text()
