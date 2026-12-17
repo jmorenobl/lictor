@@ -370,6 +370,31 @@ def model_usage(
     )
 
 
+def context_window(result: Mapping[str, Any] | None, model: str) -> int:
+    """The context window the last `result`'s `modelUsage` declares for the main loop's model,
+    `model` as the call's `init` names it (H4b of P7); 0 when it declares none.
+
+    The entry is the model's, by its name or its `canonicalModel`, with or without a bracketed
+    suffix such as `[1m]`; with a single entry, that one: a subagent on another model has a
+    context of its own.
+    """
+    listed = result.get("modelUsage") if result is not None else None
+    if not isinstance(listed, dict):
+        return 0
+    entries = [(str(name), usage) for name, usage in listed.items() if isinstance(usage, dict)]
+    wanted = {model, model.split("[", 1)[0]}
+    for name, usage in entries:
+        names = {name, str(usage.get("canonicalModel") or "")}
+        if names & wanted or {n.split("[", 1)[0] for n in names} & wanted:
+            return _window(usage)
+    return _window(entries[0][1]) if len(entries) == 1 else 0
+
+
+def _window(usage: Mapping[str, Any]) -> int:
+    window = usage.get("contextWindow")
+    return window if isinstance(window, int) and window > 0 else 0
+
+
 def _usage(model: str, usage: Mapping[str, Any]) -> ModelUsage:
     def count(key: str) -> int:
         return int(usage.get(key) or 0)

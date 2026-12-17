@@ -214,6 +214,11 @@ class _Stream:
     def cli_version(self) -> str:
         return str(self.inits[0].get("claude_code_version") or "") if self.inits else ""
 
+    @property
+    def model(self) -> str:
+        """The main loop's model, as the first `init` names it; empty without one."""
+        return str(self.inits[0].get("model") or "") if self.inits else ""
+
 
 # The context the CLI gives a model, in tokens: 200 000 unless its name asks for the million
 # (`opus[1m]`). The models' own may be larger; this is what the CLI is known to grant by default.
@@ -563,6 +568,7 @@ class ClaudeCLI:
             "hooks": claude_harness.hook_runs(stream.events),
             "backgrounded": claude_harness.backgrounded(stream.events),
             "context_at_start": _context_at_start(stream.events),
+            "context_window": claude_harness.context_window(stream.result, stream.model),
         }
         if not out.started:
             return AgentResult(

@@ -39,6 +39,7 @@ from lictor.domain.model import (
     McpServer,
     role_text,
 )
+from lictor.domain.prompt_budget import PromptMeasure
 
 # The permission mode Lictor asks for: another one is an organisation's managed setting.
 NON_INTERACTIVE_MODE: Final = "dontAsk"
@@ -271,6 +272,8 @@ def _call_facts(result: AgentResult) -> dict[str, object]:
         facts["backgrounded"] = True
     if result.context_at_start:
         facts["context_at_start"] = result.context_at_start
+    if result.context_window:
+        facts["context_window"] = result.context_window
     return facts
 
 
@@ -410,6 +413,11 @@ class HarnessReport:
     account_skills: int = 0
     changes: list[str] = field(default_factory=list)
     context_at_start: int = 0
+    # The window the backend declared for that first call, its role, and what the run's start
+    # measured of the driver's prompt (0.38.2).
+    context_window: int = 0
+    first_role: str = ""
+    prompt_measure: PromptMeasure | None = None
     ignored_allow: dict[str, int] = field(default_factory=dict)
     paths: HarnessPaths | None = None  # what only a person changes, and the local files (P3)
     _roles: dict[str, _RoleHarness] = field(default_factory=dict)
@@ -422,6 +430,9 @@ class HarnessReport:
         """What the run's start says: the `allow` rules of the project's settings that don't
         apply (D6), and the harness's paths and local files (P3)."""
         self.paths = harness_paths_from_record(data.get("harness_paths"), data.get("local_harness"))
+        if self.prompt_measure is None:
+            # The first start's: the one before the run's first call.
+            self.prompt_measure = PromptMeasure.of(data.get("driver_prompt_measure"))
         found = data.get("ignored_allow")
         if isinstance(found, dict):
             self.ignored_allow = {
@@ -434,6 +445,8 @@ class HarnessReport:
         if decl is not None and self.first is None:
             self.first = decl
             self.context_at_start = int(data.get("context_at_start") or 0)
+            self.context_window = int(data.get("context_window") or 0)
+            self.first_role = role
         changed = data.get("harness_changed")
         if changed is not None:
             self.changes.append(f"- {where}: {changes_text(changed)}")
@@ -504,8 +517,7 @@ class HarnessReport:
             f"- Servidores MCP (estado al arrancar): {listed(servers)}",
             f"- Ficheros locales: {listed(local)}",
         ]
-        if self.context_at_start:
-            lines.append(f"- Contexto al empezar: {self.context_at_start} tokens")
+        lines.extend(self._context_lines())
         if self.account:
             # `_account` notes both lists together.
             plugins = sorted(self.account["plugins"])
@@ -513,6 +525,33 @@ class HarnessReport:
             lines.append(
                 f"- De la cuenta (no entra en el hash): plugins {listed(plugins)}, servidores "
                 f"{listed(servers_of_account)}, {_count(self.account_skills, 'skill', 'skills')}"
+            )
+        return lines
+
+    def _context_lines(self) -> list[str]:
+        """The context the first call read, against the window the backend declared, beside
+        what the run's start measured of the driver's prompt (H4c and H5 of P7). The rest is
+        the harness's only when that call was a driver's: the measure is of its prompt."""
+        lines: list[str] = []
+        if self.context_at_start:
+            window = (
+                f" de {self.context_window} (lo que declara el backend)"
+                if self.context_window
+                else ""
+            )
+            lines.append(f"- Contexto al empezar: {self.context_at_start} tokens{window}")
+        measure = self.prompt_measure
+        if measure is None:
+            return lines
+        lines.append(
+            "- El prompt del driver, medido al empezar el run en su peor caso y con las "
+            f"instrucciones del proyecto: unos {measure.tokens} tokens"
+        )
+        rest = self.context_at_start - measure.tokens
+        if self.first_role == "driver" and rest > 0:
+            lines.append(
+                f"- El resto, unos {rest} o más, es de tu arnés: instrucciones de usuario, "
+                "descripciones de skills y subagentes, y esquemas de los MCP"
             )
         return lines
 

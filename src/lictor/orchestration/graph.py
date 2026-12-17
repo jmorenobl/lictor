@@ -122,9 +122,9 @@ from lictor.domain.consolidation import (
     RefactorTarget,
     consolidation_stop,
     green_target,
+    run_consolidation,
     run_target,
     stop_line,
-    told_stop,
 )
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
@@ -1000,6 +1000,10 @@ class _GraphNodes:
                 # What still waits, and what the probe's second run held (ADR-0026).
                 "person_waits": state.get("person_waits") or {},
                 "waited_at_end": held_at_end(state.get("assertion_probe")),
+                # How the consolidation ended, or why it never did (0.38.2).
+                "consolidation": run_consolidation(
+                    state.get("consolidation_outcome"), on=self.ctx.consolidate
+                ),
                 # The layers of the last verification that passed, measured (0.38.0).
                 **self._pyramid(state),
                 **self._unchecked_record(told),
@@ -1135,6 +1139,13 @@ class _GraphNodes:
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
                 "driver_prompt": list(report.prompt_warnings),
+                # What the driver's prompt measured at its worst, against the default context
+                # (0.38.2): only when it was measured.
+                **(
+                    {"driver_prompt_measure": report.prompt_measure.record()}
+                    if report.prompt_measure is not None
+                    else {}
+                ),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
@@ -2249,12 +2260,10 @@ class _GraphNodes:
         attempt: int,
         left: tuple[OpenFinding, ...] | None,
     ) -> dict[str, Any]:
-        """End the consolidation, told after an attempt or by the budget; the run goes on to its
-        end, and never with another exit for it."""
-        if told_stop(stop, attempt):
-            self._consolidated(
-                state, ConsolidationRecord(attempt, "stopped", stopped=stop, open=left)
-            )
+        """End the consolidation, always recorded with its cause (0.38.2, H8 of P7): the
+        terminal and the report tell it after an attempt or by the budget (`told_stop`). The run
+        goes on to its end, and never with another exit for it."""
+        self._consolidated(state, ConsolidationRecord(attempt, "stopped", stopped=stop, open=left))
         return {"consolidation_outcome": stop, "attempt_tree": None, "agent_signal": None}
 
     def verify_consolidation(self, state: GraphState) -> dict[str, Any]:

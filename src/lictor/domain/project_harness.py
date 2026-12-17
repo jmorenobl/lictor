@@ -17,7 +17,8 @@ HARNESS_CHECK: Final = "Arnés del agente"
 # What the driver's prompt measure can't count of what the backend puts in the context.
 PROMPT_UNCOUNTED: Final = (
     "no cuenta tus instrucciones de usuario, las descripciones de skills y subagentes ni los "
-    "esquemas de los MCP; el contexto real de la primera llamada sale en el informe del run"
+    "esquemas de los MCP; el contexto real de la primera llamada y la ventana que declara el "
+    "backend salen en el informe del run"
 )
 # What the person's settings bring that `doctor` doesn't read, and what it may cost a run (0.37.1).
 USER_SETTINGS_UNSEEN: Final = (

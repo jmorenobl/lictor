@@ -20,7 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from lictor.adapters.agents.claude_cli import _OUTLIVES_THE_CALL, ClaudeCLI, context_tokens
-from lictor.adapters.agents.claude_harness import split_init
+from lictor.adapters.agents.claude_harness import context_window, split_init
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
@@ -930,6 +930,28 @@ class TestTurnsFromCaptures:
         assert _from_capture(tmp_path, "subagent").context_at_start == 2 + 4083 + 13025
         assert _run(tmp_path, "").context_at_start == 0
 
+    def test_the_window_is_the_one_the_backend_declares_for_the_main_loops_model(
+        self, tmp_path: Path
+    ) -> None:
+        """H4b of P7: the window comes from `result.modelUsage`, never from the model's name."""
+        assert _from_capture(tmp_path, "subagent").context_window == 1_000_000
+        assert _from_capture(tmp_path, "denials").context_window == 1_000_000
+        assert _run(tmp_path, "").context_window == 0
+
+    def test_a_call_cut_by_its_timeout_keeps_no_window(self, tmp_path: Path) -> None:
+        """Without a `result` the backend declared nothing: no window is guessed."""
+        lines = [
+            line
+            for line in _capture("subagent").splitlines()
+            if json.loads(line)["type"] != "result"
+        ]
+        cli, _ = _cli(_output("\n".join(lines), -9, timed_out=True))
+
+        result = cli.run(_sample_task(tmp_path, tmp_path / "raw.json"))
+
+        assert result.context_window == 0
+        assert result.context_at_start > 0
+
     def test_the_max_turns_capture_still_gives_its_forty(self, tmp_path: Path) -> None:
         assert _run(tmp_path, CAPTURE_MAX_TURNS.read_text(encoding="utf-8")).turns == 40
 
@@ -1238,3 +1260,43 @@ class TestStreamOfSeveralCycles:
         assert denial.target == denial.asked == "uv run pytest -q"
         refusals = harness_refusals([denial], ["Bash(uv run pytest:*)"])
         assert not harness_blocks(refusals)
+
+
+def _usage_of(window: object, canonical: str | None = None) -> dict[str, object]:
+    usage: dict[str, object] = {"inputTokens": 1, "contextWindow": window}
+    if canonical is not None:
+        usage["canonicalModel"] = canonical
+    return usage
+
+
+@pytest.mark.parametrize(
+    ("listed", "model", "window"),
+    [
+        ({"opus": _usage_of(1_000_000), "haiku": _usage_of(200_000)}, "opus", 1_000_000),
+        ({"opus": _usage_of(1_000_000), "haiku": _usage_of(200_000)}, "haiku", 200_000),
+        ({"opus": _usage_of(1_000_000), "haiku": _usage_of(200_000)}, "opus[1m]", 1_000_000),
+        ({"opus[1m]": _usage_of(1_000_000), "haiku": _usage_of(200_000)}, "opus", 1_000_000),
+        ({"x-1": _usage_of(500_000, "opus"), "haiku": _usage_of(200_000)}, "opus", 500_000),
+        ({"x-1": _usage_of(500_000, "opus[1m]"), "y": _usage_of(1)}, "opus", 500_000),
+        ({"sonnet": _usage_of(300_000)}, "opus", 300_000),
+        ({"sonnet": _usage_of(300_000)}, "", 300_000),
+        ({"sonnet": _usage_of(300_000), "haiku": _usage_of(200_000)}, "opus", 0),
+        ({"opus": _usage_of(None)}, "opus", 0),
+        ({"opus": _usage_of("1000000")}, "opus", 0),
+        ({"opus": _usage_of(0)}, "opus", 0),
+        ({"opus": _usage_of(-1)}, "opus", 0),
+        ({"opus": "no"}, "opus", 0),
+        ({}, "opus", 0),
+    ],
+)
+def test_the_window_is_the_main_loops_models_entry(
+    listed: dict[str, object], model: str, window: int
+) -> None:
+    """By its name or its canonical one, a bracketed suffix aside; a single entry is the main
+    loop's; with several and none of its model, a subagent's would be a guess."""
+    assert context_window({"modelUsage": listed}, model) == window
+
+
+@pytest.mark.parametrize("result", [None, {}, {"modelUsage": []}, {"modelUsage": None}])
+def test_a_result_without_usage_by_model_declares_no_window(result: dict[str, Any] | None) -> None:
+    assert context_window(result, "opus") == 0

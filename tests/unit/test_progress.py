@@ -1872,3 +1872,23 @@ def test_a_control_of_the_runs_end_skipped_or_failing_in_measure_is_no_plain_pas
 def test_without_a_budget_the_terminal_says_what_it_said() -> None:
     progress = RunProgress()
     assert _lines(progress, _verified("A-1", 1, ok=True, duration_ms=10**9)) == []
+
+
+@pytest.mark.parametrize(
+    ("stopped", "attempt", "said"),
+    [
+        ("nothing", 0, []),
+        ("no_measures", 0, []),
+        ("unmeasured", 0, []),
+        ("budget", 0, ["consolidación: terminada, detenida por presupuesto."]),
+        ("spent", 2, ["consolidación: terminada, intentos agotados."]),
+    ],
+)
+def test_a_stop_the_run_never_needed_is_recorded_but_not_told(
+    stopped: str, attempt: int, said: list[str]
+) -> None:
+    """0.38.2, H8 of P7: the journal keeps every stop; the terminal keeps quiet about a
+    consolidation that never had anything to do, as before."""
+    event = _event("run.consolidated", attempt=attempt, outcome="stopped", stopped=stopped)
+
+    assert RunProgress().observe(event) == said

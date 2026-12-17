@@ -87,7 +87,9 @@ from lictor.domain.project_harness import (
 from lictor.domain.prompt_budget import (
     PROMPT_CHECK,
     PromptBudget,
+    PromptMeasure,
     prompt_detail,
+    prompt_measure,
     prompt_warning,
 )
 from lictor.domain.proof_level import (
@@ -245,6 +247,8 @@ class PreconditionsReport:
     ignored_allow: Mapping[str, int] = field(default_factory=dict)
     # The harness's paths, from HEAD and the local files, which only a person changes (P3).
     harness_paths: HarnessPaths | None = None
+    # What the driver's prompt measured at its worst, which `run.started` keeps (0.38.2).
+    prompt_measure: PromptMeasure | None = None
 
     @property
     def problems(self) -> list[PreconditionProblem]:
@@ -368,7 +372,8 @@ class CheckPreconditions:
         executor, cli_version = self._executor()
         checks.append(executor)
         instructions = harness.instruction_bytes if harness is not None else 0
-        if (prompt := self._driver_prompt(instructions, has_commits=has_commits)) is not None:
+        prompt, measure = self._driver_prompt(instructions, has_commits=has_commits)
+        if prompt is not None:
             checks.append(prompt)
         scratch = self._scratch()
         checks.append(scratch)
@@ -382,6 +387,7 @@ class CheckPreconditions:
                 cli_version,
                 ignored_allow=_ignored_allow(harness),
                 harness_paths=paths,
+                prompt_measure=measure,
             )
         checks.append(
             self._commands(req, lambda program: self._found(environment, program, has_commits))
@@ -400,6 +406,7 @@ class CheckPreconditions:
             proof,
             _ignored_allow(harness),
             paths,
+            measure,
         )
 
     def _harness_checks(
@@ -565,8 +572,9 @@ class CheckPreconditions:
 
     def _driver_prompt(
         self, instructions: int = 0, *, has_commits: bool = True
-    ) -> PreconditionCheck | None:
-        """How big the driver's prompt gets, against the model's context: a warning, never a stop.
+    ) -> tuple[PreconditionCheck | None, PromptMeasure | None]:
+        """How big the driver's prompt gets, against the model's context: a warning, never a
+        stop; and the measure, which a new run keeps (0.38.2).
 
         It counts the project's instructions in HEAD, which the backend puts in the context too,
         and says what it can't count (0.37.0). Scenarios that don't load are told by
@@ -574,22 +582,21 @@ class CheckPreconditions:
         to read the harness's paths from, and «Repositorio con commits» already stops the run.
         """
         if self.driver_prompt is None or self.prompt_budget is None:
-            return None
+            return None, None
         if not has_commits:
-            return PreconditionCheck(PROMPT_CHECK, skipped=NO_COMMITS_SKIP)
+            return PreconditionCheck(PROMPT_CHECK, skipped=NO_COMMITS_SKIP), None
         try:
             size = len(self.driver_prompt().encode("utf-8")) + instructions
         except SpecError:
-            return PreconditionCheck(
-                PROMPT_CHECK, skipped="no comprobado: los escenarios no cargan"
-            )
+            skipped = "no comprobado: los escenarios no cargan"
+            return PreconditionCheck(PROMPT_CHECK, skipped=skipped), None
+        measure = prompt_measure(size, self.prompt_budget)
         warning = prompt_warning(size, self.prompt_budget)
         if warning is not None:
-            return PreconditionCheck(
-                PROMPT_CHECK, warnings=(with_instructions(warning, instructions),)
-            )
+            warned = (with_instructions(warning, instructions),)
+            return PreconditionCheck(PROMPT_CHECK, warnings=warned), measure
         detail = with_instructions(prompt_detail(size, self.prompt_budget), instructions)
-        return PreconditionCheck(PROMPT_CHECK, detail=detail)
+        return PreconditionCheck(PROMPT_CHECK, detail=detail), measure
 
     def _code_left(self) -> PreconditionCheck:
         """Whether `code_exclude` leaves any code of HEAD for `L0-alcance` to guard."""

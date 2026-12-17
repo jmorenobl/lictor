@@ -2695,6 +2695,53 @@ def test_the_report_records_the_agents_harness_and_says_it_doesnt_verify_it(
     assert "- implementación: turnos de subagentes: claude-sonnet-5-5 2" in section
 
 
+def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_declared(
+    tmp_path: Path,
+) -> None:
+    """0.38.2, H4c and H5 of P7: what the run's start measured of the driver's prompt, the
+    context its first call read against the window the backend declared, and the rest."""
+    decl = HarnessDeclaration(cli_version="2.1.346", model="claude-haiku-5-5")
+    measure = {"bytes": 147_276, "tokens": 49_092, "window": 200_000}
+    events = [
+        _event("lictor.run.started.v1", {"driver_prompt_measure": measure}),
+        _turned(
+            _call(None, 1, 0.5, {"input": 1, "output": 1}),
+            harness=declaration_record(decl),
+            harness_sha="a",
+            context_at_start=83_859,
+            context_window=1_000_000,
+        ),
+    ]
+
+    section = _report(tmp_path, events).split("## Arnés del agente\n")[1].split("\n## ")[0]
+
+    assert (
+        "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)\n"
+        "- El prompt del driver, medido al empezar el run en su peor caso y con las "
+        "instrucciones del proyecto: unos 49092 tokens\n"
+        "- El resto, unos 34767 o más, es de tu arnés: instrucciones de usuario, descripciones "
+        "de skills y subagentes, y esquemas de los MCP\n"
+    ) in section
+
+
+def test_a_consolidation_stopped_before_any_attempt_has_no_section(tmp_path: Path) -> None:
+    """0.38.2, H8 of P7: the journal keeps the stop; the report says nothing of a consolidation
+    the run never needed, as before. One stopped by the budget is told."""
+    quiet = _event(
+        "lictor.run.consolidated.v1",
+        {"phase": "consolidation", "attempt": 0, "outcome": "stopped", "stopped": "nothing"},
+    )
+    budget = _event(
+        "lictor.run.consolidated.v1",
+        {"phase": "consolidation", "attempt": 0, "outcome": "stopped", "stopped": "budget"},
+    )
+    run = _summary_run()
+
+    assert "## Consolidación" not in _report(tmp_path, [*run[:-1], quiet, run[-1]])
+    told = _report(tmp_path, [*run[:-1], budget, run[-1]])
+    assert "- Terminada: detenida por presupuesto." in told.split("## Consolidación")[1]
+
+
 # The controls of the run's end (0.38.0, amendment of ADR-0007).
 
 _RUN_CONTROLS = [{"id": "unit", "level": "L2", "mode": "block", "min_score": None}]
