@@ -60,6 +60,7 @@ from lictor.domain.survey import (
     SurveyedCommand,
     SurveyedTests,
     SurveyReport,
+    declared_reach,
 )
 from tests.environments import PlainEnvironment
 from tests.readers import all_readers
@@ -810,6 +811,60 @@ def test_the_start_contract_is_checked_on_the_environment_just_built(
     survey_execute.assert_called_once_with(
         parts.environment, parts.vcs, tmp_path, tmp_path / "start"
     )
+
+
+def _declared_contract(declared: dict[str, list[str]]) -> SurveyReport:
+    unread = SurveyedCommand("mutation", False, reason="python ejecuta otro programa")
+    report = replace(
+        SURVEYED,
+        commands=(*SURVEYED.commands, unread),
+        tests=(SurveyedTests("tests/unit/test_a.py", 2, ("a",)),),
+    )
+    return declared_reach(report, declared)
+
+
+def test_what_lictor_json_declares_is_told_with_a_tick_and_nothing_else(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """0.38.2: said always, as the detail, so a declaration never passes for a reading."""
+    parts = _with_contract(tmp_path, bin_dir, _declared_contract({"mutation": ["tests/unit"]}))
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert (spots.problems, spots.warnings) == ((), ())
+    assert spots.detail == (
+        "El control 'mutation' ejecuta tests/unit según lictor.json (`executes`): Lictor no lo "
+        "lee de su comando."
+    )
+
+
+def test_a_declaration_the_survey_contradicts_stops_the_start_with_10(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _with_contract(tmp_path, bin_dir, _declared_contract({"a": ["tests"]}))
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert [p.message for p in spots.problems] == [
+        "El análisis del perfil lee que 'a' ejecuta tests/unit: quita `executes` de ese control "
+        "en lictor.json, que solo vale para un comando que el perfil no lee."
+    ]
+    assert precondition_exit_code(list(spots.problems)) == 10
+
+
+def test_a_contradiction_stops_even_when_the_blind_spots_are_skipped(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    surveyed = replace(_declared_contract({"a": ["tests"]}), modules=())
+    parts = _with_contract(tmp_path, bin_dir, surveyed)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert spots.skipped is not None
+    assert [p.kind for p in spots.problems] == ["config"]
 
 
 def test_doctor_surveys_inside_the_throwaway_before_it_is_gone(

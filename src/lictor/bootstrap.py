@@ -23,6 +23,7 @@ from lictor.adapters.config.loader import (
     resolve_defences,
 )
 from lictor.adapters.config.models import (
+    CommandControlConfig,
     LictorConfig,
     RetentionConfig,
     domain_controls,
@@ -269,6 +270,11 @@ def _start_survey(config: LictorConfig, defences: Defences) -> StartSurvey | Non
         reader=SurveyReader(),
         ci=YamlCiReader(defences.ci_hooks),
         driver=tuple(config.paths.driver),
+        declared={
+            c.id: tuple(c.executes)
+            for c in config.controls
+            if isinstance(c, CommandControlConfig) and c.executes is not None
+        },
     )
 
 

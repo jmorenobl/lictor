@@ -405,7 +405,20 @@ def _merge_profile_defaults(
     _grant_generators(merged, written.generators)
     _apply_sources(merged, profile, project_root)
     merged["driver_written"] = [c.id for c in written.controls if "driver" in c.model_fields_set]
+    _check_executes_survey(written, profile)
     return merged
+
+
+def _check_executes_survey(written: LictorFile, profile: Profile) -> None:
+    """`executes` completes the profile's survey: without one it would do nothing (0.38.2)."""
+    declared = [c.id for c in written.controls if "executes" in c.model_fields_set]
+    if declared and profile.survey is None:
+        names = ", ".join(f"'{cid}'" for cid in declared)
+        msg = (
+            f"executes en {names} no serviría: el perfil {profile.name} no analiza qué ejecuta "
+            "cada comando. Quítalo."
+        )
+        raise ConfigError(msg)
 
 
 def _resolve_services(
@@ -599,6 +612,7 @@ def _refuse_unprotecting(writable: list[str], profile: PathsConfig, profile_name
 # The fields of a run of its own, which a reader doesn't have (ADR-0008, point 2).
 # Fields of a run: a reader has none, so turning a control into one drops them (F83: agent_fix).
 RUN_FIELDS = (
+    "executes",
     "empty_exit_codes",
     "timeout_s",
     "when_exists",
@@ -1245,8 +1259,12 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # a green proves: whoever sees a cut call in a pause raises its role's and resumes; the
     # journal keeps each call's limit, so the report stays exact. Nor does the suite's budget
     # (0.38.0): it never changes what a green proves, and whoever sees it warned mid-run adjusts
-    # it and resumes. Nor does whether `driver` is written rather than left to its default
-    # (0.38.2): only `doctor` reads it; the value it resolves to is in the control.
+    # it and resumes. Nor does what a control `executes` (0.38.2): it changes no command and no
+    # verdict, only facts that are told; what reaches an agent of it (`ci_only_rule`) is the
+    # start's and lives in the state, and a command declared without a JUnit vouches for nothing
+    # (`unexecuted`), so a change mid-run can only move a file between told classes or judge what
+    # wasn't judged, never silence it. Nor does whether `driver` is written rather than left to
+    # its default (0.38.2): only `doctor` reads it; the value it resolves to is in the control.
     project = config.model_dump(
         mode="json",
         exclude={
@@ -1256,7 +1274,7 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "blind_spots": True,
             "limits": {"budget"},
             "acceptance": {"agent_select", "agent_whole", "budget_s"},
-            "controls": {"__all__": {"budget_s"}},
+            "controls": {"__all__": {"budget_s", "executes"}},
         },
     )
     return {"config": project, "defences": resolved}

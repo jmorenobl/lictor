@@ -6,6 +6,7 @@ load. `controls` are changes by `id` over the profile's: one written replaces on
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -490,3 +491,83 @@ def test_lictor_json_cant_write_which_controls_write_driver(tmp_path: Path) -> N
 
     with pytest.raises(ConfigError, match="driver_written"):
         load_config(path)
+
+
+# `executes` (0.38.2): what a command the profile can't read runs, declared by the person.
+
+_MUTATION = {
+    "id": "mutation",
+    "level": "L5",
+    "run": "uv run python tools/m.py",
+    "report": "exit-code",
+}
+
+
+@pytest.mark.parametrize(
+    ("written", "resolved"),
+    [
+        (["tests/unit"], ["tests/unit"]),
+        (["./tests/unit/", "tests/slow"], ["tests/unit", "tests/slow"]),
+        (["."], ["."]),
+        ([], []),
+    ],
+)
+def test_executes_resolves_each_path_once_and_relative(
+    tmp_path: Path, written: list[str], resolved: list[str]
+) -> None:
+    config = load_config(_with_controls(tmp_path, [{**_MUTATION, "executes": written}]))
+
+    (mutation,) = [c for c in config.controls if c.id == "mutation"]
+    assert isinstance(mutation, CommandControlConfig)
+    assert mutation.executes == resolved
+    unit = next(c for c in config.controls if c.id == "unit")
+    assert isinstance(unit, CommandControlConfig)
+    assert unit.executes is None
+
+
+@pytest.mark.parametrize(
+    ("written", "told"),
+    [
+        ([""], "debe ser una ruta relativa dentro del proyecto: ''"),
+        (["/"], "debe ser una ruta relativa dentro del proyecto: '/'"),
+        (["/abs/tests"], "debe ser una ruta relativa"),
+        (["tests/../x"], "debe ser una ruta relativa"),
+        (["tests", "./tests/"], "repite la ruta 'tests'"),
+    ],
+)
+def test_a_path_executes_cant_mean_is_refused_at_load(
+    tmp_path: Path, written: list[str], told: str
+) -> None:
+    path = _with_controls(tmp_path, [{**_MUTATION, "executes": written}])
+
+    with pytest.raises(
+        ConfigError, match=re.escape(f"executes del control 'mutation' {told}")
+    ) as e:
+        load_config(path)
+    assert e.value.exit_code == int(ExitCode.PRECONDITION)
+
+
+def test_a_reader_executes_nothing_to_declare(tmp_path: Path) -> None:
+    path = _with_controls(tmp_path, [{"id": "coverage", "executes": ["tests"]}])
+
+    with pytest.raises(ConfigError, match=r"executes es de una ejecución y no se aplicaría"):
+        load_config(path)
+
+
+def test_no_profile_declares_what_a_command_executes() -> None:
+    raw = json.loads((DEFAULT_PROFILES_DIR / "python-uv.json").read_text("utf-8"))
+    unit = next(c for c in raw["controls"] if c["id"] == "unit")
+    unit["executes"] = ["tests"]
+
+    with pytest.raises(ValueError, match=r"declara executes en el control 'unit': solo la persona"):
+        Profile.model_validate(raw)
+
+
+def test_executes_stays_out_of_the_fingerprint(tmp_path: Path) -> None:
+    """It changes no command nor verdict; without a JUnit it vouches for nothing (0.38.2)."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "e").mkdir()
+    unwritten = _with_controls(tmp_path / "a", [_MUTATION])
+    written = _with_controls(tmp_path / "e", [{**_MUTATION, "executes": ["tests/unit"]}])
+
+    assert _fingerprint(unwritten) == _fingerprint(written)

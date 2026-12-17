@@ -39,6 +39,7 @@ from lictor.domain.blind_spots import (
     StartRules,
     blind_spots,
     configuration_problems,
+    contradiction_problems,
     metadata_facts,
     missing_plugins,
     noted_plugins,
@@ -1094,14 +1095,15 @@ class CheckPreconditions:
         )
         spots = blind_spots(surveyed, self.start_rules)
         names = self._module_names(surveyed, req)
+        contradicted = tuple(contradiction_problems(surveyed))
         if spots.skipped is not None:
             return [
                 *checks,
                 dependencies,
-                PreconditionCheck(BLIND_SPOTS, skipped=spots.skipped),
+                PreconditionCheck(BLIND_SPOTS, contradicted, skipped=spots.skipped),
                 *names,
             ], spots
-        return [*checks, dependencies, *_seen_checks(spots), *names], spots
+        return [*checks, dependencies, *_seen_checks(spots, contradicted), *names], spots
 
     def _module_names(
         self, surveyed: SurveyReport, req: PreconditionsRequest
@@ -1115,9 +1117,22 @@ class CheckPreconditions:
         return [] if warning is None else [PreconditionCheck(MODULE_NAMES, warnings=(warning,))]
 
 
-def _seen_checks(spots: BlindSpots) -> list[PreconditionCheck]:
-    """What the controls don't see, and apart, what only the CI runs (S58)."""
-    seen = [PreconditionCheck(BLIND_SPOTS, warnings=spots.lines)]
+def _seen_checks(
+    spots: BlindSpots, contradicted: Sequence[PreconditionProblem] = ()
+) -> list[PreconditionCheck]:
+    """What the controls don't see, and apart, what only the CI runs (S58).
+
+    What `lictor.json` declares a command executes is the detail, with ✓ when nothing else is
+    told (0.38.2); a declaration the survey contradicts is the project's to fix.
+    """
+    seen = [
+        PreconditionCheck(
+            BLIND_SPOTS,
+            tuple(contradicted),
+            warnings=spots.lines,
+            detail=" ".join(spots.declared) or None,
+        )
+    ]
     if spots.in_ci is not None:
         seen.append(PreconditionCheck(CI_TESTS, detail=spots.in_ci.detail))
     return seen

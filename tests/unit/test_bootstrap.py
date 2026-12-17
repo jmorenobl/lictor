@@ -235,6 +235,24 @@ def test_doctor_hears_which_controls_write_their_driver(tmp_path: Path) -> None:
     assert set(checks.driver_written) == {"arquitectura"}
 
 
+def test_the_survey_hears_what_lictor_json_declares_each_control_executes(
+    tmp_path: Path,
+) -> None:
+    """0.38.2: from the controls the survey is asked about, so every reader sees the same."""
+    mutation = {"level": "L5", "run": "uv run python tools/m.py", "report": "exit-code"}
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "controls": [{"id": "mutation", **mutation, "executes": ["tests/unit"]}],
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+    survey = bootstrap_runtime(tmp_path).preconditions.survey
+
+    assert survey is not None
+    assert dict(survey.declared) == {"mutation": ("tests/unit",)}
+
+
 def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) -> None:
     """`python-uv`'s `suite` only runs in `lictor check`: no attempt of a run pays for it."""
     config = {

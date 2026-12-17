@@ -1,10 +1,13 @@
 """What a run changed that no control executed (H2 of 0.20.0): the rule, case by case."""
 
+from dataclasses import replace
+
 import pytest
 
 from lictor.domain.blind_spots import BlindSpot, BlindSpots, StartRules
 from lictor.domain.survey import (
     CodeUser,
+    DeclaredCommand,
     LoadedFile,
     SurveyedCommand,
     SurveyedTests,
@@ -21,6 +24,8 @@ from lictor.domain.unexecuted import (
     unexecuted_from_record,
     unexecuted_lines,
     unexecuted_record,
+    unran_note,
+    unvouched_note,
 )
 
 _REPORT = SurveyReport(
@@ -351,3 +356,102 @@ def test_several_files_of_one_kind_go_on_one_line() -> None:
     assert unexecuted_lines(found) == [
         "- No es Python: ningún control lo ejecuta: `README.md`, `b.txt`"
     ]
+
+
+# A command whose tests `lictor.json` declares (`executes`, 0.38.2) vouches only through a JUnit.
+
+_MARKED = "tests/integration/test_marcado.py"
+_DECLARED = replace(
+    _REPORT,
+    tests=tuple(
+        replace(t, run_by=(*t.run_by, "mutation")) if t.path == _MARKED else t
+        for t in _REPORT.tests
+    ),
+    declared=(DeclaredCommand("mutation", ("tests/integration",)),),
+)
+_UNVOUCHED = (
+    "'mutation' ejecuta tests según lictor.json (`executes`) y no deja un informe que lo diga: sus "
+    "tests salen como no ejecutados si ningún otro control los ejecutó."
+)
+
+
+@pytest.mark.parametrize(
+    ("ran", "kind", "noted"),
+    [
+        # Declared, it ran, and nothing it left says any case of the file ran.
+        ({**_RAN, "mutation": None}, "sin_ejecutar", True),
+        # With a JUnit, the JUnit decides, as for any command.
+        ({**_RAN, "mutation": frozenset({_MARKED})}, None, False),
+        ({**_RAN, "mutation": frozenset()}, "sin_ejecutar", False),
+        # It didn't run here: it vouches for nothing, and the note is the one of before.
+        (_RAN, "sin_ejecutar", False),
+    ],
+)
+def test_a_declared_command_without_a_report_vouches_for_nothing(
+    ran: dict[str, frozenset[str] | None], kind: str | None, noted: bool
+) -> None:
+    found = unexecuted_changes([_MARKED], FinalTree(_DECLARED, _SPOTS, _PRESENT), _RULES, ran)
+
+    assert {f.path: f.kind for f in found.files}.get(_MARKED) == kind
+    assert (_UNVOUCHED in found.notes) is noted
+
+
+def test_an_undeclared_command_without_a_report_is_still_trusted() -> None:
+    """`raro` has no JUnit and the survey read it: the survey is trusted, as before."""
+    report = replace(_REPORT, declared=(DeclaredCommand("mutation", ()),))
+    found = unexecuted_changes(
+        ["tests/otros/test_c.py"], FinalTree(report, _SPOTS, _PRESENT), _RULES, _RAN
+    )
+
+    assert found.files == ()
+
+
+def test_a_declaration_the_survey_contradicts_is_told_ignored() -> None:
+    report = replace(_REPORT, contradicted=("unit",))
+    found = unexecuted_changes(["README.md"], FinalTree(report, _SPOTS, _PRESENT), _RULES, _RAN)
+
+    assert found.notes == (
+        "lictor.json declara `executes` en 'unit', y el análisis del perfil lee lo que ejecuta: "
+        "la declaración se ignora.",
+    )
+
+
+def test_the_unvouched_note_names_each_command_in_its_number() -> None:
+    assert unvouched_note(["mutation", "otro"]) == (
+        "'mutation' y 'otro' ejecutan tests según lictor.json (`executes`) y no dejan un informe "
+        "que lo diga: sus tests salen como no ejecutados si ningún otro control los ejecutó."
+    )
+
+
+def test_a_command_that_didnt_run_doesnt_hide_one_that_did() -> None:
+    """The JUnit of a later command still vouches, past one that didn't run here."""
+    test = SurveyedTests("tests/unit/test_a.py", 3, run_by=("lento", "unit"))
+    report = replace(_REPORT, tests=(test,))
+
+    assert _kinds(["tests/unit/test_a.py"], report) == {}
+
+
+def test_only_tests_told_not_executed_name_the_commands_that_didnt_run() -> None:
+    """A test told by a spot names no command that didn't run; one after it still does."""
+    told = SurveyedTests("tests/fuera/test_d.py", 1, run_by=("lento",))
+    marked = SurveyedTests(_MARKED, 2, run_by=("unit", "otro"))
+    report = replace(_REPORT, tests=(told, marked))
+    found = unexecuted_changes(
+        ["tests/fuera/test_d.py", _MARKED], FinalTree(report, _SPOTS, _PRESENT), _RULES, _RAN
+    )
+
+    assert [f.kind for f in found.files] == ["sin_control", "sin_ejecutar"]
+    assert found.notes == (unran_note(["otro"]),)
+
+
+def test_an_unread_command_says_its_tests_arent_judged() -> None:
+    report = replace(
+        _REPORT, commands=(*_REPORT.commands, SurveyedCommand("lint2", False, reason="x"))
+    )
+    found = unexecuted_changes(
+        ["README.md"], FinalTree(report, _SPOTS, _PRESENT), _RULES, {**_RAN, "lint2": None}
+    )
+
+    assert found.notes == (
+        "Hay comandos que no se sabe qué ejecutan: los tests que nombran no se juzgan aquí.",
+    )

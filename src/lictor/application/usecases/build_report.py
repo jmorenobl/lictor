@@ -30,7 +30,7 @@ from lictor.domain.basic_stub_proof import (
     driver_exempt_note,
     unchecked_text,
 )
-from lictor.domain.blind_spots import blind_spot_lines
+from lictor.domain.blind_spots import blind_spot_lines, declared_lines
 from lictor.domain.complexity import describe_over
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
@@ -760,9 +760,11 @@ def _blind_spot_section(info: dict[str, Any]) -> list[str]:
     spots = info["blind_spots"]
     if spots is None:
         return ["- *No se miró al empezar el run.*"]
-    return [f"- {line}" for line in spots] or [
+    told = [f"- {line}" for line in spots] or [
         "- *Nada: algún control ve cada test y cada fichero que usa el código.*"
     ]
+    # What lictor.json declares a command executes, always, so it never passes for read (0.38.2).
+    return [*told, *(f"- {line}" for line in info.get("declared", []))]
 
 
 def _compared_api(recorded: RecordedControl) -> RecordedApi | None:
@@ -1683,6 +1685,7 @@ class BuildReport:
             if isinstance(c, dict)
         ]
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
+        info["declared"] = declared_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
