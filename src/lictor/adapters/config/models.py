@@ -1682,6 +1682,9 @@ class LictorConfig(ProjectDefences):
     sources: SourcesConfig | None = None
     # The profile's services, in their order, and then the project's (0.38.1).
     services: list[ServiceConfig] = Field(default_factory=list)
+    # Resolved at load, never written: the controls whose `driver` lictor.json writes, `true` or
+    # `false`. Written, it is the person's decision, and `doctor` tells it with ✓ (0.38.2).
+    driver_written: list[str] = Field(default_factory=list)
 
     @field_validator("controls")
     @classmethod

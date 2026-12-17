@@ -295,3 +295,21 @@ in every attempt and not running it at all before the run ends.
 - **Running it after each green instead of at the end.** That is `attempt` without telling the
   agent: the cost of one moment and the feedback of the other.
 - **Letting a profile declare it now,** for `unit` in a strict preset. Point 9.
+
+## Amendment for 0.38.2 (2026-12-17): `doctor` tells the moment with ✓
+
+Point 6 made `doctor` warn (⚠) whenever a control is `check`. The amendment of 0.36.0 already told
+the profile's own with ✓. P7 (aip-runner, 0.37.0) saw the warning in every `doctor` for
+`mutation` and `audit`, which the person had written `"stage": "check"` for: a warning that
+repeats a written decision teaches not to read the others.
+
+**Decision.** A control reaches `check` because the profile declares it or because `lictor.json`
+writes `"stage": "check"`; there is no third way. Both are decisions already written, so
+«Momento de los controles» is always ✓ with its detail (`moment_detail`): the `run` controls,
+then the profile's `check` ones, then the person's, saying that `"stage": "run"` would run them
+once at the run's end. No mechanism of «accepted warnings» is added: the written key is the
+acceptance.
+
+**What doesn't change.** The sentence at the end of each run and in `report.md` («quedan sin
+comprobar … que solo corren en `lictor check`»): that is the moment the person can act on it. A
+run's behaviour, the fingerprint and every exit code stay as they were.

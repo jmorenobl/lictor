@@ -139,7 +139,7 @@ la configuración de ruff (`docs/`, `scripts/`).
 en cada intento, y su código es de stubs que lanzan `NotImplementedError`. Un control de la persona
 que comprueba esas funciones tiene que tolerarlos, o llevar `"driver": false`: entonces no comprueba
 nada del commit del driver (tampoco sus datos), y los intentos lo siguen pasando. `doctor` avisa de
-los controles añadidos que corren sobre el driver. Un test unitario que fija la lista exacta de
+los controles añadidos que corren sobre el driver, salvo los que llevan `"driver": true` escrito. Un test unitario que fija la lista exacta de
 nombres públicos de un módulo rompe el commit del driver del hito que la amplíe: fija lo que no
 debe ser público, no la lista entera.
 
@@ -465,8 +465,8 @@ def test_exceptions_live_in_errors_and_end_in_error() -> None:
 - Mutación: `--ignore=tests/architecture` en la configuración de mutmut; un test que lee el
   código fuente lee también los mutantes.
 - El control sin `"driver": false`: una regla siempre vigente juzga también los stubs del driver
-  (un stub que importa `subprocess` en el núcleo). El aviso de `doctor` de que el control corre
-  sobre el commit del driver es por eso, y se queda.
+  (un stub que importa `subprocess` en el núcleo). Escribe `"driver": true` en el control: es lo
+  que decides, y `doctor` lo dice con ✓ en lugar de avisar.
 - Dos carpetas de tests con módulos del mismo nombre: nombres únicos o `--import-mode=importlib`.
 
 **Un workspace de uv (varios paquetes en un repositorio):**

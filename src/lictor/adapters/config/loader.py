@@ -404,6 +404,7 @@ def _merge_profile_defaults(
     )
     _grant_generators(merged, written.generators)
     _apply_sources(merged, profile, project_root)
+    merged["driver_written"] = [c.id for c in written.controls if "driver" in c.model_fields_set]
     return merged
 
 
@@ -1244,10 +1245,12 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # a green proves: whoever sees a cut call in a pause raises its role's and resumes; the
     # journal keeps each call's limit, so the report stays exact. Nor does the suite's budget
     # (0.38.0): it never changes what a green proves, and whoever sees it warned mid-run adjusts
-    # it and resumes.
+    # it and resumes. Nor does whether `driver` is written rather than left to its default
+    # (0.38.2): only `doctor` reads it; the value it resolves to is in the control.
     project = config.model_dump(
         mode="json",
         exclude={
+            "driver_written": True,
             "backend": {"max_turns"},
             "retention": True,
             "blind_spots": True,

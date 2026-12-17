@@ -339,7 +339,7 @@ def test_a_resume_doesnt_look_for_the_programs_of_the_check_controls(
     assert parts.check(resume) == []
 
 
-def test_doctor_looks_for_every_program_and_warns_of_the_check_controls(
+def test_doctor_looks_for_every_program_and_tells_the_check_controls(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     parts = _with_check_stage(tmp_path, bin_dir)
@@ -354,15 +354,18 @@ def test_doctor_looks_for_every_program_and_warns_of_the_check_controls(
         "'mutation' ('no-instalado run'). Instálalo o corrige el comando en lictor.json. "
         "Un run no lo necesita: solo lo ejecuta `lictor check`.",
     )
-    warned = next(c for c in report.checks if c.name == "Momento de los controles")
-    assert warned.problems == ()
-    assert warned.warnings == (
-        "Controles que solo corren en `lictor check`: mutation y audit. Un run no los "
-        "ejecuta: solo protegen lo que integras si tu CI ejecuta `lictor check`.",
+    # 0.38.2: `"stage": "check"` is written in lictor.json, so the moment is told with ✓.
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.problems == ()
+    assert moment.warnings == ()
+    assert moment.detail == (
+        "mutation y audit solo corren en `lictor check`, como dice tu lictor.json "
+        '(`"stage": "check"`): un run no los ejecuta, y protegen lo que integras si tu CI '
+        'ejecuta `lictor check`. Con `"stage": "run"` correrían una vez al final del run.'
     )
 
 
-def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
+def test_doctor_tells_a_reader_only_in_check_and_looks_for_no_program_of_it(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     """ADR-0008: a reader runs nothing, but a run still leaves it to `lictor check`."""
@@ -373,8 +376,10 @@ def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
 
     assert report.problems == []
-    warned = next(c for c in report.checks if c.name == "Momento de los controles")
-    assert "solo corre en `lictor check`: coverage." in warned.warnings[0]
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.warnings == ()
+    assert moment.detail is not None
+    assert moment.detail.startswith("coverage solo corre en `lictor check`, como dice tu")
     commands = next(c for c in report.checks if c.name == "Comandos de verificación")
     assert commands.warnings == ()
 
@@ -387,13 +392,18 @@ def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
             "suite solo corre en `lictor check`, como lo declara el perfil: un run no lo "
             "ejecuta, y protege lo que integras si tu CI ejecuta `lictor check`.",
         ),
-        ([], None),
+        (
+            [],
+            "suite solo corre en `lictor check`, como dice tu lictor.json "
+            '(`"stage": "check"`): un run no lo ejecuta, y protege lo que integras si tu CI '
+            'ejecuta `lictor check`. Con `"stage": "run"` correría una vez al final del run.',
+        ),
     ],
 )
-def test_doctor_tells_the_profiles_own_check_controls_without_a_warning(
-    tmp_path: Path, bin_dir: Path, profile_ids: list[str], told: str | None
+def test_doctor_tells_whose_each_check_control_is_without_a_warning(
+    tmp_path: Path, bin_dir: Path, profile_ids: list[str], told: str
 ) -> None:
-    """The profile decided `suite`'s moment, not the person: ✓ with what it means."""
+    """The profile decided `suite`'s moment, or lictor.json did: ✓ with what it means."""
     parts = _Parts(
         tmp_path,
         bin_dir,
@@ -406,7 +416,7 @@ def test_doctor_tells_the_profiles_own_check_controls_without_a_warning(
 
     moment = next(c for c in report.checks if c.name == "Momento de los controles")
     assert moment.detail == told
-    assert bool(moment.warnings) is (told is None)
+    assert moment.warnings == ()
 
 
 def test_doctor_still_fails_on_an_empty_command_of_a_check_control(
@@ -587,6 +597,40 @@ def test_doctor_warns_of_controls_and_guidance_that_clash_with_the_driver(
         .startswith("'arquitectura' bloquea cada intento")
     )
     assert named["Indicaciones"].warnings[0].startswith("hints pide algo que el perfil prohíbe")
+    assert report.problems == []
+
+
+@pytest.mark.parametrize(
+    ("written", "warned", "ticked"),
+    [
+        (frozenset(), True, False),
+        (frozenset({"arquitectura"}), False, True),
+        (frozenset({"arquitectura", "dominio"}), False, True),
+        (frozenset({"dominio"}), True, True),
+    ],
+)
+def test_doctor_tells_a_written_driver_with_a_tick_and_warns_of_the_default(
+    tmp_path: Path, bin_dir: Path, written: frozenset[str], warned: bool, ticked: bool
+) -> None:
+    """0.38.2: `"driver"` written in lictor.json is the person's decision; the default is not."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(
+        parts.use_case, stub_checked_controls=("arquitectura",), driver_written=written
+    )
+    if "dominio" in written:
+        parts.use_case = replace(parts.use_case, stub_checked_controls=("arquitectura", "dominio"))
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    check = next(c for c in report.checks if c.name == "Controles sobre el commit del driver")
+    assert bool(check.warnings) is warned
+    assert (check.detail is not None) is ticked
+    if warned:
+        assert check.warnings[0].startswith("'arquitectura' bloquea cada intento")
+        assert 'Si es lo que quieres, escribe "driver": true en él.' in check.warnings[0]
+    if ticked:
+        assert check.detail is not None
+        assert 'como dice tu lictor.json ("driver": true)' in check.detail
     assert report.problems == []
 
 

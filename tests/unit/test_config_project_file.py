@@ -449,3 +449,44 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     payload["api"] = {}
     path.write_text(json.dumps(payload), "utf-8")
     assert load_config(path).api.base is None
+
+
+# `driver` written or left to its default (0.38.2): only `doctor` tells the difference.
+
+_ARCHITECTURE = {"id": "arquitectura", "level": "L1", "run": "lint-imports", "report": "exit-code"}
+
+
+@pytest.mark.parametrize(
+    ("controls", "written"),
+    [
+        ([_ARCHITECTURE], []),
+        ([{**_ARCHITECTURE, "driver": True}], ["arquitectura"]),
+        ([{**_ARCHITECTURE, "driver": False}], ["arquitectura"]),
+        ([{"id": "types", "driver": True}], ["types"]),
+        ([{"id": "types"}, {**_ARCHITECTURE, "driver": True}], ["arquitectura"]),
+    ],
+)
+def test_the_controls_whose_driver_lictor_json_writes_are_known_at_load(
+    tmp_path: Path, controls: list[dict[str, object]], written: list[str]
+) -> None:
+    config = load_config(_with_controls(tmp_path, controls))
+
+    assert config.driver_written == written
+
+
+def test_writing_the_default_driver_keeps_the_fingerprint(tmp_path: Path) -> None:
+    """The resolved value is the same, so a resume isn't refused for writing it."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "w").mkdir()
+    unwritten = _with_controls(tmp_path / "a", [_ARCHITECTURE])
+    written = _with_controls(tmp_path / "w", [{**_ARCHITECTURE, "driver": True}])
+
+    assert _fingerprint(unwritten) == _fingerprint(written)
+
+
+def test_lictor_json_cant_write_which_controls_write_driver(tmp_path: Path) -> None:
+    path = tmp_path / "lictor.json"
+    path.write_text(json.dumps({"profile": "python-uv@0.5", "driver_written": ["x"]}), "utf-8")
+
+    with pytest.raises(ConfigError, match="driver_written"):
+        load_config(path)

@@ -631,6 +631,7 @@ def bootstrap_runtime(
             context_tokens(active_config.backend.model.driver), active_config.backend.model.driver
         ),
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
+        driver_written=frozenset(active_config.driver_written),
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
         guidance=guidance_texts(active_config.hints, domain_scoped_hints(active_config)),

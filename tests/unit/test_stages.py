@@ -7,12 +7,13 @@ from lictor.domain.stages import (
     RUN,
     ResultBranch,
     RunControls,
-    check_controls_warning,
     check_stage_note,
     committed_greens,
     final_reason,
     integration_with_check_stage,
     left_unchecked,
+    moment_detail,
+    person_check_controls_note,
     profile_check_controls_note,
     run_controls_note,
     run_stage_failed,
@@ -33,11 +34,50 @@ def test_doctor_tells_the_profiles_check_controls_in_their_number() -> None:
     )
 
 
-def test_doctor_names_a_single_check_control_in_the_singular() -> None:
-    assert check_controls_warning(["audit"]) == (
-        "Control que solo corre en `lictor check`: audit. Un run no lo ejecuta: solo protege lo "
-        "que integras si tu CI ejecuta `lictor check`."
+def test_doctor_tells_the_persons_check_controls_in_their_number() -> None:
+    """0.38.2: `"stage": "check"` is written in lictor.json, so it is told with ✓, never ⚠."""
+    assert person_check_controls_note(["audit"]) == (
+        'audit solo corre en `lictor check`, como dice tu lictor.json (`"stage": "check"`): '
+        "un run no lo ejecuta, y protege lo que integras si tu CI ejecuta `lictor check`. Con "
+        '`"stage": "run"` correría una vez al final del run.'
     )
+    assert person_check_controls_note(["mutation", "audit"]) == (
+        "mutation y audit solo corren en `lictor check`, como dice tu lictor.json "
+        '(`"stage": "check"`): un run no los ejecuta, y protegen lo que integras si tu CI '
+        'ejecuta `lictor check`. Con `"stage": "run"` correrían una vez al final del run.'
+    )
+
+
+_RUN = "unit corre una vez al final del run"
+_THEIRS = "suite solo corre en `lictor check`, como lo declara el perfil"
+_YOURS = "mutation solo corre en `lictor check`, como dice tu lictor.json"
+
+
+@pytest.mark.parametrize(
+    ("check_ids", "profile_ids", "run_ids", "starts"),
+    [
+        ([], [], [], []),
+        ([], [], ["unit"], [_RUN]),
+        (["suite"], ["suite"], [], [_THEIRS]),
+        (["mutation"], ["suite"], [], [_YOURS]),
+        (["suite", "mutation"], ["suite"], ["unit"], [_RUN, _THEIRS, _YOURS]),
+        (["mutation", "suite"], ["suite"], [], [_THEIRS, _YOURS]),
+    ],
+)
+def test_doctor_tells_each_moment_in_its_order_and_whose_it_is(
+    check_ids: list[str], profile_ids: list[str], run_ids: list[str], starts: list[str]
+) -> None:
+    detail = moment_detail(check_ids, profile_ids, run_ids)
+
+    places = [detail.find(start) for start in starts]
+    assert -1 not in places
+    assert places == sorted(places)
+    assert (detail == "") is (not starts)
+    # Each note once, joined by a space: the profile's never claims the person's controls.
+    assert detail.count("solo corre") == len([s for s in starts if s != _RUN])
+    if starts:
+        assert detail.startswith(starts[0])
+        assert "  " not in detail
 
 
 def test_the_hint_names_a_single_check_control_in_the_singular() -> None:
@@ -93,13 +133,6 @@ def test_the_hint_with_check_controls_names_branch_worktree_and_how_to_integrate
         "audit, que solo corren en `lictor check`: ejecútalo en ese worktree, o deja que lo "
         "haga la CI de la pull request, antes de integrarlo con `git merge lictor/x` o con una "
         "pull request."
-    )
-
-
-def test_doctor_warns_naming_the_check_controls() -> None:
-    assert check_controls_warning(["mutation", "audit"]) == (
-        "Controles que solo corren en `lictor check`: mutation y audit. Un run no los "
-        "ejecuta: solo protegen lo que integras si tu CI ejecuta `lictor check`."
     )
 
 
@@ -399,3 +432,13 @@ def test_the_final_reason_tells_the_runs_end_once_with_any_exit(
     assert once == expected
     again = final_reason(once, check_ids=check_ids, committed=committed, result=result, run=run)
     assert again == once
+
+
+def test_doctor_joins_the_three_moments_with_one_space() -> None:
+    assert moment_detail(["mutation", "suite"], {"suite"}, ["unit"]) == " ".join(
+        (
+            run_controls_note(["unit"]),
+            profile_check_controls_note(["suite"]),
+            person_check_controls_note(["mutation"]),
+        )
+    )

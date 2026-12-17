@@ -7,7 +7,7 @@ code from the kind of each problem: the project's (10) or the machine's (40).
 import os
 import posixpath
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import chain
 from pathlib import Path
@@ -71,7 +71,7 @@ from lictor.domain.head_controls import (
     head_not_started,
     head_tampered,
     not_measured_yet,
-    stub_tolerance_warning,
+    stub_tolerance,
 )
 from lictor.domain.hints import FEATURES_ROOT, ScopedHint, hints_detail, unmatched_paths
 from lictor.domain.model import CommandOutput, PreconditionProblem, TurnLimits
@@ -129,9 +129,7 @@ from lictor.domain.services import (
 from lictor.domain.sources import SOURCES_CHECK, SourcesFacts, sources_check
 from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import (
-    check_controls_warning,
-    profile_check_controls_note,
-    run_controls_note,
+    moment_detail,
 )
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
@@ -282,8 +280,8 @@ class CheckPreconditions:
     """Check the repository, git, the agent, the temporary directory and the commands.
 
     `commands` maps a label that completes "el comando …" to each command a run verifies with;
-    `check_stage_ids` are the controls only `lictor check` runs (ADR-0007), which `doctor` warns
-    about; `check_stage_commands` maps those that run a command of their own to it, whose
+    `check_stage_ids` are the controls only `lictor check` runs (ADR-0007), which `doctor` tells
+    with ✓; `check_stage_commands` maps those that run a command of their own to it, whose
     program it looks for: a reader runs nothing (ADR-0008).
     `aside` is the environment a throwaway is made from, so that its events stay out of the runs'
     journal; without it, the run's own is used. `spec_source` checks the features when asked.
@@ -298,7 +296,7 @@ class CheckPreconditions:
     commands: Mapping[str, str] = field(default_factory=dict)
     check_stage_ids: Sequence[str] = ()
     check_stage_commands: Mapping[str, str] = field(default_factory=dict)
-    # The ids the profile itself declares in `check`: only those, and doctor tells with ✓.
+    # The ids the profile itself declares in `check`; the rest `lictor.json` writes (0.38.2).
     profile_check_ids: Sequence[str] = ()
     aside: VerificationEnvironment | None = None
     spec_source: SpecSource | None = None
@@ -333,6 +331,8 @@ class CheckPreconditions:
     prompt_budget: PromptBudget | None = None
     # The person's blocking controls the driver's commit passes, which meet its stubs (S39).
     stub_checked_controls: Sequence[str] = ()
+    # The controls whose `driver` lictor.json writes: their decision, told with ✓ (0.38.2).
+    driver_written: Collection[str] = ()
     # What the agent is told (`hints`, `scoped_hints`) and what it may not write (S51).
     guidance: Mapping[str, str] = field(default_factory=dict)
     # The hints themselves: `doctor` tells each text's size, and each scope that holds no feature.
@@ -514,8 +514,8 @@ class CheckPreconditions:
         each, and only when it has something to say."""
         checks: list[PreconditionCheck] = []
         if self.stub_checked_controls:
-            warning = stub_tolerance_warning(self.stub_checked_controls)
-            checks.append(PreconditionCheck(STUB_CHECKED, warnings=(warning,)))
+            warnings, detail = stub_tolerance(self.stub_checked_controls, self.driver_written)
+            checks.append(PreconditionCheck(STUB_CHECKED, warnings=warnings, detail=detail))
         clashes = guidance_conflicts(self.guidance, self.suppressions, self.banned_patterns)
         if (guidance := self._guidance(clashes)) is not None:
             checks.append(guidance)
@@ -655,23 +655,15 @@ class CheckPreconditions:
         return told, pending_order(list(dict.fromkeys(pending)))
 
     def _check_stage(self) -> PreconditionCheck:
-        """Warn, without stopping anything, that a run leaves some controls to `lictor check`.
+        """Tell, with ✓, when each control that doesn't run in every attempt runs.
 
-        When every one is the profile's own `check` control, it is told with ✓: the person
-        didn't choose it, and a warning in every project would teach not to read them. The
-        controls of the run's end are told with ✓, never ⚠: the run executes them (0.38.0).
+        A `check` control is the profile's or written `"stage": "check"` in `lictor.json`: either
+        way someone decided it, so it is no warning (0.38.2). What the person can act on is told
+        at the end of each run that leaves them to `lictor check`.
         """
-        ids = list(self.check_stage_ids)
         run_ids = [control.id for control in self.run_controls]
-        notes = [run_controls_note(run_ids)] if run_ids else []
-        if all(cid in self.profile_check_ids for cid in ids):
-            notes += [profile_check_controls_note(ids)] if ids else []
-            return PreconditionCheck("Momento de los controles", detail=" ".join(notes))
-        return PreconditionCheck(
-            "Momento de los controles",
-            warnings=(check_controls_warning(ids),),
-            detail=" ".join(notes) or None,
-        )
+        detail = moment_detail(self.check_stage_ids, set(self.profile_check_ids), run_ids)
+        return PreconditionCheck("Momento de los controles", detail=detail)
 
     def _commands(
         self, req: PreconditionsRequest, found: Callable[[str], bool]
