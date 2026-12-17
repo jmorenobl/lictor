@@ -555,3 +555,60 @@ def test_the_reds_own_run_tells_what_the_whole_acceptance_costs() -> None:
     )
     assert last_red_ms([("stubs", 5_000)]) is None
     assert last_red_ms([]) is None
+
+
+# What the mutation found unsaid (0.38.2): what a library did for the test, and older records.
+
+
+def test_the_interface_measure_keeps_what_a_library_did_for_the_test() -> None:
+    properties = {
+        **THEN_ONLY.properties,
+        "lictor.interface.via": "31",
+        "lictor.interface.via.when": "31",
+        "lictor.interface.handed": "1",
+        "lictor.interface.handed.then": "1",
+        "lictor.interface.entry.when": "typer.testing,click.testing",
+        "lictor.interface.entry.given": "fixtures",
+    }
+    control = TestCaseResult("test_x", properties=properties)
+
+    found = interface_measures({"A-4": InterfaceProof("a_traves")}, {"A-4": control}, {})
+
+    assert (found["A-4"].via, found["A-4"].handed, found["A-4"].libraries) == (
+        StepCounts(when=31),
+        StepCounts(then=1),
+        ("click.testing", "typer.testing"),
+    )
+
+
+def _with_gherkin(facts: GherkinFacts) -> DriverMeasures:
+    measure = InterfaceMeasure(
+        outcome="solo_el_valor",
+        calls=StepCounts(then=1),
+        altered={"mas": StepCounts(then=1)},
+        failed_step={"mas": None},
+        gherkin=facts,
+    )
+    return DriverMeasures(red={}, interface={"A-5": measure})
+
+
+def test_the_values_left_unsettled_read_back_as_they_were_written() -> None:
+    measures = _with_gherkin(GherkinFacts(2, read=(0,), place="x.py:3", unsettled=(1,)))
+
+    assert measures_from_record(measures_record(measures)) == measures
+
+
+@pytest.mark.parametrize("absent", ["read_at", "unsettled"])
+def test_a_gherkin_record_from_before_its_field_reads_it_as_empty(absent: str) -> None:
+    measures = _with_gherkin(GherkinFacts(2, read=(0,), place="x.py:3"))
+    record = measures_record(measures)
+    interface = record["interface"]
+    assert isinstance(interface, dict)
+    del interface["A-5"]["gherkin"][absent]
+
+    assert measures_from_record(record) == measures
+
+
+@pytest.mark.parametrize("broken", ["via", "handed"])
+def test_a_record_without_what_a_library_did_doesnt_follow_the_schema(broken: str) -> None:
+    assert measures_from_record(_broken(("interface", "A-4", broken), None)) is None
