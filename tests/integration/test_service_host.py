@@ -27,6 +27,7 @@ from lictor.adapters.runner.service_host import (
     guard_command,
 )
 from lictor.application.ports import ServiceHandle, ServiceLaunch
+from lictor.domain.errors import EnvironmentUnavailableError
 from lictor.domain.services import NotStarted
 
 GONE_S = 10.0
@@ -373,6 +374,34 @@ def test_a_service_that_never_stops_writing_is_forced_within_its_bounds(
     assert time.monotonic() - began < GRACE_S + DRAIN_GRACE_S + GONE_S
     assert _gone(pids)
     assert "arrancado" in place.log.read_text()  # the guard wrote its log, and said `stopped`
+
+
+def test_a_clean_stop_does_not_wait_out_the_grace(tmp_path: Path) -> None:
+    """The grace is a bound, not a pause: a service that ends at its SIGTERM is stopped at once."""
+    host = SubprocessServiceHost(grace_s=30.0)
+    place = Place(tmp_path)
+    handle = _start(host, place.launch())
+    pids = place.pids()
+
+    began = time.monotonic()
+    report = host.stop(handle)
+
+    assert (report.stop, report.forced) == ("ok", False)
+    assert time.monotonic() - began < 10
+    assert _gone(pids)
+
+
+def test_a_guard_that_does_not_say_it_started_is_unavailable_and_leaves_no_empty_file(
+    tmp_path: Path,
+) -> None:
+    """Its empty error file went with it: the message is still the one of exit 40."""
+    host = SubprocessServiceHost(hello_s=0.0, grace_s=GRACE_S)
+    place = Place(tmp_path)
+
+    with pytest.raises(EnvironmentUnavailableError, match="no dijo que arrancara"):
+        host.start(place.launch())
+
+    assert list(place.log.parent.glob("*.guard.err")) == []
 
 
 def test_a_guard_leaves_no_empty_error_file_but_keeps_one_with_text(

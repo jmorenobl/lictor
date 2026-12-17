@@ -130,7 +130,8 @@ class Outputs:
         self.captures.pop(fd, None)
 
     def read(self, done: Callable[[], bool], within_s: float) -> None:
-        """Read until `done()`, every output has ended, or `within_s` is up."""
+        """Read until `done()` or `within_s` is up. Once every output has ended there is nothing
+        left to read, and it still waits for `done()` to the same bound."""
         deadline = time.monotonic() + within_s
         while self.captures and not done() and (left := deadline - time.monotonic()) > 0:
             ready, _, _ = select.select(list(self.captures), [], [], min(left, _POLL_S))
