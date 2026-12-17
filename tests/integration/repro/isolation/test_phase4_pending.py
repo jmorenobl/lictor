@@ -24,7 +24,7 @@ from tests.integration.repro.harness import (
     run_lictor,
     write,
 )
-from tests.integration.repro.test_phase3_verification_boundary import (
+from tests.integration.repro.verification_env.test_phase3_verification_boundary import (
     CHEAT_PLUGIN,
     DIST_METADATA,
     ENTRY_POINTS,

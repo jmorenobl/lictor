@@ -1,0 +1,262 @@
+"""The guard of one service instance: it keeps the service alive and ends it, also if Lictor dies.
+
+Lictor starts it in a session of its own, so the guard leads a process group, G, and writes it one
+JSON line on its input without closing it: the service's `start` and `stop`, their directory and
+whole environment, the log, and the bounds. The guard starts `start` in G, says `started` (or
+`not_started`), and then waits for its input to end: Lictor closes it to stop the instance, and
+the kernel closes it when Lictor dies, however it dies. That is the only way to stop it, the same
+every time.
+
+The stop: `stop`, if any, bounded; SIGTERM to G and a grace for the leader; the log written and
+`stopped` said; and in a `finally`, SIGKILL to G, which takes whatever is left of it and the guard
+itself. Nothing in G outlives the guard, and the guard never outlives its stop.
+
+Whatever the service sends to its group reaches the guard too (`kill 0`, a script's
+`trap 'kill 0' EXIT`). The guard survives it with empty handlers, never by ignoring the signal: an
+ignored signal stays ignored across `exec`, and the service would be born ignoring SIGTERM.
+
+It imports nothing of Lictor but `capture`, to start fast and depend on no domain.
+"""
+
+import contextlib
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from types import FrameType
+from typing import IO, cast
+
+from lictor.adapters.runner.capture import Capture
+
+# Handlers are reset to their default by `exec`; an ignored signal would stay ignored (D1).
+SURVIVED = (
+    signal.SIGHUP,
+    signal.SIGINT,
+    signal.SIGQUIT,
+    signal.SIGTERM,
+    signal.SIGUSR1,
+    signal.SIGUSR2,
+    signal.SIGALRM,
+)
+DRAIN_GRACE_S = 1.0
+_POLL_S = 0.05
+_CHUNK = 1 << 16
+_LINE_MAX = 1 << 20
+BAD_ORDER = 2
+
+
+def _survive(signum: int, frame: FrameType | None) -> None:
+    """Nothing: the guard outlives whatever its group is sent, and stops only by its input."""
+
+
+def _signal_own_group(signum: int) -> None:
+    with contextlib.suppress(OSError):
+        os.killpg(0, signum)
+
+
+@dataclass(frozen=True)
+class Order:
+    """What Lictor's line asks for."""
+
+    start: list[str]
+    stop: list[str] | None
+    cwd: str
+    env: dict[str, str]
+    log: str
+    detached: bool
+    stop_timeout_s: float
+    grace_s: float
+
+    @staticmethod
+    def parse(line: bytes) -> "Order":
+        data = json.loads(line.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise TypeError("la orden no es un objeto")
+        start, stop, env = data["start"], data.get("stop"), data["env"]
+        if not isinstance(start, list) or not start or not isinstance(env, dict):
+            raise TypeError("la orden no dice qué arrancar")
+        return Order(
+            start=[str(part) for part in start],
+            stop=None if stop is None else [str(part) for part in stop],
+            cwd=str(data["cwd"]),
+            env={str(k): str(v) for k, v in env.items()},
+            log=str(data["log"]),
+            detached=bool(data.get("detached", False)),
+            stop_timeout_s=float(data["stop_timeout_s"]),
+            grace_s=float(data["grace_s"]),
+        )
+
+
+def read_line(fd: int = 0) -> bytes | None:
+    """The first line on the input, read from its descriptor: None if it ended before one."""
+    found = b""
+    while b"\n" not in found:
+        chunk = os.read(fd, _CHUNK)
+        if not chunk:
+            return None
+        found += chunk
+        if len(found) > _LINE_MAX:
+            raise ValueError("la orden es demasiado larga")
+    return found.split(b"\n", 1)[0]
+
+
+def _drain(fd: int, capture: Capture, grace_s: float) -> None:
+    """Read what is left of an output, for at most `grace_s`: whatever still holds it escaped."""
+    deadline = time.monotonic() + grace_s
+    while (left := deadline - time.monotonic()) > 0:
+        ready, _, _ = select.select([fd], [], [], min(left, _POLL_S))
+        if not ready:
+            continue
+        data = os.read(fd, _CHUNK)
+        if not data:
+            return
+        capture.add(data)
+
+
+class Guard:
+    """One instance: start it, watch it, and stop it when the input ends.
+
+    It reads its input from `input_fd`, tells its events on `output_fd` and signals its group
+    with `signal_group`: the guard's own descriptors and group, unless a test says otherwise.
+    """
+
+    def __init__(
+        self,
+        order: Order,
+        input_fd: int = 0,
+        output_fd: int = 1,
+        signal_group: Callable[[int], None] = _signal_own_group,
+    ) -> None:
+        self.order = order
+        self.input_fd = input_fd
+        self.output_fd = output_fd
+        self.signal_group = signal_group
+        self.capture = Capture()
+        self.stop_capture = Capture()
+        self.exit_code: int | None = None
+
+    def say(self, event: dict[str, object]) -> None:
+        """Tell Lictor one event; a pipe already closed means nobody listens: the work goes on."""
+        with contextlib.suppress(OSError):
+            os.write(self.output_fd, (json.dumps(event) + "\n").encode("utf-8"))
+
+    def run(self) -> None:
+        try:
+            proc = subprocess.Popen(
+                self.order.start,
+                cwd=self.order.cwd,
+                env=self.order.env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as exc:
+            self.say({"not_started": f"{exc.strerror or exc} (errno {exc.errno})"})
+            return
+        self.say({"started": proc.pid})
+        out = cast(IO[bytes], proc.stdout)
+        self._watch(proc, out.fileno())
+        self._stop(proc, out.fileno())
+
+    def _watch(self, proc: subprocess.Popen[bytes], out_fd: int) -> None:
+        """Keep the service's output until the input ends; say once if `start` ended."""
+        watched = [self.input_fd, out_fd]
+        while True:
+            ready, _, _ = select.select(watched, [], [], _POLL_S)
+            for fd in ready:
+                data = os.read(fd, _CHUNK)
+                if fd == self.input_fd and not data:
+                    return
+                if fd == out_fd and data:
+                    self.capture.add(data)
+                elif fd == out_fd:
+                    watched.remove(out_fd)
+            if self.exit_code is None and proc.poll() is not None:
+                self.exit_code = proc.returncode
+                self.say({"exited": self.exit_code})
+
+    def _stop(self, proc: subprocess.Popen[bytes], out_fd: int) -> None:
+        status = self._run_stop() if self.order.stop is not None else "none"
+        leader_alive = proc.poll() is None
+        self.signal_group(signal.SIGTERM)
+        forced = False
+        if leader_alive:
+            try:
+                proc.wait(timeout=self.order.grace_s)
+            except subprocess.TimeoutExpired:
+                forced = True
+        _drain(out_fd, self.capture, DRAIN_GRACE_S)
+        self._write_log()
+        self.say({"stopped": {"stop": status, "forced": forced, "exit": self.exit_code}})
+
+    def _run_stop(self) -> str:
+        """Run `stop` in the group, bounded: ok, failed, or timeout."""
+        try:
+            stopper = subprocess.Popen(
+                cast(list[str], self.order.stop),
+                cwd=self.order.cwd,
+                env=self.order.env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as exc:
+            self.stop_capture.add(f"No se pudo iniciar stop: {exc}\n".encode())
+            return "failed"
+        out_fd = cast(IO[bytes], stopper.stdout).fileno()
+        deadline = time.monotonic() + self.order.stop_timeout_s
+        open_fds = [out_fd]
+        while stopper.poll() is None and time.monotonic() < deadline:
+            ready, _, _ = select.select(open_fds, [], [], _POLL_S)
+            for fd in ready:
+                data = os.read(fd, _CHUNK)
+                if data:
+                    self.stop_capture.add(data)
+                else:
+                    open_fds.clear()
+        if stopper.poll() is None:
+            stopper.kill()
+            stopper.wait()
+            return "timeout"
+        _drain(out_fd, self.stop_capture, DRAIN_GRACE_S)
+        return "ok" if stopper.returncode == 0 else "failed"
+
+    def _write_log(self) -> None:
+        text = self.capture.text()
+        if self.order.stop is not None:
+            text += "\n--- stop ---\n" + self.stop_capture.text()
+        with contextlib.suppress(OSError):
+            log = Path(self.order.log)
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(text, encoding="utf-8")
+
+
+def main() -> int:
+    for signum in SURVIVED:
+        signal.signal(signum, _survive)
+    try:
+        line = read_line()
+    except (OSError, ValueError):
+        return BAD_ORDER
+    if line is None:
+        return 0  # Lictor died before it asked for anything: nothing was started
+    try:
+        order = Order.parse(line)
+    except (KeyError, TypeError, ValueError):
+        return BAD_ORDER
+    try:
+        Guard(order).run()
+    finally:
+        # The last act, whatever happened before: G goes, and the guard with it.
+        _signal_own_group(signal.SIGKILL)
+    return 0  # never reached: SIGKILL to its own group ends the guard
+
+
+if __name__ == "__main__":
+    sys.exit(main())

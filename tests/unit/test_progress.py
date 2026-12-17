@@ -303,6 +303,31 @@ def test_a_failed_verification_says_where() -> None:
     assert lines == ["A-001: el intento 1 falló en L1-lint.", "A-001: el intento 2 falló."]
 
 
+def test_a_service_that_died_or_was_stopped_by_force_is_told_at_once() -> None:
+    """0.38.1: the verification's result stands; the person hears what its services did."""
+    verified = _verified("A-001", 1, ok=False, failed_at="L1-lint")
+    services = {"db": {"starts": 1, "died": 1}, "api": {"starts": 1, "forced_stops": 1}}
+    troubled = replace(verified, data={**verified.data, "services": services})
+    calm = replace(verified, data={**verified.data, "services": {"db": {"starts": 2}}})
+
+    assert _lines(RunProgress(), troubled) == [
+        "⚠ El servicio 'db': muertes 1",
+        "⚠ El servicio 'api': paradas forzadas 1",
+        "A-001: el intento 1 falló en L1-lint.",
+    ]
+    assert _lines(RunProgress(), calm) == ["A-001: el intento 1 falló en L1-lint."]
+
+
+def test_a_service_forced_at_the_runs_end_is_told_before_its_controls() -> None:
+    """The check at the run's end starts services too (0.38.0 with 0.38.1)."""
+    verified = _event(
+        "run.verified", controls={}, services={"db": {"starts": 1, "forced_stops": 1}}
+    )
+
+    assert _lines(RunProgress(), verified) == ["⚠ El servicio 'db': paradas forzadas 1"]
+    assert _lines(RunProgress(), _event("run.verified", controls={})) == []
+
+
 def test_collateral_greens_go_on_one_line_once_they_end() -> None:
     progress = RunProgress()
 
@@ -416,7 +441,7 @@ def test_status_tells_a_green_the_code_met_before_the_run_from_one_the_interface
     )
 
     lines = describe_status(view)
-    payload = cli._status_payload(view, [])
+    payload = cli._status_payload(view, cli._People())
 
     assert lines[lines.index("Escenarios:") + 1 :] == [
         "  - A-001: verde (ya se cumplía antes del run)",
@@ -1458,13 +1483,20 @@ def test_the_assertion_at_the_end_is_told_as_it_goes() -> None:
         progress, _event("run.stopped", exit_code=11, pause="awaiting_assertion", waiting=["B"])
     )
     decided = _lines(
-        progress, _event("assertion.decided", asserted=["B"], declined=["C"], by="Ana")
+        progress,
+        _event("assertion.decided", asserted=["B"], declined=["C"], by="Ana", via="terminal"),
     )
-    asserted = _lines(progress, _event("scenario.asserted", "B", by="Ana", commit="c"))
+    asserted = _lines(
+        progress, _event("scenario.asserted", "B", by="Ana", via="terminal", commit="c")
+    )
 
     assert paused == ["⏸ al final: espera que una persona afirme B."]
-    assert decided == ["Afirmación: la persona afirmó B; quedan sin afirmar C."]
-    assert asserted == ["B: verde, afirmado por Ana; Lictor no lo ha probado."]
+    assert decided == [
+        "Afirmación: afirmado en un terminal, con la identidad Ana: B; quedan sin afirmar C."
+    ]
+    assert asserted == [
+        "B: verde, afirmado en un terminal, con la identidad Ana; Lictor no lo ha probado."
+    ]
     assert progress.asserted == ["B"]
 
 
@@ -1546,7 +1578,7 @@ def test_status_tells_an_asserted_green_apart() -> None:
     )
 
     assert "  - A: verde (registrado a mano)" in lines
-    assert "  - B: verde (afirmado por una persona)" in lines
+    assert "  - B: verde (afirmado)" in lines
 
 
 def test_the_tests_a_driver_was_sealed_without_are_warned_of() -> None:
@@ -1565,10 +1597,11 @@ def test_the_tests_a_driver_was_sealed_without_are_warned_of() -> None:
     )
 
 
-def test_an_assertion_without_who_names_the_person() -> None:
+def test_an_assertion_without_who_nor_how_names_no_one() -> None:
+    """0.38.1: Lictor says how the answer arrived, never that a person gave it."""
     lines = _lines(RunProgress(), _event("scenario.asserted", "B", commit="c"))
 
-    assert lines == ["B: verde, afirmado por la persona; Lictor no lo ha probado."]
+    assert lines == ["B: verde, afirmado sin identidad; Lictor no lo ha probado."]
 
 
 def _paused_view(values: dict[str, Any], awaiting: Awaiting, name: str | None) -> StatusView:
@@ -1598,8 +1631,8 @@ def test_status_names_every_test_waiting_for_an_assertion() -> None:
     lines = describe_status(_paused_view(values, "assertion", "f10"))
 
     assert (
-        "Pausada al final: Lictor no pudo probar B, C, y lo afirma una persona, nunca el agente "
-        "que orquesta."
+        "Pausada al final: Lictor no pudo probar B, C, y lo afirma una persona en su terminal, "
+        "nunca el agente que orquesta."
     ) in lines
 
 

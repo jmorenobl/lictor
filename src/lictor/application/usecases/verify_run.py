@@ -17,6 +17,7 @@ from lictor.domain.controls import Control, run_selection
 from lictor.domain.person_tests import WaitRules
 from lictor.domain.results import ControlEntry, Executed, verification_duration
 from lictor.domain.run_stage import RunStageVerdict, run_stage_blocked, spoiled_reason
+from lictor.domain.services import ServiceUse
 from lictor.domain.stages import RUN
 from lictor.domain.waited_proof import waits_found
 
@@ -42,6 +43,8 @@ class VerifyRunResult:
     duration_ms: int = 0
     step: Path | None = None
     unavailable: str | None = None
+    # What each service its commands needed did (0.38.1); empty without one.
+    services: tuple[ServiceUse, ...] = ()
 
 
 class VerifyRun:
@@ -99,6 +102,7 @@ class VerifyRun:
             verdict=verdict,
             duration_ms=verification_duration(result.controls, None),
             step=step,
+            services=result.services,
         )
 
 

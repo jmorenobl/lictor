@@ -7,8 +7,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lictor.adapters.runner.fake import FakeRunner
 from lictor.application.head_run import HeadPlace
 from lictor.application.ports import Vcs
+from lictor.application.service_session import NoOpener
 from lictor.application.usecases import verify_run as module
 from lictor.application.usecases.verify_run import VerifyRun, VerifyRunRequest
 from lictor.application.verification_env import VerificationEnvironment
@@ -17,6 +19,8 @@ from lictor.domain.errors import EnvironmentUnavailableError
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import WaitRules
 from lictor.domain.run_stage import ENVIRONMENT_REASON, TAMPERED_REASON
+from lictor.domain.services import Service
+from tests.environments import PlainEnvironment
 from tests.readers import all_readers
 
 WAITS = WaitRules.of(("A-1", "A-2"), ["A-1", "A-2", "A-3"], [])
@@ -34,8 +38,8 @@ WAITING = (
 )
 
 
-class _Environment:
-    """A verification environment whose commands a script answers."""
+class _Environment(NoOpener):
+    """A verification environment whose commands a script answers, and that opens no service."""
 
     def __init__(self, codes: Mapping[str, int], junit: str = PASSING) -> None:
         self.codes, self.junit = codes, junit
@@ -203,3 +207,46 @@ def test_a_second_execution_files_its_evidence_apart(tmp_path: Path) -> None:
     assert first.step != second.step
     assert second.step is not None
     assert second.step.name == "run-stage-r1"
+
+
+# Services (0.38.1): a control of the run's end starts what it needs, inside HEAD's snapshot.
+_DB = Service("db", "serve {port.p}", "listo", ports=("p",))
+E2E = CommandControl("e2e", "L2", "e2e-runner", "exit-code", stage="run", needs=("db",))
+
+
+def _served(tmp_path: Path) -> tuple[VerifyRun, PlainEnvironment, FakeRunner]:
+    runner = FakeRunner()
+    environment = PlainEnvironment(runner, services=(_DB,))
+    vcs = MagicMock(spec=Vcs)
+    vcs.export_tree.side_effect = lambda _rev, dest: dest.mkdir(parents=True)
+    vcs.restore.return_value = []
+    place = HeadPlace(cast(VerificationEnvironment, environment), vcs, all_readers(), tmp_path)
+    return VerifyRun(place, [E2E]), environment, runner
+
+
+def test_a_run_control_that_needs_a_service_gets_it_and_the_result_tells_what_it_did(
+    tmp_path: Path,
+) -> None:
+    use_case, environment, runner = _served(tmp_path)
+
+    res = use_case.execute(VerifyRunRequest("r1", WAITS))
+
+    assert res.verdict.blocked == ()
+    [command] = [call for call in runner.calls if call["cmd"] == ["e2e-runner"]]
+    assert command["env"]["LICTOR_SERVICE_DB_PORT_P"] == "40000"
+    assert [(use.id, use.starts) for use in res.services] == [("db", 1)]
+    assert environment.host.running == 0
+
+
+def test_a_run_control_whose_service_does_not_start_blocks_without_running(
+    tmp_path: Path,
+) -> None:
+    use_case, environment, runner = _served(tmp_path)
+    environment.host.refused.add("db")
+
+    res = use_case.execute(VerifyRunRequest("r1", WAITS))
+
+    assert res.verdict.blocked == ("e2e",)
+    assert "db" in res.verdict.reasons["e2e"]
+    assert [call for call in runner.calls if call["cmd"] == ["e2e-runner"]] == []
+    assert [use.broken is not None for use in res.services] == [True]

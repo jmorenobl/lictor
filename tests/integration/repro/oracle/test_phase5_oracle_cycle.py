@@ -256,12 +256,13 @@ def test_reopened_green_that_passes_a_fresh_driver_waits_for_a_person(
     assert paused["data"]["waiting"] == ["IVA-002"]
 
     # 0.33.0: the person checks the change was only wording and asserts it at the pause.
-    outcome = run_lictor(root, agent, assertion=cli._Assertion(("IVA-002",), yes=True))
+    outcome = run_lictor(root, agent, assertion=cli._Assertion(("IVA-002",)))
 
     assert outcome == Outcome(0), agent.calls
     assert agent.calls == ["driver"], "neither the driver nor IVA-002 again"
     message = git(root, "log", "-1", "--format=%B")
     assert "Lictor-Asserted-By: Test User <test@example.com>" in message
+    assert "Lictor-Asserted-Via: terminal" in message
     assert "solo cambió" not in message, "the body tells facts, not the assertion's clause"
     assert "IVA-002: test `test_iva_002`;" in message
     assert green_ids(root).count("IVA-002") == 2

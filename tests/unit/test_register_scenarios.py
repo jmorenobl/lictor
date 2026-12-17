@@ -13,7 +13,7 @@ from lictor.application.usecases.assert_scenarios import (
     ProbeError,
 )
 from lictor.application.usecases.register_scenarios import RegisterScenarios
-from lictor.domain.assertion import ProbedTest
+from lictor.domain.assertion import Asserter, ProbedTest
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
 from lictor.domain.model import PreconditionProblem, Scenario, ScenarioId
 from lictor.domain.rules import precondition_exit_code
@@ -177,13 +177,17 @@ def test_what_is_proved_is_registered_apart_and_the_rest_is_asserted() -> None:
     plan = use_case.plan(["IVA-001", "IVA-003"], "register-1")
 
     assert use_case.register_proved(plan) == "probado"
-    assert use_case.execute(plan) == "afirmado"
+    assert use_case.execute(plan, "terminal") == "afirmado"
 
     asserting.commit_proved.assert_called_once_with(
         plan.probe, ["IVA-003"], "register-1", "register"
     )
     asserting.commit_asserted.assert_called_once_with(
-        plan.probe, ["IVA-001"], "Ana <ana@example.com>", "register-1", "register"
+        plan.probe,
+        ["IVA-001"],
+        Asserter("Ana <ana@example.com>", "terminal"),
+        "register-1",
+        "register",
     )
 
 
@@ -194,5 +198,5 @@ def test_nothing_to_commit_commits_nothing() -> None:
     assert use_case.register_proved(plan) is None
     asserting.commit_proved.assert_not_called()
     proved, _, _, only = _use_case(PROVED)
-    assert proved.execute(proved.plan(["IVA-003"], "r")) is None
+    assert proved.execute(proved.plan(["IVA-003"], "r"), "terminal") is None
     only.commit_asserted.assert_not_called()

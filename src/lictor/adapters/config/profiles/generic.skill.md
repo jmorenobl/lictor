@@ -197,6 +197,45 @@ sabe leer las órdenes de tu cadena. Son hechos, no errores: no cambian el códi
   nada: que las rutas sean las del código); de dos ficheros idénticos solo mide uno; y mide los
   `*_test.go` bajo la ruta, salvo con `-x "*_test.go"` en las dos órdenes.
 
+**Un servicio que necesitan los tests** (una API, una base de datos, una cola): decláralo en
+`services` y di quién lo necesita con `needs`, y Lictor lo arranca en el clon de cada
+verificación, con puertos suyos, y lo para al acabar, también si Lictor muere. Sin `services`
+nada cambia.
+
+```json
+"services": [
+  {
+    "id": "api",
+    "start": "python3 scripts/servicio.py --puerto {port.http}",
+    "ready": "python3 scripts/listo.py {port.http}",
+    "reset": "python3 scripts/limpia.py {port.http}",
+    "ports": ["http"]
+  }
+],
+"controls": [{"id": "integracion", "level": "L2", "run": "...", "report": "junit", "needs": ["api"]}],
+"acceptance": {"run": "...", "needs": ["api"]}
+```
+
+- El puerto llega a las órdenes por la variable `LICTOR_SERVICE_API_PORT_HTTP` (en mayúsculas
+  el `id` y el nombre del puerto); `{port.http}` solo vale en las órdenes del propio servicio.
+- Con `reset` se arranca una vez por verificación y se limpia antes de cada orden que lo usa;
+  con `"stateless": true`, una vez y sin limpiar; sin ninguno, una vez por orden.
+- `ready` termina con 0 cuando el servicio contesta: Lictor lo pregunta hasta `ready_timeout_s`.
+- Lo que el servicio deje en disco, bajo su `HOME` o el clon: el temporal del sistema lo comparte
+  con las órdenes y con otro run a la vez.
+- Lictor arranca `start` en un grupo de procesos que lidera su guardián: un script que limpia a
+  sus hijos con `kill -- -$$` no los encuentra, y no hace falta; al parar, el guardián mata el
+  grupo entero.
+- Un servicio que necesita alguna orden arranca una vez en HEAD antes del primer intento: si no
+  arranca, `doctor` y el run salen con 10. Si el servicio aún no existe en HEAD, no lo declares
+  todavía en `needs`.
+- `needs` va junto a lo demás que ya escribes en `acceptance`.
+- Un control con `agent_fix` no puede tener `needs` (el arreglo corre en un clon aparte, sin
+  servicios), ni el control de la API (su base se mide en otro clon).
+- En la copia del agente no hay servicio ni variable: si las órdenes que ejecuta mientras trabaja
+  (la de su escenario, la aceptación entera) lo necesitan, que tus tests arranquen el suyo cuando
+  falte `LICTOR_SERVICE_API_PORT_HTTP`, como antes de declararlo.
+
 **Tests de la persona que esperan a un escenario** (el patrón de la skill de Lictor): valen si el
 JUnit de la orden de la persona conserva el motivo del salto (`lictor: espera a <ID>`) en el
 `message` o el texto de su `<skipped>`. Comprobado a nivel de informe, sin un run de punta a

@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.application.interface_check import InterfaceRuns, RunBroken
+from lictor.application.interface_check import InterfaceRuns, RunBroken, SuiteRun
 from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
 from lictor.application.usecases.assert_scenarios import (
     AssertionAcceptance,
@@ -24,11 +24,12 @@ from lictor.application.usecases.assert_scenarios import (
     Registered,
 )
 from lictor.application.verification_env import VerificationEnvironment
-from lictor.domain.assertion import ProbedTest
+from lictor.domain.assertion import Asserter, ProbedTest
 from lictor.domain.driver_measures import PROBE_CROWDED, Crowded, crowded_from_record
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, CommandOutput
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
+from lictor.domain.services import ServiceDown
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.readers import all_readers
 
@@ -77,7 +78,7 @@ def _use_case(
     def run_suite(_setup: Any, out_file: Path, _tree: Path) -> Any:
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(report, encoding="utf-8")
-        return ["acceptance-runner"], CommandOutput(returncode, "", ""), tampered or []
+        return SuiteRun(["acceptance-runner"], CommandOutput(returncode, "", ""), tampered or [])
 
     interface.run_suite.side_effect = run_suite
     interface.prove.return_value = InterfaceRuns({}, {}, {})
@@ -135,6 +136,22 @@ def test_a_suite_that_crashed_judges_nothing(tmp_path: Path) -> None:
     assert probe.error is not None
     assert (probe.error.kind, probe.error.environment) == ("suite_caida", False)
     assert probe.tests == {}
+
+
+def test_a_probe_whose_service_was_not_there_told_nothing(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    down = ServiceDown("db", "no respondió")
+    interface.run_suite.side_effect = None
+    interface.run_suite.return_value = SuiteRun(["acceptance-runner"], None, [], down)
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert (probe.error.kind, probe.error.environment) == ("servicio", False)
+    assert "no dijo nada" in probe.error.cause
+    assert "'db'" in probe.error.cause
+    assert probe.tests == {}
+    interface.prove.assert_not_called()
 
 
 def test_a_suite_that_tampered_judges_nothing(tmp_path: Path) -> None:
@@ -203,24 +220,31 @@ def test_the_proved_commit_carries_the_proof_and_the_run(tmp_path: Path) -> None
     assert green.data["proof"] == "interface"
 
 
-def test_the_asserted_commit_carries_who_and_what_they_read(tmp_path: Path) -> None:
+ANA_AT_TERMINAL = Asserter("Ana <ana@x>", "terminal")
+
+
+def test_the_asserted_commit_carries_who_how_and_what_they_read(tmp_path: Path) -> None:
+    """0.38.1: with git's identity, how the answer arrived, in the trailers and in the event."""
     use_case, vcs, event_log, _ = _use_case(tmp_path, "")
     test = ProbedTest("IVA-002", "unproved", "respecified", "test_iva_002")
     probe = AssertionProbe("0123456789abcdef", {"IVA-002": test})
 
-    use_case.commit_asserted(probe, ["IVA-002"], "Ana <ana@x>", "r1", "pause")
+    use_case.commit_asserted(probe, ["IVA-002"], ANA_AT_TERMINAL, "r1", "pause")
 
     _, message, trailers = vcs.commit_tree.call_args.args
     assert vcs.commit_tree.call_args.kwargs == {"parent": "head", "empty": True}
     assert trailers == {
         "Scenario": ["IVA-002"],
         "Lictor-Asserted-By": "Ana <ana@x>",
+        "Lictor-Asserted-Via": "terminal",
         "Lictor-Run": "r1",
     }
+    assert message.startswith("test(IVA-002): afirmado en un terminal\n\n")
     assert "IVA-002: test `test_iva_002`; pasó en 0123456789ab; interfaz: cambió su" in message
     [asserted] = [call.args[0] for call in event_log.append.call_args_list]
     assert asserted.type == "lictor.scenario.asserted.v1"
     assert asserted.data["by"] == "Ana <ana@x>"
+    assert asserted.data["via"] == "terminal"
     assert asserted.data["test"] == "test_iva_002"
     assert asserted.data["passed_at"] == "0123456789abcdef"
     assert asserted.data["kind"] == "respecified"
@@ -296,7 +320,7 @@ def test_a_registration_keeps_the_second_run_that_proved_it(tmp_path: Path) -> N
     probe = AssertionProbe("head", {"IVA-001": test, "IVA-003": test}, waited=_PROVED)
 
     use_case.commit_proved(probe, ["IVA-001", "IVA-003"], "r1", "register")
-    use_case.commit_asserted(probe, ["IVA-001"], "Ana <ana@x>", "r1", "pause")
+    use_case.commit_asserted(probe, ["IVA-001"], ANA_AT_TERMINAL, "r1", "pause")
 
     events = [call.args[0] for call in event_log.append.call_args_list]
     assert [(e.scenarioid, e.data.get("waited")) for e in events] == [

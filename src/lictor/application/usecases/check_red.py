@@ -57,6 +57,7 @@ from lictor.domain.basic_stub_proof import (
     basic_reason,
     basic_verdict,
     carries_mark,
+    service_unjudged_reason,
     unjudged_reason,
     variant_fact,
 )
@@ -160,6 +161,13 @@ from lictor.domain.rules import (
     suppression_matches,
     unmapped_cases,
 )
+from lictor.domain.services import (
+    ServiceDown,
+    ServiceUse,
+    merge_uses,
+    service_down_on_driver,
+    service_uses_record,
+)
 from lictor.domain.stub_proof import (
     STUB_LIMITS_NOTE,
     StubProof,
@@ -191,6 +199,7 @@ RejectionKind = Literal[
     "impostor",
     "control",
     "escenarios",  # no problem of the whole driver: some tests keep it from the seal (0.33.0)
+    "servicio",  # a service the acceptance needs didn't start or died: the red told nothing (D7)
 ]
 
 
@@ -242,6 +251,8 @@ class CheckRedRequest:
     # A driver run as sealed has its seal; with nothing pending it is HEAD's, maybe with none
     # (0.36.0), and its stop says so.
     sealed: bool = True
+    # The services the acceptance needs (0.38.1).
+    acceptance_needs: Sequence[str] = ()
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -257,6 +268,7 @@ class CheckRedRequest:
             link=self.link,
             impostors=self.impostors,
             targets_variable=self.targets_variable,
+            acceptance_needs=self.acceptance_needs,
         )
 
     @property
@@ -458,6 +470,20 @@ def _cases_of(
     return {sid: mapped[sid] for sid in ids if sid in mapped}
 
 
+def _set_declared_variant(clone: Path, oracle: RedOracle, variant: int) -> None:
+    """Every declared stub of the code the agent may write, in `clone`, at its constant
+    `variant`."""
+    for path, _ in writable_files(clone, oracle):
+        try:
+            # Each line keeps its own end: `\r\n` stays as it was written.
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        changed, count = declared_variant(text, variant)
+        if count:
+            path.write_bytes(changed.encode("utf-8"))
+
+
 def _signs(results: Mapping[str, TestCaseResult], tree: Path, project_root: Path) -> dict[str, str]:
     """The signature of each test that failed in a run over the clean clone `tree` (S69)."""
     roots, scratch = clone_roots(tree), scratch_roots(project_root)
@@ -515,6 +541,7 @@ class CheckRed:
         self._measures_recorded = False
         # The signature of each failed test in each run with the stubs at a constant (S69).
         self._constant_signs: list[Mapping[str, str]] = []
+        self._control_uses: tuple[ServiceUse, ...] = ()
         self.interface = InterfaceCheck(environment, vcs, self.reader, on_run=self._ran)
         # Each scenario's test as this red check's red run reported it: what a run of some tests
         # alone selects them by (0.36.0).
@@ -537,6 +564,8 @@ class CheckRed:
         self._constant_signs = []
         self._identities = {}
         self.interface.crowded = []
+        self.interface.service_uses = []
+        self._control_uses = ()
 
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
@@ -804,7 +833,9 @@ class CheckRed:
             request.project_root / ".lictor", request.project_root, self.vcs
         )
         with verification_tree(self.vcs, rev, request.project_root) as tree:
-            result = CheckProject(EnvironmentRunner(self.environment), self.readers).execute(
+            result = CheckProject(
+                EnvironmentRunner(self.environment), self.readers, self.environment
+            ).execute(
                 CheckProjectRequest(
                     project_root=request.project_root,
                     controls=controls,
@@ -821,6 +852,7 @@ class CheckRed:
                 )
             )
         snapshot.verify_and_restore()
+        self._control_uses = result.services
         self._runs.append(("controls", verification_duration(result.controls, None)))
         if snapshot.changes:
             return _Rejection("L0-estado", describe_tampering(snapshot.changes))
@@ -881,7 +913,7 @@ class CheckRed:
             if mapped is not None:
                 runs.signs.append(signs)
             if problem is not None:
-                runs.unjudged.append(unjudged_reason(variant, problem))
+                runs.unjudged.append(problem)
                 runs.outputs.append(output)
         return runs
 
@@ -955,20 +987,15 @@ class CheckRed:
         run_dir = step_dir / f"impostor-{variant + 1}"
         run_dir.mkdir()
         with verification_tree(self.vcs, rev, request.project_root) as clone:
-            for path, _ in writable_files(clone, request.oracle):
-                try:
-                    # Each line keeps its own end: `\r\n` stays as it was written.
-                    text = path.read_bytes().decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                changed, count = declared_variant(text, variant)
-                if count:
-                    path.write_bytes(changed.encode("utf-8"))
+            _set_declared_variant(clone, request.oracle, variant)
             ran = self.interface.run_suite(self._setup(request), run_dir / "acceptance.xml", clone)
         broken = self._after_run(request, run_dir, ran)
         if broken is not None:
             return broken
-        output = ran[1]
+        output = ran.told
+        if output is None:
+            # Not the stubs' form: a service the run needed wasn't there (D7).
+            return None, service_unjudged_reason(variant, ran.untold or ""), "", {}
         raw_output = format_output(output)
         junit = self.reader.read(run_dir / "acceptance.xml")
         trusted = trust(
@@ -978,7 +1005,8 @@ class CheckRed:
         )
         if isinstance(trusted, Crashed):
             # What the compiler said of a constant reaches the retry, as at the red.
-            return None, describe_crash(trusted.reason, raw_output), raw_output, {}
+            why = describe_crash(trusted.reason, raw_output)
+            return None, unjudged_reason(variant, why), raw_output, {}
         ids = request.scenario_ids
         try:
             mapped = map_test_cases_to_scenarios(
@@ -992,7 +1020,7 @@ class CheckRed:
         except DriverError as exc:
             present = present_scenarios(trusted.cases, ids, request.link)
             why = mapping_failure_reason(str(exc), ids, present, sealed=False, output=raw_output)
-            return None, why, raw_output, {}
+            return None, unjudged_reason(variant, why), raw_output, {}
         return mapped, None, raw_output, _signs(mapped, clone, request.project_root)
 
     def _judge_stubs(
@@ -1120,9 +1148,16 @@ class CheckRed:
                     **measures,
                     "repair": self._repair(request, judgement),
                     **self._timing(),
+                    **self._services(),
                 },
             )
         )
+
+    def _services(self) -> dict[str, object]:
+        """What the services of every run of this red check did (0.38.1): nothing without one,
+        so a red with no services records what it always did."""
+        uses = merge_uses(self.interface.service_uses, self._control_uses)
+        return {"services": service_uses_record(uses)} if uses else {}
 
     def _measure_cut_attempt(
         self, request: CheckRedRequest, step_dir: Path, judgement: DriverJudgement | None
@@ -1241,14 +1276,10 @@ class CheckRed:
         tree: Path,
     ) -> tuple[CheckRedResult, _Registration | None]:
         out_file = step_dir / "acceptance.xml"
-        command, output, tampered = self.interface.run_suite(self._setup(request), out_file, tree)
-        save_output(step_dir / "acceptance.log", command, output)
-        if tampered:
-            reason = describe_tampering(tampered)
-            if not request.driver_fresh:
-                self._reject(request, step_dir, _Rejection("L0-estado", reason), final=True)
-                raise DriverError(f"{reason} Ocurrió durante la aceptación.")
-            return self._reject(request, step_dir, _Rejection("L0-estado", reason)), None
+        ran = self.interface.run_suite(self._setup(request), out_file, tree)
+        output = self._trusted_output(request, step_dir, ran)
+        if isinstance(output, CheckRedResult):
+            return output, None
 
         junit = self.reader.read(out_file)
         raw_output = format_output(output)
@@ -1468,15 +1499,47 @@ class CheckRed:
                 targets_env(self._setup(request), targets),
             )
         broken = self._after_run(request, run_dir, ran)
-        output = ran[1]
         if broken is not None:
             return broken
+        output = ran.told
+        if output is None:
+            return {}, ran.untold, {}
         ids = targets if targets is not None else request.all_scenario_ids
         results, problem, kept = self._impostor_results(request, run_dir, output, ids)
         if kept is not None:
             reason = f"No se pudo construir el impostor {replacement.name!r}: {kept}"
             return _Rejection("impostor", reason, output=format_output(output))
         return results, problem, _signs(results, clone, request.project_root)
+
+    def _trusted_output(
+        self, request: CheckRedRequest, step_dir: Path, ran: SuiteRun
+    ) -> CommandOutput | CheckRedResult:
+        """Keep the run's log, and its output; or its rejection, if it tampered or a service it
+        needs wasn't there."""
+        if ran.output is not None:
+            save_output(step_dir / "acceptance.log", ran.command, ran.output)
+        if ran.tampered:
+            reason = describe_tampering(ran.tampered)
+            if not request.driver_fresh:
+                self._reject(request, step_dir, _Rejection("L0-estado", reason), final=True)
+                raise DriverError(f"{reason} Ocurrió durante la aceptación.")
+            return self._reject(request, step_dir, _Rejection("L0-estado", reason))
+        told = ran.told
+        if told is None:
+            return self._service_down(request, step_dir, ran)
+        return told
+
+    def _service_down(
+        self, request: CheckRedRequest, step_dir: Path, ran: SuiteRun
+    ) -> CheckRedResult:
+        """The run over the driver's commit told nothing: a service it needs wasn't there (D7).
+
+        HEAD started it (D6), so the driver's commit broke it: it counts as a driver attempt.
+        """
+        down = ran.down or ServiceDown("?", "")
+        reason = service_down_on_driver(down.service, down.reason)
+        write_text(step_dir / "acceptance.log", f"No se ejecutó: {reason}\n")
+        return self._reject_or_raise(request, step_dir, _Rejection("servicio", reason))
 
     def _after_run(
         self, request: CheckRedRequest, run_dir: Path, ran: SuiteRun

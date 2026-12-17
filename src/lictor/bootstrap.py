@@ -27,6 +27,7 @@ from lictor.adapters.config.models import (
     RetentionConfig,
     domain_controls,
     domain_scoped_hints,
+    domain_services,
 )
 from lictor.adapters.config.sources import source_facts
 from lictor.adapters.readers.api import ApiReader
@@ -38,6 +39,7 @@ from lictor.adapters.readers.lizard import LizardReader
 from lictor.adapters.readers.mutation import MutationReader
 from lictor.adapters.readers.structure import StructureReader
 from lictor.adapters.readers.survey import SurveyReader
+from lictor.adapters.runner.service_host import SubprocessServiceHost
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.store.clock import SystemClock
@@ -85,7 +87,11 @@ from lictor.application.usecases.refactor_scenario import RefactorScenario
 from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
 from lictor.application.usecases.verify_run import VerifyRun
-from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.application.verification_env import (
+    ServiceHosting,
+    VerificationEnvironment,
+    VerificationEnvSpec,
+)
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.budget import Budget
 from lictor.domain.controls import ACCEPTANCE_ID, Control, command_controls, controls_of_stage
@@ -99,6 +105,7 @@ from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.rules import RedOracle, control_label, harness_exempt_message
 from lictor.domain.run_standing import WorktreeFacts
+from lictor.domain.services import consumers_of
 from lictor.domain.sources import SOURCES_VARIABLE, SourcesFacts, sources_value
 from lictor.domain.stages import ATTEMPT, CHECK, RUN, ResultBranch
 from lictor.orchestration.graph import GraphContext, checkpoint_state, worst_driver_prompt
@@ -360,6 +367,7 @@ def _assertion_acceptance(
         acceptance_run=config.acceptance.run,
         acceptance_timeout_s=config.acceptance.timeout_s,
         acceptance_failure_exit_codes=config.acceptance.failure_exit_codes,
+        acceptance_needs=tuple(config.acceptance.needs),
         oracle=_red_oracle(config, defences),
         link=defences.map_link,
         interface_impostor=defences.interface_impostor,
@@ -426,6 +434,14 @@ def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
     return replace(defences, forbidden_paths=joined)
 
 
+def with_services(defences: Defences, config: LictorConfig) -> Defences:
+    """The defences with the services the profile and the project declare, and the one host
+    every verification environment starts them with (0.38.1). Without a command that needs one
+    the host never starts anything."""
+    hosting = ServiceHosting(domain_services(config), SubprocessServiceHost())
+    return replace(defences, verification=replace(defences.verification, services=hosting))
+
+
 def _verify_run(
     place: HeadPlace, attempt: Sequence[Control], at_end: Sequence[Control]
 ) -> VerifyRun | None:
@@ -472,7 +488,9 @@ def bootstrap_runtime(
 
     if executor is None:
         executor = _configured_executor(active_config, runner, lictor_dir)
-    defences = with_harness_roots(profile_defences, executor.harness_roots())
+    defences = with_services(
+        with_harness_roots(profile_defences, executor.harness_roots()), active_config
+    )
     # The person's local files of the harness, read at every call, and the harness's paths,
     # computed from HEAD when the preconditions are checked (0.37.0, P3).
     local_harness = LocalHarness(
@@ -627,6 +645,9 @@ def bootstrap_runtime(
         paths_writable=active_config.paths.writable,
         paths_driver=active_config.paths.driver,
         driver_exempt_paths=defences.driver_exempt_paths,
+        services=defences.verification.services.declared,
+        service_consumers=consumers_of(controls, active_config.acceptance.needs),
+        interface_impostor=defences.interface_impostor is not None,
     )
 
     graph_context = GraphContext(
@@ -651,6 +672,7 @@ def bootstrap_runtime(
         error_max_chars=active_config.limits.error_max_chars,
         acceptance_run=active_config.acceptance.run,
         acceptance_select=active_config.acceptance.agent_select,
+        acceptance_needs=tuple(active_config.acceptance.needs),
         agent_whole=active_config.acceptance.agent_whole,
         acceptance_timeout_s=active_config.acceptance.timeout_s,
         controls=attempt_controls,

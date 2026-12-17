@@ -36,12 +36,14 @@ from lictor.application.run_files import (
     new_step_dir,
     save_output,
     verification_tree,
+    write_text,
 )
-from lictor.application.spec_history import ASSERTED_TRAILER, RUN_TRAILER
+from lictor.application.spec_history import ASSERTED_TRAILER, ASSERTED_VIA_TRAILER, RUN_TRAILER
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.application.waited_run import WaitedRun
 from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
+    Asserter,
     Moment,
     ProbedTest,
     asserted_body,
@@ -92,6 +94,8 @@ class AssertionAcceptance:
     # The `attempt` controls: the blocking JUnit ones run again for what a person's test waits
     # for (ADR-0026, point 3).
     controls: Sequence[Control] = ()
+    # The services the acceptance needs (0.38.1).
+    acceptance_needs: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -252,6 +256,7 @@ class AssertScenarios:
             oracle=accepting.oracle,
             link=accepting.link,
             targets_variable=accepting.targets_variable,
+            acceptance_needs=accepting.acceptance_needs,
         )
 
     def _acceptance(
@@ -260,10 +265,15 @@ class AssertScenarios:
         """The whole acceptance in a clean clone of `rev`, each asked scenario's test in it."""
         out_file = step_dir / "acceptance.xml"
         with verification_tree(self.vcs, rev, self.project_root) as clone:
-            command, output, tampered = self.interface.run_suite(setup, out_file, clone)
-        save_output(step_dir / "acceptance.log", command, output)
-        if tampered:
-            return ProbeError("L0-estado", describe_tampering(tampered))
+            ran = self.interface.run_suite(setup, out_file, clone)
+        if ran.tampered:
+            return ProbeError("L0-estado", describe_tampering(ran.tampered))
+        output = ran.told
+        if output is None:
+            # The probe told nothing (D7): no test of it is judged, as with a fallen suite.
+            write_text(step_dir / "acceptance.log", f"No se ejecutó: {ran.untold}\n")
+            return ProbeError("servicio", ran.untold or "")
+        save_output(step_dir / "acceptance.log", ran.command, output)
         execution = Execution.of(output, setup.acceptance_timeout_s)
         trusted = trust(self.reader.read(out_file), execution, setup.acceptance_failure_exit_codes)
         if isinstance(trusted, Crashed):
@@ -354,35 +364,39 @@ class AssertScenarios:
         self,
         probe: AssertionProbe,
         ids: Sequence[str],
-        identity: str,
+        asserter: Asserter,
         run_id: str,
         moment: Moment,
     ) -> str:
-        """One empty commit on HEAD registering what a person asserted, with what they read.
+        """One empty commit on HEAD registering what was asserted, with what was read, and how
+        the answer arrived (0.38.1).
 
         HEAD's tree is the probe's: the caller checks it, and the proved commit may sit between.
         """
         tests = [probe.tests[sid] for sid in ids]
         trailers: dict[str, str | list[str]] = {
             "Scenario": list(ids),
-            ASSERTED_TRAILER: identity,
+            ASSERTED_TRAILER: asserter.by,
+            ASSERTED_VIA_TRAILER: asserter.via,
             RUN_TRAILER: run_id,
         }
-        subject = registration_subject(list(ids), "afirmado por una persona")
+        subject = registration_subject(list(ids), asserter.subject())
         body = asserted_body(tests, probe.rev, moment)
         sha = self._commit(self.vcs.get_head_sha(), f"{subject}\n\n{body}", trailers)
-        self.announce_asserted(Registered(sha, run_id, moment), probe, ids, identity)
+        self.announce_asserted(Registered(sha, run_id, moment), probe, ids, asserter)
         return sha
 
     def announce_asserted(
-        self, registered: Registered, probe: AssertionProbe, ids: Sequence[str], identity: str
+        self, registered: Registered, probe: AssertionProbe, ids: Sequence[str], asserter: Asserter
     ) -> None:
-        """Tell the journal what the commit `sha` registered as asserted, with what the person
-        read, once per scenario; as `announce_proved`, again after a kill between both (N1)."""
+        """Tell the journal what the commit `sha` registered as asserted, with what was read and
+        how it was answered, once per scenario; as `announce_proved`, again after a kill between
+        both (N1)."""
         for test in (probe.tests[sid] for sid in ids):
             data = {
                 "commit": registered.sha,
-                "by": identity,
+                "by": asserter.by,
+                "via": asserter.via,
                 "test": test.test,
                 "passed_at": probe.rev,
                 "kind": test.kind,

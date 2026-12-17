@@ -83,7 +83,7 @@ def test_registering_is_all_or_nothing(
     root = make_project()
     head = git(root, "rev-parse", "HEAD")
 
-    code, output = _register(root, *ids, "--yes")
+    code, output = _register(root, *ids)
 
     assert code == 10
     assert expected in output
@@ -97,12 +97,12 @@ def test_registering_needs_a_clean_tree_and_an_identity(
     root = make_project()
     write(root, "src/iva/nuevo.py", "x = 1\n")
 
-    assert _register(root, "IVA-001", "--yes")[0] == 10
+    assert _register(root, "IVA-001")[0] == 10
 
     (root / "src" / "iva" / "nuevo.py").unlink()
     monkeypatch.setenv("GIT_COMMITTER_NAME", "")
 
-    code, output = _register(root, "IVA-001", "--yes")
+    code, output = _register(root, "IVA-001")
 
     assert code == 40
     assert "git no tiene identidad para los commits que hace Lictor: fatal: " in output

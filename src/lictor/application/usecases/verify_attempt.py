@@ -20,6 +20,7 @@ from lictor.application.control_reports import (
     failure_reason,
     not_run,
     run_control,
+    served,
     take_turn,
 )
 from lictor.application.integrity import (
@@ -27,7 +28,7 @@ from lictor.application.integrity import (
     IntegritySnapshot,
     describe_tampering,
 )
-from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
+from lictor.application.ports import ReportReaders, ServiceGate, Vcs, VerificationCommands
 from lictor.application.refactor_scope import target_scope
 from lictor.application.run_files import (
     attempt_prefix,
@@ -49,6 +50,7 @@ from lictor.domain.api import ApiBase
 from lictor.domain.code_measures import GREEN_SUBJECT, WORK_SUBJECT
 from lictor.domain.consolidation import RefactorTarget
 from lictor.domain.controls import (
+    ACCEPTANCE_ID,
     AgentFix,
     Control,
     RunStep,
@@ -137,6 +139,7 @@ from lictor.domain.rules import (
     suppressions_not_moved,
 )
 from lictor.domain.scratch import ScratchArea
+from lictor.domain.services import Consumer, ServiceDown, service_unavailable
 from lictor.domain.verdicts import (
     Crashed,
     Execution,
@@ -146,6 +149,8 @@ from lictor.domain.verdicts import (
 from lictor.domain.waited_proof import WaitedRequest, waits_found
 
 RoleKind = Literal["implement", "driver", "refactor"]
+# The session of the clone, and why each control's service died while it ran, if one did.
+type _Services = tuple[ServiceGate, dict[str, str]]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -161,6 +166,7 @@ class VerifyAttemptRequest:
     controls: Sequence[Control] = field(default_factory=tuple)  # the `attempt` ones
     acceptance_run: str = ""
     acceptance_timeout_s: int = 600
+    acceptance_needs: Sequence[str] = ()  # the services the acceptance needs (0.38.1)
     green_scenario_ids: Sequence[str] = field(default_factory=tuple)
     # What a passing tree may also turn green: the pending and the quarantined (S70).
     collateral_candidates: Sequence[str] = field(default_factory=tuple)
@@ -331,8 +337,7 @@ class VerifyAttempt:
 
         candidate = self._create_candidate(req, scenario)
         req = replace(req, api=self._api_base(req))
-        with verification_tree(self.vcs, candidate.sha, self.project_root) as tree:
-            result = self._run_commands(replace(req, tree_dir=tree))
+        result = self._in_clone(req, candidate)
         if not result.ok:
             return self._fix(req, scenario, candidate, result)
 
@@ -365,6 +370,47 @@ class VerifyAttempt:
             person_waits=waits,
             waited=proved,
         )
+
+    def _in_clone(self, req: VerifyAttemptRequest, candidate: Candidate) -> VerifyResult:
+        """Run the controls and the acceptance in a clean clone of the candidate, with the
+        services they need (0.38.1).
+
+        A service lives between commands, where no command's snapshot watches: with one in the
+        plan, a snapshot of the whole session catches what it writes there (D5). Lictor writes no
+        file it guards between taking and checking it: `_fail` writes in the step's directory.
+        """
+        plan = self._consumers(req)
+        guard = (
+            IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
+            if any(consumer.needs for consumer in plan)
+            else None
+        )
+        with (
+            verification_tree(self.vcs, candidate.sha, self.project_root) as tree,
+            self.environment.services(tree, plan, self._step_dir(req)) as session,
+        ):
+            result = self._run_commands(replace(req, tree_dir=tree), session)
+        if session.uses:
+            result = replace(result, services=session.uses)
+        if guard is None or guard.verify_and_restore():
+            return result
+        tampering = _Failure(
+            "L0-estado",
+            describe_tampering(guard.changes),
+            controls=result.controls,
+            acceptance=result.acceptance,
+        )
+        return replace(self._fail(req, tampering), services=result.services)
+
+    def _consumers(self, req: VerifyAttemptRequest) -> list[Consumer]:
+        """The commands of the verification in their order, each with the services it needs."""
+        steps = verification_steps(req.controls, req.controls, self.environment.installed_plugins)
+        controls = [
+            Consumer(step.control.id, step.control.needs)
+            for step in steps
+            if isinstance(step, RunStep)
+        ]
+        return [*controls, Consumer(ACCEPTANCE_ID, tuple(req.acceptance_needs))]
 
     def _prove_waited(
         self,
@@ -547,11 +593,18 @@ class VerifyAttempt:
         return self.environment.ensure(req.run_id)
 
     def _run_project_command(
-        self, cmd: Sequence[str], req: VerifyAttemptRequest, timeout_s: int
+        self,
+        cmd: Sequence[str],
+        req: VerifyAttemptRequest,
+        timeout_s: int,
+        services: Mapping[str, str],
     ) -> CommandOutput:
-        """A control's command, told what is due (ADR-0026); the acceptance never is."""
-        due = req.waits.env if req.waits is not None else None
-        return self.environment.run(cmd, self._tree_dir(req), timeout_s, due or None)
+        """A control's command, told what is due (ADR-0026), which the acceptance never is, and
+        the ports of the services it needs."""
+        due = dict(req.waits.env) if req.waits is not None else {}
+        return self.environment.run(
+            cmd, self._tree_dir(req), timeout_s, {**due, **services} or None
+        )
 
     def _create_candidate(self, req: VerifyAttemptRequest, scenario: str) -> Candidate:
         # Git tells which greens aren't literally the agent's: Lictor applied a fix (S71).
@@ -574,14 +627,17 @@ class VerifyAttempt:
             },
         )
 
-    def _run_commands(self, req: VerifyAttemptRequest) -> VerifyResult:
+    def _run_commands(self, req: VerifyAttemptRequest, session: ServiceGate) -> VerifyResult:
         """Run the controls of a run, which are all the `attempt` ones, then the acceptance."""
         entries: list[ControlEntry] = []
         readings = Readings()
         installed = self.environment.installed_plugins
+        died: dict[str, str] = {}
         for step in verification_steps(req.controls, req.controls, installed):
             ctrl_run = take_turn(
-                step, readings, lambda run: self._run_present_control(run, req, readings)
+                step,
+                readings,
+                lambda run: self._run_present_control(run, req, readings, (session, died)),
             )
             entries.append(ctrl_run.entry)
             ctrl = step.control
@@ -594,7 +650,7 @@ class VerifyAttempt:
                 case Block(reason=reason, cases=cases):
                     failure = _Failure(
                         ctrl.id,
-                        failure_reason(step, ctrl_run.entry, reason),
+                        _noted(failure_reason(step, ctrl_run.entry, reason), died.get(ctrl.id)),
                         label=f"{ctrl.level} ({ctrl.id})" if ctrl.level else ctrl.id,
                         cases=cases,
                         output=ctrl_run.output,
@@ -610,7 +666,7 @@ class VerifyAttempt:
                     REFACTOR_REGRESSION, regression_reason(regressions), controls=tuple(entries)
                 )
                 return self._fail(req, failure)
-        return self._run_acceptance(req, tuple(entries))
+        return self._run_acceptance(req, tuple(entries), session)
 
     def _fail(self, req: VerifyAttemptRequest, failure: _Failure) -> VerifyResult:
         """Condense the failure for the agent and keep it whole in the attempt's directory."""
@@ -781,7 +837,7 @@ class VerifyAttempt:
         return VerifyResult(ok=True)
 
     def _run_present_control(
-        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings
+        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings, services: _Services
     ) -> ControlRun:
         """Skip a control whose path neither HEAD nor the candidate has; fail one removed.
 
@@ -791,7 +847,7 @@ class VerifyAttempt:
         if step.missing is not None:
             return not_run(step, Skipped(plugin_skip_reason(step.missing)), readings)
         if ctrl.when_exists is None:
-            return self._run_single_control(step, req, readings)
+            return self._run_single_control(step, req, readings, services)
         in_tree = os.path.lexists(self._tree_dir(req) / ctrl.when_exists)
         deleted = [change.path for change in self.vcs.changes(self._tree(req)) if change.is_deleted]
         status = control_path_status(ctrl.when_exists, in_tree=in_tree, deleted=deleted)
@@ -804,12 +860,19 @@ class VerifyAttempt:
                 f"el control {ctrl.id} ya no puede ejecutarse"
             )
             return not_run(step, NotExecuted(reason), readings)
-        return self._run_single_control(step, req, readings)
+        return self._run_single_control(step, req, readings, services)
 
     def _run_single_control(
-        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings
+        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings, services: _Services
     ) -> ControlRun:
+        """Run a control with the services it needs: one that isn't there leaves it unrun, with
+        why; one that died while it ran is noted beside its failure."""
         step_dir = self._step_dir(req)
+        session, died = services
+        ctrl = step.control
+        told = served(step, session, readings)
+        if isinstance(told, ControlRun):
+            return told
 
         def evidence_of(control_id: str) -> ControlEvidence:
             return ControlEvidence(
@@ -822,31 +885,51 @@ class VerifyAttempt:
             command: Sequence[str], timeout_s: int
         ) -> tuple[CommandOutput, tuple[str, ...]]:
             snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-            output = self._run_project_command(command, req, timeout_s)
+            output = self._run_project_command(command, req, timeout_s, told)
             snapshot.verify_and_restore()
             return output, tuple(snapshot.changes)
 
         judging = Judging(self.readers, req.api, waits=req.waits)
-        return run_control(step, judging, evidence_of, execute, readings)
+        ran = run_control(step, judging, evidence_of, execute, readings)
+        dead = session.after(ctrl.id)
+        if dead is not None:
+            died[ctrl.id] = dead.reason
+        return ran
+
+    def _acceptance_output(
+        self,
+        req: VerifyAttemptRequest,
+        cmd_tokens: list[str],
+        told: Mapping[str, str],
+        session: ServiceGate,
+    ) -> tuple[CommandOutput, tuple[str, ...] | None, str | None]:
+        """Run the acceptance with its services' environment: its output, what it changed if it
+        tampered, and why a service it needs died while it ran, if one did."""
+        snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
+        cmd_out = self.environment.run(
+            cmd_tokens, self._tree_dir(req), req.acceptance_timeout_s, {**ACCEPTANCE_ENV, **told}
+        )
+        changes = None if snapshot.verify_and_restore() else tuple(snapshot.changes)
+        dead = session.after(ACCEPTANCE_ID)
+        return cmd_out, changes, dead.reason if dead is not None else None
 
     def _run_acceptance(
-        self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...]
+        self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...], session: ServiceGate
     ) -> VerifyResult:
         step_dir = self._step_dir(req)
         out_file = step_dir / "acceptance.xml"
         log_file = step_dir / "acceptance.log"
         cmd_tokens = fill_report_paths([(req.acceptance_run, out_file)])
 
-        snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-        cmd_out = self.environment.run(
-            cmd_tokens, self._tree_dir(req), req.acceptance_timeout_s, ACCEPTANCE_ENV
-        )
-        tampered = not snapshot.verify_and_restore()
+        told = session.before(ACCEPTANCE_ID)
+        if isinstance(told, ServiceDown):
+            reason = service_unavailable(ACCEPTANCE_ID, told.service, told.reason)
+            return self._fail(req, _Failure("acceptance", reason, controls=controls))
+        cmd_out, changes, died = self._acceptance_output(req, cmd_tokens, told, session)
         save_output(log_file, cmd_tokens, cmd_out)
         execution = Execution.of(cmd_out, req.acceptance_timeout_s)
         ran = Ran(tuple(cmd_tokens), execution, relative_to_project(log_file, self.project_root))
-        if tampered:
-            changes = tuple(snapshot.changes)
+        if changes is not None:
             tampering = _Failure(
                 "L0-estado",
                 describe_tampering(changes),
@@ -864,7 +947,7 @@ class VerifyAttempt:
                 req,
                 _Failure(
                     "acceptance",
-                    describe_crash(trusted.reason, output),
+                    _noted(describe_crash(trusted.reason, output), died),
                     cases=report_cases(junit),
                     output=output,
                     controls=controls,
@@ -883,7 +966,7 @@ class VerifyAttempt:
                 req,
                 _Failure(
                     "acceptance",
-                    reason,
+                    _noted(reason, died),
                     cases=trusted.cases,
                     output=output,
                     controls=controls,
@@ -894,9 +977,7 @@ class VerifyAttempt:
 
         scenario_results: dict[str, str] = {sid: str(tc.status) for sid, tc in mapped.items()}
 
-        # A refactor has no scenario of its own to turn green: only the greens must stay green.
-        target = None if req.role == "refactor" else _scenario_str(req.scenario_id)
-        current = mapped.get(target) if target is not None else None
+        target, current = _target_case(req, mapped)
         failure = acceptance_failure(target, req.green_scenario_ids, mapped, req.guarded_ids)
         if failure is not None:
             reason, relevant_cases = failure
@@ -905,7 +986,7 @@ class VerifyAttempt:
                 req,
                 _Failure(
                     "acceptance",
-                    reason,
+                    _noted(reason, died),
                     cases=relevant_cases,
                     all_cases=trusted.cases,
                     output=output,
@@ -923,6 +1004,25 @@ class VerifyAttempt:
             acceptance=acceptance,
             scenario_results=scenario_results,
         )
+
+
+def _target_case(
+    req: VerifyAttemptRequest, mapped: Mapping[str, TestCaseResult]
+) -> tuple[str | None, TestCaseResult | None]:
+    """The scenario the attempt turns green, and its test as the acceptance reported it.
+
+    A refactor has no scenario of its own to turn green: only the greens must stay green.
+    """
+    if req.role == "refactor":
+        return None, None
+    target = _scenario_str(req.scenario_id)
+    return target, mapped.get(target)
+
+
+def _noted(reason: str, died: str | None) -> str:
+    """A failure's reason, with the service that died while its command ran: the result may be
+    that (D7 of the review: in an attempt the command still gives its result)."""
+    return f"{reason}\n{died}" if died else reason
 
 
 def _reached(case: TestCaseResult | None, tree: Path, project_root: Path) -> str | None:

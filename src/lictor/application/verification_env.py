@@ -34,7 +34,15 @@ from pathlib import Path
 from typing import NoReturn
 
 from lictor.application.events import new_event
-from lictor.application.ports import AuditSink, CommandRunner, Vcs, VerificationCommands
+from lictor.application.ports import (
+    AuditSink,
+    CommandRunner,
+    ServiceGate,
+    ServiceHost,
+    ServiceLaunch,
+    Vcs,
+    VerificationCommands,
+)
 from lictor.application.run_files import (
     VERIFY_ENV_DIR,
     remove_tree,
@@ -44,8 +52,22 @@ from lictor.application.run_files import (
     verification_tree,
 )
 from lictor.application.seal import hash_tree
-from lictor.domain.errors import EnvironmentUnavailableError
+from lictor.application.service_session import (
+    NO_SERVICES,
+    RunningService,
+    ServiceSession,
+    SessionPlan,
+)
+from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError
 from lictor.domain.model import CommandOutput
+from lictor.domain.services import (
+    Consumer,
+    NotStarted,
+    Service,
+    StopReport,
+    fill_ports,
+    service_env,
+)
 
 ENV_DIR_PLACEHOLDER = "{env_dir}"
 HOME_DIR_PLACEHOLDER = "{home_dir}"
@@ -53,6 +75,17 @@ _PREPARE_TIMEOUT_S = 1800
 _QUESTION_TIMEOUT_S = 60
 _MAX_ERROR_LINES = 20
 _MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+
+
+@dataclass(frozen=True)
+class ServiceHosting:
+    """The services declared, and the host that keeps an instance alive between commands."""
+
+    declared: tuple[Service, ...] = ()
+    host: ServiceHost | None = field(default=None, compare=False, repr=False)
+
+
+NO_HOSTING = ServiceHosting()
 
 
 @dataclass(frozen=True)
@@ -70,6 +103,9 @@ class VerificationEnvSpec:
     plugin_variable: str = ""
     plugins: Sequence[str] = ()
     plugins_command: str = ""
+    # The services the commands may need, and who keeps them alive (0.38.1): `bootstrap` gives
+    # them, from the configuration and the adapter; the profile's spec has none.
+    services: ServiceHosting = NO_HOSTING
 
 
 @dataclass(frozen=True)
@@ -147,9 +183,7 @@ class VerificationEnvironment:
         `ensure` builds this one the first time. Its build log goes to `log_dir`.
         """
         with scratch_dir(self.project_root, "env-") as tmp:
-            other = VerificationEnvironment(
-                self.vcs, self.runner, self.audit, self.project_root, self.spec
-            )
+            other = self._copy()
             other._move_to(EnvironmentPlace(tmp / "env", tmp / "env.json", rev, log_dir))
             yield other
 
@@ -161,14 +195,17 @@ class VerificationEnvironment:
         without `prepare` there is nothing to build, and what the commands left there (their
         caches) stays.
         """
-        other = VerificationEnvironment(
-            self.vcs, self.runner, self.audit, self.project_root, self.spec
-        )
+        other = self._copy()
         # A `doctor` before left its manifest, or without `prepare` what its commands wrote.
         other.reused = (root / "env.json").is_file() or (root / "env").is_dir()
         root.mkdir(parents=True, exist_ok=True)
         other._move_to(EnvironmentPlace(root / "env", root / "env.json", rev, log_dir))
         return other
+
+    def _copy(self) -> "VerificationEnvironment":
+        return VerificationEnvironment(
+            self.vcs, self.runner, self.audit, self.project_root, self.spec
+        )
 
     @property
     def installed_plugins(self) -> tuple[str, ...]:
@@ -215,6 +252,98 @@ class VerificationEnvironment:
         with scratch_dir(self.project_root, "home-") as home:
             env = {**self.command_env(home), **(extra_env or {})}
             return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+
+    @contextlib.contextmanager
+    def services(
+        self,
+        tree: Path,
+        consumers: Sequence[Consumer],
+        log_dir: Path,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> Iterator[ServiceGate]:
+        """The services of `tree` for `consumers`, all stopped when this ends, however it ends.
+
+        Without a command that needs one nothing happens: no process, no file, no event.
+        """
+        if not any(consumer.needs for consumer in consumers):
+            yield NO_SERVICES
+            return
+        self._host()
+        plan = SessionPlan(self.spec.services.declared, consumers, tree, log_dir, extra_env)
+        session = ServiceSession(self, plan)
+        try:
+            yield session
+        finally:
+            session.close()
+
+    def free_ports(self, count: int) -> tuple[int, ...]:
+        return self._host().free_ports(count) if count else ()
+
+    def start_service(
+        self,
+        service: Service,
+        ports: Mapping[str, int],
+        tree: Path,
+        log: Path,
+        extra_env: Mapping[str, str] | None,
+    ) -> RunningService | NotStarted:
+        """Start an instance with a home of its own, which lives as long as it does (D4: no
+        `TMPDIR` of its own; it sees that of the commands that use it)."""
+        held = contextlib.ExitStack()
+        scratch = held.enter_context(scratch_dir(self.project_root, "service-"))
+        home = scratch / "home"
+        home.mkdir()
+        env = {**self.command_env(home), **(extra_env or {}), **service_env(service, ports)}
+        launch = ServiceLaunch(
+            start=tuple(shlex.split(fill_ports(service.start, ports))),
+            stop=None
+            if service.stop is None
+            else tuple(shlex.split(fill_ports(service.stop, ports))),
+            cwd=tree,
+            env=env,
+            log=log,
+            workdir=scratch,
+            detached=service.detached,
+            stop_timeout_s=service.stop_timeout_s,
+            ports=tuple(ports.values()),
+        )
+        try:
+            started = self._host().start(launch)
+        except BaseException:
+            held.close()
+            raise
+        if isinstance(started, NotStarted):
+            held.close()
+            return started
+        return RunningService(
+            service=service,
+            ports=dict(ports),
+            handle=started,
+            env=env,
+            log=log,
+            tree=tree,
+            number=_number(log),
+            held=held,
+        )
+
+    def service_command(
+        self, running: RunningService, command: str, timeout_s: int
+    ) -> CommandOutput:
+        """One of the service's own commands, `ready` or `reset`, in its instance's environment."""
+        tokens = shlex.split(fill_ports(command, running.ports))
+        return self.runner.run(tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env)
+
+    def service_alive(self, running: RunningService) -> bool:
+        return self._host().alive(running.handle)
+
+    def stop_service(self, running: RunningService) -> StopReport:
+        return self._host().stop(running.handle)
+
+    def _host(self) -> ServiceHost:
+        host = self.spec.services.host
+        if host is None:
+            raise InternalLictorError("Hay órdenes que necesitan servicios y ningún anfitrión")
+        return host
 
     def _prepare_env(self, run_id: str, home: Path) -> dict[str, str]:
         """Return what `prepare` runs with, which no verification command gets to see."""
@@ -383,3 +512,9 @@ class VerificationEnvironment:
                 data=data,
             )
         )
+
+
+def _number(log: Path) -> int:
+    """The instance's number, from its log's name (`<id>-<n>.log`)."""
+    tail = log.stem.rsplit("-", 1)[-1]
+    return int(tail) if tail.isdigit() else 0

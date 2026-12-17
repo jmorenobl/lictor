@@ -320,6 +320,7 @@ from lictor.domain.run_stage import (
 )
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
+from lictor.domain.services import service_uses_record
 from lictor.domain.stages import (
     NO_RUN_CONTROLS,
     RUN_VERIFIED,
@@ -531,6 +532,16 @@ class _WriteRules(TypedDict):
     harness_named: Sequence[str]
 
 
+class _Verification(TypedDict):
+    """The fields of a `VerifyAttemptRequest` that say what verifies an attempt: the controls,
+    and the acceptance with the services it needs."""
+
+    controls: Sequence[Control]
+    acceptance_run: str
+    acceptance_needs: Sequence[str]
+    acceptance_timeout_s: int
+
+
 class _AgentLimits(TypedDict):
     """How every agent call is made: with what model and tools, and for how long."""
 
@@ -595,6 +606,8 @@ class GraphContext:
     profile_name: str = ""
     # What narrows the acceptance to one scenario's test in the agent's loop, if anything.
     acceptance_select: str | None = None
+    # The services the acceptance needs (0.38.1): each verification and red run starts them.
+    acceptance_needs: Sequence[str] = ()
     # Whether the implementer checks with the whole acceptance (`acceptance.agent_whole`, 0.38.0).
     agent_whole: bool = True
     # The branch of a linked worktree, which the person integrates, as the run starts (its end
@@ -1332,6 +1345,15 @@ class _GraphNodes:
             harness_named=self._harness_named(),
         )
 
+    def _verification(self) -> _Verification:
+        """What verifies an attempt, a refactor's tree or the consolidation's alike."""
+        return _Verification(
+            controls=self.ctx.controls,
+            acceptance_run=self.ctx.acceptance_run,
+            acceptance_needs=tuple(self.ctx.acceptance_needs),
+            acceptance_timeout_s=self.ctx.acceptance_timeout_s,
+        )
+
     def _harness_named(self) -> Sequence[str]:
         """The exact paths the agent's harness names, which no role may write (P3)."""
         return harness_named(self.ctx.harness)
@@ -1444,6 +1466,7 @@ class _GraphNodes:
                     project_root=self.ctx.project_root,
                     run_id=state["run_id"],
                     acceptance_run=self.ctx.acceptance_run,
+                    acceptance_needs=tuple(self.ctx.acceptance_needs),
                     driver_fresh=state.get("driver_fresh", True),
                     driver_attempts=state.get("driver_attempts", 1),
                     from_head=_from_head(state),
@@ -1760,9 +1783,7 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 role="implement",
                 **self._write_rules(),
-                controls=self.ctx.controls,
-                acceptance_run=self.ctx.acceptance_run,
-                acceptance_timeout_s=self.ctx.acceptance_timeout_s,
+                **self._verification(),
                 green_scenario_ids=green_ids,
                 collateral_candidates=collateral_candidates(
                     all_sids, status, state.get("excluded", {})
@@ -2032,9 +2053,7 @@ class _GraphNodes:
                 run_id=state["run_id"],
                 role="refactor",
                 **self._write_rules(),
-                controls=self.ctx.controls,
-                acceptance_run=self.ctx.acceptance_run,
-                acceptance_timeout_s=self.ctx.acceptance_timeout_s,
+                **self._verification(),
                 green_scenario_ids=[sid for sid, st in status.items() if st == "green"],
                 collateral_candidates=collateral_candidates(
                     all_sids, status, state.get("excluded", {})
@@ -2399,6 +2418,8 @@ class _GraphNodes:
                     "tree": res.candidate.tree if res.candidate else None,
                     "collateral": list(res.collateral),
                     "fixed": res.fixed.record() if res.fixed else None,
+                    # What its services did (0.38.1): nothing without one, as before.
+                    **({"services": service_uses_record(res.services)} if res.services else {}),
                     # The consolidation's has no scenario: its phase says whose it is (0.36.0).
                     **({"phase": CONSOLIDATION} if sid == CONSOLIDATION else {}),
                     **_held_passed(state, res),
@@ -2650,17 +2671,17 @@ class _GraphNodes:
         nobody judged: 10.
         """
         decision = AssertionDecision.of(state.get("assertion_decision"))
-        if decision is None or not decision.asserted:
+        asserter = decision.asserter() if decision is not None else None
+        if decision is None or asserter is None:
             return {}
         asserted = list(decision.asserted)
         greens = {"status": dict.fromkeys(asserted, "green"), "agent_signal": None}
         raw = state.get("assertion_probe") or {}
         probe = AssertionProbe.of(raw, {test.sid: test for test in waiting_tests(raw)})
         run_id = state["run_id"]
-        already = self._registered_at_head(state, asserted)
-        if all(sid in already and already[sid].asserted_by for sid in asserted):
+        if self._asserted_at_head(state, asserted):
             registered = Registered(self.ctx.vcs.get_head_sha(), run_id, "pause")
-            self.ctx.assert_scenarios.announce_asserted(registered, probe, asserted, decision.by)
+            self.ctx.assert_scenarios.announce_asserted(registered, probe, asserted, asserter)
             return {**greens, "anchor": self._anchor()}
         vcs = self.ctx.vcs
         if vcs.get_tree("HEAD") != vcs.get_tree(probe.rev):
@@ -2668,7 +2689,7 @@ class _GraphNodes:
                 state, int(ExitCode.PRECONDITION), moved_reason(asserted, probe.rev), at="assertion"
             )
         try:
-            self.ctx.assert_scenarios.commit_asserted(probe, asserted, decision.by, run_id, "pause")
+            self.ctx.assert_scenarios.commit_asserted(probe, asserted, asserter, run_id, "pause")
         except CandidateError as exc:
             return {
                 "agent_signal": "blocked",
@@ -2676,6 +2697,12 @@ class _GraphNodes:
                 "resume_to": "commit_assertions",
             }
         return {**greens, "anchor": self._anchor()}
+
+    def _asserted_at_head(self, state: GraphState, asserted: Sequence[str]) -> bool:
+        """Whether HEAD is this run's own commit asserting each one: a kill cut the pass after
+        it (M2, N1)."""
+        already = self._registered_at_head(state, asserted)
+        return all(sid in already and already[sid].asserted_by for sid in asserted)
 
     def verify_run(self, state: GraphState) -> dict[str, Any]:
         """Run the controls of the run's end once over its HEAD (0.38.0, ADR-0007).
@@ -2713,6 +2740,7 @@ class _GraphNodes:
                     **record,
                     "controls": {e.control.id: control_record(e) for e in res.entries},
                     "duration_ms": res.duration_ms,
+                    **({"services": service_uses_record(res.services)} if res.services else {}),
                 },
             )
         )
@@ -2756,7 +2784,9 @@ def _green_of(
         return {}
     record = records[sid]
     green = {"commit": record.commit, "by_lictor": record.by_lictor, "run": record.run}
-    return {"green": {**green, "asserted_by": record.asserted_by}}
+    return {
+        "green": {**green, "asserted_by": record.asserted_by, "asserted_via": record.asserted_via}
+    }
 
 
 def _last_idle(state: GraphState) -> int:

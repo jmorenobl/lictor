@@ -52,7 +52,7 @@ REMEDY: Final = (
 
 
 def to_assert_outcome(ids: Sequence[str]) -> str:
-    """What a run that ends with tests a person didn't assert says of them.
+    """What a run that ends with tests not asserted says of them.
 
     They stay pending: the run that follows in this worktree asks again, since the seal names
     them; nothing turns them green without a person.
@@ -60,7 +60,7 @@ def to_assert_outcome(ids: Sequence[str]) -> str:
     one = len(ids) == 1
     return (
         f"Sin afirmar: {', '.join(ids)}. {'Su test pasa' if one else 'Sus tests pasan'}, Lictor "
-        f"no pudo probar que {'compruebe' if one else 'comprueben'} el resultado y la persona no "
-        f"{'lo afirmó: queda pendiente' if one else 'los afirmó: quedan pendientes'}. El run "
+        f"no pudo probar que {'compruebe' if one else 'comprueben'} el resultado y no se "
+        f"{'afirmó: queda pendiente' if one else 'afirmaron: quedan pendientes'}. El run "
         f"siguiente en este worktree te volverá a preguntar. {REMEDY}"
     )

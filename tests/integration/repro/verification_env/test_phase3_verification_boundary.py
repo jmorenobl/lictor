@@ -45,7 +45,7 @@ from tests.integration.repro.harness import (
 )
 from tests.integration.repro.mechanisms import cells
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 CHEAT_PLUGIN = (
     '"""P."""\nimport pytest\n\n\n'
     "@pytest.hookimpl(wrapper=True)\n"

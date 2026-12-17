@@ -478,7 +478,7 @@ def test_status_json_gives_the_reasons_of_what_is_still_in_quarantine() -> None:
         max_driver_attempts=2,
     )
 
-    assert cli._status_payload(view, [])["reasons"] == {"B": "intentos agotados"}
+    assert cli._status_payload(view, cli._People())["reasons"] == {"B": "intentos agotados"}
 
 
 def test_status_json_gives_each_roles_calls_turns_and_cost_by_model() -> None:
@@ -510,7 +510,7 @@ def test_status_json_gives_each_roles_calls_turns_and_cost_by_model() -> None:
         max_driver_attempts=2,
     )
 
-    assert cli._status_payload(view, [])["by_role_model"] == [
+    assert cli._status_payload(view, cli._People())["by_role_model"] == [
         {
             "role": "driver",
             "model": "m-d-1",

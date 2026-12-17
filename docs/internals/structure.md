@@ -13,10 +13,12 @@
 │   │                           # excluded.py: what a run leaves out (held, to_assert)
 │   │                           # scenario_tests.py: each asked scenario's test, by its ID
 │   │                           # assertion.py: what a person asserts, and the pause's rules
+│   │                           # services.py: services, when each starts, resets and stops
 │   ├── application/
 │   │   ├── ports.py            # Protocols (Executor, EventLog, Clock, Vcs, Runner, etc.)
 │   │   ├── anchor.py           # What the checkpoint records for a resume to compare
 │   │   ├── interface_check.py  # The interface impostor's proof, shared by red check and probe
+│   │   ├── service_session.py  # One clone's services around its commands (0.38.1)
 │   │   ├── run_files.py        # Evidence paths under runs/, the agent's copy and the clean tree
 │   │   ├── spec_history.py     # Green commits and the spec hash of each in its own tree
 │   │   ├── verification_env.py # Verification environment: build, hash, rebuild
@@ -24,7 +26,7 @@
 │   ├── adapters/
 │   │   ├── agents/             # Agent executors (Claude CLI, Fake, etc.)
 │   │   ├── vcs/                # Version control adapters (git CLI)
-│   │   ├── runner/             # Subprocess and command runners
+│   │   ├── runner/             # Subprocess and command runners; a service's guard and host
 │   │   ├── readers/            # Report parsers (exit_code, junit)
 │   │   ├── spec/               # Gherkin parser adapters
 │   │   ├── store/              # Event store & clock adapters

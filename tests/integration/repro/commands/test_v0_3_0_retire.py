@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
+from lictor import cli
 from lictor.application.run_index import read_run_index
 from lictor.cli import app
 from tests.integration.repro.conftest import ProjectFactory
@@ -28,7 +29,7 @@ from tests.integration.repro.harness import (
     run_worktree,
     write,
 )
-from tests.integration.repro.test_phase4_recovery import (
+from tests.integration.repro.isolation.test_phase4_recovery import (
     ALL_GREEN,
     RESUME_TIMEOUT_S,
     _command,
@@ -117,7 +118,9 @@ def test_register_in_the_checkout_doesnt_step_on_a_run_in_its_worktree(
         write(root, DRIVER_PATH, DRIVER)
         git(root, "add", "-A")
         git(root, "commit", "-qm", "feat: a mano, con sus tests")
-        registered = _lictor("register", "IVA-003", "--yes", "--cwd", str(root))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(cli, "_asked_at_terminal", lambda: True)  # «y» at a terminal (0.38.1)
+            registered = _lictor("register", "IVA-003", "--cwd", str(root))
     finally:
         release.touch()
     output, _ = run.communicate(timeout=RESUME_TIMEOUT_S)

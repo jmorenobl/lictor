@@ -98,6 +98,23 @@ def test_a_green_lictor_didnt_commit_is_marked_with_who_asserted_it() -> None:
     assert records["A-2"].by_lictor
 
 
+def test_an_asserted_green_says_how_the_answer_arrived_from_0_38_1() -> None:
+    """`Lictor-Asserted-Via` is read as `Lictor-Asserted-By`; a green without it, asserted
+    before 0.38.1, says nothing of how."""
+    history, _, _ = _history(
+        [("c2", ["A-1"]), ("c1", ["A-2"])],
+        {
+            "Lictor-Asserted-By": [("c2", ["Ana <a@x>"]), ("c1", ["Ana <a@x>"])],
+            "Lictor-Asserted-Via": [("c2", ["terminal"])],
+        },
+    )
+
+    records = history.records()
+
+    assert records["A-1"] == GreenRecord("c2", "h1b", "r", "Ana <a@x>", "terminal")
+    assert records["A-2"].asserted_via is None
+
+
 def test_a_green_without_either_trailer_was_registered_by_hand_by_someone() -> None:
     history, _, _ = _history(
         [("c1", ["A-2"])], {"Lictor-Run": [], "Lictor-Asserted-By": [("c1", [])]}

@@ -24,7 +24,7 @@ import lictor.orchestration.graph as graph_module
 from lictor.adapters.agents.fake import IDLE_ANSWER, FakeExecutor, FakeMode
 from lictor.adapters.config.models import CommandControlConfig
 from lictor.adapters.readers.junit import JUnitReader
-from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
@@ -50,7 +50,11 @@ from lictor.application.usecases.quarantine import Quarantine
 from lictor.application.usecases.refactor_scenario import RefactorScenario
 from lictor.application.usecases.register_scenarios import RegisterScenarios
 from lictor.application.usecases.verify_attempt import VerifyAttempt
-from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
+from lictor.application.verification_env import (
+    ServiceHosting,
+    VerificationEnvironment,
+    VerificationEnvSpec,
+)
 from lictor.bootstrap import BootstrapResult
 from lictor.domain.budget import Budget
 from lictor.domain.controls import CommandControl
@@ -85,6 +89,7 @@ from lictor.domain.model import (
 from lictor.domain.progress import node_text
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
+from lictor.domain.services import Service
 from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
@@ -3253,7 +3258,7 @@ def test_a_test_left_to_assert_pauses_at_the_end_and_a_person_asserts_it(tmp_pat
     }
     assert "IVA-002" not in context.vcs.get_trailers("Scenario"), "nothing green before a person"
 
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
 
     assert final["exit_code"] == ExitCode.OK
@@ -3261,13 +3266,50 @@ def test_a_test_left_to_assert_pauses_at_the_end_and_a_person_asserts_it(tmp_pat
     message = _last_message(tmp_path)
     assert "Scenario: IVA-002" in message
     assert f"Lictor-Asserted-By: {_ASSERTER}" in message
+    assert "Lictor-Asserted-Via: terminal" in message
     assert f"Lictor-Run: {_ASSERT_RUN}" in message
+    assert message.startswith("test(IVA-002): afirmado en un terminal\n")
     assert "IVA-002: test `test_iva_002`; pasó en " in message
     [decided] = _assertion_events(context, "lictor.assertion.decided.v1")
     assert decided.data["asserted"] == ["IVA-002"]
     assert decided.data["waiting"] == ["IVA-002"]
+    assert decided.data["via"] == "terminal"
     [asserted] = _assertion_events(context, "lictor.scenario.asserted.v1")
     assert asserted.data["by"] == _ASSERTER
+    assert asserted.data["via"] == "terminal"
+
+
+def test_the_next_run_reads_how_each_green_was_asserted_from_its_trailers(
+    tmp_path: Path,
+) -> None:
+    """Review of P7-A, C2: `spec.loaded` gives `asserted_via` from `Lictor-Asserted-Via`, and
+    nothing for a green asserted before 0.38.1, which the report then tells as such."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
+    graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+    subprocess.run(
+        [
+            "git", "commit", "-q", "--allow-empty", "-m", "registro de la 0.38.0",
+            "--trailer", "Scenario: IVA-001",
+            "--trailer", "Lictor-Asserted-By: Bea <bea@example.com>",
+            "--trailer", "Lictor-Run: register-20261001-120000-0001",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )  # fmt: skip
+
+    next_run = "20261030-150000-0091"
+    _run_to_the_end(context, next_run)
+
+    [loaded] = [
+        e for e in context.event_log.events(run_id=next_run) if e.type == "lictor.spec.loaded.v1"
+    ]
+    greens = {s["id"]: s.get("green") or {} for s in loaded.data["scenarios"]}
+    assert greens["IVA-002"]["asserted_by"] == _ASSERTER
+    assert greens["IVA-002"]["asserted_via"] == "terminal"
+    assert greens["IVA-001"]["asserted_by"] == "Bea <bea@example.com>"
+    assert greens["IVA-001"]["asserted_via"] is None
 
 
 def test_a_person_who_asserts_nothing_ends_the_run_with_10_naming_it(tmp_path: Path) -> None:
@@ -3286,9 +3328,18 @@ def test_a_person_who_asserts_nothing_ends_the_run_with_10_naming_it(tmp_path: P
     assert context.vcs.get_head_sha() == head
 
 
-@pytest.mark.parametrize("answer", [True, {"asserted": ["IVA-009"], "by": _ASSERTER}])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        True,
+        {"asserted": ["IVA-009"], "by": _ASSERTER, "via": "terminal"},
+        {"asserted": ["IVA-002"], "by": _ASSERTER},
+    ],
+    ids=["not-a-decision", "not-waiting", "without-how"],
+)
 def test_an_answer_that_isnt_a_decision_pauses_again(tmp_path: Path, answer: object) -> None:
-    """M5: only a person's decision over what waits lets the run go on."""
+    """M5: only a decision over what waits lets the run go on; since 0.38.1, one that asserts
+    says how it was answered."""
     graph, config, context, _ = _left_to_assert(tmp_path)
     _start(graph, config, _ASSERT_RUN)
 
@@ -3432,7 +3483,7 @@ def test_a_kill_after_the_assertion_commit_resumes_without_committing_it_again(
     _start(graph, config, _ASSERT_RUN)
     probing = cast(_Probing, context.assert_scenarios)
     probing.crash, probing.before_events = "asserted", before_events
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     with pytest.raises(_KilledError):
         graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
     head = context.vcs.get_head_sha()
@@ -3480,7 +3531,7 @@ def test_a_reopened_scenario_a_person_registered_before_is_asserted_again(
     paused = _start(graph, config, _ASSERT_RUN)
 
     assert paused["assertion_probe"]["ids"]["IVA-002"]["kind"] == "respecified"
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
 
     assert final["exit_code"] == ExitCode.OK
@@ -3949,7 +4000,7 @@ def test_a_paused_run_keeps_what_waits_across_a_resume(tmp_path: Path) -> None:
     )
     assert again.get_state(config).values["person_waits"] == _WAITING_RECORD
 
-    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER}
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
     final = again.invoke(Command(resume=answer), config=config, durability=DURABILITY)
 
     assert final["exit_code"] == ExitCode.OK
@@ -4584,3 +4635,61 @@ def test_without_the_field_the_journal_and_the_prompts_are_those_of_before(
     pyramid = finished.data["pyramid"]
     assert [layer["control"] for layer in pyramid["layers"]] == ["acceptance"]  # unit has none
     assert pyramid["by_scenario"]["scenarios"] == 2
+
+
+# Services (0.38.1): what needs one starts it; without `needs`, nothing changes.
+_DB = Service("db", "serve", "listo")
+
+
+def _served_run(
+    root: Path, needs: tuple[str, ...], *, declared: bool = True
+) -> tuple[GraphContext, FakeServiceHost, list[str]]:
+    """A good run in `root`, with `db` declared and the acceptance needing `needs`; it gives the
+    context, the host and every prompt."""
+    root.mkdir(parents=True)
+    prompts: list[str] = []
+
+    def keep(task: AgentTask, _scenario_id: str | None, _calls: int) -> None:
+        # The scratch of each call has a name of its own: only the rest is compared.
+        prompts.append(re.sub(r"/lictor-[^/]+/tools-[^/]+/", "/<tools>/", task.prompt))
+
+    executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES, effect=keep)
+    context = _setup_test_environment(root, executor)
+    host = FakeServiceHost()
+    if declared:
+        red = context.check_red.environment
+        red.spec = replace(red.spec, services=ServiceHosting((_DB,), host))
+        verifying = context.verify_attempt.environment
+        assert isinstance(verifying, PlainEnvironment)
+        verifying.declared = (_DB,)
+        verifying.host = host
+    context = replace(context, acceptance_needs=needs)
+    assert _run_to_the_end(context, "run-servicios").get("exit_code") == 0
+    return context, host, prompts
+
+
+def test_without_needs_the_journal_and_the_prompts_are_those_of_before(tmp_path: Path) -> None:
+    before, _, told_before = _served_run(tmp_path / "antes" / "p", (), declared=False)
+    after, host, told_after = _served_run(tmp_path / "ahora" / "p", ())
+
+    assert host.calls == []
+    assert told_after == told_before
+    events = after.event_log.events(run_id="run-servicios")
+    assert [e.type for e in events] == [
+        e.type for e in before.event_log.events(run_id="run-servicios")
+    ]
+    assert [e for e in events if "services" in e.data] == []
+
+
+def test_what_the_acceptance_needs_starts_in_every_verification_and_red_run(
+    tmp_path: Path,
+) -> None:
+    context, host, _ = _served_run(tmp_path / "p", ("db",))
+
+    events = context.event_log.events(run_id="run-servicios")
+    finished = [e.data for e in events if e.type == VERIFY_FINISHED]
+    assert finished
+    assert all(data["services"]["db"]["starts"] >= 1 for data in finished)
+    [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
+    assert measured["services"]["db"]["starts"] >= 1
+    assert host.running == 0
