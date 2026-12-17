@@ -2719,8 +2719,9 @@ def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_decl
         "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)\n"
         "- El prompt del driver, medido al empezar el run en su peor caso y con las "
         "instrucciones del proyecto: unos 49092 tokens\n"
-        "- El resto, unos 34767 o más, es de tu arnés: instrucciones de usuario, descripciones "
-        "de skills y subagentes, y esquemas de los MCP\n"
+        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
+        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
+        "los esquemas de los MCP\n"
     ) in section
 
 

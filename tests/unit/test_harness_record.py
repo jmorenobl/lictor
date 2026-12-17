@@ -739,8 +739,9 @@ def test_the_context_at_start_goes_against_the_window_and_the_rest_is_the_harnes
         "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)",
         "- El prompt del driver, medido al empezar el run en su peor caso y con las "
         "instrucciones del proyecto: unos 49092 tokens",
-        "- El resto, unos 34767 o más, es de tu arnés: instrucciones de usuario, descripciones "
-        "de skills y subagentes, y esquemas de los MCP",
+        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
+        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
+        "los esquemas de los MCP",
     ]
 
 

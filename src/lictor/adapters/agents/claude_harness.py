@@ -372,27 +372,44 @@ def model_usage(
 
 def context_window(result: Mapping[str, Any] | None, model: str) -> int:
     """The context window the last `result`'s `modelUsage` declares for the main loop's model,
-    `model` as the call's `init` names it (H4b of P7); 0 when it declares none.
+    `model` as the call's `init` names it (H4b of P7); 0 when it declares none, or when what it
+    declares is ambiguous.
 
-    The entry is the model's, by its name or its `canonicalModel`, with or without a bracketed
-    suffix such as `[1m]`; with a single entry, that one: a subagent on another model has a
-    context of its own.
+    The entries of the model by its name or its `canonicalModel`, exactly first, and only
+    without one by the name without a bracketed suffix such as `[1m]`; entries that match and
+    declare different windows give 0. Without a match, a single entry is the main loop's: with
+    several, a subagent's on another model would be a guess.
     """
     listed = result.get("modelUsage") if result is not None else None
     if not isinstance(listed, dict):
         return 0
     entries = [(str(name), usage) for name, usage in listed.items() if isinstance(usage, dict)]
-    wanted = {model, model.split("[", 1)[0]}
-    for name, usage in entries:
-        names = {name, str(usage.get("canonicalModel") or "")}
-        if names & wanted or {n.split("[", 1)[0] for n in names} & wanted:
-            return _window(usage)
+    for bare in (False, True):
+        wanted = _model_name(model, bare=bare)
+        windows = {
+            _window(usage)
+            for name, usage in entries
+            if wanted in _entry_names(name, usage, bare=bare)
+        }
+        if windows:
+            return windows.pop() if len(windows) == 1 else 0
     return _window(entries[0][1]) if len(entries) == 1 else 0
+
+
+def _model_name(name: str, *, bare: bool) -> str:
+    """The name, or without a bracketed suffix when `bare`."""
+    return name.split("[", 1)[0] if bare else name
+
+
+def _entry_names(name: str, usage: Mapping[str, Any], *, bare: bool) -> set[str]:
+    """The names of a `modelUsage` entry, its key and its `canonicalModel`, none empty."""
+    names = {name, str(usage.get("canonicalModel") or "")}
+    return {_model_name(found, bare=bare) for found in names} - {""}
 
 
 def _window(usage: Mapping[str, Any]) -> int:
     window = usage.get("contextWindow")
-    return window if isinstance(window, int) and window > 0 else 0
+    return window if type(window) is int and window > 0 else 0
 
 
 def _usage(model: str, usage: Mapping[str, Any]) -> ModelUsage:

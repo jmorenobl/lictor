@@ -1285,6 +1285,18 @@ def _usage_of(window: object, canonical: str | None = None) -> dict[str, object]
         ({"opus": _usage_of("1000000")}, "opus", 0),
         ({"opus": _usage_of(0)}, "opus", 0),
         ({"opus": _usage_of(-1)}, "opus", 0),
+        ({"opus": _usage_of(True)}, "opus", 0),
+        # Without an `init`, two entries are ambiguous: neither is the main loop's.
+        ({"opus": _usage_of(1_000_000), "haiku": _usage_of(200_000)}, "", 0),
+        ({"opus": _usage_of(1_000_000), "haiku": _usage_of(1_000_000)}, "", 0),
+        # The exact entry wins over one that matches without the suffix, in either order.
+        ({"x": _usage_of(200_000), "x[1m]": _usage_of(1_000_000)}, "x[1m]", 1_000_000),
+        ({"x[1m]": _usage_of(1_000_000), "x": _usage_of(200_000)}, "x[1m]", 1_000_000),
+        ({"x[1m]": _usage_of(1_000_000), "x": _usage_of(200_000)}, "x", 200_000),
+        # Entries that match alike and declare different windows give none.
+        ({"x[1m]": _usage_of(1_000_000), "x[2m]": _usage_of(2_000_000)}, "x", 0),
+        ({"a": _usage_of(1_000_000, "x"), "x": _usage_of(200_000)}, "x", 0),
+        ({"a": _usage_of(1_000_000, "x"), "x": _usage_of(1_000_000)}, "x", 1_000_000),
         ({"opus": "no"}, "opus", 0),
         ({}, "opus", 0),
     ],

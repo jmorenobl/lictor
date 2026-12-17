@@ -530,8 +530,9 @@ class HarnessReport:
 
     def _context_lines(self) -> list[str]:
         """The context the first call read, against the window the backend declared, beside
-        what the run's start measured of the driver's prompt (H4c and H5 of P7). The rest is
-        the harness's only when that call was a driver's: the measure is of its prompt."""
+        what the run's start measured of the driver's prompt (H4c and H5 of P7). The rest, the
+        backend's and the harness's, only when that call was a driver's: the measure is of its
+        prompt."""
         lines: list[str] = []
         if self.context_at_start:
             window = (
@@ -550,8 +551,9 @@ class HarnessReport:
         rest = self.context_at_start - measure.tokens
         if self.first_role == "driver" and rest > 0:
             lines.append(
-                f"- El resto, unos {rest} o más, es de tu arnés: instrucciones de usuario, "
-                "descripciones de skills y subagentes, y esquemas de los MCP"
+                f"- El resto, unos {rest} o más, es del backend y de tu arnés: su prompt de "
+                "sistema y sus herramientas, tus instrucciones de usuario, las descripciones de "
+                "skills y subagentes, y los esquemas de los MCP"
             )
         return lines
 
