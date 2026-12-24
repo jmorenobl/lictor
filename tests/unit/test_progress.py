@@ -2381,3 +2381,24 @@ def test_the_terminal_tells_a_pause_for_a_service_from_outside() -> None:
     )
 
     assert lines == ["⏸ el servicio de fuera 'app' no responde"]
+
+
+def test_the_seal_and_the_run_s_end_tell_of_the_entry_points() -> None:
+    sealed = {"entered": {"A": ["cli"]}, "below": [], "unobserved": ["B"], "outside": []}
+    step = {"index": 1, "line": 20, "entries": ["cli"], "outside": [], "finding": "por_debajo"}
+    end = {"scenarios": {"B": {"steps": [step]}}, "awaited": {"B": [1]}, "problem": None}
+
+    lines = RunProgress().observe(_event("driver.sealed", attempt=1, **sealed))
+    assert "Puntos de entrada: 1 entra, 1 por observar al final." in lines
+    assert RunProgress().observe(_event("run.entries", **end)) == [
+        "⚠ B no entra por `cli` en el paso de la línea 20."
+    ]
+
+
+def test_the_time_of_a_red_names_the_phase_that_observed_the_entry_points() -> None:
+    phases = {"red": {"runs": 1, "duration_ms": 1000}, "entry": {"runs": 1, "duration_ms": 2000}}
+
+    text = red_timing_text({"duration_ms": 3000, "phases": phases})
+
+    assert text is not None
+    assert "puntos de entrada" in text

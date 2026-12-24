@@ -24,6 +24,7 @@ from typing import Final, Literal
 
 from lictor.domain.conflict_pause import awaiting_decision, split_ids
 from lictor.domain.driver_verdict import (
+    ENTRY_POINT,
     INTERFACE_FINAL,
     INTERFACE_FIXABLE,
     NO_INTERFACE_IMPOSTOR,
@@ -33,6 +34,7 @@ from lictor.domain.driver_verdict import (
     interface_final,
     interface_result_text,
 )
+from lictor.domain.entry_points import EntryOutcome
 from lictor.domain.excluded import REMEDY, excluded_for
 from lictor.domain.interface_proof import InterfaceProof
 from lictor.domain.person_tests import held_text
@@ -124,18 +126,36 @@ class ProbedTest:
         return ProbedTest(sid, outcome, kind, test if isinstance(test, str) else "")
 
 
-def probed(sid: str, cls: str, found: ScenarioTest, proof: InterfaceProof | None) -> ProbedTest:
+def probed(
+    sid: str,
+    cls: str,
+    found: ScenarioTest,
+    proof: InterfaceProof | None,
+    entry: EntryOutcome | None = None,
+) -> ProbedTest:
     """Judge one test the probe ran: whether it passes, and what the interface proved of it.
 
     A reopened one never goes through the impostor (ADR-0011): its test is the same one, and only
     a person knows whether the change was only of wording. `proof` is None for a new one only
-    when the profile has no impostor of the interface.
+    when the profile has no impostor of the interface. `entry` is what its control showed of the
+    entry points: a step that goes in beneath the one it names is told first, whatever the
+    interface proved, since a green promises that interface (ADR-0029).
     """
     if isinstance(found, str):
         return ProbedTest(sid, found, found)
     if found.status != "passed":
         return ProbedTest(sid, "failing", f"{FAILING}:{found.status}", found.name)
+    if entry is not None and entry.below:
+        return ProbedTest(sid, "invalid", entry_kind(entry), found.name)
     return _passing(sid, cls, found.name, proof)
+
+
+def entry_kind(entry: EntryOutcome) -> str:
+    """The kind of a test a step of which goes in beneath the points it names: the first such
+    step's points in process, and its line."""
+    step = entry.having("por_debajo")[0]
+    wanted = [point for point in step.named.entries if point not in step.outside]
+    return f"{ENTRY_POINT}:{','.join(wanted)}:{step.named.step.line}"
 
 
 def _passing(sid: str, cls: str, test: str, proof: InterfaceProof | None) -> ProbedTest:
@@ -158,6 +178,8 @@ def why_text(kind: str) -> str:
         return interface_result_text(detail)
     if family == INTERFACE_FIXABLE:
         return _FIXABLE_TEXT.get(detail, detail or "no comprueba el resultado")
+    if family == ENTRY_POINT:
+        return _entry_why(detail)
     if family == FAILING:
         return f"su test no pasa en HEAD ({detail})"
     if family == WAITED:
@@ -165,6 +187,18 @@ def why_text(kind: str) -> str:
             f"un test de la persona lo espera y la segunda pasada no lo probó: {held_text(detail)}"
         )
     return _WHY.get(kind, kind)
+
+
+def _entry_why(detail: str) -> str:
+    """`cli:14`, or `cli,api:14`, in words."""
+    entries, _, line = detail.partition(":")
+    named = [f"`{entry}`" for entry in entries.split(",")]
+    if len(named) == 1:
+        return f"no entra por el punto de entrada {named[0]}, que nombra el paso de la línea {line}"
+    return (
+        f"no entra por ninguno de los puntos de entrada {' y '.join(named)}, que nombra el paso "
+        f"de la línea {line}"
+    )
 
 
 def assertion_text(sid: str, test: str, kind: str, moment: Moment = "pause") -> str:
@@ -194,9 +228,9 @@ def problem_text(found: ProbedTest, moment: Moment = "register") -> str:
             "driver escribirá el test y, si Lictor no puede probarlo, el run te preguntará al final"
         )
     if found.outcome == "invalid":
-        return (
-            f"{sid}: su test `{test}` no comprueba el resultado: {why_text(found.kind)}; corrígelo"
-        )
+        entry = found.kind.startswith(f"{ENTRY_POINT}:")
+        what = "" if entry else "no comprueba el resultado: "
+        return f"{sid}: su test `{test}` {what}{why_text(found.kind)}; corrígelo"
     if found.outcome == "failing":
         return f"{sid}: {why_text(found.kind)}, `{test}`"
     if found.outcome == WAITED:

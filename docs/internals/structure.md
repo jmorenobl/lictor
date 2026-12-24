@@ -8,6 +8,7 @@
 ├── src/lictor/
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
 │   │                           # driver_verdict.py: the fresh driver judged test by test
+│   │                           # entry_points.py: which steps name one, and whether they enter
 │   │                           # driver_repair.py: what the driver's retry repairs, and its block
 │   │                           # attempt_repair.py: what the implementer's retry repairs
 │   │                           # driver_head.py: whether HEAD's driver is judged first (attempt 0)
@@ -21,6 +22,7 @@
 │   │   ├── ports.py            # Protocols (Executor, EventLog, Clock, Vcs, Runner, etc.)
 │   │   ├── anchor.py           # What the checkpoint records for a resume to compare
 │   │   ├── interface_check.py  # The interface impostor's proof, shared by red check and probe
+│   │   ├── entry_check.py      # Which entry points tests go in through, observed and judged
 │   │   ├── service_session.py  # One clone's services around its commands (0.38.1)
 │   │   ├── repair_start.py     # What a retry's copy starts from: its attempt's tree, or HEAD
 │   │   ├── run_files.py        # Evidence paths under runs/, the agent's copy and the clean tree

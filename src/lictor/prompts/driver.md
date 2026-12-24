@@ -43,7 +43,7 @@ Reglas:
   devuelve el código no comprueba el escenario.
 {regla_verdes}{reabiertos}
 
-Instrucciones del perfil: {driver_hints}
+{puntos_de_entrada}Instrucciones del perfil: {driver_hints}
 
 {servicios}{precedencia}Contexto del proyecto: {hints}
 {contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de

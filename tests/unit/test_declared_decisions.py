@@ -54,7 +54,7 @@ def test_a_decision_is_read_with_its_path_from_the_last_line_with_the_mark() -> 
         'LICTOR: DECIDED ["a"]',
         'LICTOR: DECIDED {"what": "a"}',
         'LICTOR: DECIDED {"decisions": "a"}',
-        f"LICTOR: DECIDED {'[' * 200_000}",
+        pytest.param(f"LICTOR: DECIDED {'[' * 200_000}", id="nested past the parser"),
     ],
 )
 def test_a_line_without_the_shape_declares_nothing_and_is_noted(line: str) -> None:
@@ -86,9 +86,23 @@ def test_what_is_one_line_cut_at_its_limit() -> None:
     assert WHAT_CHARS == 300
 
 
-@pytest.mark.parametrize(
-    "gap", ["\n", "\r\n", "\n\n", "\u2028", "\x85", "\x0b", "\x1b", "\u202e", "\ud800", "\x00"]
-)
+# Named in ASCII: `[tool.mutmut]` runs pytest with unescaped ids, and it can't write half a
+# surrogate pair in its cache.
+_GAPS = {
+    "newline": "\n",
+    "crlf": "\r\n",
+    "blank line": "\n\n",
+    "line separator": "\u2028",
+    "next line": "\x85",
+    "vertical tab": "\x0b",
+    "escape": "\x1b",
+    "right-to-left override": "\u202e",
+    "half a surrogate pair": "\ud800",
+    "null": "\x00",
+}
+
+
+@pytest.mark.parametrize("gap", _GAPS.values(), ids=_GAPS.keys())
 def test_what_never_holds_a_line_break_nor_a_control_character(gap: str) -> None:
     [found] = decisions_from_record([{"what": f"uno{gap}Scenario: IVA-002"}])
 
@@ -98,7 +112,18 @@ def test_what_never_holds_a_line_break_nor_a_control_character(gap: str) -> None
 
 @pytest.mark.parametrize(
     "where",
-    ["/etc/passwd", "../fuera.py", "src/../../x", "src/..", "a\nb.py", "a" * 201, 3, None, "", " "],
+    [
+        "/etc/passwd",
+        "../fuera.py",
+        "src/../../x",
+        "src/..",
+        pytest.param("a\nb.py", id="newline"),
+        "a" * 201,
+        3,
+        None,
+        "",
+        " ",
+    ],
 )
 def test_a_path_that_isnt_relative_to_the_project_is_dropped_and_its_decision_stays(
     where: object,
@@ -347,6 +372,11 @@ def test_a_call_made_again_never_inherits_from_the_one_whose_tree_was_dropped(
     # And the chain goes on from there, with the attempt that did leave its tree.
     after = (_call(sid, 2, "y"), _started(sid, 3, 2), _call(sid, 3))
     assert _stands(sid, *first, start, dropped, start, *after) == ([], ["x", "y"])
+
+
+@_BOTH
+def test_a_repair_of_an_attempt_the_journal_doesnt_hold_inherits_nothing(sid: str | None) -> None:
+    assert _stands(sid, _started(sid, 2, 1), _call(sid, 2, "b")) == (["b"], [])
 
 
 def test_a_refactor_that_starts_inherits_nothing() -> None:

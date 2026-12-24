@@ -306,3 +306,26 @@ comment each, and doing them again cost 3.78 $ and 3.50 $ of the phase's 58.82 $
 edits nobody judged. Now it may inherit them after two gates that ran none of them, and the tree
 that results is judged whole and from scratch: what changes is where the copy comes from, not
 what is accepted.
+
+## Amendment for 0.39.0 (2026-12-24): `entry_point`, and every cause of a test in one rejection
+
+[ADR-0029](ADR-0029-entry-points.md) adds a verdict to a fresh driver's test: `entry_point`, when
+a step names an entry point and goes in beneath it.
+
+**What it amends.**
+
+1. **It is the driver's to fix**, as `red_rule`: the rejection says the step, its line and the
+   call. No constant or altered result is involved, so nothing of the oracle is told by it.
+2. **A test is told every cause it has to fix.** Until now it kept one, the first of the table, and
+   the next came with the next attempt. Now the entry points are observed before the stubs'
+   impostors, those still run, and the rejection joins both: first the cause that stands, then the
+   others. The verdict in the journal is still one per test, by the same table.
+3. **What no retry can prove yields to what one can fix.** A reopened test that passes with a
+   fresh driver waits for a person (`respecified`), unless it goes in beneath its point: then it
+   is rejected, and nobody is asked to assert a test that is to be written again.
+4. **At the pause and in `register`**, a new test beneath its point is `invalid`, whatever the
+   interface proved: a person doesn't assert it, the test is corrected.
+
+**Why it lowers no defence.** Every test rejected before is still rejected. A test the interface
+saw no call of goes to a person only when it was seen entering through the point its scenario
+names (ADR-0011, amendment for 0.39.0); any other is still the driver's.

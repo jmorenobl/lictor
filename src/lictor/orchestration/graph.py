@@ -65,6 +65,7 @@ from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
 )
+from lictor.application.usecases.observe_entries import ObserveEntries
 from lictor.application.usecases.preconditions import (
     CheckPreconditions,
     PreconditionsReport,
@@ -180,6 +181,7 @@ from lictor.domain.driver_repair import (
     base_from_record,
 )
 from lictor.domain.driver_verdict import RESPECIFIED
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.errors import (
     CandidateError,
     DriverError,
@@ -531,6 +533,10 @@ class GraphState(TypedDict, total=False):
     # blocked and why, and where its reports are. No reducer: only `verify_run` writes it, and
     # writing it again after a cut writes the same.
     run_stage: dict[str, Any] | None
+    # The steps that name an entry point and the red didn't tell of, by scenario, and the HEAD
+    # over which the run's end observed them (0.39.0): never twice over the same one.
+    entries_untold: dict[str, list[int]]
+    entries_observed: str | None
     # How long the run's last whole run of the acceptance took, in ms (0.38.0): the sealed red's
     # or the last verification's that ended. The agent's prompt tells it; nothing decides with it.
     acceptance_ms: int | None
@@ -702,6 +708,10 @@ class GraphContext:
     # Whether the `lictor.json` of a commit allows an assertion without a terminal (0.38.2): read
     # from the commit the run started from, never from the tree.
     unattended_at: Callable[[str], bool] = allows_nothing
+    # The project's entry points, and what observes at the run's end the steps no red reached
+    # (0.39.0, ADR-0029); None with none in process, or a profile that can't observe them.
+    entry_points: Sequence[EntryPoint] = ()
+    observe_entries: ObserveEntries | None = None
 
     @property
     def refactor(self) -> bool:
@@ -1511,6 +1521,8 @@ class _GraphNodes:
             scoped_hints=self.ctx.scoped_hints,
             pending_files=_pending_files(state),
             interface_impostor=self.ctx.interface_impostor is not None,
+            entry_points=self.ctx.entry_points,
+            entries_observed=self.ctx.observe_entries is not None,
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
@@ -1622,6 +1634,7 @@ class _GraphNodes:
                     person_waits=_person_waits(state),
                     sealed=bool(state.get("seal_ok")),
                     unanswered=Unanswered.of(state.get("external_unanswered")),
+                    entry_points=self.ctx.entry_points,
                 )
             )
             _raise_pause(res, res.external_pause)
@@ -1640,6 +1653,7 @@ class _GraphNodes:
                 "status": res.scenario_status,
                 "red_signs": res.red_signs,
                 "person_held": res.held,
+                "entries_untold": res.entries_untold,
                 # The whole acceptance on the driver: the first scenario's prompt tells it.
                 **_took_record(res.red_ms),
                 "last_error": None,
@@ -1811,6 +1825,7 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt=state.get("attempt", 0),
                     **self._agent_call(state, "implement", check),
+                    entry_points=self.ctx.entry_points,
                     green_ids=green_ids,
                     guarded_ids=_guarded(state),
                     check_commands=self._agent_commands(check).checks,
@@ -2065,6 +2080,7 @@ class _GraphNodes:
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
                     **self._refactor_call(state),
+                    entry_points=self.ctx.entry_points,
                     code_paths=self.ctx.code_paths,
                     baseline=_baseline(state),
                     harness_named=self._harness_named(),
@@ -2882,6 +2898,34 @@ class _GraphNodes:
         return all(sid in already and already[sid].asserted_by for sid in asserted)
 
     def verify_run(self, state: GraphState) -> dict[str, Any]:
+        """Observe what the red couldn't tell of the entry points, then run the controls of the
+        run's end: each once over the run's HEAD."""
+        observed = self._observe_entries(state)
+        if observed.get("exit_code") is not None:
+            return observed
+        checked = self._run_stage(state)
+        totals = reduce_totals(observed.get("totals"), checked.get("totals"))
+        return {**observed, **checked, **({"totals": totals} if totals else {})}
+
+    def _observe_entries(self, state: GraphState) -> dict[str, Any]:
+        """Observe the run's greens whose red left a step untold (0.39.0, ADR-0029); nothing,
+        not even an event, without any. It only informs. An environment that changed before
+        anything ran ends the run with 40, as for the controls."""
+        observe, untold = self.ctx.observe_entries, state.get("entries_untold") or {}
+        status = state.get("status", {})
+        awaited = {sid: steps for sid, steps in untold.items() if status.get(sid) == "green"}
+        if observe is None or not awaited:
+            return {}
+        run_id, head = state["run_id"], self.ctx.vcs.get_head_sha()
+        if state.get("entries_observed") == head or observe.told(run_id, head):
+            return {"entries_observed": head}
+        ran = observe.execute(run_id, head, awaited)
+        if ran.unavailable is not None:
+            code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
+            return self._finish(state, code, run_stage_unavailable(ran.unavailable))
+        return {"entries_observed": head, "totals": _verify_totals(ran.duration_ms)}
+
+    def _run_stage(self, state: GraphState) -> dict[str, Any]:
         """Run the controls of the run's end once over its HEAD (0.38.0, ADR-0007).
 
         Only when the run changed the tree the start contract judged and that tree isn't verified

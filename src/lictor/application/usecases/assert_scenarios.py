@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.batches import RedBatches
+from lictor.application.entry_check import EntryCheck, observation, observes
 from lictor.application.events import new_event
 from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
@@ -30,7 +31,7 @@ from lictor.application.interface_check import (
     RunBroken,
     ToProve,
 )
-from lictor.application.ports import AuditSink, ReportReaders, Vcs
+from lictor.application.ports import AuditSink, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
     describe_crash,
     format_output,
@@ -57,6 +58,8 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.controls import Control
 from lictor.domain.driver_measures import PROBE_BATCHES, PROBE_CROWDED, Crowded, crowded_record
+from lictor.domain.driver_verdict import INTERFACE_FIXABLE
+from lictor.domain.entry_points import EntryOutcome, EntryPoint
 from lictor.domain.external_service import (
     EXTERNAL_SERVICE,
     ExternalPause,
@@ -100,12 +103,29 @@ class AssertionAcceptance:
     oracle: RedOracle = field(default_factory=RedOracle)
     link: MapLink = "name"
     interface_impostor: InterfaceImpostor | None = None
+    # The project's entry points: a test goes in through the one its scenario names (ADR-0029).
+    entry_points: Sequence[EntryPoint] = ()
     targets_variable: str | None = None
     # The `attempt` controls: the blocking JUnit ones run again for what a person's test waits
     # for (ADR-0026, point 3).
     controls: Sequence[Control] = ()
     # The services the acceptance needs (0.38.1).
     acceptance_needs: Sequence[str] = ()
+
+    def setup(self, run_id: str, scenario_files: Mapping[str, str]) -> AcceptanceSetup:
+        """How the acceptance runs over a revision, for a run's evidence."""
+        return AcceptanceSetup(
+            project_root=self.project_root,
+            run_id=run_id,
+            acceptance_run=self.acceptance_run,
+            acceptance_timeout_s=self.acceptance_timeout_s,
+            acceptance_failure_exit_codes=self.acceptance_failure_exit_codes,
+            scenario_files=scenario_files,
+            oracle=self.oracle,
+            link=self.link,
+            targets_variable=self.targets_variable,
+            acceptance_needs=self.acceptance_needs,
+        )
 
 
 @dataclass(frozen=True)
@@ -192,6 +212,15 @@ class Registered:
     moment: Moment
 
 
+@dataclass(frozen=True)
+class _Proved:
+    """What the probe's interface proved of each new test, and what its control showed of the
+    entry points."""
+
+    proofs: Mapping[str, InterfaceProof] = field(default_factory=dict)
+    entries: Mapping[str, EntryOutcome] = field(default_factory=dict)
+
+
 class AssertScenarios:
     """Probe what passes, and register what the interface proved or a person asserted."""
 
@@ -204,8 +233,10 @@ class AssertScenarios:
         acceptance: AssertionAcceptance,
         *,
         batches: RedBatches | None = None,
+        spec_source: SpecSource | None = None,
     ) -> None:
         self.environment = environment
+        self.spec_source = spec_source
         self.vcs = vcs
         self.reader = readers.junit
         self.audit = audit
@@ -228,24 +259,24 @@ class AssertScenarios:
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return AssertionProbe(rev, error=ProbeError("L0-entorno", env_problem, True))
-        setup = self._setup(request)
+        setup = self.acceptance.setup(request.run_id, request.scenario_files)
         step_dir = new_step_dir(self.project_root / ".lictor" / "runs" / request.run_id / "assert")
         self.interface.crowded = []
         self.interface.batch_facts = []
         found = self._acceptance(setup, request, step_dir, rev)
         if isinstance(found, ProbeError):
             return AssertionProbe(rev, error=found)
-        proofs = self._proofs(setup, request, step_dir, rev, found)
+        ran = self._proofs(setup, request, step_dir, rev, found)
         self._tell_crowded(request.run_id)
         self._tell_batches(request.run_id, step_dir)
-        if isinstance(proofs, ProbeError):
-            return AssertionProbe(rev, error=proofs)
+        if isinstance(ran, ProbeError):
+            return AssertionProbe(rev, error=ran)
         tests = {
-            sid: probed(sid, request.classes[sid], found[sid], proofs.get(sid))
-            for sid in request.classes
+            sid: probed(sid, cls, found[sid], ran.proofs.get(sid), ran.entries.get(sid))
+            for sid, cls in request.classes.items()
         }
         external = external_ids(self.interface.service_uses)
-        reasons = self._reasons(tests, proofs)
+        reasons = self._reasons(tests, ran.proofs)
         judged = AssertionProbe(rev, tests, reasons=reasons, external=external)
         return replace(
             self._waited(request, step_dir, judged), crowded=tuple(self.interface.crowded)
@@ -254,12 +285,13 @@ class AssertScenarios:
     def _reasons(
         self, tests: Mapping[str, ProbedTest], proofs: Mapping[str, InterfaceProof]
     ) -> dict[str, str]:
-        """What the impostor saw of each test that has to change: the step, the line, the mode."""
+        """What the impostor saw of each test that has to change: the step, the line, the mode.
+        One that goes in beneath an entry point has its reason in its kind."""
         writable = self.acceptance.oracle.writable
         return {
             sid: unproved_reason(sid, test.test, proofs[sid], writable, "pasa en HEAD")
             for sid, test in tests.items()
-            if test.outcome == "invalid" and sid in proofs
+            if test.kind.startswith(INTERFACE_FIXABLE) and sid in proofs
         }
 
     def _tell_crowded(self, run_id: str) -> None:
@@ -313,21 +345,6 @@ class AssertScenarios:
         external = tuple(dict.fromkeys((*probe.external, *external_ids(outcome.services))))
         return replace(probe, tests=judged, waited=waited, external=external)
 
-    def _setup(self, request: ProbeRequest) -> AcceptanceSetup:
-        accepting = self.acceptance
-        return AcceptanceSetup(
-            project_root=self.project_root,
-            run_id=request.run_id,
-            acceptance_run=accepting.acceptance_run,
-            acceptance_timeout_s=accepting.acceptance_timeout_s,
-            acceptance_failure_exit_codes=accepting.acceptance_failure_exit_codes,
-            scenario_files=request.scenario_files,
-            oracle=accepting.oracle,
-            link=accepting.link,
-            targets_variable=accepting.targets_variable,
-            acceptance_needs=accepting.acceptance_needs,
-        )
-
     def _acceptance(
         self, setup: AcceptanceSetup, request: ProbeRequest, step_dir: Path, rev: str
     ) -> dict[str, ScenarioTest] | ProbeError:
@@ -366,15 +383,16 @@ class AssertScenarios:
         step_dir: Path,
         rev: str,
         found: Mapping[str, ScenarioTest],
-    ) -> dict[str, InterfaceProof] | ProbeError:
+    ) -> _Proved | ProbeError:
         """What the impostor of the interface proves of each new test that passes; none without
-        one in the profile, and never of a reopened one (ADR-0011)."""
+        one in the profile, and never of a reopened one (ADR-0011). Its control observes the
+        entry points of those tests, and of no other (ADR-0029)."""
         impostor = self.acceptance.interface_impostor
         to_prove = [
             sid for sid, test in found.items() if request.classes[sid] == "new" and _passes(test)
         ]
         if impostor is None or not to_prove:
-            return {}
+            return _Proved()
         # Each test by the identity the probe's report gave it, as the red check does (0.36.0).
         identities = {
             sid: (test.classname, test.name)
@@ -382,14 +400,25 @@ class AssertScenarios:
             if isinstance(test := found[sid], TestCaseResult)
         }
         alone = replace(setup, identities=identities)
-        proving = Proving(alone, to_prove, step_dir, rev, impostor, ToProve(to_prove))
+        points = self.acceptance.entry_points
+        proving = Proving(alone, to_prove, step_dir, rev, impostor, ToProve(to_prove), points)
         ran = self.interface.prove(proving)
         if isinstance(ran, RunBroken):
             return ProbeError(ran.kind, ran.reason)
         if ran.untold:
             cause = "El impostor de la interfaz no dio resultado: " + "; ".join(ran.untold)
             return ProbeError("impostor", cause)
-        return ran.proofs
+        return _Proved(ran.proofs, self._entries(impostor, ran.control))
+
+    def _entries(
+        self, impostor: InterfaceImpostor, control: Mapping[str, TestCaseResult]
+    ) -> dict[str, EntryOutcome]:
+        """What the control showed of the entry points each test's scenario names."""
+        points = self.acceptance.entry_points
+        if self.spec_source is None or not observes(impostor, points):
+            return {}
+        steps = self.spec_source.steps(self.project_root / "features")
+        return EntryCheck(self.interface, steps, points).judged(observation(control), control)
 
     def commit_proved(
         self, probe: AssertionProbe, ids: Sequence[str], run_id: str, moment: Moment

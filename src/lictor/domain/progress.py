@@ -55,6 +55,7 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
+from lictor.domain.entry_texts import RUN_ENTRIES, end_lines, sealed_lines
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.external_service import EXTERNAL_SERVICE, silent_line
 from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
@@ -168,6 +169,7 @@ def cost_text(usd: float, decimals: int = 2) -> str:
 
 _RED_PHASE_TEXT = {
     "red": "aceptación",
+    "entry": "puntos de entrada",
     "stubs": "stubs",
     "interface": "interfaz",
     "gherkin": "Gherkin",
@@ -556,6 +558,7 @@ class RunProgress:
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
             CONSOLIDATED: self._consolidated,
+            RUN_ENTRIES: self._run_entries,
             RUN_VERIFIED: self._run_verified,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
@@ -673,6 +676,12 @@ class RunProgress:
             )
         return lines
 
+    @staticmethod
+    def _run_entries(event: Event) -> list[str]:
+        """What the run's end observed of the entry points the red didn't reach (0.39.0)."""
+        troubles = service_troubles(uses_from_record(event.data.get("services")))
+        return [*(f"⚠ {line}" for line in troubles), *end_lines(event.data)]
+
     def _run_verified(self, event: Event) -> list[str]:
         """The check at the run's end (0.38.0): what its services did that a person should hear
         (0.38.1) and what went above its suite budget there, told as in any verification and
@@ -766,6 +775,7 @@ class RunProgress:
         if warning is not None:
             self.unchecked = len(ids)
             lines.append(f"⚠ {warning}")
+        lines += sealed_lines(event.data)
         conflict = sealed_line(event.data.get("conflict"))
         return [*lines, conflict] if conflict else lines
 

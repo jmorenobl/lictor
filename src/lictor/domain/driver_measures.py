@@ -17,6 +17,7 @@ from lictor.domain.basic_stub_proof import (
     VariantFact,
     basic_verdict,
 )
+from lictor.domain.entry_points import EntryOutcome
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
 from lictor.domain.interface_proof import ALTERED_STEPS, InterfaceProof, ProofOutcome, provoked_in
@@ -140,6 +141,9 @@ class DriverMeasures:
     # The runs told to judge tests alone that ran more of them. Empty: each was alone, or none
     # was told to.
     crowded: tuple[Crowded, ...] = ()
+    # What each observed test showed of the entry points (ADR-0029). None: nothing observed them,
+    # and the record keeps no field.
+    entry: Mapping[str, EntryOutcome] | None = None
 
 
 def lone_catches(stubs: Mapping[str, StubMeasure]) -> dict[str, str]:
@@ -263,7 +267,14 @@ def measures_record(measures: DriverMeasures) -> dict[str, object]:
         "apart": None if measures.apart is None else list(measures.apart),
         "same_as_red": None if measures.same_as_red is None else list(measures.same_as_red),
         "crowded": crowded_record(measures.crowded),
+        **_entry_record(measures.entry),
     }
+
+
+def _entry_record(entry: Mapping[str, EntryOutcome] | None) -> dict[str, object]:
+    if entry is None:
+        return {}
+    return {"entry": {sid: outcome.record() for sid, outcome in sorted(entry.items())}}
 
 
 def _section[M](
@@ -589,9 +600,11 @@ def _names(raw: object) -> TypeGuard[list[str]]:
 
 
 # The phases of a red check, as `report.md` and the journal name them, in the order they run.
-RED_PHASES = ("red", "stubs", "interface", "gherkin", "controls")
+RED_PHASES = ("red", "entry", "stubs", "interface", "gherkin", "controls")
 
 
+# Where a run that observes the entry points leaves its evidence.
+ENTRY_RUN: Final = "entrada-control"
 _GHERKIN_RUNS = re.compile("gherkin|dado")
 
 
@@ -601,10 +614,13 @@ def red_check_phase(run_dir_name: str, step_dir_name: str) -> str:
     The red itself writes in its step's own directory; every other run has one inside it:
     `impostor-<n>` for the constants that replace the stubs, `interfaz-<mode>` and
     `stubs-interfaz-<mode>` for the interface's impostor, and the Gherkin's ones (ADR-0016),
-    those of the Given values among them (`stubs-dado-<run>`, S55).
+    those of the Given values among them (`stubs-dado-<run>`, S55). `entrada-control` observes
+    the entry points (ADR-0029), and is the Given values' control too.
     """
     if run_dir_name == step_dir_name:
         return "red"
+    if run_dir_name == ENTRY_RUN:
+        return "entry"
     if _GHERKIN_RUNS.search(run_dir_name):
         return "gherkin"
     if "interfaz" in run_dir_name:
