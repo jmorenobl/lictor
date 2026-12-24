@@ -21,7 +21,13 @@ import pytest
 
 from lictor.adapters.runner import service_guard, service_host
 from lictor.adapters.runner.capture import Capture
-from lictor.adapters.runner.service_guard import Guard, Order, Outputs, read_line
+from lictor.adapters.runner.service_guard import (
+    DRAIN_GRACE_S,
+    Guard,
+    Order,
+    Outputs,
+    read_line,
+)
 
 SRC = Path(service_guard.__file__).resolve().parents[2]
 
@@ -137,6 +143,10 @@ def test_the_outputs_are_read_together_until_what_is_waited_for(tmp_path: Path) 
         outputs.add(writer.stdout.fileno(), capture)
 
     outputs.read(lambda: all(writer.poll() is not None for writer in writers), 30)
+    # Both ended: neither blocked on a full pipe, so both were read while waiting.
+    assert all(writer.poll() is not None for writer in writers)
+    # What they wrote last is still in the pipes: the guard drains after each wait.
+    outputs.read(lambda: not outputs.captures, DRAIN_GRACE_S)
 
     assert (first.total, second.total) == (200000, 200000)
     for writer in writers:
