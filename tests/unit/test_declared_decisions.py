@@ -266,7 +266,8 @@ def test_the_last_call_counts_whatever_the_attempts_numbers_say() -> None:
 
 def _started(sid: str | None, attempt: int, repairs: int | None) -> Event:
     role = "implement" if sid else "driver"
-    return _event("agent.started", sid, role=role, attempt=attempt, repairs=repairs)
+    base = {"from": f"árbol-{repairs}" if repairs else "HEAD"}
+    return _event("agent.started", sid, role=role, attempt=attempt, repairs=repairs, **base)
 
 
 def _stands(sid: str | None, *events: Event) -> tuple[list[str], list[str]]:
@@ -330,8 +331,26 @@ def test_a_call_made_again_without_spending_its_attempt_keeps_the_chain(sid: str
     assert _stands(sid, *first, start, cut, lost, _call(sid, 2)) == ([], [])
 
 
+@_BOTH
+def test_a_call_made_again_never_inherits_from_the_one_whose_tree_was_dropped(
+    sid: str | None,
+) -> None:
+    """O4 of the review: the terminal reads every event, the report one start per attempt."""
+    first = (_started(sid, 1, None), _call(sid, 1, "x"))
+    start = _started(sid, 2, 1)
+    dropped = _call(sid, 1, "d", signal="unavailable")
+
+    every = _stands(sid, *first, start, dropped, start, _call(sid, 2))
+    deduplicated = _stands(sid, *first, start, dropped, _call(sid, 2))
+
+    assert every == deduplicated == ([], ["x"])
+    # And the chain goes on from there, with the attempt that did leave its tree.
+    after = (_call(sid, 2, "y"), _started(sid, 3, 2), _call(sid, 3))
+    assert _stands(sid, *first, start, dropped, start, *after) == ([], ["x", "y"])
+
+
 def test_a_refactor_that_starts_inherits_nothing() -> None:
-    refactor = _event("agent.started", "A", role="refactor", attempt=1, repairs=1)
+    refactor = _event("agent.started", "A", role="refactor", attempt=1, repairs=1, **{"from": "t"})
 
     assert _stands("A", _call("A", 1, "a"), refactor, _call("A", 1, "b")) == (["b"], [])
 

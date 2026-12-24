@@ -108,8 +108,9 @@ class AcceptedDecisions:
 
     The last call before a green or a seal is the one it comes from, whatever its signal: one that
     declared a conflict may end green too. Its attempt tells nothing, since numbers repeat.
-    A call whose `agent.started` says what it `repairs` inherits from the one before it; one that
-    starts from HEAD inherits nothing, as the attempt's code isn't there.
+    A call whose `agent.started` says what it `repairs` inherits from the attempt whose tree it
+    starts `from`; one that starts from HEAD inherits nothing, as that code isn't there. Two calls
+    in a row from the same tree inherit the same: the first spent no attempt and left none.
     """
 
     driver: CallDecisions = CallDecisions()
@@ -118,6 +119,8 @@ class AcceptedDecisions:
     along: dict[str, list[str]] = field(default_factory=dict)
     # The last call of each run and scenario (None: the driver), until its green or its seal.
     _last: dict[tuple[str | None, str | None], CallDecisions] = field(default_factory=dict)
+    # The tree each call in progress started from, when it repairs one.
+    _bases: dict[tuple[str | None, str | None], object] = field(default_factory=dict)
     # What the call in progress of each inherits. It outlives the call: the report reads several
     # `agent.started` of one attempt as one, before the first of its calls.
     _inherited: dict[tuple[str | None, str | None], tuple[Decision, ...]] = field(
@@ -137,9 +140,13 @@ class AcceptedDecisions:
     def _started(self, event: Event) -> None:
         if event.data.get("role") in _DECIDING_ROLES:
             key = (event.runid, event.scenarioid)
-            repairs = isinstance(event.data.get("repairs"), int)
-            before = self._last.get(key, CallDecisions())
-            self._inherited[key] = before.handed_on() if repairs else ()
+            base = event.data.get("from") if isinstance(event.data.get("repairs"), int) else None
+            if base is None:
+                self._inherited[key] = ()
+            elif base != self._bases.get(key):
+                self._inherited[key] = self._last.get(key, CallDecisions()).handed_on()
+            # The same base again: the call before left no tree, and this one inherits what it did.
+            self._bases[key] = base
 
     def _finished(self, event: Event) -> None:
         if event.data.get("role") in _DECIDING_ROLES:
