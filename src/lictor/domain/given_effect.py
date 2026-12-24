@@ -8,8 +8,13 @@ driver's calls, the stubs among them: a value whose change changes no call reach
 
 What the trace can't see stays unjudged: a call that carried an object whose fields it can only
 name by its class (an instance of an ORM), a run that didn't change the value or told nothing, and
-a change the Given itself broke on. Nothing here rejects a driver: a value the code reads from a
-place no call shows (a clock, a setting) would look the same, so the person reads what was found.
+a change the Given itself broke on. A test whose control already carried such an object isn't run
+again: nothing its changes said would count. Nor is a value denied where no call changed but the
+trace can't tell (0.38.3): the changed test stopped before calls its control made (its When broke
+on the value), or its calls change by themselves between the two controls (a random part of an
+argument), and the value may travel right there. Nothing here rejects a driver: a value the code
+reads from a place no call shows (a clock, a setting) would look the same, so the person reads
+what was found.
 """
 
 from collections.abc import Mapping
@@ -36,8 +41,11 @@ class GivenFacts:
 
 
 def given_targets(control: Mapping[str, TestCaseResult]) -> list[str]:
-    """The tests with a Given value the impostor of the Gherkin can change."""
-    return [sid for sid, case in control.items() if case.given.alterable]
+    """The tests with a Given value the impostor of the Gherkin can change, but those with a call
+    that carried an opaque object: `given_outcome` tells nothing of them, whatever a run says."""
+    return [
+        sid for sid, case in control.items() if case.given.alterable and not case.given.opaque_calls
+    ]
 
 
 def given_outcome(
@@ -48,7 +56,20 @@ def given_outcome(
         return "sin_concluir"
     if control.given.opaque_calls or case.failed_step == "given":
         return "sin_concluir"
-    return "llega" if reached_the_interface(case, control, again) else "sin_efecto"
+    if reached_the_interface(case, control, again):
+        return "llega"
+    return "sin_concluir" if _cant_deny(case, control, again) else "sin_efecto"
+
+
+def _cant_deny(case: TestCaseResult, control: TestCaseResult, again: TestCaseResult | None) -> bool:
+    """Whether a run that changed no call still can't say the value has no effect: its trace is
+    shorter than its base's (the one `reached_the_interface` compares with), or the test's calls
+    differ between the two controls. Coarse on purpose: the measure says less, never more."""
+    base = control if again is None else again
+    return (
+        len(case.interface_trace) < len(base.interface_trace)
+        or control.interface_trace != base.interface_trace
+    )
 
 
 def given_facts(

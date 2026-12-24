@@ -11,6 +11,7 @@ import pytest
 
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
+from lictor.application.batches import RedBatches
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -3352,6 +3353,42 @@ def test_each_given_value_runs_only_the_tests_with_it_beside_a_control_of_them(
     step = runner.paths[0].parent
     for run in ("control-bis", "control-bis-2", "mas-0", "mas-1"):
         assert (step / f"stubs-dado-{run}" / "acceptance.xml").is_file()
+
+
+@pytest.mark.parametrize("parallel", [1, 4])
+@pytest.mark.parametrize(
+    ("second", "runs"),
+    [("1", ["control"]), ("0", ["control", "control-bis", "mas-0"])],
+    ids=["every-test-opaque", "one-test-opaque"],
+)
+def test_a_test_with_an_opaque_call_runs_no_change_of_its_given(
+    tmp_path: Path, second: str, runs: list[str], parallel: int
+) -> None:
+    """0.38.3: the control already says its values can't be judged. With no other test to weigh,
+    nothing runs after the control; the values are still counted, unjudged."""
+    reports = {
+        **_given_reports(),
+        "dado-control": (
+            _suite(
+                _given_xml("test_iva_001", "1:aa:x1", opaque="1"),
+                _given_xml("test_iva_002", "1:bb:y1", opaque=second),
+            ),
+            1,
+        ),
+    }
+    use_case, request, event_log, runner = _given_check(tmp_path, reports)
+    use_case.interface.batches = RedBatches(parallel, cpus=8)
+
+    assert use_case.execute(request).ok is True
+
+    step = runner.paths[0].parent
+    assert sorted(p.name for p in step.glob("stubs-dado-*")) == [f"stubs-dado-{r}" for r in runs]
+    weighed = [told["targets"] for told in runner.given if told.get("given")]
+    assert weighed == [["IVA-001", "IVA-002"]] + [["IVA-002"]] * (len(runs) - 1)
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    unjudged = {"values": 1, "unused": [], "unjudged": 1}
+    assert measured.data["given"]["IVA-001"] == unjudged
+    assert measured.data["given"]["IVA-002"] == {**unjudged, "unjudged": int(second)}
 
 
 def test_check_red_weighs_no_given_without_an_impostor_of_the_gherkin(tmp_path: Path) -> None:
