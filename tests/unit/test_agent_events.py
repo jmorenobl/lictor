@@ -172,6 +172,20 @@ def test_agent_started_event_says_which_attempt_of_how_many_and_where_the_prompt
     }
 
 
+def test_every_event_of_a_call_with_a_phase_tells_it() -> None:
+    """The consolidation's call has no scenario: its phase says whose it is (0.36.0)."""
+    call = replace(CALL, scenario_id=None, role="refactor", phase="consolidation")
+    finished = agent_finished_event(_Clock(), call, RESULT)
+    events = (
+        agent_started_event(_Clock(), call, max_attempts=1),
+        finished,
+        tamper_event(finished, (".git/config",)),
+        denial_event(RESULT, finished),
+    )
+
+    assert [event.data.get("phase") for event in events] == ["consolidation"] * 4
+
+
 def test_agent_started_event_without_a_saved_prompt() -> None:
     event = agent_started_event(_Clock(), replace(CALL, prompt=None), max_attempts=1)
 
