@@ -8,6 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from lictor.application.decisions_report import TITLE as DECISIONS_TITLE
+from lictor.application.decisions_report import decision_lines
 from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
 from lictor.application.person_tests_report import PersonTestsReport
 from lictor.application.ports import EventLog, TextSearch
@@ -53,6 +55,7 @@ from lictor.domain.consolidation import (
 )
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
+from lictor.domain.declared_decisions import AcceptedDecisions
 from lictor.domain.driver_measures import (
     PROBE_BATCHES,
     PROBE_CROWDED,
@@ -1823,6 +1826,8 @@ class BuildReport:
             "start_context": start_context(events[0].runid or "" if events else "", events),
             # Every conflict the calls declared, and what became of each (N1).
             "conflicts": DeclaredConflicts(),
+            # What the agents decided where the specification is silent (0.39.0).
+            "decisions": AcceptedDecisions(),
             # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
             "held": HeldScenarios(),
             # What the driver was sealed without: their tests pass, unproved (0.33.0).
@@ -1861,6 +1866,7 @@ class BuildReport:
 
         for ev in events:
             self._process_event(ev, info)
+            info["decisions"].observe(ev)
 
         return info
 
@@ -2314,7 +2320,12 @@ class BuildReport:
             *_proof_summary(info["proof"], info["unattended_start"]),
             *_external_summary(info),
         ]
-        lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
+        lines.extend(
+            [
+                *_section("Conflictos declarados", info["conflicts"].section_lines()),
+                *_section(DECISIONS_TITLE, decision_lines(info["decisions"])),
+            ]
+        )
         lines.extend(["", "## Escenarios", *_scenario_table(info, owners, totals)])
 
         lines.extend(["", "## Por fichero", *_file_lines(info, float(totals["cost_usd"]))])

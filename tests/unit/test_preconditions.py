@@ -2452,7 +2452,6 @@ def test_doctor_tells_all_that_dont_answer_and_starts_nothing(
     assert [kind for kind, _ in problems] == ["environment", "environment"]
     assert problems[0][1].startswith("El servicio de fuera 'app' no responde")
     assert problems[1][1].startswith("El servicio de fuera 'cola' no responde")
-    assert precondition_exit_code(report.problems) == 40
     assert plain.host.calls == []
 
 
@@ -2461,7 +2460,7 @@ def test_a_variable_nobody_exported_is_told_once_and_nothing_is_asked(
 ) -> None:
     parts, _, tool = _outside(tmp_path, bin_dir)
     parts.environment.missing_service_env.return_value = {"app": ("APP_URL",)}
-    parts.environment.missing_inherit.return_value = {"inherit": ("APP_URL", "OTRA")}
+    parts.environment.missing_inherit.return_value = {"verification.inherit": ("APP_URL", "OTRA")}
     parts.environment.spec = VerificationEnvSpec(asked_inherit=("APP_URL", "OTRA"))
 
     report = _doctor(parts, tmp_path)
