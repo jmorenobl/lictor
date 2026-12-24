@@ -190,19 +190,19 @@ class EntryReport:
             return lines
         if not found:
             return [self._nothing_observed()]
-        rest = ", sin contar los afirmados" if self._asserted_naming(greens) else ""
         return [
             "- *Ninguno: cada verde de este run que nombra un punto de entrada entró por "
-            f"él{rest}.*"
+            f"él{self._asserted_apart(greens)}.*"
         ]
 
-    def _asserted_naming(self, greens: Collection[str]) -> bool:
-        """Whether a person asserted a green that names a point: its own section tells it, and
-        nothing saw it going in."""
+    def _asserted_apart(self, greens: Collection[str]) -> str:
+        """That the asserted greens that name a point aren't counted, if there is any: their own
+        section tells them, and nothing saw them going in."""
         found = self.journal.scenarios()
-        return any(
+        asserted = any(
             told.steps for sid, told in found.items() if sid in greens and sid in self.asserted
         )
+        return ", sin contar los afirmados" if asserted else ""
 
     def _unproved_now(self, mine: Mapping[str, ScenarioTold]) -> list[str]:
         """Those of this run's red check, and apart the ones the profile can't see."""
