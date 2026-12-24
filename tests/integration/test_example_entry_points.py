@@ -253,4 +253,5 @@ def test_a_run_of_the_example(project: Path) -> None:
     readme = (EXAMPLE / "README.md").read_text(encoding="utf-8")
     assert [line for line in readme.splitlines() if line.startswith("| COM-")] == rows[2:]
     assert [row.split(" | ")[-1] for row in rows] == ["en el rojo |"] * 4 + ["al final |"] * 2
+    assert "- La base entra por `cli` y `web`." in _section(project, "Base de pruebas")
     assert "Ninguno" in _section(project, "Verdes que no prueban la interfaz que nombran")

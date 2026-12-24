@@ -17,7 +17,7 @@ entra en el proyecto:
 | Punto | Se entra llamando a | Lo nombra un paso que dice |
 |:--|:--|:--|
 | `cli` | `compra.cli:main`, una función del proyecto | «la orden compra» |
-| `web` | `miniweb:Cliente.get`, el cliente de pruebas de una biblioteca | «GET /lista» |
+| `web` | `miniweb:Cliente.get`, el cliente de pruebas de una biblioteca | «GET /» |
 
 Se declara la llamada que hacen los tests. Por eso el punto `web` es de la biblioteca:
 `vendor/miniweb/` hace aquí el papel de un framework web instalado, que el agente no escribe.
@@ -28,6 +28,9 @@ La orden y la web existen, pero solo contestan a `compra version` y a `GET /salu
 comprueba `tests/base/`, la **base de pruebas**: tests tuyos, que el agente no puede cambiar, y que
 pasan por los dos puntos. Así Lictor sabe, antes de gastar nada, que los has declarado bien. Los dos
 escenarios de `features/lista.feature` están por hacer.
+
+El agente no puede cambiar `tests/base/` ni `vendor/miniweb/`, y con `blind_spots.accepted` dices en
+`lictor.json` que lo aceptas; sin eso, `lictor doctor` te avisaría.
 
 ## Pruébalo
 

@@ -352,12 +352,28 @@ def test_the_base_tells_what_it_proved_of_each_piece() -> None:
 
 def test_a_base_without_services_has_none_and_one_not_proved_is_unmeasured() -> None:
     assert base_lines({"pieces": {}, "uncovered": [], "runs": 0, "duration_ms": 0}) == [
-        "- *Ninguno: la base no necesita ningún servicio que quitarle.*"
+        "- *La base no necesita ningún servicio: no hay ninguno que quitarle para demostrar que lo "
+        "usa.*"
     ]
     assert base_lines(None) == [
         "- *Sin medir: el arranque de este run no probó ninguna base de pruebas; `lictor doctor` "
         "dice por qué.*"
     ]
+
+
+@pytest.mark.parametrize(
+    ("seen", "line"),
+    [
+        ({"cli": "base", "web": "ambos", "cola": "verdes"}, ["- La base entra por `cli` y `web`."]),
+        ({"cli": "verdes"}, []),
+        (None, []),
+    ],
+)
+def test_the_base_tells_which_points_it_entered(seen: object, line: list[str]) -> None:
+    base = {"pieces": {}}
+    report = _report(_event("run.started", base=base, entry_points={"points": [], "seen": seen}))
+
+    assert report.base_section() == [*line, *base_lines(base)]
 
 
 @pytest.mark.parametrize(
