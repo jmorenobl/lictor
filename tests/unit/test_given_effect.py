@@ -114,9 +114,9 @@ def test_a_test_that_stopped_before_calls_its_control_made_denies_nothing(
     assert given_outcome(broken, _CONTROL, again) == outcome
 
 
-def test_the_trace_cut_is_told_by_the_second_control_not_the_first() -> None:
-    """The first ran other tests, and made fewer calls here: the base is the second's, as in
-    `reached_the_interface`."""
+def test_a_first_control_with_fewer_calls_than_the_second_denies_nothing() -> None:
+    """The run made as many calls as the first control, but the second made more: the test's
+    calls change by themselves."""
     fewer = _case("0:aaaaaa:11111111")
     cut = _case("0:aaaaaa:11111111", altered=True, step="when")
 

@@ -97,7 +97,7 @@ Característica: lo que fija un Dado
     Cuando entra
     Entonces hay "1"
   Escenario: se rompe el Cuando
-    Dado la persona "ana@x.es"
+    Dado la cuenta "ana@x.es"
     Cuando entra quien el paso nombra
     Entonces hay "1"
 """
@@ -130,6 +130,11 @@ def _(w, plazo):
 @given(parsers.parse('la persona "{correo}"'))
 def _(w, correo):
     w["gente"][correo] = f"{correo}+{secrets.token_hex(4)}"
+
+
+@given(parsers.parse('la cuenta "{correo}"'))
+def _(w, correo):
+    w["gente"][correo] = correo
 
 
 @when("se crea y se guarda en un fichero")
@@ -236,3 +241,7 @@ def test_a_given_is_denied_only_where_the_trace_can_tell(
     assert all(case.given.altered for case in changed.values())
     broken = {name for name, case in changed.items() if case.failed_step == "when"}
     assert broken == {"test_se_rompe_el_cuando"}
+    # Nothing of that one changes by itself: only its cut trace keeps it from being denied.
+    cut = "test_se_rompe_el_cuando"
+    assert control[cut].interface_trace == again[cut].interface_trace
+    assert len(changed[cut].interface_trace) < len(again[cut].interface_trace)

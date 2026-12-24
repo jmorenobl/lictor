@@ -63,12 +63,10 @@ def given_outcome(
 
 def _cant_deny(case: TestCaseResult, control: TestCaseResult, again: TestCaseResult | None) -> bool:
     """Whether a run that changed no call still can't say the value has no effect: its trace is
-    shorter than its base's (the one `reached_the_interface` compares with), or the test's calls
-    differ between the two controls. Coarse on purpose: the measure says less, never more."""
-    base = control if again is None else again
-    return (
-        len(case.interface_trace) < len(base.interface_trace)
-        or control.interface_trace != base.interface_trace
+    shorter than the control's, or the test's calls differ between the two controls (when they
+    don't, either tells the length). Coarse on purpose: the measure says less, never more."""
+    return len(case.interface_trace) < len(control.interface_trace) or (
+        again is not None and control.interface_trace != again.interface_trace
     )
 
 
