@@ -56,6 +56,8 @@ from lictor.domain.assertion import (
     why_text,
 )
 from lictor.domain.conflict_pause import SEALED_CONFLICT
+from lictor.domain.controls import ACCEPTANCE_ID
+from lictor.domain.driver_verdict import INTERFACE_FIXABLE, verdict_of
 from lictor.domain.entry_points import (
     Entered,
     EntryFacts,
@@ -66,10 +68,11 @@ from lictor.domain.entry_points import (
     entry_outcome,
 )
 from lictor.domain.excluded import REMEDY
-from lictor.domain.interface_proof import InterfaceProof
+from lictor.domain.interface_proof import InterfaceProof, interface_proof
 from lictor.domain.model import TestCaseResult
 from lictor.domain.run_standing import Awaiting
 from lictor.domain.scenario_tests import ScenarioTest
+from lictor.domain.services import Consumer, Service, service_warnings
 
 PASSES = TestCaseResult("test_iva_001")
 BY = "Ana <ana@x>"
@@ -96,6 +99,36 @@ def test_each_probed_test_gets_one_outcome_and_kind(
 
     assert (got.outcome, got.kind) == expected
     assert got.sid == "IVA-001"
+
+
+def test_a_met_scenario_that_only_enters_by_a_service_cant_be_asserted_today() -> None:
+    """E5: the acceptance needs a service, the code already meets the scenario, and its test
+    reaches the product only through that service, so the impostor of the interface traces no
+    call from it.
+
+    This holds TODAY's behaviour, which contradicts what `doctor` promises. The promised one: the
+    test goes to a person's assertion, so `probed` gives `unproved`, outside `STOPPING`, and the
+    red check's verdict is `to_assert`. Whoever fixes E5 changes the marked lines, and
+    the kind and the text that go with them.
+    """
+    api = Service("api", "python api.py {port.http}", "python ready.py", ports=("http",))
+    acceptance = Consumer(ACCEPTANCE_ID, (api.id,))
+    (promise,) = service_warnings([api], [acceptance], interface_impostor=True)
+    assert "si un escenario solo pasa por ahí, va a la aserción de una persona" in promise
+
+    by_service = TestCaseResult("test_iva_001", properties={"lictor.interface.calls": "0"})
+    proof = interface_proof(by_service, {"mas": by_service, "menos": by_service}, ["tests/"])
+    got = probed("IVA-001", "new", by_service, proof)
+
+    assert got.kind == "interface_fixable:no_llama"
+    assert got.outcome == "invalid"  # promised: "unproved"
+    assert got.outcome in STOPPING  # promised: not in it, a person is asked
+    assert proof.fixable  # promised: final, so the red check's verdict is "to_assert"
+    assert verdict_of(INTERFACE_FIXABLE) == "to_fix"
+    assert problem_text(got) == (
+        "IVA-001: su test `test_iva_001` no comprueba el resultado: no llama a la interfaz desde "
+        "un Cuando ni desde un Entonces; corrígelo"
+    )
 
 
 def test_a_probed_test_goes_to_the_state_and_back() -> None:
