@@ -50,20 +50,25 @@ def sealed_lines(sealed: Mapping[str, object]) -> list[str]:
     of a seal without them."""
     if "unobserved" not in sealed:
         return []
-    unobserved, outside = _names(sealed.get("unobserved")), _names(sealed.get("outside"))
-    raw = sealed.get("entered")
-    entered = raw if isinstance(raw, Mapping) else {}
-    count = sum(1 for sid, ids in entered.items() if ids and sid not in unobserved)
-    parts = [f"{count} {'entra' if count == 1 else 'entran'}"] if count else []
-    if unobserved:
-        parts.append(f"{len(unobserved)} por observar al final")
-    if outside:
-        parts.append(f"{len(outside)} fuera del proceso")
+    outside = _names(sealed.get("outside"))
+    parts = _sealed_counts(sealed.get("entered"), _names(sealed.get("unobserved")), outside)
     counted = [f"Puntos de entrada: {', '.join(parts)}."] if parts else []
     return counted + [
         f"⚠ {sid} nombra un punto de entrada fuera del proceso: su verde no probará ese paso."
         for sid in outside
     ]
+
+
+def _sealed_counts(raw: object, unobserved: Sequence[str], outside: Sequence[str]) -> list[str]:
+    """How many tests enter, wait for the run's end and name a point outside; no zero."""
+    entered = raw if isinstance(raw, Mapping) else {}
+    count = sum(1 for sid, ids in entered.items() if ids and sid not in unobserved)
+    told = (
+        (count, "entra" if count == 1 else "entran"),
+        (len(unobserved), "por observar al final"),
+        (len(outside), "fuera del proceso"),
+    )
+    return [f"{number} {what}" for number, what in told if number]
 
 
 def end_lines(told: Mapping[str, object]) -> list[str]:

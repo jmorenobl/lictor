@@ -755,10 +755,7 @@ class CheckRed:
         if ran.untold:
             reason = f"La observación de los puntos de entrada no dio resultado: {ran.untold}"
             return _Rejection("impostor", reason), registration
-        for sid, outcome in ran.outcomes.items():
-            if outcome.below:
-                text = entry_text(outcome, request.entry_points)
-                registration.judging.overrule(sid, ENTRY_POINT, text)
+        _judge_entries(registration.judging, ran.outcomes, request.entry_points)
         return None, _with_entries(registration, ran.outcomes, ran.control)
 
     def _waited(
@@ -2097,6 +2094,16 @@ def _reentered(verdict: RedVerdict, classes: Mapping[str, ScenarioClass]) -> tup
     """The reopened scenarios nothing registers yet, in the order they were judged."""
     pending = (sid for sid in verdict.pending if classes[sid] == "reopened")
     return (*pending, *verdict.respecified)
+
+
+def _judge_entries(
+    judging: _Judging, outcomes: Mapping[str, EntryOutcome], points: Sequence[EntryPoint]
+) -> None:
+    """Reject each test that goes in beneath the point its step names, whatever a person was
+    to decide of it."""
+    for sid, outcome in outcomes.items():
+        if outcome.below:
+            judging.overrule(sid, ENTRY_POINT, entry_text(outcome, points))
 
 
 def _with_entries(
