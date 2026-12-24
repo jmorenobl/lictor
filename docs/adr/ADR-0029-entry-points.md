@@ -41,6 +41,7 @@ person says it.
    for the step in progress, also from a fixture that step asks for or from a thread it starts;
    outside of any step it is `-1` and counts for none. Each test says its entries, the last step
    that began and what became of each `enters` (`envuelta`, `fija`, `sin_nombre`, `sin_cargar`).
+   How it does it without changing what else it reports is ADR-0011's amendment for 0.39.0.
 3. **One observation, in three places, and only over the tests that need it**: the red of a fresh
    driver (a verdict), the end of the run (it only informs, about the steps the red didn't reach),
    and `doctor` and a new run (the greens of HEAD that name a point in process). Never the whole

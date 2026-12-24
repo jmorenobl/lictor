@@ -5,6 +5,7 @@ Aceptada (2026-11-19). Sale de F58 (`.audits/romanos/fricciones.md`) y de la fas
 revisor independiente diseñó la solución por su cuenta, sin ver la primera propuesta, y esta
 versión adopta su diseño (punto 2) con una corrección (el gancho de importación, punto 3).
 
+Enmendada en la 0.39.0 (2026-12-24): el control observa los puntos de entrada declarados.
 Enmendada en la 0.18.0 (2026-11-25) con los objetos de valor, junto a la ADR-0016: ver la última
 sección. Enmendada en la 0.17.0 (2026-11-24) con las corrutinas y las librerías.
 
@@ -413,3 +414,35 @@ lo mismo.
 
 La decisión 5 queda sustituida por la ADR-0025 (0.33.0): el driver se juzga por test, y una persona
 afirma lo que Lictor no puede probar.
+
+## Amendment for 0.39.0: the impostor observes declared entries (2026-12-24)
+
+A project declares its entry points by the call that is entering them (ADR-0029). Whether a step
+went in through one is a fact only the test's process knows, and the impostor is already there, so
+it notes it. It decides nothing.
+
+- **Only in the control mode.** Lictor tells the entry points to no other run, and the plugin
+  ignores them in one: what alters, and every verification, runs as before.
+- **Nothing else changes.** A library's function is replaced by one that notes the call and gives
+  back what the original returns or raises. It is no frame to `through`: a plain wrapper there hid
+  from the walk what the driver reaches through the library, `via` went to zero and a verdict
+  changed (`a_traves` to `no_llama`), reproduced with Typer and Django. A test compares every other
+  property with and without entry points.
+- **An entry belongs to the step in progress**, from any thread and also from a fixture the step
+  requests. That a fixture prepares is a rule about altering, and noting alters nothing. Outside
+  any step it is noted apart, and fulfils nothing.
+- **Each entry point says what became of its name**, so a misspelt one isn't taken for one that no
+  test enters, and Lictor imports nothing of the project to find out.
+
+Discarded: `sys.setprofile` and `sys.monitoring`, which see every call to find a few; and deducing
+the entry from `via`, which is zero when the library runs the project's code in another thread
+(Starlette's `TestClient`).
+
+**Known limits:** an entry from a thread that outlives its step counts for the step in progress
+then. One from a thread whose target is the call itself (`Thread(target=client.get)`) isn't noted,
+since no frame of the driver is in its stack: a function of the driver as the target is. And a
+library's coroutine the project schedules as a task, which reaches the entry point through another
+function of that library, counts as the driver's: its stack has the loop and the step, and no frame
+of the project. That one only stops a rejection. A test during which another finder than the path's
+loads an entry point's module wasn't observed, and brings the states without facts (`sin_medir`);
+the next test is.

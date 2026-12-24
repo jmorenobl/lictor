@@ -1138,6 +1138,7 @@ def _runtime_nodes(tree: ast.Module) -> list[ast.AST]:
                 "pytest",
                 "sys",
                 "sysconfig",
+                "threading",
                 "types",
                 "typing",
             },

@@ -30,6 +30,10 @@ libraries the driver called into, as JUnit properties, and decides nothing. A fu
 Lictor replaced (`stubs`, by file and line) isn't wrapped: what it returns is a constant of
 Lictor's, not code that already exists (ADR-0012).
 
+In the control mode only, it also observes the entry points Lictor names (`entries`): from which
+step of the test the driver called each one, a function of the project or of a library. What watches
+a library's function only notes the call, and nothing else it reports changes with it (ADR-0029).
+
 It runs in the same process as the code under test, which could see it and behave otherwise, as it
 could forge the whole report.
 """
@@ -52,6 +56,7 @@ import math
 import os
 import sys
 import sysconfig
+import threading
 import types
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
@@ -76,6 +81,10 @@ RAISED_AT = "lictor.interface.raised_at"  # the driver's calls that raised, unal
 SWALLOWED_AT = "lictor.interface.swallowed_at"
 OPAQUE = "lictor.interface.opaque"  # how many traced calls carried an object of no value (S55)
 TRACE = "lictor.interface.trace"  # each call of the driver's: its step, the function, its arguments
+# The entry points the driver called, `index:kind:id`; `-1::id` outside any step.
+ENTERED = "lictor.interface.entered"
+LAST_STEP = "lictor.interface.last_step"  # the index of the last step that began, -1 if none
+ENTRIES = "lictor.interface.entries"  # each entry point it was told, `id:state`
 STEPS = ("given", "when", "then")
 CONTROL = "control"
 MORE = "mas"  # one more: number + 1, one element more, the exception swallowed
@@ -102,6 +111,9 @@ _UNALTERED = object()
 _HERE = __file__
 _SHARED_INTS = range(-5, 257)  # the integers CPython keeps one object of
 _RELAY = "_relayed"  # the frame that awaits a coroutine the code created, and knows who did
+_ENTRY_RELAY = "_lictor_entry"  # the frame that only notes an entry: `through` doesn't see it
+# What became of an entry point's name: replaced, never loaded, missing or impossible to replace.
+_WRAPPED, _NOT_LOADED, _NO_NAME, _FIXED = "envuelta", "sin_cargar", "sin_nombre", "fija"
 
 
 @functools.cache
@@ -350,6 +362,7 @@ class _Impostor:
         *,
         trace: bool = False,
         root: str = "",
+        entries: Sequence[Mapping[str, str]] = (),
     ) -> None:
         self.mode = mode
         self.writable = [_real(root) for root in writable]
@@ -360,6 +373,14 @@ class _Impostor:
         self.fixtures = 0  # how many fixtures are being set up right now
         self.trace_on = trace
         self.root = root  # the clone's root, which the trace leaves out of the texts it hashes
+        # The entry points to observe, by module and name: two of them may share the call.
+        self.targets: dict[tuple[str, str], tuple[str, ...]] = {}
+        for told in entries:
+            target = (told["module"], told["name"])
+            self.targets[target] = (*self.targets.get(target, ()), told["id"])
+        self.states = {told["id"]: _NOT_LOADED for told in entries}
+        # What `wrap` made, and the entry points each one is.
+        self.enters: dict[Callable[..., Any], tuple[str, ...]] = {}
         self.reset()
 
     def reset(self) -> None:
@@ -378,10 +399,29 @@ class _Impostor:
         self.raised_at: list[int] = []  # driver calls that raised, unaltered
         self.swallowed_at: list[str] = []  # driver calls whose exception it altered, `index:step`
         self.step_index = -1  # which step of the test is in progress, from 0
+        self.step_thread: int | None = None  # the thread that runs the step in progress
+        self.entered: dict[str, None] = {}  # the entries, each once, in order of appearance
 
     def where(self) -> str | None:
         """The kind of step a call is made from; a fixture's setup is outside any step."""
         return self.step if self.fixtures == 0 and self.step in STEPS else None
+
+    def in_step_thread(self) -> bool:
+        """Whether this is the thread that runs the step in progress."""
+        return self.step_thread == threading.get_ident()
+
+    def note_entry(self, entry_id: str) -> None:
+        """Note an entry for the step in progress, whatever thread or fixture makes it.
+
+        Unlike `where`, a fixture the step requests counts as the step: noting alters nothing.
+        """
+        step = self.step
+        place = f"{self.step_index}:{step}" if step in STEPS else "-1:"
+        self.entered.setdefault(f"{place}:{entry_id}")
+
+    def note_entries(self, ids: Sequence[str]) -> None:
+        for entry_id in ids:
+            self.note_entry(entry_id)
 
     def count(self, name: str, step: str | None) -> None:
         """Count one more `name` in `step`; outside a step only the total holds it."""
@@ -399,6 +439,18 @@ class _Impostor:
         module_file = frame.f_globals.get("__file__")
         return isinstance(module_file, str) and _under(module_file, self.writable)
 
+    def from_driver(self, frame: Any) -> bool:
+        """Whether the driver makes this call, with nothing of the project in between."""
+        while frame is not None:
+            path = frame.f_code.co_filename
+            if path != _HERE:
+                if _under(path, self.driver):
+                    return True
+                if self.is_project(frame):
+                    return False
+            frame = frame.f_back
+        return False
+
     def is_stub(self, func: Callable[..., Any]) -> bool:
         """Whether Lictor replaced this function's stub: what it returns proves nothing."""
         code = getattr(func, "__code__", None)
@@ -413,12 +465,15 @@ class _Impostor:
         It walks up from the caller to the first frame of the driver. A frame of the impostor
         means the call is inside one the driver made, already counted, except the one that awaits
         a coroutine the code created: a coroutine runs from the event loop, and the walk goes on
-        from the frame that created it.
+        from the frame that created it. The one that notes an entry is as if it weren't there.
         """
         seen: list[Any] = []  # from the caller up to the driver, the driver's not included
         while frame is not None:
             path = frame.f_code.co_filename
             if path == _HERE:
+                if frame.f_code.co_name == _ENTRY_RELAY:
+                    frame = frame.f_back
+                    continue
                 if frame.f_code.co_name != _RELAY:
                     return None
                 frame = frame.f_locals.get("creator")
@@ -469,6 +524,7 @@ class _Impostor:
                 if coroutine:
                     return self._relayed(func(*args, **kwargs), caller)
                 return func(*args, **kwargs)
+            self.note_entries(self.enters.get(wrapper, ()))
             args = tuple(self.real(arg) for arg in args)
             kwargs = {name: self.real(arg) for name, arg in kwargs.items()}
             step = self.where()
@@ -492,7 +548,73 @@ class _Impostor:
 
         if coroutine:
             _mark_coroutine(wrapper)
+        self.enters[wrapper] = ()
         return wrapper
+
+    def watch(self, name: str, module: object) -> None:
+        """Observe the entry points of a module that has been loaded, and say how each one is."""
+        for (where, qualname), ids in self.targets.items():
+            if where == name:
+                state = self._observed(module, qualname, ids)
+                self.states.update(dict.fromkeys(ids, state))
+
+    def watch_loaded(self) -> None:
+        """Observe those whose module something else loaded; it never imports one."""
+        for name in self.missed():
+            self.watch(name, sys.modules[name])
+
+    def missed(self) -> list[str]:
+        """The modules with an entry point that were loaded without `_Loader` seeing it."""
+        return [
+            name
+            for (name, _), ids in self.targets.items()
+            if self.states[ids[0]] == _NOT_LOADED and name in sys.modules
+        ]
+
+    def watches(self, name: str) -> bool:
+        """Whether an entry point is told by this module."""
+        return any(where == name for where, _ in self.targets)
+
+    def _observed(self, module: object, qualname: str, ids: tuple[str, ...]) -> str:
+        """Make the call that is these entry points note them, and say its state."""
+        try:
+            owner, name, member = _found(module, qualname)
+            setattr(owner, name, self._noting_member(owner, name, member, ids))
+        except LookupError:
+            return _NO_NAME
+        except (AttributeError, TypeError):
+            return _FIXED
+        return _WRAPPED
+
+    def _noting_member(self, owner: object, name: str, member: object, ids: tuple[str, ...]) -> Any:
+        """The member that notes these entries in place of this one, of its same kind.
+
+        What `wrap` made notes them itself; one a class inherits would note its base's calls too,
+        and can't be observed. Neither can what isn't a function: `TypeError` for both.
+        """
+        if isinstance(member, (staticmethod, classmethod)):
+            return type(member)(self._noting_member(owner, name, member.__func__, ids))
+        if not _plain(member):
+            raise TypeError(name)
+        if member not in self.enters:
+            return self._noting(member, ids)
+        if name not in vars(owner):
+            raise TypeError(name)
+        self.enters[member] += ids
+        return member
+
+    def _noting(self, func: Callable[..., Any], ids: tuple[str, ...]) -> Callable[..., Any]:
+        """A function that notes the driver's calls and gives what `func` gives, untouched."""
+
+        @functools.wraps(func)
+        def _lictor_entry(*args: Any, **kwargs: Any) -> Any:
+            if self.from_driver(sys._getframe(1)):
+                self.note_entries(ids)
+            return func(*args, **kwargs)
+
+        if inspect.iscoroutinefunction(func):
+            _mark_coroutine(_lictor_entry)
+        return _lictor_entry
 
     def _through_a_library(self, caller: Any) -> None:
         """Count a call that isn't the driver's when the driver reached it through a library.
@@ -672,6 +794,31 @@ def _wrapped_member(impostor: _Impostor, member: object) -> object | None:
     return None
 
 
+def _held(owner: object, name: str) -> object:
+    """What a module or a class holds under a name, as it is stored: no lookup runs its code.
+
+    `LookupError` if it holds none.
+    """
+    if isinstance(owner, type):
+        for cls in owner.__mro__:
+            if name in vars(cls):
+                held: object = vars(cls)[name]
+                return held
+        raise LookupError(name)
+    if isinstance(owner, types.ModuleType):
+        return vars(owner)[name]
+    raise TypeError(name)  # an instance: its method isn't stored bound to it
+
+
+def _found(module: object, qualname: str) -> tuple[object, str, object]:
+    """What a qualified name is in a module: who holds it, under which name, and what it is."""
+    *path, name = qualname.split(".")
+    owner = module
+    for part in path:
+        owner = _held(owner, part)
+    return owner, name, _held(owner, name)
+
+
 def _wrap_class(impostor: _Impostor, cls: type) -> None:
     for name, member in list(vars(cls).items()):
         if name.startswith("__") and name.endswith("__"):
@@ -696,25 +843,31 @@ def wrap_module(impostor: _Impostor, module: types.ModuleType) -> None:
 
 
 class _Loader(importlib.abc.Loader):
-    """Execute the module as usual, then wrap what it defines."""
+    """Execute the module as usual, then wrap what it defines, if it is the project's."""
 
-    def __init__(self, impostor: _Impostor, inner: importlib.machinery.SourceFileLoader) -> None:
+    def __init__(
+        self, impostor: _Impostor, inner: importlib.machinery.SourceFileLoader, *, wraps: bool
+    ) -> None:
         self.impostor = impostor
         self.inner = inner
+        self.wraps = wraps
 
     def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType | None:
         return self.inner.create_module(spec)
 
     def exec_module(self, module: types.ModuleType) -> None:
         self.inner.exec_module(module)
-        wrap_module(self.impostor, module)
+        if self.wraps:
+            wrap_module(self.impostor, module)
+        self.impostor.watch(self.inner.name, module)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
-    """Find each module as the path does, and hand the writable ones to `_Loader`."""
+    """Find each module as the path does, and hand to `_Loader` the writable ones and those that
+    hold an entry point to observe."""
 
     def __init__(self, impostor: _Impostor) -> None:
         self.impostor = impostor
@@ -731,9 +884,10 @@ class _Finder(importlib.abc.MetaPathFinder):
         loader = spec.loader
         if not isinstance(loader, importlib.machinery.SourceFileLoader):
             return None
-        if not self.impostor.wraps(spec.origin):
+        wraps = self.impostor.wraps(spec.origin)
+        if not wraps and not self.impostor.watches(fullname):
             return None
-        spec.loader = _Loader(self.impostor, loader)
+        spec.loader = _Loader(self.impostor, loader, wraps=wraps)
         return spec
 
 
@@ -742,15 +896,18 @@ def _from_environment() -> _Impostor | None:
     if not told:
         return None
     data = json.loads(told)
+    mode = str(data["mode"])
     # No default for `steps` nor `stubs`: what Lictor doesn't say, it mustn't be guessed here.
     return _Impostor(
-        str(data["mode"]),
+        mode,
         list(data["writable"]),
         list(data["driver"]),
         list(data["steps"]),
         {str(path): list(lines) for path, lines in dict(data["stubs"]).items()},
         trace=bool(data.get("trace")),
         root=str(data.get("root", "")),
+        # A run that alters observes nothing, whoever told it to.
+        entries=list(data.get("entries", ())) if mode == CONTROL else (),
     )
 
 
@@ -758,6 +915,7 @@ IMPOSTOR = _from_environment()
 if IMPOSTOR is not None:
     # Before anything imports the code: a driver that imports a function keeps what it got.
     sys.meta_path.insert(0, _Finder(IMPOSTOR))
+    IMPOSTOR.watch_loaded()  # for the same reason: before a test's setup would be too late
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -765,6 +923,7 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     """Count each test on its own."""
     if IMPOSTOR is not None:
         IMPOSTOR.reset()
+        IMPOSTOR.watch_loaded()
 
 
 # Which step is in progress. They run inside the runner's handling of each step, so they do
@@ -776,6 +935,7 @@ def pytest_bdd_before_step(step: Any) -> None:
     if IMPOSTOR is not None:
         IMPOSTOR.step = str(getattr(step, "type", ""))
         IMPOSTOR.step_index += 1
+        IMPOSTOR.step_thread = threading.get_ident()
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -795,12 +955,14 @@ def pytest_fixture_setup() -> Generator[None, Any, None]:
 def pytest_bdd_after_step() -> None:
     if IMPOSTOR is not None:
         IMPOSTOR.step = None
+        IMPOSTOR.step_thread = None
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_bdd_step_error() -> None:
     if IMPOSTOR is not None:
         IMPOSTOR.step = None
+        IMPOSTOR.step_thread = None
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -808,6 +970,9 @@ def pytest_runtest_makereport(
     item: pytest.Item, call: pytest.CallInfo[None]
 ) -> Generator[None, Any, None]:
     """Record what the test's call did; the report reads the properties at teardown."""
+    if IMPOSTOR is not None and IMPOSTOR.targets and call.when == "teardown":
+        # Before the report is made, which copies the properties: a teardown can enter too.
+        item.user_properties += _entry_properties(IMPOSTOR)
     yield
     if IMPOSTOR is not None and call.when == "call":
         props = item.user_properties
@@ -823,3 +988,19 @@ def pytest_runtest_makereport(
         if IMPOSTOR.trace_on:
             props.append((TRACE, ",".join(IMPOSTOR.trace)))
             props.append((OPAQUE, str(IMPOSTOR.opaque_calls)))
+
+
+def _entry_properties(impostor: _Impostor) -> list[tuple[str, object]]:
+    """What the test entered by, how far its steps got, and how each entry point was observed.
+
+    A test during which a module was loaded unseen wasn't observed: an entry through it left no
+    trace, so it only says the states, and nobody takes it for a test that didn't enter.
+    """
+    states = [f"{entry_id}:{state}" for entry_id, state in impostor.states.items()]
+    if impostor.missed():
+        return [(ENTRIES, ",".join(states))]
+    return [
+        (ENTERED, ",".join(list(impostor.entered))),
+        (LAST_STEP, str(impostor.step_index)),
+        (ENTRIES, ",".join(states)),
+    ]
