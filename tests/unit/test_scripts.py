@@ -741,9 +741,76 @@ def test_the_full_suite_steals_work_and_checks_its_budget() -> None:
     )
     runs = [line for line in workflow.splitlines() if "uv run pytest" in line]
 
-    assert len(runs) == 4
+    assert len(runs) == 6
     assert all("-n auto --dist worksteal" in line for line in runs), runs
     assert "ci_budget.py apart-jobs" in workflow
+
+
+def _full_suite() -> dict[str, Any]:
+    path = REPO_ROOT / ".github" / "workflows" / "suite-completa.yml"
+    jobs: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    return jobs
+
+
+def test_each_day_the_three_pythons_run_the_three_thirds_and_each_runs_all_in_three_days() -> None:
+    turn = _load("ci_repro_turn")
+
+    for day in range(20_000, 20_007):
+        assert sorted(turn.groups(day).values()) == [1, 2, 3]
+        for python in turn.PYTHONS:
+            assert {turn.groups(day + later)[python] for later in range(3)} == {1, 2, 3}
+
+
+def test_the_turn_writes_a_group_for_each_python_of_the_matrix(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    turn = _load("ci_repro_turn")
+
+    assert turn.main() == 0
+
+    name, _, value = capsys.readouterr().out.strip().partition("=")
+    assert name == "groups"
+    pythons = _full_suite()["full"]["strategy"]["matrix"]["python"]
+    assert list(json.loads(value)) == pythons
+    assert len(pythons) == 3
+
+
+SPLIT_CELL = "matrix.os == 'macos-15' && (github.event_name == 'schedule' || inputs.split_macos)"
+
+
+def test_only_the_night_splits_repro_on_macos_and_its_cells_say_so_in_their_name() -> None:
+    """By hand and before a release macOS runs every case. The name keeps the trend of the split
+    cells apart from the nights that ran them all."""
+    full = _full_suite()["full"]
+
+    assert full["env"]["SPLITS_REPRO"] == f"${{{{ {SPLIT_CELL} }}}}"
+    assert full["name"].endswith(f"${{{{ {SPLIT_CELL} && ', un tercio de repro' || '' }}}})")
+
+
+def test_a_split_cell_runs_everything_and_its_third_even_if_the_rest_failed() -> None:
+    steps = _full_suite()["full"]["steps"]
+    split = [step for step in steps if "env.SPLITS_REPRO == 'true'" in step.get("if", "")]
+    rest, third = split
+
+    assert '-m "not repro and not toolchain"' in rest["run"]
+    assert "--splits" not in rest["run"]
+    assert '-m "repro and not toolchain"' in third["run"]
+    assert '--splits 3 --group "$REPRO_GROUP"' in third["run"]
+    assert third["if"].startswith("${{ !cancelled() &&")
+    whole = [step for step in steps if '-m "not toolchain"' in step.get("run", "")]
+    assert len(whole) == 3
+    assert not any("--splits" in step["run"] for step in whole)
+
+
+def test_without_its_turn_a_split_cell_fails_instead_of_being_skipped() -> None:
+    """A failed `turn` leaves `--group` empty, which pytest refuses (test_repro_layers.py)."""
+    jobs = _full_suite()
+
+    assert "if" not in jobs["turn"]
+    assert "continue-on-error" not in jobs["turn"]
+    assert jobs["full"]["needs"] == "turn"
+    assert jobs["full"]["if"] == "${{ !cancelled() }}"
+    assert "outputs.groups || '{}'" in jobs["full"]["env"]["REPRO_GROUP"]
 
 
 def _night(minutes: float, name: str = "Suite completa (macos-15, Python 3.12)") -> list[Any]:
@@ -978,6 +1045,16 @@ def test_a_job_taken_out_of_the_matrix_is_no_longer_judged(
     assert trend.out == ""
     assert LINUX not in trend.summary
     assert f"| {MACOS} | 5 de 5 |" in trend.summary
+
+
+def test_the_split_nights_start_a_trend_of_their_own(run_trend: RunTrend) -> None:
+    """The nights that ran every case, over their budget, don't fail the first split ones."""
+    split = f"{MACOS[:-1]}, un tercio de repro)"
+
+    trend = run_trend([{split: 30}, *[{MACOS: 70}] * 4])
+
+    gap = f"{split}: sin tendencia, 1 de 5 noches buenas en las últimas 5 programadas"
+    assert (trend.code, trend.out) == (0, f"::warning::{gap}\n")
 
 
 def test_the_trend_s_summary_has_a_row_per_budgeted_job(run_trend: RunTrend) -> None:

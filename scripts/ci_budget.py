@@ -36,8 +36,10 @@ rerun counts by its last attempt: a cancelled job that then succeeds is a night,
 of its rerun. A median over its budget fails the night (`TREND_FAILS`). A job with fewer than five
 nights has no trend, and that only warns: without a runner there is no measure, and without a
 measure no red. Only the current run's jobs are judged, a cancelled one included: one taken out of
-the matrix isn't. The summary shows each job's nights, and reads «Tendencia: dentro» only when
-every job has its five and is within its budget.
+the matrix isn't. A job's nights are those of its name, so a job that starts to run something else
+takes another name: the macOS cells that run a third of `repro` say so in theirs, and their trend
+starts anew instead of mixing with the nights that ran it whole. The summary shows each job's
+nights, and reads «Tendencia: dentro» only when every job has its five and is within its budget.
 
 The API fails now and then (a 502 once failed the job): the commands that ask it ask again after a
 short wait, and if it never answers they say so with a warning and check nothing. A failure of the
