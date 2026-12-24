@@ -10,6 +10,7 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
 from lictor.domain.controls import whole_acceptance_runs
+from lictor.domain.declared_decisions import decisions_data
 from lictor.domain.harness import harness_refusals
 from lictor.domain.harness_record import HarnessCall, harness_call
 from lictor.domain.model import (
@@ -214,6 +215,7 @@ def agent_finished_event(
             "stderr": (
                 relative_to_project(stderr_path, call.project_root) if stderr_path else None
             ),
+            **decisions_data(call.role, result.decided),
             **call.phase_data(),
             **(extra or {}),
         },

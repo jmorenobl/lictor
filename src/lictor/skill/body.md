@@ -451,7 +451,10 @@ ejecutar, y el run lo salta.
   trabajo, o por qué no se midió) y
   «Verdes registrados a mano» (afirmados en un terminal, en un run o con `lictor register`, con
   la identidad de git de quien respondió; o commits a mano) y, aparte, «Afirmados sin terminal»
-  (donde el `lictor.json` del commit lo permite: nadie respondió a la pregunta).
+  (donde el `lictor.json` del commit lo permite: nadie respondió a la pregunta). Si está
+  «Decisiones del agente donde la especificación calla», léela con la persona: es lo que el agente
+  eligió por su cuenta en un verde o en el driver sellado, y Lictor no lo juzga; lo que valga pasa
+  a la especificación o a los documentos del proyecto, y lo que no, se corrige.
 - Si hace falta más: `.lictor/runs/<run_id>/<escenario o driver>/`, con el prompt de cada intento
   (`NNN-implement.prompt.md`), la salida cruda y, por verificación, `NNN-verify/error.txt`.
   `.lictor/journal.jsonl` es la bitácora de eventos.

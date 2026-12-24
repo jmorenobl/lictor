@@ -236,6 +236,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_refactor_scope.py",
     "tests/unit/test_structure.py",
     "tests/unit/test_open_findings.py",
+    "tests/unit/test_declared_decisions.py",
     "tests/unit/test_consolidation.py",
     "tests/unit/test_lictor_remove.py",
     "tests/unit/test_api.py",

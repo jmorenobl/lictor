@@ -38,6 +38,8 @@ from lictor.domain.model import (
     AgentTask,
     CommandOutput,
     ConflictDeclaration,
+    DecidedDeclaration,
+    Decision,
     HookRuns,
     McpServer,
     PermissionDenial,
@@ -400,6 +402,21 @@ class TestClaudeCLIRun:
             scenarios=("IVA-003",),
             reason="IVA al 50%",
         )
+
+    def test_what_the_agent_decided_is_read_beside_a_conflict(self, tmp_path: Path) -> None:
+        """0.39.0: each mark on its line, and neither changes the call's status."""
+        answer = (
+            'LICTOR: DECIDED {"decisions": [{"what": "redondeo", "where": "src/iva.py"}]}\n'
+            'LICTOR: SPEC_CONFLICT {"rules": ["A", "B"]}'
+        )
+
+        both = _run(tmp_path, _stream(_result(result=answer)))
+        none = _run(tmp_path, _stream(_result(result="Hecho.")))
+
+        assert (both.status, none.status, none.decided) == ("ok", "ok", None)
+        assert both.decided == DecidedDeclaration((Decision("redondeo", "src/iva.py"),))
+        assert both.conflict is not None
+        assert both.conflict.rules == ("A", "B")
 
     def test_a_declaration_in_backticks_is_read(self, tmp_path: Path) -> None:
         conflict_msg = 'Fin.\n`LICTOR: SPEC_CONFLICT {"rules": ["A", "B"]}`'

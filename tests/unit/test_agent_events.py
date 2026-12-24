@@ -17,6 +17,8 @@ from lictor.domain.harness import harness_digest
 from lictor.domain.model import (
     AgentResult,
     AgentTask,
+    DecidedDeclaration,
+    Decision,
     HarnessDeclaration,
     PermissionDenial,
     Tokens,
@@ -102,6 +104,22 @@ def test_agent_finished_event_without_cost_or_stderr() -> None:
 
     assert (event.data["cost_usd"], event.data["stderr"], event.data["prompt"]) == (0.0, None, None)
     assert "reverted_files" not in event.data
+
+
+def test_agent_finished_event_keeps_what_was_decided_only_from_who_decides() -> None:
+    declared = DecidedDeclaration((Decision("redondeo", "src/iva.py"),), malformed=True)
+    result = replace(RESULT, decided=declared)
+
+    plain = agent_finished_event(_Clock(), CALL, RESULT)
+    said = agent_finished_event(_Clock(), CALL, result)
+    refactor = agent_finished_event(_Clock(), replace(CALL, role="refactor"), result)
+
+    assert said.data == {
+        **plain.data,
+        "decisions": [{"what": "redondeo", "where": "src/iva.py"}],
+        "decisions_malformed": True,
+    }
+    assert not {"decisions", "decisions_malformed"} & {*plain.data, *refactor.data}
 
 
 def test_tamper_and_denial_events_share_the_envelope_of_the_call() -> None:

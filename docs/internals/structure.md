@@ -13,6 +13,7 @@
 │   │                           # excluded.py: what a run leaves out (held, to_assert)
 │   │                           # scenario_tests.py: each asked scenario's test, by its ID
 │   │                           # assertion.py: what a person asserts, and the pause's rules
+│   │                           # declared_decisions.py: what an agent decided by itself
 │   │                           # services.py: services, when each starts, resets and stops
 │   ├── application/
 │   │   ├── ports.py            # Protocols (Executor, EventLog, Clock, Vcs, Runner, etc.)

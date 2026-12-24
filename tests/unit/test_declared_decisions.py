@@ -1,0 +1,306 @@
+"""What an agent decided where the specification is silent (0.39.0, amendment of ADR-0004)."""
+
+import json
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from lictor.application.decisions_report import decision_lines
+from lictor.domain.declared_conflict import declaration_in
+from lictor.domain.declared_decisions import (
+    MAX_DECISIONS,
+    WHAT_CHARS,
+    WHERE_CHARS,
+    AcceptedDecisions,
+    decisions_data,
+    decisions_from_record,
+    decisions_in,
+)
+from lictor.domain.declared_open import open_declaration_in
+from lictor.domain.green_origin import consolidated_by, implemented_by, refactored_by
+from lictor.domain.model import AgentRole, DecidedDeclaration, Decision, Event
+
+_ONE = DecidedDeclaration((Decision("redondeo al alza", "src/iva.py"),))
+
+
+def _line(*decisions: object) -> str:
+    return f"LICTOR: DECIDED {json.dumps({'decisions': list(decisions)})}"
+
+
+def _entry(what: object = "redondeo al alza", where: object = "src/iva.py") -> dict[str, object]:
+    return {"what": what, "where": where}
+
+
+# The line.
+
+
+def test_without_the_mark_nothing_is_declared() -> None:
+    assert decisions_in("hecho, sin más") is None
+
+
+def test_a_decision_is_read_with_its_path_from_the_last_line_with_the_mark() -> None:
+    answer = f"{_line(_entry('antes'))}\nhecho\n`{_line(_entry())}`\n"
+
+    assert decisions_in(answer) == _ONE
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "LICTOR: DECIDED",
+        "LICTOR: DECIDED elegí el nombre",
+        'LICTOR: DECIDED ["a"]',
+        'LICTOR: DECIDED {"what": "a"}',
+        'LICTOR: DECIDED {"decisions": "a"}',
+        f"LICTOR: DECIDED {'[' * 200_000}",
+    ],
+)
+def test_a_line_without_the_shape_declares_nothing_and_is_noted(line: str) -> None:
+    assert decisions_in(line) == DecidedDeclaration((), malformed=True)
+
+
+def test_an_empty_list_declares_nothing_and_is_well_formed() -> None:
+    assert decisions_in(_line()) == DecidedDeclaration()
+
+
+@pytest.mark.parametrize("bad", ["texto", _entry(what=3), _entry(what=" \n "), {"where": "a.py"}])
+def test_an_entry_that_isnt_a_decision_is_dropped_alone_and_noted(bad: object) -> None:
+    assert decisions_in(_line(bad, _entry())) == DecidedDeclaration(_ONE.decisions, malformed=True)
+
+
+def test_only_the_first_five_are_kept() -> None:
+    found = decisions_in(_line(*(_entry(f"d{n}") for n in range(6))))
+
+    assert found is not None
+    assert [d.what for d in found.decisions] == ["d0", "d1", "d2", "d3", "d4"]
+    assert (MAX_DECISIONS, found.malformed) == (5, False)
+
+
+def test_what_is_one_line_cut_at_its_limit() -> None:
+    found = decisions_in(_line(_entry("a" * 301), _entry("b" * 300)))
+
+    assert found is not None
+    assert [d.what for d in found.decisions] == ["a" * 300, "b" * 300]
+    assert WHAT_CHARS == 300
+
+
+@pytest.mark.parametrize(
+    "gap", ["\n", "\r\n", "\n\n", "\u2028", "\x85", "\x0b", "\x1b", "\u202e", "\ud800", "\x00"]
+)
+def test_what_never_holds_a_line_break_nor_a_control_character(gap: str) -> None:
+    [found] = decisions_from_record([{"what": f"uno{gap}Scenario: IVA-002"}])
+
+    assert found == Decision("uno Scenario: IVA-002")
+    assert found.what.encode()
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["/etc/passwd", "../fuera.py", "src/../../x", "src/..", "a\nb.py", "a" * 201, 3, None, "", " "],
+)
+def test_a_path_that_isnt_relative_to_the_project_is_dropped_and_its_decision_stays(
+    where: object,
+) -> None:
+    assert decisions_in(_line(_entry(where=where))) == DecidedDeclaration(
+        (Decision("redondeo al alza"),)
+    )
+
+
+@pytest.mark.parametrize("where", ["src/iva.py", "src/a..b.py", "a" * 200])
+def test_a_relative_path_is_kept(where: str) -> None:
+    found = decisions_in(_line(_entry(where=f" {where} ")))
+
+    assert found == DecidedDeclaration((Decision("redondeo al alza", where),))
+    assert WHERE_CHARS == 200
+
+
+def test_each_mark_is_read_on_its_own_line() -> None:
+    answer = "\n".join(
+        [
+            'LICTOR: SPEC_CONFLICT {"scenarios": ["IVA-002"], "reason": "chocan"}',
+            _line(_entry()),
+            'LICTOR: OPEN {"C1": "motivo"}',
+        ]
+    )
+
+    conflict, opened = declaration_in(answer), open_declaration_in(answer)
+    assert decisions_in(answer) == _ONE
+    assert conflict is not None
+    assert (conflict.scenarios, conflict.reason) == (("IVA-002",), "chocan")
+    assert opened is not None
+    assert opened.reasons == (("C1", "motivo"),)
+
+
+# The journal.
+
+
+@pytest.mark.parametrize("role", ["implement", "driver"])
+def test_the_event_keeps_the_decisions_and_they_read_back(role: AgentRole) -> None:
+    declared = DecidedDeclaration((*_ONE.decisions, Decision("otra")), malformed=True)
+
+    data = decisions_data(role, declared)
+
+    assert data == {
+        "decisions": [{"what": "redondeo al alza", "where": "src/iva.py"}, {"what": "otra"}],
+        "decisions_malformed": True,
+    }
+    assert decisions_from_record(data["decisions"]) == declared.decisions
+
+
+def test_the_event_says_nothing_without_decisions_or_from_a_role_that_makes_none() -> None:
+    assert decisions_data("implement", None) == {}
+    assert decisions_data("implement", DecidedDeclaration()) == {}
+    assert decisions_data("refactor", _ONE) == {}
+    assert decisions_data("driver", _ONE) == {"decisions": [_entry()]}
+    assert decisions_data("driver", DecidedDeclaration(malformed=True)) == {
+        "decisions_malformed": True
+    }
+
+
+@pytest.mark.parametrize("raw", [None, "x", {"what": "a"}, [3]])
+def test_a_record_that_isnt_one_reads_as_no_decisions(raw: object) -> None:
+    assert decisions_from_record(raw) == ()
+
+
+# Those that stand.
+
+
+def _event(kind: str, sid: str | None = None, **data: Any) -> Event:
+    time = "2026-12-24T10:00:00Z"
+    return Event("x", f"lictor.{kind}.v1", "lictor", time, data, runid="R1", scenarioid=sid)
+
+
+def _call(sid: str | None, attempt: int, *what: str, **data: Any) -> Event:
+    role = "implement" if sid else "driver"
+    decisions = {"decisions": [{"what": text} for text in what]} if what else {}
+    fields = {"role": role, "signal": "ok", "attempt": attempt, **decisions, **data}
+    return _event("agent.finished", sid, **fields)
+
+
+def _accepted(*events: Event) -> AcceptedDecisions:
+    accepted = AcceptedDecisions()
+    for event in events:
+        accepted.observe(event)
+    return accepted
+
+
+def _whats(accepted: AcceptedDecisions, sid: str) -> list[str]:
+    return [decision.what for decision in accepted.scenarios.get(sid, ())]
+
+
+def test_only_the_attempt_that_ended_green_stands() -> None:
+    accepted = _accepted(
+        _call("A", 1, "rechazada"),
+        _call("A", 2, "buena"),
+        _event("scenario.green", "A", attempt=2),
+        _call("B", 1, "en cuarentena"),
+        _event("scenario.quarantined", "B", attempt=1),
+    )
+
+    assert _whats(accepted, "A") == ["buena"]
+    assert (list(accepted.scenarios), accepted.count()) == (["A"], 1)
+
+
+def test_only_the_sealed_driver_stands() -> None:
+    rejected = _accepted(_call(None, 1, "rechazada"))
+    sealed = _accepted(
+        _call(None, 1, "rechazada"),
+        _call(None, 2, "sellada", "y otra"),
+        _event("driver.sealed", attempt=2),
+    )
+
+    assert rejected.count() == 0
+    assert [d.what for d in sealed.driver] == ["sellada", "y otra"]
+    assert sealed.count() == 2
+
+
+def test_head_s_driver_judged_without_a_call_decided_nothing() -> None:
+    assert _accepted(_event("driver.sealed", attempt=0)).count() == 0
+
+
+@pytest.mark.parametrize("signal", ["rate_limited", "unavailable", "error"])
+def test_a_call_that_spent_no_attempt_never_replaces_the_one_it_shares_its_number_with(
+    signal: str,
+) -> None:
+    accepted = _accepted(
+        _call("A", 1, "buena"),
+        _call("A", 1, "cortada", signal=signal),
+        _event("scenario.green", "A", attempt=1),
+    )
+
+    assert _whats(accepted, "A") == ["buena"]
+
+
+def test_the_last_finished_call_of_an_attempt_counts_even_when_it_decided_nothing() -> None:
+    green = _event("scenario.green", "A", attempt=1)
+
+    assert _whats(_accepted(_call("A", 1, "a"), _call("A", 1, "b"), green), "A") == ["b"]
+    assert _accepted(_call("A", 1, "a"), _call("A", 1), green).scenarios == {}
+
+
+def test_a_refactor_or_another_run_never_counts() -> None:
+    accepted = _accepted(
+        _call("A", 1, "del refactor", role="refactor"),
+        replace(_call("A", 1, "de otro run"), runid="R0"),
+        _event("scenario.green", "A", attempt=1),
+    )
+
+    assert accepted.count() == 0
+
+
+def test_a_collateral_is_named_beside_the_green_that_brought_it() -> None:
+    accepted = _accepted(
+        _call("A", 1, "buena"),
+        _event("scenario.green", "A", attempt=1),
+        _call("B", 0, "nunca"),
+        *(
+            _event("scenario.green", sid, attempt=0, collateral=True, origin=origin.record())
+            for sid, origin in (
+                ("B", implemented_by("c1", "A")),
+                ("C", implemented_by("c1", "A")),
+                ("D", refactored_by("c2", "A")),
+                ("E", consolidated_by("c3")),
+            )
+        ),
+    )
+
+    assert decision_lines(accepted)[2:] == [
+        "- **A** (también puso en verde B, C):",
+        "  - buena",
+    ]
+
+
+def test_the_report_lists_the_driver_first_and_then_each_scenario() -> None:
+    accepted = _accepted(
+        _call("B", 1, decisions=[_entry("dos", "a`b.py")]),
+        _event("scenario.green", "B", attempt=1),
+        _call("A", 1, "uno"),
+        _event("scenario.green", "A", attempt=1),
+        _call(None, 1, "entra por la CLI"),
+        _event("driver.sealed", attempt=1),
+    )
+
+    assert decision_lines(accepted) == [
+        "*Lictor las transporta, no las juzga: llévalas a los documentos de tu proyecto si valen.*",
+        "",
+        "- **Driver**:",
+        "  - entra por la CLI",
+        "- **A**:",
+        "  - uno",
+        "- **B**:",
+        "  - dos (`a'b.py`)",
+    ]
+    assert decision_lines(AcceptedDecisions()) == []
+
+
+def test_the_terminal_counts_them_only_when_there_are_any() -> None:
+    green = _event("scenario.green", "A", attempt=1)
+
+    assert tuple(_accepted(_call("A", 1), green).finished_lines()) == ()
+    assert tuple(_accepted(_call("A", 1, "a"), green).finished_lines()) == (
+        "El agente declaró 1 decisión donde la especificación calla; detalle en report.md.",
+    )
+    assert tuple(_accepted(_call("A", 1, "a", "b"), green).finished_lines()) == (
+        "El agente declaró 2 decisiones donde la especificación calla; detalle en report.md.",
+    )

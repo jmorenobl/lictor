@@ -45,6 +45,7 @@ from lictor.domain.declared_conflict import (
     finished_line,
     sealed_line,
 )
+from lictor.domain.declared_decisions import AcceptedDecisions
 from lictor.domain.driver_measures import (
     PROBE_BATCHES,
     PROBE_CROWDED,
@@ -469,6 +470,8 @@ class RunProgress:
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
     # The controls already told above their suite budget: once each per run (0.38.0).
     _over_budget: set[str] = field(default_factory=set)
+    # What the agents decided where the specification is silent, counted at the end (0.39.0).
+    _decisions: AcceptedDecisions = field(default_factory=AcceptedDecisions)
 
     def _all_spend(self) -> list[Spend]:
         return [*self._spend.values(), *self._refactor_spend.values()]
@@ -510,6 +513,7 @@ class RunProgress:
 
     def observe(self, event: Event) -> list[str]:
         """Take one event and return the lines it tells, if any."""
+        self._decisions.observe(event)
         collateral = event.type == "lictor.scenario.green.v1" and bool(event.data.get("collateral"))
         told = [] if collateral else self.flush()
         handler = self._handlers().get(event.type)
@@ -886,7 +890,8 @@ class RunProgress:
         detail = pending_detail(waiting, self.declined)
         return [
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
-            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
+            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}.",
+            *self._decisions.finished_lines(),
         ]
 
 

@@ -558,6 +558,25 @@ def test_a_quarantine_says_why_and_what_it_cost() -> None:
     assert progress.quarantined == ["A-001"]
 
 
+def test_the_run_ends_with_how_many_decisions_stand() -> None:
+    """0.39.0: those of the attempt that ended green, never the rejected one's."""
+    called = {"role": "implement", "signal": "ok", "status": "ok"}
+
+    lines = _lines(
+        RunProgress(),
+        _spec("A-001"),
+        _event("agent.finished", "A-001", **called, attempt=1, decisions=[{"what": "no"}]),
+        _event("agent.finished", "A-001", **called, attempt=2, decisions=[{"what": "sí"}]),
+        _event("scenario.green", "A-001", attempt=2),
+        _event("run.finished", exit_code=0),
+    )
+
+    assert lines[-1] == (
+        "El agente declaró 1 decisión donde la especificación calla; detalle en report.md."
+    )
+    assert lines[-2].startswith("Total: ")
+
+
 def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_own() -> None:
     """S70: counted green, no longer quarantined, and not held with the plain collaterals."""
     progress = RunProgress()

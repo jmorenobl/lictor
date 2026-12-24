@@ -316,6 +316,23 @@ class OpenDeclaration:
 
 
 @dataclass(frozen=True)
+class Decision:
+    """Something an agent chose where the specification is silent; `where`, a relative path."""
+
+    what: str
+    where: str = ""
+
+
+@dataclass(frozen=True)
+class DecidedDeclaration:
+    """What an agent wrote after `LICTOR: DECIDED`: `domain/declared_decisions.py` reads it.
+    `malformed`: the line, or an entry of it, didn't have the shape asked for."""
+
+    decisions: tuple[Decision, ...] = ()
+    malformed: bool = False
+
+
+@dataclass(frozen=True)
 class HarnessPlugin:
     """A plugin the harness loaded, without its path: that holds the person's home."""
 
@@ -402,6 +419,7 @@ class AgentResult:
     cli_version: str = ""  # as the backend reported it when the call started
     bash_commands: tuple[str, ...] = ()  # what the agent gave Bash, in order, refused or not
     declared_open: OpenDeclaration | None = None  # the last `LICTOR: OPEN` its answer wrote
+    decided: DecidedDeclaration | None = None  # the last `LICTOR: DECIDED` its answer wrote
     # What the person's harness declared when the call started (0.37.0); None: nothing declared.
     harness: HarnessDeclaration | None = None
     # The subagents' model calls, by model, apart from `turns`: no limit of Lictor's counts them.
