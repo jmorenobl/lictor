@@ -97,6 +97,8 @@ def test_reasons_go_to_the_key_of_the_finding_each_id_named() -> None:
 def test_the_marked_line_is_the_last_one_with_its_mark() -> None:
     assert marked_text("X: 1\nX: 2\nY: 3", "X:") == " 2"
     assert marked_text("nada", "X:") is None
+    assert json_object('`{"a": 1}`') == {"a": 1}
+    assert json_object("[1]") is None
 
 
 @pytest.mark.parametrize(
@@ -105,8 +107,6 @@ def test_the_marked_line_is_the_last_one_with_its_mark() -> None:
 )
 def test_only_the_backticks_that_wrap_a_text_are_taken_off(text: str, read: str) -> None:
     assert unquoted(text) == read
-    assert json_object('`{"a": 1}`') == {"a": 1}
-    assert json_object("[1]") is None
 
 
 # The findings, kept and read back.
