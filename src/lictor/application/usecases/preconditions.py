@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
+from lictor.application.clean_turns import ExportedClone
 from lictor.application.harness import HarnessClosure, LocalHarnessFiles
 from lictor.application.head_run import HeadPlace, run_on_head
 from lictor.application.integrity import IntegritySnapshot
@@ -1011,7 +1012,8 @@ class CheckPreconditions:
         evidence.mkdir(parents=True)
         stopped: list[PreconditionCheck] = []
 
-        def request(tree: Path) -> CheckProjectRequest | None:
+        def request(clone: ExportedClone) -> CheckProjectRequest | None:
+            tree = clone.tree
             waits = self._head_waits(tree)
             if isinstance(waits, PreconditionCheck):
                 stopped.append(waits)
@@ -1020,7 +1022,7 @@ class CheckPreconditions:
                 project_root=self.project_root,
                 controls=self._on_head,
                 control_ids=blocking,
-                tree=tree,
+                clone=clone,
                 evidence_dir=evidence,
                 keep_going=True,
                 installed_plugins=environment.installed_plugins,

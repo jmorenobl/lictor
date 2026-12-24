@@ -2110,6 +2110,27 @@ def test_a_service_the_controls_on_head_started_isnt_started_again(
     assert not (tmp_path / "s" / "servicios").exists()
 
 
+def test_each_control_on_head_starts_from_head(tmp_path: Path, bin_dir: Path) -> None:
+    """What one control leaves in HEAD's clone the next one doesn't see (0.38.2)."""
+    parts = _with_contract(tmp_path, bin_dir)
+    parts.use_case.head_controls = [_blocking("lint"), _blocking("types")]
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.ensure.return_value = None
+    parts.vcs.export_tree.side_effect = lambda _rev, dest: dest.mkdir(parents=True)
+    found: list[bool] = []
+
+    def run(cmd: Sequence[str], cwd: Path, timeout_s: int, *_: object) -> CommandOutput:
+        left = Path(cwd) / ".dejado"
+        found.append(left.exists())
+        left.write_text("x", encoding="utf-8")
+        return CommandOutput(returncode=0, stdout="", stderr="")
+
+    parts.environment.run.side_effect = run
+    parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert found == [False, False]
+
+
 @pytest.mark.parametrize(
     ("at_head", "in_tree", "told"),
     [

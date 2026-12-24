@@ -2936,6 +2936,34 @@ def test_the_services_of_the_runs_end_count_as_one_more_verification(tmp_path: P
     assert "- **db**: 1 verificaciones" in without
 
 
+def test_report_tells_what_commands_left_for_the_next_one(tmp_path: Path) -> None:
+    """0.38.2: what the commit lacks, with who left it, in one line; a ⚠ for each command that
+    changed versioned files (C5 of P7-C)."""
+    events = [
+        _verify_event(
+            {
+                "lint": _executed(left_behind=[".ruff_cache/"]),
+                "gen": _executed(left_behind=[".ruff_cache/", "out/"], restored=["api.py"]),
+            }
+        ),
+        _verify_event({"lint": _executed(left_behind=[".ruff_cache/"])}, attempt=2),
+    ]
+
+    section = _report(tmp_path, events).split("## Entre órdenes")[1].split("\n## ")[0]
+
+    assert section.strip().splitlines() == [
+        "- Entre órdenes se quitó: `.ruff_cache/` (lint, gen), `out/` (gen)",
+        "- ⚠ La orden gen cambió ficheros versionados (api.py): la siguiente no los ve. Si otro "
+        "control comprobaba ese cambio, únelos en una orden.",
+    ]
+
+
+def test_report_has_no_between_commands_section_when_nothing_was_left(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_verify_event({"lint": _executed()})])
+
+    assert "## Entre órdenes" not in report
+
+
 # --- 0.38.2 (P7-B): greens asserted without a terminal, apart --------------------------------
 
 _UNATTENDED_START = "abcdef1234567890"

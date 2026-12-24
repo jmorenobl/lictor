@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Final, Literal, get_args
 
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.clean_turns import verification_clone
 from lictor.application.events import new_event
 from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.interface_check import (
@@ -832,15 +833,15 @@ class CheckRed:
         snapshot = IntegritySnapshot(
             request.project_root / ".lictor", request.project_root, self.vcs
         )
-        with verification_tree(self.vcs, rev, request.project_root) as tree:
+        with verification_clone(self.vcs, rev, request.project_root) as clone:
             result = CheckProject(
-                EnvironmentRunner(self.environment), self.readers, self.environment
+                EnvironmentRunner(self.environment), self.readers, self.environment, vcs=self.vcs
             ).execute(
                 CheckProjectRequest(
                     project_root=request.project_root,
                     controls=controls,
                     control_ids=blocking,
-                    tree=tree,
+                    clone=clone,
                     evidence_dir=evidence,
                     keep_going=True,
                     error_max_chars=request.error_max_chars,

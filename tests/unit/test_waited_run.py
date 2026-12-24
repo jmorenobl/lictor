@@ -229,3 +229,33 @@ def test_a_control_skipped_for_its_path_doesnt_stop_finding_who_waits(repo: Path
 
     assert outcome.failed_at is None
     assert outcome.proof.proved == ("A-002", "A-003")
+
+
+class _Leaving(_People):
+    """Each command notes whether it found what the one before left in the clone."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: list[bool] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        left = Path(cwd) / ".dejado"
+        self.found.append(left.exists())
+        left.write_text("x", encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def test_each_command_of_the_second_run_starts_from_the_commit(repo: Path) -> None:
+    runner = _Leaving()
+    waits = (*_WAITS, WaitingTest("A-003", "people2", "tests.people", "test_3"))
+    request = replace(_request(repo, waits), controls=[PEOPLE, replace(PEOPLE, id="people2")])
+
+    WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(request)
+
+    assert runner.found[:2] == [False, False]

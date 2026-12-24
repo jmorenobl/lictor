@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
@@ -127,6 +127,7 @@ from lictor.domain.results import (
     RecordedJudged,
     RecordedNotExecuted,
     RecordedRead,
+    RecordedRun,
     RecordedSkipped,
     RecordedUnjudged,
     acceptance_from_record,
@@ -134,6 +135,7 @@ from lictor.domain.results import (
     recorded_controls,
     recorded_duration,
     recorded_from_failed_run,
+    restored_warning,
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
@@ -937,6 +939,47 @@ def _note_durations(
         budgets.add(ACCEPTANCE_ID, acceptance.ran.duration_ms, acceptance.ran.budget_s)
 
 
+@dataclass
+class _BetweenCommands:
+    """What the commands of the run's verifications left in their clones, removed before the
+    next command (0.38.2): each path with who left it, and the commands that changed versioned
+    files."""
+
+    removed: dict[str, list[str]] = field(default_factory=dict)
+    warnings: dict[str, None] = field(default_factory=dict)
+
+    def note(self, owner: str, ran: RecordedRun) -> None:
+        for path in ran.left_behind:
+            owners = self.removed.setdefault(path, [])
+            if owner not in owners:
+                owners.append(owner)
+        if ran.restored:
+            self.warnings[restored_warning(owner, ran.restored)] = None
+
+    def lines(self) -> list[str]:
+        """One line with what was removed, and a ⚠ for each command that changed versioned
+        files; nothing if no command left anything."""
+        lines = [f"- ⚠ {warning}." for warning in self.warnings]
+        if self.removed:
+            removed = ", ".join(f"`{p}` ({', '.join(o)})" for p, o in self.removed.items())
+            lines.insert(0, f"- Entre órdenes se quitó: {removed}")
+        return lines
+
+
+def _note_between(
+    info: Mapping[str, Any],
+    controls: Mapping[str, RecordedControl],
+    acceptance: RecordedAcceptance | None,
+) -> None:
+    """What each command of a verification left for the next one, which didn't see it."""
+    between: _BetweenCommands = info["between_commands"]
+    for control_id, recorded in controls.items():
+        if isinstance(recorded, RecordedExecuted):
+            between.note(control_id, recorded.ran)
+    if acceptance is not None:
+        between.note(ACCEPTANCE_ID, acceptance.ran)
+
+
 def _note_trend(info: dict[str, Any], acceptance: RecordedAcceptance | None) -> None:
     """A whole acceptance that reported: how long it took, and how many greens there were."""
     if acceptance is None or acceptance.judgement != "reported":
@@ -1634,6 +1677,7 @@ class BuildReport:
             "already_met": [],
             "driver_names": [],
             "durations": Durations(),
+            "between_commands": _BetweenCommands(),
             # What the services did (0.38.1): per verification, and in the red's runs.
             "service_verifications": [],
             "service_red": [],
@@ -1910,6 +1954,7 @@ class BuildReport:
             info["service_verifications"].append(used)
         controls = recorded_controls(ev.data.get("controls"))
         _note_durations(info, controls, None)
+        _note_between(info, controls, None)
         for control_id, recorded in controls.items():
             where = f"**{control_id}** (final del run)"
             self._process_control(info, where, recorded, controls)
@@ -2014,6 +2059,7 @@ class BuildReport:
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info, controls, acceptance)
+        _note_between(info, controls, acceptance)
         info["run_stage"].verification(controls)
 
         # A refactor's failure costs no attempt: it is told in its own section.
@@ -2181,7 +2227,14 @@ class BuildReport:
         lines.extend(["", "## Controles omitidos"])
         lines.extend(info["skipped_controls"] or ["- *Ningún control omitido.*"])
 
-        lines.extend(["", "## Casos omitidos", *_skipped_case_lines(info["skipped_cases"])])
+        lines.extend(
+            [
+                "",
+                "## Casos omitidos",
+                *_skipped_case_lines(info["skipped_cases"]),
+                *_section("Entre órdenes", info["between_commands"].lines()),
+            ]
+        )
 
         lines.extend(["", "## Drivers rechazados"])
         lines.extend(info["rejected_drivers"] or ["- *Ningún driver rechazado.*"])

@@ -15,9 +15,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lictor.application.clean_turns import verification_clone
 from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
-from lictor.application.run_files import relative_to_project, verification_tree
+from lictor.application.run_files import relative_to_project
 from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
 from lictor.application.verification_env import EnvironmentRunner
 from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
@@ -108,15 +109,15 @@ class WaitedRun:
         # A minimum score doesn't apply: only what the tests say decides.
         controls = [replace(control, min_score=None) for control in request.controls]
         snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
-        with verification_tree(self.vcs, request.rev, self.project_root) as tree:
+        with verification_clone(self.vcs, request.rev, self.project_root) as clone:
             result = CheckProject(
-                EnvironmentRunner(self.environment), self.readers, self.environment
+                EnvironmentRunner(self.environment), self.readers, self.environment, vcs=self.vcs
             ).execute(
                 CheckProjectRequest(
                     project_root=self.project_root,
                     controls=controls,
                     control_ids=control_ids,
-                    tree=tree,
+                    clone=clone,
                     evidence_dir=evidence,
                     keep_going=True,
                     installed_plugins=self.environment.installed_plugins,

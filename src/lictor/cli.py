@@ -154,6 +154,7 @@ from lictor.domain.results import (
     Unjudged,
     failed_run_mark,
     from_failed_run,
+    restored_warning,
 )
 from lictor.domain.rules import (
     describe_score,
@@ -671,13 +672,22 @@ def _check_output(check: CheckProjectResult, only_here: Collection[str]) -> list
         shown = _check_lines(name, stage, entry, check.controls)
         if isinstance(entry.outcome, Executed) and name in failures:
             shown = _with_failure(shown, failures[name], entry.outcome.ran, entry.outcome)
-        lines += [*shown, *budgets.get(name, []), *_waiting_output(entry)]
+        ran = entry.outcome.ran if isinstance(entry.outcome, Executed) else None
+        lines += [*shown, *budgets.get(name, []), *_waiting_output(entry), *_restored(name, ran)]
     if check.acceptance is not None:
         shown = _acceptance_lines(check)
         if ACCEPTANCE_ID in failures:
             shown = _with_failure(shown, failures[ACCEPTANCE_ID], check.acceptance.ran, None)
         lines += [*shown, *budgets.get(ACCEPTANCE_ID, [])]
+        lines += _restored(ACCEPTANCE_ID, check.acceptance.ran)
     return lines
+
+
+def _restored(owner: str, ran: Ran | None) -> list[str]:
+    """The ⚠ of a command that changed versioned files the next one didn't see (0.38.2)."""
+    if ran is None or not ran.left.restored:
+        return []
+    return [f"  ⚠ {restored_warning(owner, ran.left.restored)}."]
 
 
 def _budget_output(check: CheckProjectResult) -> dict[str, list[str]]:
