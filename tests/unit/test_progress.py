@@ -158,6 +158,24 @@ def test_a_call_starting_says_who_and_which_attempt_of_how_many() -> None:
     ]
 
 
+def test_a_repair_says_which_attempt_it_repairs_and_what_rejected_it() -> None:
+    """0.39.0: only an attempt that starts from the one before says so."""
+    progress = RunProgress()
+    rejected = _verified("A-001", 1, ok=False, failed_at="L0-supresiones")
+    rejected = replace(rejected, data={**rejected.data, "role": "implement"})
+    call = {"role": "implement", "max_attempts": 3}
+
+    assert _lines(
+        progress,
+        rejected,
+        _event("agent.started", "A-001", attempt=2, repairs=1, **call),
+        _event("agent.started", "A-001", attempt=3, repairs=None, **call),
+    )[1:] == [
+        "A-001: implementando, intento 2 de 3; repara el intento 1, rechazado en L0-supresiones…",
+        "A-001: implementando, intento 3 de 3…",
+    ]
+
+
 def test_a_call_without_a_known_limit_gives_only_its_attempt() -> None:
     event = _event("agent.started", "A-001", role="implement", attempt=1, max_attempts=0)
 

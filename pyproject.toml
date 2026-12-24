@@ -182,6 +182,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_assertion.py",
     "tests/unit/test_scenario_tests.py",
     "tests/unit/test_driver_verdict.py",
+    "tests/unit/test_attempt_repair.py",
     "tests/unit/test_driver_repair.py",
     "tests/unit/test_driver_head.py",
     "tests/unit/test_excluded.py",
@@ -248,4 +249,5 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_git_config.py",
     "tests/unit/test_hints.py",
     "tests/unit/test_services.py",
+    "tests/unit/test_entry_points.py",
 ]

@@ -476,10 +476,10 @@ def agent_workspace(
     """Yield a copy of `rev` for the agent, with no repository, no state and no project around it.
 
     Named after the project, as the prompt calls it. It is gone afterwards: its result is what
-    `Vcs.capture` reads from it, over HEAD. Every call starts from HEAD but the driver's retry,
-    which starts from a commit of its rejected attempt's tree (0.33.0): nothing of an
-    implementer's attempt reaches the next one. The person's `local` files of the harness are
-    written over the copy at their paths, which HEAD doesn't hold (0.37.0, P3).
+    `Vcs.capture` reads from it, over HEAD. Every call starts from HEAD but the driver's retry
+    (0.33.0) and the implementer's after a gate that ran nothing of its attempt (0.39.0), which
+    start from a commit of the rejected attempt's tree. The person's `local` files of the harness
+    are written over the copy at their paths, which HEAD doesn't hold (0.37.0, P3).
     """
     with scratch_dir(project_root, "work-") as tmp:
         workspace = tmp / project_root.name
@@ -491,7 +491,7 @@ def agent_workspace(
             if not target.parent.resolve().is_relative_to(inside) or target.is_symlink():
                 continue
             # A file of `rev` where its folder goes wins, as `choose_local` decides for HEAD's
-            # (`ON_ITS_WAY`): `rev` may be the driver's attempt, which no choice has seen. Only
+            # (`ON_ITS_WAY`): `rev` may be a rejected attempt, which no choice has seen. Only
             # «the tree holds something else there» is skipped; any other error is the machine's.
             with contextlib.suppress(FileExistsError, NotADirectoryError, IsADirectoryError):
                 target.parent.mkdir(parents=True, exist_ok=True)

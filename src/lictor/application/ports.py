@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from lictor.domain.ci import CiSteps
+from lictor.domain.entry_points import ScenarioStep
 from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
@@ -202,6 +203,10 @@ class Vcs(Protocol):
 
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
         """Return the tree of HEAD with what `workdir` holds, leaving the paths in `skip` alone."""
+        ...
+
+    def tree_without(self, tree: str, paths: Sequence[str]) -> str:
+        """Return `tree` with those literal paths as HEAD has them: one HEAD lacks leaves it."""
         ...
 
     def changes(self, tree: str) -> list[TreeChange]:
@@ -549,6 +554,10 @@ class SpecSource(Protocol):
 
     def load(self, features_dir: Path) -> list[Scenario]:
         """Load and validate all scenarios from the given directory."""
+        ...
+
+    def steps(self, features_dir: Path) -> dict[str, tuple[ScenarioStep, ...]]:
+        """The steps of each scenario by its ID, its backgrounds' first, in the order they run."""
         ...
 
     def problems(self, features_dir: Path) -> list[SpecProblem]:

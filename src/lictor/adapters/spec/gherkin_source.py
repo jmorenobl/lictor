@@ -13,6 +13,7 @@ from gherkin.parser import Parser
 
 from lictor.application.ports import SpecSource
 from lictor.application.seal import collect_monitored_files, hash_file
+from lictor.domain.entry_points import ScenarioStep
 from lictor.domain.errors import SpecError
 from lictor.domain.model import Scenario, ScenarioId
 from lictor.domain.spec_rules import (
@@ -137,14 +138,8 @@ class GherkinSource(SpecSource):
 
     def load(self, features_dir: Path) -> list[Scenario]:
         """Load every scenario, or raise with every blocking problem `spec_problems` finds."""
-        read = self._read(features_dir)
-        problems = blocking(spec_problems([found for found, _ in read]))
-        if problems:
-            raise SpecError(
-                f"Los features no se pueden cargar:\n{describe_spec_problems(problems)}"
-            )
         scenarios: list[Scenario] = []
-        for found, feature in read:
+        for found, feature in self._loadable(features_dir):
             for backgrounds, _rule, entry in _scenarios(feature):
                 node = entry.get("scenario") or {}
                 scenarios.append(
@@ -157,6 +152,27 @@ class GherkinSource(SpecSource):
                     )
                 )
         return scenarios
+
+    def steps(self, features_dir: Path) -> dict[str, tuple[ScenarioStep, ...]]:
+        """The steps of each scenario by its ID, in the order they run, or raise as `load`."""
+        return {
+            ScenarioId.from_tag(scenario.tags[0].name).value: tuple(
+                ScenarioStep(index, step.kind, step.line, step.text)
+                for index, step in enumerate(scenario.steps)
+            )
+            for found, _ in self._loadable(features_dir)
+            for scenario in found.scenarios
+        }
+
+    def _loadable(self, features_dir: Path) -> list[tuple[FeatureFile, Mapping[str, Any]]]:
+        """Every file read, or raise with every blocking problem `spec_problems` finds."""
+        read = self._read(features_dir)
+        problems = blocking(spec_problems([found for found, _ in read]))
+        if problems:
+            raise SpecError(
+                f"Los features no se pueden cargar:\n{describe_spec_problems(problems)}"
+            )
+        return read
 
     def problems(self, features_dir: Path) -> list[SpecProblem]:
         """Every problem of these features, warnings included, without raising."""
@@ -298,8 +314,10 @@ def _read_file(path: Path, parser: Parser, root: Path) -> tuple[FeatureFile, Map
             tags=_tags(node),
             outline=_is_outline(node),
             leading_conjunction=_leading_conjunction(node.get("steps", [])),
+            steps=_steps_in_order([*backgrounds, node.get("steps", [])]),
         )
-        for node in (entry.get("scenario") or {} for _b, _r, entry in _scenarios(feature))
+        for backgrounds, _rule, entry in _scenarios(feature)
+        for node in [entry.get("scenario") or {}]
     )
     found = FeatureFile(
         file=rel_file,
@@ -324,7 +342,12 @@ def _steps_seen(feature: Mapping[str, Any]) -> tuple[StepSeen, ...]:
         for container in containers
         for child in container.get("children", [])
     ]
-    return tuple(step for block in blocks for step in _block_steps(block.get("steps", [])))
+    return _steps_in_order([block.get("steps", []) for block in blocks])
+
+
+def _steps_in_order(blocks: Sequence[Steps]) -> tuple[StepSeen, ...]:
+    """The steps of a scenario as they run, from its backgrounds and its own (0.39.0)."""
+    return tuple(step for block in blocks for step in _block_steps(block))
 
 
 def _block_steps(steps: Steps) -> list[StepSeen]:

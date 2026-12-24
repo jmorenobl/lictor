@@ -251,6 +251,53 @@ def test_a_path_the_profile_protects_cant_be_made_writable(tmp_path: Path) -> No
     assert "solaparse" not in message
 
 
+def test_every_profile_protects_the_configuration_once(tmp_path: Path, profiles: Path) -> None:
+    """0.39.0: whoever writes `paths`, the resolved `protected` names `lictor.json`, once."""
+    generic = {"paths": PATHS, "acceptance": ACCEPTANCE, "code_paths": ["iva/"]}
+    named = {**PATHS, "protected": ["./lictor.json", "features/"]}
+
+    for path, protected in (
+        (_write(tmp_path / "a", profile="generic@0.2", **generic), ["features/", "go.mod"]),
+        (_bare(tmp_path / "b"), ["features/", "go.mod"]),
+    ):
+        config = load_config(path, profiles)
+        assert config.paths.protected == [*protected, "lictor.json"]
+    written = load_config(_bare(tmp_path / "c", paths=named), profiles)
+    assert written.paths.protected == ["./lictor.json", "features/"]
+    for fields in ({}, {"paths": {"protected": ["docs/"]}}):
+        config = load_config(_write(tmp_path / "d", profile="python-uv@0.5", **fields), profiles)
+        assert config.paths.protected.count("lictor.json") == 1
+
+
+@pytest.mark.parametrize("profile", ["generic@0.2", "python-uv@0.5"])
+@pytest.mark.parametrize("key", ["writable", "driver"])
+@pytest.mark.parametrize("named", ["./lictor.json", "/lictor.json"])
+def test_no_profile_lets_a_path_name_the_configuration(
+    tmp_path: Path, profile: str, key: str, named: str
+) -> None:
+    paths = {**PATHS, key: [*PATHS[key], named]}
+
+    message = _refused(
+        _write(tmp_path, profile=profile, paths=paths, acceptance=ACCEPTANCE, code_paths=["iva/"])
+    )
+
+    assert message == (
+        f"paths.{key} nombra 'lictor.json': ese fichero solo lo cambia una persona, en cualquier "
+        "perfil. Quítalo."
+    )
+
+
+def test_a_profile_cant_exempt_the_driver_from_the_configuration(
+    tmp_path: Path, profiles: Path
+) -> None:
+    exempting = {**BARE, "driver_exempt_paths": ["lictor.json"]}
+    (profiles / "bare.json").write_text(json.dumps(exempting), encoding="utf-8")
+    config = load_config(_bare(tmp_path), profiles)
+
+    with pytest.raises(ConfigError, match="ese fichero solo lo cambia una persona"):
+        resolve_defences(config, profiles)
+
+
 def test_without_the_profiles_paths_every_key_is_needed(tmp_path: Path, profiles: Path) -> None:
     message = _refused(_bare(tmp_path, paths={"writable": ["iva/"]}), profiles)
 

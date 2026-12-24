@@ -26,6 +26,7 @@ from lictor.domain.assertion import (
     unattended_line,
     unattended_start,
 )
+from lictor.domain.attempt_repair import RepairsTold
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
     RELEASED_STUBS_NOTE,
@@ -273,6 +274,11 @@ def _verification_of(
 def _verified_outcome(data: Mapping[str, Any]) -> str:
     """A verification's cell in the attempts table: green, or where it failed."""
     return "verde" if data.get("ok") else str(data.get("failed_at") or "falló")
+
+
+def _on_agent_started(ev: Event, info: dict[str, Any]) -> None:
+    """Only what the attempt repairs, for its line (0.39.0)."""
+    info["repairs"].started(ev.scenarioid, ev.data)
 
 
 def _error_cell(data: Mapping[str, Any]) -> str:
@@ -1728,6 +1734,8 @@ class BuildReport:
             "person_tests": PersonTestsReport(),
             # The controls of the run's end, and each control's failures in the run (0.38.0).
             "run_stage": RunStageReport(),
+            # Which attempts repaired the one before (0.39.0).
+            "repairs": RepairsTold(),
             "started_at": "",
             "finished_at": "",
         }
@@ -1741,6 +1749,7 @@ class BuildReport:
         handlers: dict[str, Any] = {
             "lictor.run.started.v1": self._on_run_started,
             "lictor.spec.loaded.v1": self._on_spec_loaded,
+            "lictor.agent.started.v1": _on_agent_started,
             "lictor.agent.finished.v1": self._process_agent_finished,
             "lictor.agent.denied.v1": self._on_agent_denied,
             VERIFY_FINISHED: self._process_verify_finished,
@@ -2085,6 +2094,8 @@ class BuildReport:
 
         attempt = f"{attempt} ({label})" if refactor else attempt
         outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
+        info["repairs"].verified(sid, ev.data)
+        outcome += info["repairs"].note(sid, ev.data)
         info["attempts"].append(f"| {name} | {attempt} | {outcome} | {_error_cell(ev.data)} |")
         info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 
