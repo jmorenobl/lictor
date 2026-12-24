@@ -4,6 +4,7 @@ With real git: the clone is exported as every verification exports it, and what 
 is removed or brought back from a fresh export of the same commit, never from the clone's `.git`.
 """
 
+import contextlib
 import os
 import shutil
 import socket
@@ -208,10 +209,13 @@ def test_a_new_read_only_directory_and_a_socket_go(
     cache.chmod(0o555)
     (tree / "modcache").chmod(0o555)
     sock = socket.socket(socket.AF_UNIX)
+    # By a relative name: an AF_UNIX path has a limit (104 bytes on macOS) a tmp_path passes.
     try:
-        sock.bind(str(tree / "s.sock"))
+        with contextlib.chdir(tree):
+            sock.bind("s.sock")
     finally:
         sock.close()
+    assert stat.S_ISSOCK(os.lstat(tree / "s.sock").st_mode)
 
     left = _turn(turns)
 
