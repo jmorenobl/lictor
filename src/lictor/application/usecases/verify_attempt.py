@@ -121,6 +121,7 @@ from lictor.domain.rules import (
     MapLink,
     acceptance_failure,
     also_ambiguous,
+    always_a_persons,
     ambiguous_with_sealed_driver,
     carved_out,
     collateral_greens,
@@ -740,7 +741,7 @@ class VerifyAttempt:
         generated = changed_generated(changes, req.paths_generated)
         rejected.update(generated)
         harness = HarnessRoutes(req.harness_roots, req.harness_named)
-        rejected.update(harness.configures(changed_files))
+        rejected.update(always_a_persons(changed_files, harness))
         carved = carved_out(req.paths_writable, req.paths_protected)
         forbidden: list[str] = [
             f
