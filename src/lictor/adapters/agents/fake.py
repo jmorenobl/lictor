@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
+from lictor.adapters.agents.claude_remedies import remedies
 from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
 from lictor.domain.declared_decisions import decisions_in
 from lictor.domain.declared_open import open_declaration_in
@@ -228,6 +229,10 @@ class FakeExecutor:
     def harness_local(self) -> tuple[str, ...]:
         """What the CLI loads of the person's that git ignores (C1)."""
         return LOCAL_PATTERNS
+
+    def harness_remedies(self, harness: HarnessDeclaration) -> tuple[str, ...]:
+        """Claude Code's, which the fake emulates."""
+        return remedies(harness)
 
     def run(self, task: AgentTask) -> AgentResult:
         """Execute a deterministic fake agent run according to active mode."""

@@ -1038,3 +1038,36 @@ def test_a_cancel_reaches_a_services_ready_only_when_there_is_one(tmp_path: Path
         gate.before(ACCEPTANCE_ID)
 
     assert runner.cancels == ["ninguno", cancel]
+
+
+def test_what_the_person_asks_to_inherit_and_is_missing_is_named_by_its_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One exported empty is there, and the profile's names are never told."""
+    monkeypatch.setenv("P0383_VACIA", "")
+    monkeypatch.setenv("P0383_ESTA", "secreto")
+    for name in ("P0383_B", "P0383_A", "P0383_PERFIL"):
+        monkeypatch.delenv(name, raising=False)
+    spec = replace(
+        SPEC,
+        inherit=("P0383_PERFIL",),
+        prepare_inherit=("P0383_PERFIL",),
+        asked_inherit=("P0383_B", "P0383_VACIA", "P0383_A", "P0383_ESTA"),
+        asked_prepare_inherit=("P0383_A",),
+    )
+    environment, _ = _environment(tmp_path, _Builder(), spec)
+
+    assert environment.missing_inherit() == {
+        "verification.inherit": ("P0383_B", "P0383_A"),
+        "verification.prepare_inherit": ("P0383_A",),
+    }
+
+
+def test_a_key_that_misses_nothing_isnt_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("P0383_ESTA", "x")
+    spec = replace(SPEC, asked_inherit=("P0383_ESTA",))
+    environment, _ = _environment(tmp_path, _Builder(), spec)
+
+    assert environment.missing_inherit() == {}

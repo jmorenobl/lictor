@@ -22,6 +22,7 @@ import pytest
 from lictor.adapters.agents.claude_cli import _OUTLIVES_THE_CALL, ClaudeCLI, context_tokens
 from lictor.adapters.agents.claude_harness import context_window, split_init
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
+from lictor.adapters.agents.claude_remedies import SKILLS, WHERE
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
@@ -40,6 +41,7 @@ from lictor.domain.model import (
     ConflictDeclaration,
     DecidedDeclaration,
     Decision,
+    HarnessDeclaration,
     HookRuns,
     McpServer,
     PermissionDenial,
@@ -123,6 +125,14 @@ class TestClaudeCLIHealth:
         assert cli.harness_named({"CLAUDE.md"}, files.get).imports == ("docs/reglas.md",)
         assert cli.harness_local() == LOCAL_PATTERNS
         assert ".claude/settings.local.json" in cli.harness_local()
+        assert runner.calls == []
+
+    def test_tells_how_the_person_leaves_out_what_a_call_declared(self) -> None:
+        """0.39.0, D2: in the person's settings; the CLI isn't called."""
+        cli, runner = _cli()
+
+        assert cli.harness_remedies(HarnessDeclaration(skills=("demo",))) == (SKILLS, WHERE)
+        assert cli.harness_remedies(HarnessDeclaration()) == ()
         assert runner.calls == []
 
     def test_health_success(self) -> None:

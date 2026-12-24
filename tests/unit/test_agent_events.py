@@ -30,6 +30,11 @@ class _Clock:
         return "2026-11-03T12:00:00Z"
 
 
+PROMPT: dict[str, str | int] = {
+    "path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md",
+    "hash": "sha256:q",
+    "bytes": 9_190,
+}
 CALL = AgentCall(
     run_id="R1",
     scenario_id="IVA-001",
@@ -41,7 +46,7 @@ CALL = AgentCall(
     prompt_sha="sha256:p",
     raw_path=Path("/p/.lictor/runs/R1/IVA-001/002-implement.json"),
     project_root=Path("/p"),
-    prompt={"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+    prompt=PROMPT,
     max_turns=40,
     effort="high",
     acceptance_run="suite tests/acceptance -q --junitxml {out}",
@@ -92,7 +97,7 @@ def test_agent_finished_event_records_the_whole_call() -> None:
         "whole_acceptance_runs": 2,
         "duration_ms": 700,
         "prompt_sha": "sha256:p",
-        "prompt": {"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+        "prompt": PROMPT,
         "raw": ".lictor/runs/R1/IVA-001/002-implement.json",
         "stderr": ".lictor/runs/R1/IVA-001/002-implement.stderr.log",
         "reverted_files": ["x"],
@@ -163,7 +168,7 @@ def test_agent_started_event_says_which_attempt_of_how_many_and_where_the_prompt
         "role": "implement",
         "attempt": 2,
         "max_attempts": 3,
-        "prompt": {"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+        "prompt": PROMPT,
     }
 
 

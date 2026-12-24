@@ -324,6 +324,63 @@ def test_cli_doctor_with_a_config_that_doesnt_load_checks_everything_else(tmp_pa
     assert "- Entorno de verificación: no comprobado: la configuración no carga" in result.output
     assert "Error (10)" not in result.output
 
+    # `--json` is still one document, and each problem says who has to fix it.
+    as_json = runner.invoke(app, ["doctor", "--json", "--cwd", str(tmp_path)])
+    payload = json.loads(as_json.stdout)
+    assert payload["exit_code"] == as_json.exit_code == 10
+    assert payload["start_context"] is None
+    [config_check] = [c for c in payload["checks"] if c["name"] == "Configuración"]
+    assert set(config_check) == {"name", "problems", "warnings", "skipped", "detail"}
+    [problem] = config_check["problems"]
+    assert problem["kind"] == "config"
+    assert problem["message"].startswith("lictor.json no puede declarar acceptance.driver_hints")
+
+
+def test_cli_doctor_gives_the_last_runs_start_context_as_data(tmp_path: Path) -> None:
+    """0.39.0, D2: `--json` is one document, with the measure of the last run or null."""
+    _init_git_repo(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert runner.invoke(app, ["init", "--cwd", str(tmp_path)]).exit_code == 0
+    config = json.loads((tmp_path / "lictor.json").read_text(encoding="utf-8"))
+    config["backend"]["kind"] = "fake"
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "x"], cwd=tmp_path, check=True, capture_output=True)
+    ask = ["doctor", "--json", "--cwd", str(tmp_path)]
+
+    # A run in progress: `doctor` leaves the environment unbuilt, which this doesn't need.
+    with exclusive_run(tmp_path, "lictor run"):
+        before = runner.invoke(app, ask)
+        run_id = "20261223-164330-b97c"
+        kept = tmp_path / ".lictor" / "retired" / f"hito-{run_id}"
+        kept.mkdir(parents=True)
+        event = {
+            "specversion": "1.0",
+            "id": "1",
+            "source": "lictor/0.39.0",
+            "type": "lictor.agent.finished.v1",
+            "time": "2026-12-23T16:43:30Z",
+            "runid": run_id,
+            "data": {
+                "role": "driver",
+                "context_at_start": 44_340,
+                "prompt": {"bytes": 20_779},
+                "harness": {"skills": ["demo"]},
+            },
+        }
+        (kept / "journal.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+        after = runner.invoke(app, ask)
+        told = runner.invoke(app, ["doctor", "--cwd", str(tmp_path)])
+
+    unmeasured, measured = json.loads(before.stdout), json.loads(after.stdout)
+    assert unmeasured["start_context"] is None
+    assert measured["exit_code"] == after.exit_code == told.exit_code
+    assert measured["start_context"]["run"] == run_id
+    assert measured["start_context"]["outside_prompt_min"] == 37_413
+    [check] = [c for c in measured["checks"] if c["name"] == "Contexto de partida"]
+    assert f"✓ Contexto de partida: {check['detail']}" in told.stdout
+    assert "Lictor no elige qué se carga" in check["detail"]
+
 
 def test_cli_init_sends_to_the_scenarios_and_to_the_skill_before_the_commit(
     tmp_path: Path,

@@ -89,6 +89,7 @@ from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
 from lictor.domain.services import service_troubles, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.start_context import StartCall, run_end_lines
 from lictor.domain.verdicts import budget_seconds, over_budget
 
 DRIVER_OWNER: Final[str] = "driver"
@@ -469,6 +470,8 @@ class RunProgress:
     _api_known: set[str] = field(default_factory=set)
     # What the person's harness declared and refused, told as it comes (0.37.0).
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
+    # What each call's context held at its start, told at the run's end (0.39.0).
+    _starts: list[StartCall] = field(default_factory=list)
     # Which attempts repair the one before, and the gate that rejected it (0.39.0).
     _repairs: RepairsTold = field(default_factory=RepairsTold)
     # The controls already told above their suite budget: once each per run (0.38.0).
@@ -602,6 +605,7 @@ class RunProgress:
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
         self.by_model.add(event.data)
+        self._starts.extend(filter(None, [StartCall.of(event.data)]))
         owner = _owner_name(event)
         lines = self._harness.observe(owner, event.data)
         if event.data.get("signal") == "error":
@@ -632,11 +636,14 @@ class RunProgress:
                 for line in (dependencies if isinstance(dependencies, list) else [])
                 if isinstance(line, str)
             ),
+            *_inherit_lines(event.data.get("inherit")),
             *(
                 f"⚠ Lo que los controles no ven: {line}"
                 for line in blind_spot_lines(event.data.get("blind_spots")) or []
             ),
             *(f"⚠ {PROMPT_CHECK}: {line}" for line in _strings(event.data.get("driver_prompt"))),
+            # What the services of the start did that a person should hear (0.38.3).
+            *_service_lines(event.data.get("services")),
         ]
 
     def _verify_finished(self, event: Event) -> list[str]:
@@ -895,6 +902,7 @@ class RunProgress:
         kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
         detail = pending_detail(waiting, self.declined)
         return [
+            *run_end_lines(self._starts),
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
             f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}.",
             *self._decisions.finished_lines(),
@@ -1304,10 +1312,20 @@ def _line(line: str | None) -> list[str]:
     return [line] if line else []
 
 
+def _service_lines(record: object) -> list[str]:
+    """A ⚠ line for each service of an event's record that a person should hear of."""
+    return [f"⚠ {line}" for line in service_troubles(uses_from_record(record))]
+
+
 def _unattended_lines(start: str) -> list[str]:
     """The line that says the start's commit allows an assertion without a terminal (0.38.2);
     none without it."""
     return [unattended_line(start)] if start else []
+
+
+def _inherit_lines(value: object) -> list[str]:
+    """What a run was asked to inherit and nobody exported, as its start warned (0.38.3)."""
+    return [f"⚠ Variables heredadas: {line}" for line in _strings(value)]
 
 
 def _strings(value: object) -> list[str]:

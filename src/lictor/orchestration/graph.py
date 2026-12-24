@@ -65,7 +65,11 @@ from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
 )
-from lictor.application.usecases.preconditions import CheckPreconditions, PreconditionsRequest
+from lictor.application.usecases.preconditions import (
+    CheckPreconditions,
+    PreconditionsReport,
+    PreconditionsRequest,
+)
 from lictor.application.usecases.prepare_driver import (
     PrepareDriver,
     PrepareDriverRequest,
@@ -332,7 +336,7 @@ from lictor.domain.run_stage import (
 )
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
-from lictor.domain.services import service_uses_record
+from lictor.domain.services import ServiceUse, service_uses_record
 from lictor.domain.stages import (
     NO_RUN_CONTROLS,
     RUN_VERIFIED,
@@ -1161,14 +1165,9 @@ class _GraphNodes:
                 ),
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
+                **_inherit_record(report.inherit_warnings),
                 "driver_prompt": list(report.prompt_warnings),
-                # What the driver's prompt measured at its worst, against the default context
-                # (0.38.2): only when it was measured.
-                **(
-                    {"driver_prompt_measure": report.prompt_measure.record()}
-                    if report.prompt_measure is not None
-                    else {}
-                ),
+                **_start_measures(report),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
@@ -1184,6 +1183,9 @@ class _GraphNodes:
                     if self._unattended(head)
                     else {}
                 ),
+                # What the services did on HEAD, with its controls and in their probe (0.38.3):
+                # nothing without one, as in a verification.
+                **_services_record(report.services),
             },
         )
         self.ctx.event_log.append(event)
@@ -3451,6 +3453,28 @@ def create_graph(
     builder.add_edge("report", END)
 
     return builder.compile(checkpointer=checkpointer)
+
+
+def _start_measures(report: PreconditionsReport) -> dict[str, object]:
+    """What the start measured, each only when it was: the driver's prompt at its worst against
+    the default context (0.38.2), and the project's instructions, which each call's context holds
+    and HEAD's of another day aren't this run's (0.39.0)."""
+    measures: dict[str, object] = {}
+    if report.prompt_measure is not None:
+        measures["driver_prompt_measure"] = report.prompt_measure.record()
+    if report.instruction_bytes is not None:
+        measures["instruction_bytes"] = report.instruction_bytes
+    return measures
+
+
+def _inherit_record(warnings: Sequence[str]) -> dict[str, object]:
+    """`run.started`'s `inherit`, only when a variable `lictor.json` asks for is missing."""
+    return {"inherit": list(warnings)} if warnings else {}
+
+
+def _services_record(uses: Sequence[ServiceUse]) -> dict[str, object]:
+    """What the services did, as an event carries it: no key without one."""
+    return {"services": service_uses_record(uses)} if uses else {}
 
 
 def _harness_paths_record(paths: HarnessPaths | None) -> dict[str, object]:

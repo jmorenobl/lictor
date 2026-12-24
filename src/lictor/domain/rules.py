@@ -2026,6 +2026,23 @@ def control_label(control_id: str) -> str:
 CHECK_STAGE_ONLY = "Un run no lo necesita: solo lo ejecuta `lictor check`."
 
 
+def missing_inherit_warnings(missing: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    """What to tell of the variables `lictor.json` asks to inherit and nobody exported, one line
+    per key that asks for them (0.38.3): their names, never a value."""
+    return tuple(
+        f"Falta en el entorno lo que lictor.json pide heredar (`{key}`): {', '.join(names)}. "
+        f"{_INHERITORS[key]} sin ello: expórtalo antes de lanzar, o quítalo de lictor.json."
+        for key, names in missing.items()
+    )
+
+
+# Who goes without a variable nobody exported, by the key of `lictor.json` that asks for it.
+_INHERITORS: Mapping[str, str] = {
+    "verification.inherit": "Los comandos de verificación correrán",
+    "verification.prepare_inherit": "`verification.prepare` correrá",
+}
+
+
 def missing_executables(
     commands: Mapping[str, str], found: Callable[[str], bool]
 ) -> list[PreconditionProblem]:

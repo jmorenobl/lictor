@@ -1327,6 +1327,8 @@ def _verification_spec(
         prepare_ask=profile.prepare_ask,
         prepare_home_files=profile.prepare_home_files,
         inherit=[*profile.inherit, *project.inherit],
+        asked_inherit=project.inherit,
+        asked_prepare_inherit=project.prepare_inherit,
         env={**project.env, **profile.env, **fixed},
         files_dir_command=profile.files_dir_command,
         files=_profile_files(profile, profiles_dir),
@@ -1393,6 +1395,10 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
         source.name: hashlib.sha256(source.read_bytes()).hexdigest()
         for source in defences.verification.files
     }
+    # The person's names again, apart from the profile's, only for a warning (0.38.3): `inherit`
+    # and `prepare_inherit` already have them.
+    for told_only in ("asked_inherit", "asked_prepare_inherit"):
+        del resolved["verification"][told_only]
     # Retention is read only when a run starts: changing it mustn't keep one from resuming.
     # So are the blind spots a person accepts: only the reports read them (ADR-0015).
     # The budget is each invocation's own: a resume may bring another (S61). The selector of the
