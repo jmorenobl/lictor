@@ -524,7 +524,7 @@ def test_a_service_from_outside_silent_in_the_observation_pauses_and_rejects_not
     real = use_case.interface.observing_run
 
     def observing(*args: Any) -> Any:
-        app.up = falls  # without a fall of its own, it was down before the observation
+        app.up = falls  # without a fall of its own, it went down before the observation
         return real(*args)
 
     with patch.object(use_case.interface, "observing_run", observing):
@@ -532,8 +532,8 @@ def test_a_service_from_outside_silent_in_the_observation_pauses_and_rejects_not
 
     assert (result.ok, result.failed_at) == (False, "external_service")
     assert result.external_pause is not None
-    remembered = Unanswered("app", "driver-tree") if falls else None
-    assert result.external_pause.remember == remembered
+    # The red's first run heard it, so it is remembered whichever session finds it silent.
+    assert result.external_pause.remember == Unanswered("app", "driver-tree")
     assert (_runs(runner)[-1] == ENTRY_RUN) is falls
     assert _events(event_log, "lictor.driver.rejected.v1") == []
     spec_source.write_seal.assert_not_called()

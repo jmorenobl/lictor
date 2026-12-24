@@ -8,15 +8,16 @@ it, the attempt fails. `unanswering` is that rule, whole and pure.
 
 A verification opens several sessions, some side by side, and each one tells its own: the gravest
 decides (`gravest`). Otherwise the run of the impostors that starts after the one that took the
-service down would pause, and the attempt would never pay.
+service down would pause, and the attempt would never pay. For the same reason a service that
+answered an earlier session of the verification had answered, for all of it (`answering`).
 """
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Final, Literal, Self
 
 from lictor.domain.errors import LictorError
-from lictor.domain.services import ServiceDown
+from lictor.domain.services import ServiceDown, ServiceUse
 
 # The signal and the reason of the pause, and the kind of the probe's error at the run's end.
 EXTERNAL_SERVICE: Final = "external_service"
@@ -66,8 +67,13 @@ def unjudged(down: ServiceDown | None, *, passed: bool) -> ServiceDown | None:
     none of Lictor's own, nor one that went silent after a command that passed."""
     if down is None or not down.external:
         return None
-    found = unanswering(down, passed=passed, tree="", previous=None)
-    return None if found == "note" else down
+    noted = down.answered and down.after and passed
+    return None if noted else down
+
+
+def answering(uses: Sequence[ServiceUse]) -> tuple[str, ...]:
+    """The services Lictor doesn't start that answered some probe of these uses."""
+    return tuple(use.id for use in uses if use.probes > use.unanswered)
 
 
 def gravest(results: Sequence[Unanswering]) -> Unanswering:
@@ -110,6 +116,11 @@ class ExternalPause:
 
 
 def _went_silent(down: ServiceDown) -> str:
+    if not down.order:
+        return (
+            f"el servicio de fuera '{down.service}' respondía en esta misma verificación y ya no "
+            "responde; la orden siguiente no llegó a correr"
+        )
     how = "la orden falló" if down.after else "la orden siguiente no llegó a correr"
     return (
         f"el servicio de fuera '{down.service}' respondía antes de `{down.order}` y no después; "
@@ -208,21 +219,27 @@ def repeated_call(node: str, state: Mapping[str, object]) -> dict[str, object]:
     if node not in _CALLS or (node == "red_check" and state.get("driver_fresh") is False):
         return {}
     call, count = _CALLS[node]
-    told: dict[str, object] = {"resume_to": call}
-    counted = state.get(count) if count else None
-    if count and isinstance(counted, int):
-        told[count] = max(counted - 1, 0)
-    return told
+    if count is None:
+        return {"resume_to": call}
+    counted = state.get(count)
+    spent = {count: max(counted - 1, 0)} if isinstance(counted, int) else {}
+    return {"resume_to": call, **spent}
 
 
 def settle(
-    downs: Sequence[ServiceDown], tree: str, previous: Unanswered | None
+    downs: Sequence[ServiceDown],
+    tree: str,
+    previous: Unanswered | None,
+    heard: Collection[str],
 ) -> ExternalPause | str:
     """What the commands these services kept from being judged cost: the pause, or why the
     candidate fails, when it took the service down again.
 
-    The only way a verification decides it, an attempt's or the red check's.
+    `heard` are the services that answered an earlier session of this same verification: for them
+    a first probe without an answer isn't the machine's alone. The only way a verification decides
+    it, an attempt's or the red check's.
     """
+    downs = [replace(d, answered=True) if d.service in heard else d for d in downs]
     found = [unanswering(d, passed=False, tree=tree, previous=previous) for d in downs]
     result = gravest(found)
     down = downs[found.index(result)]

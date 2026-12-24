@@ -544,7 +544,7 @@ def _external_of(probe: AssertionProbe) -> dict[str, object]:
 
 def _silent_error(downs: Sequence[ServiceDown]) -> ProbeError:
     """Why nothing was judged: the machine's, and never a candidate's, since HEAD is probed."""
-    settled = settle(downs, "", None)
+    settled = settle(downs, "", None, ())
     pause = settled if isinstance(settled, ExternalPause) else ExternalPause(downs[0])
     return ProbeError(EXTERNAL_SERVICE, raise_it(pause.down.reason), True, pause)
 

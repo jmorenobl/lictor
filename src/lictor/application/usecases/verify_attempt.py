@@ -67,7 +67,13 @@ from lictor.domain.errors import (
     InternalLictorError,
     SpecError,
 )
-from lictor.domain.external_service import EXTERNAL_SERVICE, ExternalPause, Unanswered, settle
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    Unanswered,
+    answering,
+    settle,
+)
 from lictor.domain.failure_sign import reached_sign
 from lictor.domain.generated import changed_generated
 from lictor.domain.model import (
@@ -215,6 +221,9 @@ class VerifyAttemptRequest:
     unanswered: Unanswered | None = None
     fixed: FixRecord | None = None  # set by VerifyAttempt for the tree its one fix left (S71)
     attempt_tree: str = ""  # `tree` as it came, filled in by VerifyAttempt.execute
+    # The services Lictor doesn't start that answered an earlier session of this verification,
+    # filled in by VerifyAttempt too (0.39.0): only they can have been taken down by it.
+    heard: tuple[str, ...] = ()
     step_dir: Path | None = None  # filled in by VerifyAttempt.execute
     tree_dir: Path | None = None  # filled in by VerifyAttempt.execute
 
@@ -360,7 +369,8 @@ class VerifyAttempt:
             return replace(self._fail(req, changed), services=result.services)
         collateral = collateral_greens(result.scenario_results, req.collateral_candidates, scenario)
         waits = merged_waits(req.person_waits, waits_found(result.controls))
-        proved, waited_uses = self._prove_waited(req, candidate, collateral, waits)
+        after = replace(req, heard=(*req.heard, *answering(result.services)))
+        proved, waited_uses = self._prove_waited(after, candidate, collateral, waits)
         # The second run's services are this verification's too, also when it rejects (0.38.3).
         result = replace(result, services=merge_uses(result.services, waited_uses))
         if isinstance(proved, VerifyResult):
@@ -427,7 +437,7 @@ class VerifyAttempt:
         """What a verification tells when a service Lictor doesn't start kept a command from
         being judged (0.39.0): a pause nobody pays, or the attempt's failure if it was already
         paused for leaving that service silent."""
-        settled = settle(downs, req.attempt_tree, req.unanswered)
+        settled = settle(downs, req.attempt_tree, req.unanswered, req.heard)
         found = _Failure(
             EXTERNAL_SERVICE if isinstance(settled, ExternalPause) else ACCEPTANCE_ID,
             downs[0].reason if isinstance(settled, ExternalPause) else settled,
@@ -515,7 +525,8 @@ class VerifyAttempt:
         record = self._judge_fix(req, candidate, applied, record, fix_dir)
         if record.discarded is not None:
             return _with_fix(failed, record)
-        fixed = self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+        again = replace(req, tree=applied, heard=answering(failed.services))
+        fixed = self._verify_fixed(again, scenario, record, step_dir)
         # The first verification's services ran too, though the fixed one decides (0.38.3).
         return replace(fixed, services=merge_uses(failed.services, fixed.services))
 

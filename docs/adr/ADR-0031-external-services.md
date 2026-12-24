@@ -31,7 +31,7 @@ Lictor can't know what such a service executes. It can know whether it answers.
 4. **Its silence is the machine's, and who pays depends on whether it had answered**
    (`unanswering`):
 
-   | It had answered in this session | When it is silent | The candidate | Result |
+   | It had answered in this verification | When it is silent | The candidate | Result |
    |:--|:--|:--|:--|
    | no | before a command | any | `pause`: 40, nobody pays |
    | yes | after a command that passed | any | `note`: it is counted, and the result stands |
@@ -45,14 +45,17 @@ Lictor can't know what such a service executes. It can know whether it answers.
    A red check opens one per run, some side by side. The run that takes the service down says
    `remember`, and the one that starts next finds it down and says `pause`. Were the first one
    read to win, a driver that takes it down each time would never pay. For the same reason a
-   silenced run doesn't cut its batch.
+   silenced run doesn't cut its batch. And a service that answered an earlier session of the same
+   verification had answered (`answering`): the acceptance that passes and takes it down is told
+   by the next session, the second run of what waits, the one after Lictor's fix or the red's.
 6. **A pause repeats the verification, not the call.** The run goes on at the same node over the
    same tree, with what the last call had left. It isn't a rejection: it records none, spends no
    attempt and leaves nothing to repair. If git lost the tree, the call is repeated uncounted.
 7. **Outside an attempt it is 40**, "couldn't run": `doctor`, a run's start, the controls of the
-   run's end and the observation of the entry points before them (ADR-0029), `check` and `register`, but only when nothing else fails. With a failure of the
+   run's end, `check` and `register`, but only when nothing else fails. With a failure of the
    project's own the code is the one that failure had. A service of Lictor's that doesn't start is
-   still the project's to fix, with 10.
+   still the project's to fix, with 10. The observation of the entry points at the run's end isn't
+   among them: it only informs, so one kept untold is a `problem` and the run goes on (ADR-0029).
 8. **The journal names it**: `external`, with its ids, in `verify.finished`, `driver.measured`,
    `scenario.green` and `scenario.asserted`. There is no trailer: `acceptance.needs` and
    `services` are in the `lictor.json` of the same commit, which already says it.

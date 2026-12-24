@@ -1,5 +1,7 @@
 """What a service Lictor doesn't start costs when it doesn't answer, and whom (0.39.0, ADR-0031)."""
 
+from dataclasses import replace
+
 import pytest
 
 from lictor.domain.external_service import (
@@ -9,6 +11,7 @@ from lictor.domain.external_service import (
     PauseSubject,
     Unanswered,
     Unanswering,
+    answering,
     gravest,
     greens_with_external,
     left_unanswering,
@@ -19,7 +22,7 @@ from lictor.domain.external_service import (
     unanswering,
     unjudged,
 )
-from lictor.domain.services import ServiceDown, service_not_answering
+from lictor.domain.services import ServiceDown, ServiceUse, service_not_answering
 
 REASON = service_not_answering("app", 10, "conexión rechazada")
 BEFORE = ServiceDown("app", REASON, external=True)
@@ -78,16 +81,55 @@ def test_only_an_external_service_keeps_an_order_from_being_judged() -> None:
 
 
 def test_the_first_silence_pauses_and_the_second_fails_the_same_tree() -> None:
-    assert settle([BEFORE], "t1", SAME) == ExternalPause(BEFORE)
-    assert settle([FAILED], "t1", None) == ExternalPause(FAILED, SAME)
-    assert settle([FAILED], "", None) == ExternalPause(FAILED, Unanswered("app", ""))
-    assert settle([FAILED], "t1", SAME) == left_unanswering(FAILED)
+    assert settle([BEFORE], "t1", SAME, ()) == ExternalPause(BEFORE)
+    assert settle([FAILED], "t1", None, ()) == ExternalPause(FAILED, SAME)
+    assert settle([FAILED], "", None, ()) == ExternalPause(FAILED, Unanswered("app", ""))
+    assert settle([FAILED], "t1", SAME, ()) == left_unanswering(FAILED)
 
 
 def test_runs_at_once_are_settled_by_the_one_that_saw_it_fall() -> None:
     """P3-1: the run that starts once it is down would pause for ever, and nobody would pay."""
-    assert settle([BEFORE, FAILED], "t1", None) == ExternalPause(FAILED, SAME)
-    assert settle([BEFORE, FAILED], "t1", SAME) == left_unanswering(FAILED)
+    assert settle([BEFORE, FAILED], "t1", None, ()) == ExternalPause(FAILED, SAME)
+    assert settle([BEFORE, FAILED], "t1", SAME, ()) == left_unanswering(FAILED)
+
+
+def test_one_heard_earlier_in_the_verification_had_answered() -> None:
+    """O3 of P3: the session that asks next never heard it, but the verification did."""
+    heard = replace(BEFORE, answered=True)
+
+    assert settle([BEFORE], "t1", None, ("app",)) == ExternalPause(heard, SAME)
+    assert settle([BEFORE], "t1", SAME, ("app",)) == left_unanswering(heard)
+    assert settle([BEFORE], "t1", SAME, ("otro",)) == ExternalPause(BEFORE)
+    assert settle([FAILED], "t1", None, ("app",)) == ExternalPause(FAILED, SAME)
+
+
+def test_only_a_service_that_answered_some_probe_was_heard() -> None:
+    uses = [
+        ServiceUse("app", probes=2, unanswered=1),
+        ServiceUse("otra", probes=1, unanswered=1),
+        ServiceUse("db", starts=1),
+        ServiceUse("cola", probes=1),
+    ]
+
+    assert answering(uses) == ("app", "cola")
+
+
+def test_the_error_of_several_silences_tells_the_first() -> None:
+    error = ExternalServiceDownError([BEFORE, ServiceDown("otra", "calla", external=True)])
+
+    assert str(error) == BEFORE.reason
+    assert [down.service for down in error.downs] == ["app", "otra"]
+
+
+def test_a_pause_for_one_heard_in_another_session_names_no_order() -> None:
+    heard = replace(BEFORE, answered=True)
+
+    told = ExternalPause(heard, SAME).text(pause_subject("verify", "ORG-003"))
+
+    assert told.startswith(
+        "Ejecución detenida: el servicio de fuera 'app' respondía en esta misma verificación y ya "
+        "no responde; la orden siguiente no llegó a correr. El intento de ORG-003 pudo tirarlo."
+    )
 
 
 def test_what_the_state_keeps_comes_back() -> None:

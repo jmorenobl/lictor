@@ -28,10 +28,13 @@ from lictor.application.usecases.assert_scenarios import (
     ProbeError,
     ProbeRequest,
 )
+from lictor.application.usecases.check_project import CheckProjectResult, ControlFailure
+from lictor.application.usecases.check_working_tree import CheckWorkingTree, CheckWorkingTreeResult
 from lictor.cli import app
 from lictor.domain.assertion import NO_TERMINAL_REFUSED, YES_REFUSED, ProbedTest
 from lictor.domain.errors import ConfigError, RunInProgressError
 from lictor.domain.rules import ANCHOR_FORMAT
+from lictor.domain.services import ServiceDown, service_not_answering
 
 runner = CliRunner()
 
@@ -1349,3 +1352,23 @@ def test_a_runs_end_knows_what_its_branch_holds_and_whether_retire_can_remove_it
         False,
     )
     assert plain is None
+
+
+@pytest.mark.parametrize(("broken", "code"), [(False, 40), (True, 10)])
+def test_check_without_its_service_from_outside_exits_40_unless_something_else_fails(
+    project: Path, monkeypatch: pytest.MonkeyPatch, broken: bool, code: int
+) -> None:
+    """0.39.0 (ADR-0031): what couldn't be judged is no failure of the project's."""
+    down = ServiceDown("app", service_not_answering("app", 10, "rechazada"), external=True)
+    silent = ControlFailure("acceptance", "block", "no se ejecutó")
+    own = [ControlFailure("lint", "block", "mal")] if broken else []
+    checked = CheckProjectResult(ok=False, failures=(*own, silent), external={"acceptance": down})
+    monkeypatch.setattr(
+        CheckWorkingTree, "execute", lambda _self, _req: CheckWorkingTreeResult("HEAD", checked)
+    )
+
+    result = runner.invoke(app, ["check", "--cwd", str(project)])
+
+    assert result.exit_code == code, result.output
+    told = "No se pudo juzgar acceptance: el servicio de fuera 'app' no responde" in result.stderr
+    assert told is not broken

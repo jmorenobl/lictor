@@ -4421,3 +4421,87 @@ def test_a_silent_service_never_cuts_the_runs_beside_it() -> None:
 
     assert _stops_at(plan, done(ServiceDown("db", "murió"))) is True
     assert _stops_at(plan, done(silent)) is False
+
+
+def _passes_then_catches() -> dict[str, tuple[str, int]]:
+    """With the first constant everything passes; the second one is caught."""
+    passed = _suite(_case_xml("test_iva_001"), _case_xml("test_iva_002"))
+    caught = _suite(_case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002", "assertion"))
+    return {
+        "raise NotImplementedError": (_suite(_RED), 1),
+        "return None": (passed, 0),
+        "return True": (caught, 1),
+    }
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_run_that_passes_and_takes_it_down_is_heard_by_the_next(
+    tmp_path: Path, again: bool
+) -> None:
+    """Each run of the red is a session of its own: the one that asks next never heard the
+    service, but the red did (O3 of P3)."""
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, _passes_then_catches(), acceptance_needs=("app",), tree="driver-tree"
+    )
+    app = _outside(use_case, silent_after=2)
+    seen = Unanswered("app", "driver-tree")
+
+    result = use_case.execute(replace(request, unanswered=seen if again else None))
+
+    assert app.probes[:4] == [True, True, True, False]
+    assert not any(app.probes[4:])
+    assert result.ok is False
+    if again:
+        assert _rejection(event_log).data["reason"] == "servicio"
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen
+        assert _events(event_log, "lictor.driver.rejected.v1") == []
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_one_heard_before_the_measures_is_still_heard_by_the_controls(
+    tmp_path: Path, again: bool
+) -> None:
+    """The measures' event takes the uses told so far with it, not what the red heard."""
+    needy = CommandControl("lint", "L1", "lint", "exit-code", needs=("app",))
+    use_case, request, event_log, _, _ = _outside_check(tmp_path, controls=[needy])
+    app = _outside(use_case)
+    probe = app.run
+    use_case.environment.runner = MagicMock()
+
+    def falls_at_the_controls(cmd: Sequence[str], *args: Any, **kwargs: Any) -> CommandOutput:
+        if _events(event_log, "lictor.driver.measured.v1"):
+            app.up = False
+        return probe(cmd, *args, **kwargs)
+
+    use_case.environment.runner.run.side_effect = falls_at_the_controls
+    seen = Unanswered("app", "driver-tree")
+
+    result = use_case.execute(replace(request, unanswered=seen if again else None))
+
+    if again:
+        assert _rejection(event_log).data["reason"] == "servicio"
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen
+
+
+def test_a_silent_service_the_drivers_controls_need_pauses_and_rejects_nothing(
+    tmp_path: Path,
+) -> None:
+    needy = CommandControl("lint", "L1", "lint", "exit-code", needs=("app",))
+    use_case, request, event_log, spec_source, _ = _outside_check(
+        tmp_path, acceptance_needs=(), controls=[needy]
+    )
+    app = _outside(use_case)
+    app.up = False
+
+    result = use_case.execute(request)
+
+    assert app.probes, "only the control asks for it"
+    assert (result.ok, result.failed_at) == (False, "external_service")
+    assert result.external_pause is not None
+    assert result.external_pause.remember is None
+    assert _events(event_log, "lictor.driver.rejected.v1") == []
+    spec_source.write_seal.assert_not_called()
