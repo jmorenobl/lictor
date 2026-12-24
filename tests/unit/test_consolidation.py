@@ -19,9 +19,11 @@ from lictor.domain.consolidation import (
     is_stop,
     outcome_text,
     previous_failure_text,
+    run_consolidation,
     run_target,
     stop_line,
     stop_text,
+    told_record,
     told_stop,
     work_since,
 )
@@ -419,3 +421,55 @@ def test_the_record_keeps_each_field_by_its_name() -> None:
     assert (data["attempt"], data["failed_at"], data["commit"]) == (3, "L0-alcance", "c")
     assert "open_error" not in data
     assert ConsolidationRecord(1, "applied", open_error="e").data()["open_error"] == "e"
+
+
+# What the terminal and the report tell, and what `run.finished` says (0.38.2, H8 of P7)
+
+
+@pytest.mark.parametrize(
+    ("data", "told"),
+    [
+        ({"outcome": "stopped", "stopped": "nothing", "attempt": 0}, False),
+        ({"outcome": "stopped", "stopped": "no_measures", "attempt": 0}, False),
+        ({"outcome": "stopped", "stopped": "unmeasured", "attempt": 0}, False),
+        ({"outcome": "stopped", "stopped": "budget", "attempt": 0}, True),
+        ({"outcome": "stopped", "stopped": "nothing", "attempt": 1}, True),
+        ({"outcome": "stopped", "stopped": "spent", "attempt": 2}, True),
+        ({"outcome": "stopped", "stopped": "nothing", "attempt": "1"}, False),
+        ({"outcome": "stopped", "stopped": "nothing"}, False),
+        ({"outcome": "applied", "attempt": 1}, True),
+        ({"outcome": "discarded", "attempt": 1}, True),
+        ({"outcome": "unchanged", "attempt": 2, "stopped": "unchanged"}, True),
+        ({"attempt": 0}, True),
+    ],
+)
+def test_a_stop_before_any_attempt_is_recorded_and_told_only_for_the_budget(
+    data: dict[str, object], told: bool
+) -> None:
+    """The journal keeps every stop; the terminal and the report say nothing of a consolidation
+    the run never needed."""
+    assert told_record(data) is told
+
+
+@pytest.mark.parametrize(
+    ("outcome", "on", "said"),
+    [
+        ("nothing", True, "nothing"),
+        ("no_measures", True, "no_measures"),
+        ("unmeasured", True, "unmeasured"),
+        ("spent", True, "spent"),
+        ("budget", True, "budget"),
+        ("closed_none", True, "done"),
+        ("closed_unmeasured", True, "done"),
+        ("unchanged", True, "done"),
+        (None, True, "not_reached"),
+        ("applied", True, "not_reached"),
+        ("discarded", True, "not_reached"),
+        ("nothing", False, "off"),
+        (None, False, "off"),
+    ],
+)
+def test_the_runs_end_says_how_the_consolidation_ended(
+    outcome: object, on: bool, said: str
+) -> None:
+    assert run_consolidation(outcome, on=on) == said

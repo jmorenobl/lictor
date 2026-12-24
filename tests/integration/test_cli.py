@@ -111,8 +111,11 @@ def test_cli_doctor_exits_40_when_the_executor_is_not_ready(
     assert "⚠ Skill de Lictor:" in result.output
     assert "ejecuta `lictor skill`" in result.output
     assert (
-        "⚠ Momento de los controles: Controles que solo corren en `lictor check`: "
-        "unit, coverage y suite." in result.output
+        "✓ Momento de los controles: suite solo corre en `lictor check`, como lo declara el "
+        "perfil" in result.output
+    )
+    assert (
+        "unit y coverage solo corren en `lictor check`, como dice tu lictor.json" in result.output
     )
     # 0.37.0: the project's instructions are its harness's; no review of them is asked for.
     assert "Reglas del proyecto" not in result.output

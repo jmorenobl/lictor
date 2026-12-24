@@ -87,6 +87,7 @@ from lictor.domain.model import (
     TurnLimits,
 )
 from lictor.domain.progress import node_text
+from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
 from lictor.domain.services import Service
@@ -671,6 +672,23 @@ def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Pa
     finished = next(e for e in events if e.type == "lictor.run.finished.v1")
     assert finished.data["reason"] == final["exit_reason"]
     assert "conventions" not in started.data
+    # Nothing measured the driver's prompt: the start says nothing of it (0.38.2).
+    assert "driver_prompt_measure" not in started.data
+
+
+def test_a_run_keeps_what_its_start_measured_of_the_drivers_prompt(tmp_path: Path) -> None:
+    """0.38.2, H4a of P7: the measure of the run's own HEAD, not a `doctor` before it."""
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    context.preconditions.driver_prompt = lambda: "x" * 30
+    context.preconditions.prompt_budget = PromptBudget(200_000, "opus")
+
+    _run_to_the_end(context, "20261113-100000-0009")
+
+    events = context.event_log.events(run_id="20261113-100000-0009")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert started.data["driver_prompt_measure"] == {"bytes": 30, "tokens": 10, "window": 200_000}
 
 
 def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
@@ -1413,6 +1431,121 @@ def test_with_the_consolidation_off_the_run_still_says_what_stays_open(tmp_path:
     assert "consolidation" not in executor.calls
     assert _journal_data(tmp_path, "lictor.run.consolidated.v1") == []
     assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in final["exit_reason"]
+
+
+# How the consolidation ended, always in the journal (0.38.2, H8 of P7).
+
+
+def _consolidating_unmeasured(tmp_path: Path, executor: FakeExecutor) -> GraphContext:
+    """The consolidation on, with no control that measures the code."""
+    context = _setup_test_environment(tmp_path, executor)
+    vcs, log, clock, spec = context.vcs, context.event_log, context.clock, context.spec_source
+    return replace(
+        context,
+        refactor_scenario=RefactorScenario(vcs, executor, spec, log, clock),
+        commit_refactor=CommitRefactor(vcs, log, clock),
+        consolidate_run=ConsolidateRun(vcs, executor, spec, log, clock),
+        commit_consolidation=CommitConsolidation(vcs, log, clock),
+        consolidation_attempts=2,
+        build_report=BuildReport(log),
+    )
+
+
+def _out_of_scope_once(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+    if task.role == "refactor" and sid is None and count == 1:
+        (task.cwd / "src" / "iva.py").write_text("# fuera del alcance\n", encoding="utf-8")
+    return None
+
+
+def _over_budget_at_the_last(holder: list[GraphContext]) -> Any:
+    def effect(task: AgentTask, sid: str | None, count: int) -> AgentStatus | None:
+        if task.role == "implement" and sid == "IVA-002":
+            holder[0].invocation.begin(-100.0, holder[0].clock.now())
+        return None
+
+    return effect
+
+
+def _ending(tmp_path: Path, cause: str) -> GraphContext:
+    """A run whose consolidation ends by `cause`."""
+    if cause == "nothing":
+        return _consolidating(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    if cause == "no_measures":
+        return _consolidating_unmeasured(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    if cause == "spent":
+        executor = FakeExecutor(files_to_write=_DEAD, effect=_out_of_scope_once)
+        return _consolidating(tmp_path, executor, attempts=1)
+    if cause == "budget":
+        holder: list[GraphContext] = []
+        executor = FakeExecutor(files_to_write=_DEAD, effect=_over_budget_at_the_last(holder))
+        context = replace(_consolidating(tmp_path, executor), budget=Budget(cost_usd=1.0))
+        holder.append(context)
+        return context
+    if cause == "done":
+        files = {**_DEAD, "consolidation": {"src/otro.py": "X = 1\n"}}
+        return _consolidating(tmp_path, FakeExecutor(files_to_write=files))
+    assert cause == "off"
+    return _consolidating(tmp_path, FakeExecutor(files_to_write=_DEAD), attempts=0)
+
+
+@pytest.mark.parametrize(
+    ("cause", "records", "told"),
+    [
+        ("nothing", [("stopped", 0, "nothing")], False),
+        ("no_measures", [("stopped", 0, "no_measures")], False),
+        ("spent", [("discarded", 1, None), ("stopped", 1, "spent")], True),
+        ("budget", [("stopped", 0, "budget")], True),
+        ("done", [("applied", 1, "closed_none")], True),
+        ("off", [], False),
+    ],
+)
+def test_the_journal_always_says_how_the_consolidation_ended(
+    tmp_path: Path, cause: str, records: list[tuple[str, int, str | None]], told: bool
+) -> None:
+    """Every stop goes to the journal, the one a run never needed too; the report and the
+    terminal tell it as before, and `run.finished` sums it up."""
+    run_id = "20261217-100000-0001"
+
+    final = _run_to_the_end(_ending(tmp_path, cause), run_id)
+
+    assert final["exit_code"] == 0, final.get("exit_reason")
+    consolidated = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert [(d["outcome"], d["attempt"], d["stopped"]) for d in consolidated] == records
+    [finished] = _journal_data(tmp_path, "lictor.run.finished.v1")
+    assert finished["consolidation"] == cause
+    report = (tmp_path / ".lictor" / "report.md").read_text(encoding="utf-8")
+    assert ("## Consolidación" in report) is told
+
+
+def test_a_consolidation_that_cant_measure_head_records_why(tmp_path: Path) -> None:
+    """Without HEAD's measures the consolidation stops as unmeasured, recorded before any call."""
+    context = _consolidating(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    nodes = _GraphNodes(context)
+    state = cast(GraphState, {"run_id": "20261217-100000-0002", "api_base": "a" * 40})
+
+    stopped = nodes.consolidate(state)
+    ended = nodes._finish(cast(GraphState, {**state, **stopped}), 0, "Hecho.", report=False)
+
+    assert stopped["consolidation_outcome"] == "unmeasured"
+    [record] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
+    assert (record["outcome"], record["attempt"], record["stopped"]) == ("stopped", 0, "unmeasured")
+    assert record["open"] is None
+    [finished] = _journal_data(tmp_path, "lictor.run.finished.v1")
+    assert finished["consolidation"] == "unmeasured"
+    assert "Consolidación" not in ended["exit_reason"]
+
+
+def test_a_run_that_ends_before_its_consolidation_says_it_never_reached_it(
+    tmp_path: Path,
+) -> None:
+    context = _consolidating(tmp_path, FakeExecutor(files_to_write=GOOD_FILES))
+    state = cast(GraphState, {"run_id": "20261217-100000-0003", "status": {}})
+
+    _GraphNodes(context)._finish(state, 40, "Sin entorno.", report=False)
+
+    assert _journal_data(tmp_path, "lictor.run.consolidated.v1") == []
+    [finished] = _journal_data(tmp_path, "lictor.run.finished.v1")
+    assert finished["consolidation"] == "not_reached"
 
 
 def test_graph_mode_cheat(tmp_path: Path) -> None:
@@ -4418,6 +4551,41 @@ def test_an_applied_consolidation_is_followed_by_the_probe_on_its_new_head(
     assert _interrupts(graph, config) == ["awaiting_assertion"]
     assert _last_message(tmp_path).startswith("refactor: consolidar el diseño del trabajo")
     assert paused["assertion_probe"]["head"] == context.vcs.get_head_sha()
+
+
+def test_a_resume_at_the_assertion_records_the_consolidations_stop_once(tmp_path: Path) -> None:
+    """0.38.2, H8 of P7: the stop goes to the journal once per run, the resume after the pause
+    at the end of the run included."""
+    graph, config, context, executor = _left_to_assert(tmp_path)
+    vcs, log, clock, spec = context.vcs, context.event_log, context.clock, context.spec_source
+    structure = CommandControl("structure", "L1", "estructura {out}", "structure", mode="measure")
+    context = replace(
+        context,
+        controls=[*context.controls, structure],
+        code_paths=CodePaths(("src/",)),
+        refactor_scenario=RefactorScenario(vcs, executor, spec, log, clock),
+        commit_refactor=CommitRefactor(vcs, log, clock),
+        consolidate_run=ConsolidateRun(vcs, executor, spec, log, clock),
+        commit_consolidation=CommitConsolidation(vcs, log, clock),
+        consolidation_attempts=2,
+    )
+    context.verify_attempt.environment = PlainEnvironment(_StructureRunner(tmp_path))
+    graph = create_graph(
+        context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "resumed.sqlite")
+    )
+
+    _start(graph, config, _ASSERT_RUN)
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    answer = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "terminal"}
+    final = graph.invoke(Command(resume=answer), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert "consolidation" not in executor.calls
+    [stopped] = _assertion_events(context, "lictor.run.consolidated.v1")
+    assert (stopped.data["outcome"], stopped.data["attempt"]) == ("stopped", 0)
+    assert stopped.data["stopped"] == "nothing"
+    finished = _assertion_events(context, "lictor.run.finished.v1")
+    assert [event.data["consolidation"] for event in finished] == ["nothing"] * len(finished)
 
 
 class _RewritingHook(FakeExecutor):

@@ -612,3 +612,80 @@ def test_a_call_of_the_first_control_masks_only_the_same_call() -> None:
     changed = _case("failure", trace="0:ll:k1.k2,1:aa:x2.y1")
 
     assert reached_the_interface(changed, first, again)
+
+
+# The facts each judgment keeps, and the masks of the first control (mutation margin, 0.38.2).
+
+
+def _counted(control: TestCaseResult) -> TestCaseResult:
+    """The control with values, one unread and one extracted without being taken."""
+    return replace(
+        control,
+        properties={
+            **control.properties,
+            "lictor.gherkin.values": "3",
+            "lictor.gherkin.unread": json.dumps([["el total es 12", "total", "12"]]),
+            "lictor.gherkin.unreceived": "2",
+        },
+    )
+
+
+def test_the_judged_facts_keep_what_the_control_alone_says() -> None:
+    control = _counted(CONTROL)
+    runs = {(mode, n): CAUGHT for mode in MODES for n in to_change(control)}
+    expected = (3, (StepValue("el total es 12", "total", "12"),), 2)
+
+    judged = gherkin_facts(control, _again(control), runs, MODES, DRIVER)
+    alone = static_facts(control)
+
+    assert (judged.values, judged.unread, judged.unreceived) == expected
+    assert (alone.values, alone.unread, alone.unreceived) == expected
+
+
+def test_the_first_control_masks_what_changes_by_itself_in_a_judged_value() -> None:
+    """The second control is the base, the first masks: an argument that is other in each of the
+    three runs changed by itself, and the value caught is read, not an input."""
+    control = _case(trace="1:aa:x1.t0", alterable="0")
+    again = _case(trace="1:aa:x1.t1")
+    caught = _case(
+        "failure", trace="1:aa:x1.t2", altered=True, kind="assertion", step="then", frame=OWN
+    )
+
+    facts = gherkin_facts(control, {0: again}, {(m, 0): caught for m in MODES}, MODES, DRIVER)
+
+    assert (facts.read, facts.inputs) == ((0,), ())
+    assert value_outcome(caught, control, again, DRIVER) == "cazado"
+    assert facts.place == OWN  # no line reported: the file alone
+
+
+def test_an_assertion_outside_the_driver_or_an_error_inside_it_is_no_catch() -> None:
+    outside = _case(
+        "failure", trace=TRACE, altered=True, kind="assertion", step="then", frame="src/p.py"
+    )
+    inside = _case("failure", trace=TRACE, altered=True, kind="error", step="then", frame=OWN)
+
+    assert value_outcome(outside, CONTROL, None, DRIVER) == "error"
+    assert value_outcome(inside, CONTROL, None, DRIVER) == "error"
+
+
+@pytest.mark.parametrize(
+    ("trace", "reached"),
+    [
+        ("1:aa", True),  # no argument where both controls had one: another call
+        ("1:aa:x2.t2", True),  # the first argument changed with the value
+        ("1:aa:x1.t2", False),  # only the one that changes by itself
+    ],
+)
+def test_each_argument_of_a_call_is_compared_apart(trace: str, reached: bool) -> None:
+    control = _case(trace="1:aa:x1.t0")
+    again = _case(trace="1:aa:x1.t1")
+
+    assert reached_the_interface(_case(trace=trace), control, again) is reached
+
+
+def test_a_call_without_arguments_is_another_call_than_one_with_an_argument() -> None:
+    control = _case(trace="1:aa:t0")
+    again = _case(trace="1:aa:t1")
+
+    assert reached_the_interface(_case(trace="1:aa"), control, again)
+    assert not reached_the_interface(_case(trace="1:aa:t2"), control, again)

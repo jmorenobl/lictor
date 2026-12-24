@@ -1,12 +1,24 @@
 """The survey's report read into facts: what each command and CI step says, and why a report is
 refused, naming the field that can't be what the survey wrote."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from lictor.domain.reports import InvalidReport
-from lictor.domain.survey import SurveyedCi, SurveyedCommand, SurveyReport, survey_report
+from lictor.domain.survey import (
+    CodeUser,
+    DeclaredCommand,
+    LaunchedProgram,
+    ProjectImport,
+    SurveyedCi,
+    SurveyedCommand,
+    SurveyedTests,
+    SurveyReport,
+    declared_reach,
+    survey_report,
+)
 
 BASE: dict[str, Any] = {
     "code": {"dirs": ["src"], "modules": ["pkg"]},
@@ -139,3 +151,97 @@ def test_a_file_named_twice_is_refused_naming_each_repeated_path() -> None:
     assert survey_report({**BASE, "tests": files}) == InvalidReport(
         "el informe repite tests/a.py, tests/b.py"
     )
+
+
+# What `lictor.json` declares a command executes, laid over the survey (`executes`, 0.38.2).
+
+_PROGRAM = LaunchedProgram("python", "/env/bin/python", in_env=True)
+_MUTATION = SurveyedCommand(
+    "mutation", False, reason="python ejecuta otro programa", program=_PROGRAM
+)
+_UNIT = SurveyedCommand("unit", True, tests=True, paths=("tests/unit",))
+_USER = CodeUser("tests/unit/bench.py", (), (ProjectImport(1, "pkg"),))
+
+
+def _surveyed() -> SurveyReport:
+    return SurveyReport(
+        code_dirs=("src",),
+        modules=("pkg",),
+        commands=(_UNIT, _MUTATION),
+        tests=(
+            SurveyedTests("tests/unit/test_a.py", 2, ("unit",)),
+            SurveyedTests("tests/unit/deep/test_b.py", 1, ("unit",)),
+            SurveyedTests("tests/slow/test_c.py", 1),
+        ),
+        code_users=(_USER,),
+    )
+
+
+@pytest.mark.parametrize(
+    ("declared", "mutation", "run_by", "facts", "contradicted"),
+    [
+        # Nothing declared: the report as the survey wrote it.
+        ({}, _MUTATION, [("unit",), ("unit",), ()], (), ()),
+        (
+            {"mutation": ["tests/unit"]},
+            SurveyedCommand("mutation", True, tests=True, paths=("tests/unit",), program=_PROGRAM),
+            [("unit", "mutation"), ("unit", "mutation"), ()],
+            (DeclaredCommand("mutation", ("tests/unit",)),),
+            (),
+        ),
+        (
+            {"mutation": ["tests/slow", "tests/nada"]},
+            SurveyedCommand(
+                "mutation", True, tests=True, paths=("tests/slow", "tests/nada"), program=_PROGRAM
+            ),
+            [("unit",), ("unit",), ("mutation",)],
+            (DeclaredCommand("mutation", ("tests/slow", "tests/nada"), ("tests/nada",)),),
+            (),
+        ),
+        # `[]`: it runs no tests, so it only adds what it ran to «no control runs it».
+        (
+            {"mutation": []},
+            SurveyedCommand("mutation", True, program=_PROGRAM),
+            [("unit",), ("unit",), ()],
+            (DeclaredCommand("mutation", ()),),
+            (),
+        ),
+        # `"."`, written on purpose: every test.
+        (
+            {"mutation": ["."]},
+            SurveyedCommand("mutation", True, tests=True, paths=(".",), program=_PROGRAM),
+            [("unit", "mutation"), ("unit", "mutation"), ("mutation",)],
+            (DeclaredCommand("mutation", (".",)),),
+            (),
+        ),
+        # The survey reads `unit`: its reading wins, untouched, and the id is told.
+        ({"unit": ["tests/slow"]}, _MUTATION, [("unit",), ("unit",), ()], (), ("unit",)),
+        # An id the survey wasn't asked about: ignored.
+        ({"otro": ["tests"]}, _MUTATION, [("unit",), ("unit",), ()], (), ()),
+    ],
+)
+def test_what_lictor_json_declares_completes_only_what_the_survey_couldnt_read(
+    declared: dict[str, list[str]],
+    mutation: SurveyedCommand,
+    run_by: list[tuple[str, ...]],
+    facts: tuple[DeclaredCommand, ...],
+    contradicted: tuple[str, ...],
+) -> None:
+    report = declared_reach(_surveyed(), declared)
+
+    assert report.commands == (_UNIT, mutation)
+    assert [t.run_by for t in report.tests] == run_by
+    assert report.declared == facts
+    assert report.contradicted == contradicted
+    # A command of tests reads no file that uses the code: a declaration never silences one.
+    assert report.code_users == (_USER,)
+
+
+def test_a_declaration_never_names_a_command_twice() -> None:
+    surveyed = _surveyed()
+    named = replace(surveyed, tests=(SurveyedTests("tests/unit/test_a.py", 1, ("mutation",)),))
+
+    report = declared_reach(named, {"mutation": ["tests"]})
+
+    assert [t.run_by for t in report.tests] == [("mutation",)]
+    assert declared_reach(surveyed, {}) is surveyed

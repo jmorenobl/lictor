@@ -33,7 +33,7 @@ from lictor.domain.basic_stub_proof import (
     driver_exempt_note,
     unchecked_text,
 )
-from lictor.domain.blind_spots import blind_spot_lines
+from lictor.domain.blind_spots import blind_spot_lines, declared_lines
 from lictor.domain.complexity import describe_over
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
@@ -42,7 +42,12 @@ from lictor.domain.conflict_pause import (
     HeldScenarios,
     decision_clause,
 )
-from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
+from lictor.domain.consolidation import (
+    CONSOLIDATED,
+    CONSOLIDATION,
+    consolidation_lines,
+    told_record,
+)
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
@@ -763,9 +768,11 @@ def _blind_spot_section(info: dict[str, Any]) -> list[str]:
     spots = info["blind_spots"]
     if spots is None:
         return ["- *No se miró al empezar el run.*"]
-    return [f"- {line}" for line in spots] or [
+    told = [f"- {line}" for line in spots] or [
         "- *Nada: algún control ve cada test y cada fichero que usa el código.*"
     ]
+    # What lictor.json declares a command executes, always, so it never passes for read (0.38.2).
+    return [*told, *(f"- {line}" for line in info.get("declared", []))]
 
 
 def _compared_api(recorded: RecordedControl) -> RecordedApi | None:
@@ -1715,6 +1722,7 @@ class BuildReport:
             if isinstance(c, dict)
         ]
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
+        info["declared"] = declared_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
         info["unattended_start"] = unattended_start(ev.data.get("assertion"))
         info["person_tests"].started(ev.data)
@@ -1924,7 +1932,10 @@ class BuildReport:
 
     @staticmethod
     def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
-        """An attempt of the consolidation, or why it stopped (0.36.0)."""
+        """An attempt of the consolidation, or why it stopped (0.36.0); a stop before any
+        attempt only by the budget, as the terminal (0.38.2)."""
+        if not told_record(ev.data):
+            return
         info["consolidation"]["lines"].extend(consolidation_lines(ev.data))
         # The reasons it declared, which «Diseño» tells after the refactors' (0.36.0).
         for finding in findings_of(ev.data.get("open")) or ():

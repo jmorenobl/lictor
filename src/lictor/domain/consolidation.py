@@ -161,10 +161,46 @@ def is_stop(outcome: object) -> bool:
     return isinstance(outcome, str) and outcome in STOPS
 
 
-def told_stop(stop: ConsolidationStop, attempt: int) -> bool:
-    """Whether a stop decided before a call is told: after an attempt, or by the budget. A run
-    with nothing open says nothing of a consolidation it never needed."""
+def told_stop(stop: object, attempt: int) -> bool:
+    """Whether the terminal and the report tell a stop decided before a call: after an attempt,
+    or by the budget. A run with nothing open says nothing there of a consolidation it never
+    needed; the journal keeps it all the same (0.38.2)."""
     return attempt > 0 or stop == "budget"
+
+
+def told_record(data: Mapping[str, object]) -> bool:
+    """Whether the terminal and the report tell a `run.consolidated`: every attempt, and a stop
+    when `told_stop` tells it."""
+    if data.get("outcome") != "stopped":
+        return True
+    attempt = data.get("attempt")
+    return told_stop(data.get("stopped"), attempt if isinstance(attempt, int) else 0)
+
+
+# How the run's consolidation ended, as `run.finished` tells it (0.38.2, H8 of P7): one of the
+# stops decided before a call; `done`, its last attempt ended it; `off`, `lictor.json` turns it
+# off; `not_reached`, the run ended before it stopped.
+RunConsolidation = Literal[
+    "nothing", "no_measures", "unmeasured", "spent", "budget", "done", "off", "not_reached"
+]
+# The stops `consolidation_stop` decides before a call, which `run.finished` names as they are;
+# the rest come from an attempt's own result.
+_CALL_STOPS: Final[Mapping[str, RunConsolidation]] = {
+    "nothing": "nothing",
+    "no_measures": "no_measures",
+    "unmeasured": "unmeasured",
+    "spent": "spent",
+    "budget": "budget",
+}
+
+
+def run_consolidation(outcome: object, *, on: bool) -> RunConsolidation:
+    """How the run's consolidation ended, from the state's `consolidation_outcome`."""
+    if not on:
+        return "off"
+    if not is_stop(outcome):
+        return "not_reached"
+    return _CALL_STOPS.get(str(outcome), "done")
 
 
 BUDGET_STOP_TEXT: Final[str] = "Consolidación detenida por presupuesto."

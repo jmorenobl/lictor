@@ -263,6 +263,7 @@ def test_what_the_subagents_and_hooks_did_goes_with_the_call_when_there_is_any()
         ),
         hooks=(HookRuns("PreToolUse:Bash", 3, 1),),
         context_at_start=21_000,
+        context_window=1_000_000,
     )
 
     data = _call(DECL, result)
@@ -286,7 +287,14 @@ def test_what_the_subagents_and_hooks_did_goes_with_the_call_when_there_is_any()
     }
     assert data["hooks"] == {"PreToolUse:Bash": {"runs": 3, "rewrote": 1}}
     assert data["context_at_start"] == 21_000
+    assert data["context_window"] == 1_000_000
     assert "backgrounded" not in data
+
+
+def test_a_call_that_declared_no_window_keeps_none() -> None:
+    data = _call(DECL, _result(context_at_start=21_000))
+
+    assert "context_window" not in data
 
 
 # The terminal
@@ -699,4 +707,96 @@ def test_an_account_whose_skills_arent_counted_has_none() -> None:
 
     assert "- De la cuenta (no entra en el hash): plugins `p`, servidores ninguno, 0 skills" in (
         found
+    )
+
+
+# What the context weighs (H4c and H5 of P7, 0.38.2)
+
+_MEASURE = {"bytes": 147_276, "tokens": 49_092, "window": 200_000}
+
+
+def _context_report(
+    role: str, start: dict[str, object] | None = None, **first: object
+) -> list[str]:
+    report = HarnessReport()
+    for data in [start] if start is not None else []:
+        report.run_started(data)
+    report.finished("primera", role, _finished(harness=declaration_record(DECL), **first))
+    return [
+        line for line in report.lines() if "Contexto" in line or "prompt" in line or "resto" in line
+    ]
+
+
+def test_the_context_at_start_goes_against_the_window_and_the_rest_is_the_harnesss() -> None:
+    lines = _context_report(
+        "driver",
+        {"driver_prompt_measure": _MEASURE},
+        context_at_start=83_859,
+        context_window=1_000_000,
+    )
+
+    assert lines == [
+        "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)",
+        "- El prompt del driver, medido al empezar el run en su peor caso y con las "
+        "instrucciones del proyecto: unos 49092 tokens",
+        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
+        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
+        "los esquemas de los MCP",
+    ]
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor"])
+def test_a_first_call_that_isnt_a_drivers_gives_no_rest(role: str) -> None:
+    """The measure is of the driver's prompt: against another call's context it says nothing."""
+    lines = _context_report(role, {"driver_prompt_measure": _MEASURE}, context_at_start=83_859)
+
+    assert lines == [
+        "- Contexto al empezar: 83859 tokens",
+        "- El prompt del driver, medido al empezar el run en su peor caso y con las "
+        "instrucciones del proyecto: unos 49092 tokens",
+    ]
+
+
+@pytest.mark.parametrize(("context", "told"), [(49_092, False), (49_093, True), (0, False)])
+def test_the_rest_is_told_only_when_the_context_passes_the_measure(
+    context: int, told: bool
+) -> None:
+    lines = _context_report("driver", {"driver_prompt_measure": _MEASURE}, context_at_start=context)
+
+    assert any(line.startswith("- El resto, unos 1 o más") for line in lines) is told
+    assert any(line.startswith("- El resto") for line in lines) is told
+
+
+def test_without_a_measure_the_context_goes_alone() -> None:
+    """A run whose scenarios didn't load measured nothing; a journal before 0.38.2 neither."""
+    assert _context_report("driver", {}, context_at_start=21_000, context_window=200_000) == [
+        "- Contexto al empezar: 21000 tokens de 200000 (lo que declara el backend)"
+    ]
+    assert _context_report("driver", None, context_at_start=21_000) == [
+        "- Contexto al empezar: 21000 tokens"
+    ]
+
+
+def test_the_first_starts_measure_is_the_one_kept() -> None:
+    """A resumed run starts again: the measure before its first call is the first one."""
+    report = HarnessReport()
+    report.run_started({"driver_prompt_measure": _MEASURE})
+    report.run_started({"driver_prompt_measure": {**_MEASURE, "tokens": 7}})
+    report.run_started({})
+
+    assert report.prompt_measure is not None
+    assert report.prompt_measure.tokens == 49_092
+
+
+def test_the_window_and_the_role_are_the_first_calls() -> None:
+    report = HarnessReport()
+    first = _finished(harness=declaration_record(DECL), context_at_start=10, context_window=5)
+    later = _finished(harness=declaration_record(DECL), context_at_start=20, context_window=9)
+    report.finished("a", "driver", first)
+    report.finished("b", "implement", later)
+
+    assert (report.context_at_start, report.context_window, report.first_role) == (
+        10,
+        5,
+        "driver",
     )

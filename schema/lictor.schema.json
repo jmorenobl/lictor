@@ -445,6 +445,14 @@
           "default": null,
           "description": "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el informe lo cuenta. Solo `lictor check`, con el trabajo cerrado, ejecuta otra vez lo que pasa de él y falla si las dos ejecuciones pasan. Menor que timeout_s, que es lo único que corta: al menos el doble de la mediana que da report.md.",
           "title": "Budget S"
+        },
+        "executes": {
+          "description": "Las rutas de los tests que ejecuta el comando de este control, cuando el análisis del perfil no sabe leerlo: con ellas, lo que los controles no ven se juzga también para esos tests. Lista vacía: no ejecuta tests. Solo en un control que ejecuta y cuyo comando el perfil no lee.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Executes",
+          "type": "array"
         }
       },
       "required": [

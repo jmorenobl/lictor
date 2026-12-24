@@ -274,13 +274,14 @@ jobs:
   # and its tests: 16 680 on 2026-12-08, cut at 900 s whole; two shards took 464 and 475 s on
   # 2026-12-15, and a change of the 0.36.0 took one to 807 s and cut the other. With the 0.38.0
   # (22 800 mutants) two of three took 399 and 403 s and the third, on a slower runner (`lscpu`),
-  # 737 s: there are four. Each shard is its own control of lictor.json (`mutation-<n>`,
-  # `scripts/mutation_score.py --shard <n>/4`), with the same `min_score` over its own mutants;
+  # 737 s: there were four. With the 0.38.1 two of four took 627 and 609 s: there are five.
+  # Each shard is its own control of lictor.json (`mutation-<n>`,
+  # `scripts/mutation_score.py --shard <n>/5`), with the same `min_score` over its own mutants;
   # `test_the_ci_runs_each_mutation_shard_once` holds them with this matrix. Each shard must stay
   # well under its 900 s `timeout_s`: add a shard when one passes about 600 s, rather than raising
   # the cut.
   mutation:
-    name: Mutación (parte ${{ matrix.shard }} de 4)
+    name: Mutación (parte ${{ matrix.shard }} de 5)
     needs: changes
     if: needs.changes.outputs.suite != 'false' && needs.changes.outputs.layer == 'pr'
     runs-on: ubuntu-24.04
@@ -288,7 +289,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       # The whole history, like the self-verification: `check` has never run on a shallow clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

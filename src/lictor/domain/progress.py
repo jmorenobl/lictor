@@ -36,6 +36,7 @@ from lictor.domain.consolidation import (
     closed_text,
     outcome_text,
     stop_text,
+    told_record,
 )
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.declared_conflict import (
@@ -804,6 +805,8 @@ class RunProgress:
     def _consolidated(self, event: Event) -> list[str]:
         """An attempt of the consolidation at the end of the run, or why it stopped (0.36.0)."""
         outcome, attempt = event.data.get("outcome"), event.data.get("attempt")
+        if not told_record(event.data):
+            return []
         if outcome == "stopped":
             return [f"{CONSOLIDATION_OWNER}: terminada, {stop_text(event.data.get('stopped'))}."]
         spend = self._refactor_spend.get(CONSOLIDATION_OWNER, Spend())

@@ -14,6 +14,7 @@ from lictor.domain.api import (
     IMPLEMENTER_API,
     NAMED,
     ApiBase,
+    UnresolvedBase,
     all_breaks,
     api_breaks,
     api_report,
@@ -26,8 +27,11 @@ from lictor.domain.api import (
     created_names,
     describe_api,
     is_accepted,
+    missing_base,
     named_breaks,
+    no_common_base,
     param_breaks,
+    reference_name_problem,
 )
 from lictor.domain.controls import CommandControl
 from lictor.domain.model import Event
@@ -956,3 +960,59 @@ def test_the_driver_created_the_names_its_parent_lacked() -> None:
 def test_a_side_that_couldnt_be_measured_names_nothing() -> None:
     assert created_names("la medida no dejó informe", ApiReport((_s("p.f"),))) is None
     assert created_names(ApiReport(()), "roto") is None
+
+
+# The lines of the breaks, and the base a person writes (mutation margin, 0.38.2).
+
+
+def test_named_breaks_names_every_break_with_none_and_counts_the_rest_otherwise() -> None:
+    breaks = [ApiBreak(f"p.f{i}", "removed", detail="d") for i in range(3)]
+
+    assert named_breaks(breaks, None) == ["- `p.f0`: d", "- `p.f1`: d", "- `p.f2`: d"]
+    assert named_breaks(breaks, 1) == ["- `p.f0`: d", "- y 2 más"]
+
+
+@pytest.mark.parametrize("ref", ["origin/main", "main", "v1.2.0", "release/0.38.2", "a.b/c"])
+def test_a_reference_git_could_name_has_no_problem(ref: str) -> None:
+    assert reference_name_problem(ref) is None
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "",
+        "-main",
+        "/main",
+        "main/",
+        "main.",
+        "main.lock",
+        "a..b",
+        "main@{1}",
+        "a//b",
+        "a b",
+        "a~1",
+        "a^",
+        "a:b",
+        "a?",
+        "a*",
+        "a[b",
+        "a\\b",
+    ],
+)
+def test_a_reference_git_would_misread_says_why(ref: str) -> None:
+    assert reference_name_problem(ref) == (
+        f"«{ref}» no vale como base de la API: escribe el nombre de una rama o una etiqueta, "
+        "como `origin/main`."
+    )
+
+
+def test_an_unresolved_base_says_what_to_do_about_it() -> None:
+    assert missing_base("origin/x") == UnresolvedBase(
+        "La base de la API, «origin/x», no es ningún commit de este repositorio: corrige "
+        "`api.base` en lictor.json, o trae esa rama (`git fetch`)."
+    )
+    assert no_common_base("origin/x") == UnresolvedBase(
+        "Lo verificado no comparte ningún antepasado con la base de la API, «origin/x», en este "
+        "repositorio. Suele ser un clon superficial: trae más historia con "
+        "`git fetch --deepen=<n>` o `git fetch --unshallow`."
+    )
