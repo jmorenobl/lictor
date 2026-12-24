@@ -118,6 +118,7 @@ from lictor.domain.rules import (
     forbidden_paths,
     guidance_conflicts,
     missing_executables,
+    missing_inherit_warnings,
     path_within,
     project_unstarted,
     retired_text,
@@ -131,6 +132,7 @@ from lictor.domain.services import (
     ServiceDown,
     ServiceUse,
     head_service_failed,
+    merge_uses,
     needed_ids,
     service_programs,
     service_warnings,
@@ -157,6 +159,7 @@ type HeadReader = Callable[[str], str | None]
 EnvironmentCheck = Literal["run", "throwaway", "kept", "none"]
 UNCONFIGURED = "no comprobado: la configuración no carga"
 DEPENDENCIES = "Dependencias de la verificación"
+INHERITED = "Variables heredadas"
 BLIND_SPOTS = "Lo que los controles no ven"
 CI_TESTS = "Tests de la CI"
 SCENARIO_ORDER = "Orden de los escenarios"
@@ -256,6 +259,8 @@ class PreconditionsReport:
     harness_paths: HarnessPaths | None = None
     # What the driver's prompt measured at its worst, which `run.started` keeps (0.38.2).
     prompt_measure: PromptMeasure | None = None
+    # What the services did on HEAD, with its controls and in their probe (0.38.3).
+    services: tuple[ServiceUse, ...] = ()
 
     @property
     def problems(self) -> list[PreconditionProblem]:
@@ -265,6 +270,11 @@ class PreconditionsReport:
     def dependency_warnings(self) -> tuple[str, ...]:
         """What «Dependencias de la verificación» warned of, which a new run tells too."""
         return tuple(w for c in self.checks if c.name == DEPENDENCIES for w in c.warnings)
+
+    @property
+    def inherit_warnings(self) -> tuple[str, ...]:
+        """What «Variables heredadas» warned of, which a new run tells too (0.38.3)."""
+        return tuple(w for c in self.checks if c.name == INHERITED for w in c.warnings)
 
     @property
     def person_waits(self) -> tuple[WaitingTest, ...]:
@@ -281,10 +291,14 @@ def _ignored_allow(harness: ProjectHarness | None) -> dict[str, int]:
     return ignored_allow_record(harness) if harness is not None else {}
 
 
-# What checking on the environment just built gives: its checks, the blind spots, and HEAD's API
-# against its base.
+# What checking on the environment just built gives: its checks, the blind spots, HEAD's API
+# against its base, the level of proof, and what the services did.
 type _Contract = tuple[
-    list[PreconditionCheck], BlindSpots | None, ApiComparison | None, ProofLevel | None
+    list[PreconditionCheck],
+    BlindSpots | None,
+    ApiComparison | None,
+    ProofLevel | None,
+    tuple[ServiceUse, ...],
 ]
 
 
@@ -413,7 +427,8 @@ class CheckPreconditions:
         )
         if self.services:
             checks.append(self._services(environment, has_commits=has_commits))
-        built, spots, api_start, proof = self._environment(
+        checks.extend(_inherited(environment))
+        built, spots, api_start, proof, uses = self._environment(
             environment, req, checks, scratch_ok=not scratch.problems, has_commits=has_commits
         )
         checks.extend(built)
@@ -426,6 +441,7 @@ class CheckPreconditions:
             _ignored_allow(harness),
             paths,
             measure,
+            services=uses,
         )
 
     def _harness_checks(
@@ -744,14 +760,15 @@ class CheckPreconditions:
 
     def _probe_services(
         self, environment: VerificationEnvironment, survey_dir: Path, uses: Sequence[ServiceUse]
-    ) -> PreconditionCheck | None:
+    ) -> tuple[PreconditionCheck | None, tuple[ServiceUse, ...]]:
         """Start and stop once on HEAD each service some command needs that the controls there
         neither started nor saw fail (D6): one that doesn't start makes the first red impossible.
+        With the check, what the services did in it (0.38.3).
         """
         tried = [use.id for use in uses if use.starts or use.broken]
         left = unprobed(tried, needed_ids(self.service_consumers, self.services))
         if not left:
-            return None
+            return None, ()
         evidence = survey_dir / PROBE_ID
         shutil.rmtree(evidence, ignore_errors=True)
         evidence.mkdir(parents=True)
@@ -770,7 +787,7 @@ class CheckPreconditions:
         ]
         if snapshot.changes:
             problems.append(PreconditionProblem("config", head_tampered(snapshot.changes)))
-        return PreconditionCheck(SERVICES, tuple(problems))
+        return PreconditionCheck(SERVICES, tuple(problems)), session.uses
 
     def _identity(self) -> PreconditionCheck:
         try:
@@ -850,6 +867,7 @@ class CheckPreconditions:
                 None,
                 None,
                 proof,
+                (),
             )
         try:
             if req.environment == "run":
@@ -869,7 +887,7 @@ class CheckPreconditions:
             failed = PreconditionCheck(name, (PreconditionProblem("environment", str(err)),))
             unchecked = self._unchecked(req, "no comprobado: el entorno no se pudo construir")
             checks, proof = self._level(req, None)
-            return [failed, *unchecked, *checks], None, None, proof
+            return [failed, *unchecked, *checks], None, None, proof, ()
 
     @staticmethod
     def _why_not_built(
@@ -907,13 +925,14 @@ class CheckPreconditions:
 
     def _built(self, environment: VerificationEnvironment, req: PreconditionsRequest) -> _Contract:
         """The start contract on the environment just built, its controls on HEAD, and HEAD's API
-        against its base."""
+        against its base; with what the services of those controls and of their probe did."""
         checks, spots = self._start_contract(environment, req)
         if req.survey_dir is None:
-            return checks, spots, None, None
+            return checks, spots, None, None, ()
         head, uses = self._head_controls(environment, req, req.survey_dir)
         checks.extend(head)
-        if (probed := self._probe_services(environment, req.survey_dir, uses)) is not None:
+        probed, probe_uses = self._probe_services(environment, req.survey_dir, uses)
+        if probed is not None:
             checks.append(probed)
         api_start = None
         if self.api is not None and self.api.ref is not None:
@@ -922,7 +941,7 @@ class CheckPreconditions:
             )
             checks.append(api_check)
         level, proof = self._level(req, environment.installed_plugins)
-        return [*checks, *level], spots, api_start, proof
+        return [*checks, *level], spots, api_start, proof, merge_uses(uses, probe_uses)
 
     def _level(
         self, req: PreconditionsRequest, installed: Sequence[str] | None
@@ -1172,6 +1191,16 @@ class CheckPreconditions:
             return []
         warning = module_names_warning(surveyed, self.module_names_advice)
         return [] if warning is None else [PreconditionCheck(MODULE_NAMES, warnings=(warning,))]
+
+
+def _inherited(environment: VerificationEnvironment) -> list[PreconditionCheck]:
+    """Whether what `lictor.json` asks to inherit is exported (0.38.3): a warning, never a
+    problem, since a variable may be optional; no check when the person asked for nothing."""
+    spec = environment.spec
+    if not (spec.asked_inherit or spec.asked_prepare_inherit):
+        return []
+    warnings = missing_inherit_warnings(environment.missing_inherit())
+    return [PreconditionCheck(INHERITED, warnings=warnings)]
 
 
 def _unseen_check(skipped: str, contradicted: Sequence[PreconditionProblem]) -> PreconditionCheck:

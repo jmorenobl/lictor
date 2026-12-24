@@ -128,6 +128,8 @@ def test_every_line_it_rewrote_is_told_by_the_base_alone() -> None:
     (event,) = _events(event_log)
     assert event.data["rewritten"]["work"] == {"src/a.py": [[4, 4]]}
     assert event.data["rewritten"]["prior"] == {"src/a.py": [[9, 9]]}
+    # Nobody asked the scenarios of the commit before the base: it isn't said to have none.
+    assert "unowned" not in event.data["rewritten"]
 
 
 def test_what_it_rewrote_that_cant_be_read_is_told_and_the_attempt_stays() -> None:

@@ -352,6 +352,24 @@ def test_a_service_forced_at_the_runs_end_is_told_before_its_controls() -> None:
     assert _lines(RunProgress(), _event("run.verified", controls={})) == []
 
 
+def test_a_service_in_trouble_at_the_start_is_told_with_it() -> None:
+    """F1b (0.38.3): the controls on HEAD and the probe start services too; a stop that left
+    processes alive is a measure, for the report alone."""
+    services = {
+        "db": {"starts": 1, "forced_stops": 1},
+        "api": {"starts": 1, "survivor_stops": 1},
+        "cola": {"starts": 1, "died": 2},
+    }
+
+    before = _lines(RunProgress(), _event("run.started"))
+
+    assert _lines(RunProgress(), _event("run.started", services=services)) == [
+        *before,
+        "⚠ El servicio 'db': paradas forzadas 1",
+        "⚠ El servicio 'cola': muertes 2",
+    ]
+
+
 def test_collateral_greens_go_on_one_line_once_they_end() -> None:
     progress = RunProgress()
 
@@ -1415,6 +1433,30 @@ def test_a_green_warns_of_what_it_rewrote_before_the_base_and_of_the_conflicts_o
     ]
 
 
+@pytest.mark.parametrize(
+    ("owners", "told"),
+    [
+        ((), "de 1 commit sin escenario"),
+        (("ORG-002",), "de ORG-002 y de 1 commit sin escenario"),
+    ],
+)
+def test_a_green_counts_the_commits_without_a_scenario_it_rewrote(
+    owners: tuple[str, ...], told: str
+) -> None:
+    rewritten = Rewritten(
+        prior={"a.py": (LineSpan(4, 4),)},
+        base="2" * 40,
+        owners=owners,
+        unowned=(("7" * 40, "fix: a mano"),),
+    ).record()
+
+    lines = _lines(RunProgress(), _event("scenario.green", "A-001", attempt=1, rewritten=rewritten))
+
+    assert lines[1:] == [
+        f"⚠ A-001 reescribió código anterior a este run (base `222222222222`), {told}: `a.py` 4."
+    ]
+
+
 def test_a_green_or_a_refactor_whose_rewritten_code_couldnt_be_read_says_so() -> None:
     """M3 of the code review of 0.32.0: the step stands, and the terminal says what's missing."""
     unread = unreadable("b" * 40, None, RuntimeError("sin git")).record()
@@ -2282,3 +2324,13 @@ def test_a_stop_the_run_never_needed_is_recorded_but_not_told(
     event = _event("run.consolidated", attempt=attempt, outcome="stopped", stopped=stopped)
 
     assert RunProgress().observe(event) == said
+
+
+def test_the_start_tells_what_it_was_asked_to_inherit_and_is_missing() -> None:
+    lines = _lines(RunProgress(), _event("run.started", inherit=["Falta A.", 3, "Falta B."]))
+
+    assert lines == [
+        "Entorno de verificación listo.",
+        "⚠ Variables heredadas: Falta A.",
+        "⚠ Variables heredadas: Falta B.",
+    ]

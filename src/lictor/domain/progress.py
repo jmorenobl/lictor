@@ -628,11 +628,14 @@ class RunProgress:
                 for line in (dependencies if isinstance(dependencies, list) else [])
                 if isinstance(line, str)
             ),
+            *_inherit_lines(event.data.get("inherit")),
             *(
                 f"⚠ Lo que los controles no ven: {line}"
                 for line in blind_spot_lines(event.data.get("blind_spots")) or []
             ),
             *(f"⚠ {PROMPT_CHECK}: {line}" for line in _strings(event.data.get("driver_prompt"))),
+            # What the services of the start did that a person should hear (0.38.3).
+            *_service_lines(event.data.get("services")),
         ]
 
     def _verify_finished(self, event: Event) -> list[str]:
@@ -1299,10 +1302,20 @@ def _line(line: str | None) -> list[str]:
     return [line] if line else []
 
 
+def _service_lines(record: object) -> list[str]:
+    """A ⚠ line for each service of an event's record that a person should hear of."""
+    return [f"⚠ {line}" for line in service_troubles(uses_from_record(record))]
+
+
 def _unattended_lines(start: str) -> list[str]:
     """The line that says the start's commit allows an assertion without a terminal (0.38.2);
     none without it."""
     return [unattended_line(start)] if start else []
+
+
+def _inherit_lines(value: object) -> list[str]:
+    """What a run was asked to inherit and nobody exported, as its start warned (0.38.3)."""
+    return [f"⚠ Variables heredadas: {line}" for line in _strings(value)]
 
 
 def _strings(value: object) -> list[str]:

@@ -239,6 +239,18 @@ def test_a_directory_of_the_base_gets_its_permissions_back(
     assert stat.S_IMODE(pkg.stat().st_mode) & 0o200
 
 
+def _freeze_marks(monkeypatch: pytest.MonkeyPatch, path: Path) -> os.stat_result:
+    """From now on `path` shows the marks it has, whatever is written to it."""
+    frozen = os.lstat(path)
+    real = clean_turns._lstat
+
+    def coarse(asked: str | Path) -> os.stat_result:
+        return frozen if Path(asked) == path else real(asked)
+
+    monkeypatch.setattr(clean_turns, "_lstat", coarse)
+    return frozen
+
+
 def test_a_rewrite_its_time_cant_tell_is_seen_by_its_content(
     clone: tuple[ExportedClone, _Counting], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -246,18 +258,31 @@ def test_a_rewrite_its_time_cant_tell_is_seen_by_its_content(
     base's tick moves nothing: the base keeps its content and compares it (git's racily clean)."""
     exported, vcs = clone
     mod = exported.tree / "src" / "pkg" / "mod.py"
-    frozen = os.lstat(mod)
-    real = clean_turns._lstat
-
-    def coarse(path: str | Path) -> os.stat_result:
-        return frozen if Path(path) == mod else real(path)
-
-    monkeypatch.setattr(clean_turns, "_lstat", coarse)
+    frozen = _freeze_marks(monkeypatch, mod)
     monkeypatch.setattr(clean_turns, "_instant", lambda near: frozen.st_ctime_ns)
     turns = CleanTurns(vcs, exported)
     mod.write_text("VALUE = 9\n", encoding="utf-8")
 
     left = _turn(turns)
+
+    assert left.restored == ("src/pkg/mod.py",)
+    assert mod.read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_what_came_back_and_is_rewritten_in_the_same_tick_is_seen_by_its_content(
+    clone: tuple[ExportedClone, _Counting], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a restore brought back is always compared by content: the next command may rewrite
+    it, with the same size, within the tick it came back in."""
+    exported, vcs = clone
+    mod = exported.tree / "src" / "pkg" / "mod.py"
+    turns = CleanTurns(vcs, exported)
+    mod.write_text("VALUE = 2\n", encoding="utf-8")
+    assert _turn(turns).restored == ("src/pkg/mod.py",)
+    _freeze_marks(monkeypatch, mod)
+    mod.write_text("VALUE = 9\n", encoding="utf-8")
+
+    left = _turn(turns, "segunda")
 
     assert left.restored == ("src/pkg/mod.py",)
     assert mod.read_text(encoding="utf-8") == "VALUE = 1\n"
@@ -320,6 +345,22 @@ def test_the_clones_git_comes_back_too(clone: tuple[ExportedClone, _Counting]) -
     assert _git(tree, "rev-parse", "HEAD") == head
     assert any(path.startswith(".git/") for path in left.left_behind)
     assert left.restored == ()
+
+
+def test_a_file_of_the_clones_git_gets_its_mode_back(
+    clone: tuple[ExportedClone, _Counting],
+) -> None:
+    """Its bytes are the same: only its permissions tell that a command changed it."""
+    exported, vcs = clone
+    config = exported.tree / ".git" / "config"
+    data, mode = config.read_bytes(), stat.S_IMODE(config.stat().st_mode)
+    turns = CleanTurns(vcs, exported)
+    config.chmod(mode ^ 0o100)
+
+    _turn(turns)
+
+    assert stat.S_IMODE(config.stat().st_mode) == mode
+    assert config.read_bytes() == data
 
 
 def test_a_lost_object_brings_the_whole_git_back(clone: tuple[ExportedClone, _Counting]) -> None:

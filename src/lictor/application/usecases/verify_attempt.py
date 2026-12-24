@@ -141,7 +141,13 @@ from lictor.domain.rules import (
     suppressions_not_moved,
 )
 from lictor.domain.scratch import ScratchArea
-from lictor.domain.services import Consumer, ServiceDown, service_unavailable
+from lictor.domain.services import (
+    Consumer,
+    ServiceDown,
+    ServiceUse,
+    merge_uses,
+    service_unavailable,
+)
 from lictor.domain.verdicts import (
     Crashed,
     Execution,
@@ -347,20 +353,22 @@ class VerifyAttempt:
         # The commands above run project code, which can reach the environment as well.
         env_problem = self._environment_problem(req)
         if env_problem:
-            return self._fail(
-                req,
-                _Failure(
-                    "L0-entorno",
-                    env_problem,
-                    controls=result.controls,
-                    acceptance=result.acceptance,
-                ),
+            changed = _Failure(
+                "L0-entorno", env_problem, controls=result.controls, acceptance=result.acceptance
             )
+            return replace(self._fail(req, changed), services=result.services)
         collateral = collateral_greens(result.scenario_results, req.collateral_candidates, scenario)
         waits = merged_waits(req.person_waits, waits_found(result.controls))
-        proved = self._prove_waited(req, candidate, collateral, waits)
+        proved, waited_uses = self._prove_waited(req, candidate, collateral, waits)
+        # The second run's services are this verification's too, also when it rejects (0.38.3).
+        result = replace(result, services=merge_uses(result.services, waited_uses))
         if isinstance(proved, VerifyResult):
-            return replace(proved, controls=result.controls, acceptance=result.acceptance)
+            return replace(
+                proved,
+                controls=result.controls,
+                acceptance=result.acceptance,
+                services=result.services,
+            )
         if proved is not None:
             collateral = list(proved.proved) + [c for c in collateral if c not in proved.candidates]
             waits = without_scenarios(waits, proved.proved)
@@ -426,12 +434,13 @@ class VerifyAttempt:
         candidate: Candidate,
         collateral: Sequence[str],
         waits: Sequence[WaitingTest],
-    ) -> WaitedProof | VerifyResult | None:
+    ) -> tuple[WaitedProof | VerifyResult | None, tuple[ServiceUse, ...]]:
         """Run the blocking controls again for the collaterals a person's test waits for
         (ADR-0026, point 3): what it holds stays pending. What its tests say never fails the
-        attempt; a change of the state or of the environment does. None: nothing ran again."""
+        attempt; a change of the state or of the environment does. None: nothing ran again.
+        With it, what the services of that run did."""
         if req.waits is None or not collateral:
-            return None
+            return None, ()
         outcome = self.waited.prove(
             WaitedRequest(
                 run_id=req.run_id,
@@ -444,8 +453,9 @@ class VerifyAttempt:
             )
         )
         if outcome.failed_at is not None:
-            return self._fail(req, _Failure(outcome.failed_at, outcome.reason))
-        return outcome.proof if outcome.proof.passes else None
+            failed = self._fail(req, _Failure(outcome.failed_at, outcome.reason))
+            return failed, outcome.services
+        return outcome.proof if outcome.proof.passes else None, outcome.services
 
     def _fix(
         self, req: VerifyAttemptRequest, scenario: str, candidate: Candidate, failed: VerifyResult
@@ -476,13 +486,16 @@ class VerifyAttempt:
                 "L0-estado", describe_tampering(applied.changes), controls=failed.controls
             )
             discarded = replace(record, discarded=STATE_TAMPERED.lower())
-            return _with_fix(self._fail(replace(req, step_dir=fix_dir), tampering), discarded)
+            stopped = self._fail(replace(req, step_dir=fix_dir), tampering)
+            return _with_fix(replace(stopped, services=failed.services), discarded)
         if isinstance(applied, _FixFailed):
             return _with_fix(failed, replace(record, discarded=applied.reason))
         record = self._judge_fix(req, candidate, applied, record, fix_dir)
         if record.discarded is not None:
             return _with_fix(failed, record)
-        return self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+        fixed = self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+        # The first verification's services ran too, though the fixed one decides (0.38.3).
+        return replace(fixed, services=merge_uses(failed.services, fixed.services))
 
     def _verify_fixed(
         self, req: VerifyAttemptRequest, scenario: str, record: FixRecord, step_dir: Path
