@@ -7,6 +7,7 @@ of `test_cli_conflict.py`; the repro cases prove the same end to end.
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,8 @@ from typer.testing import CliRunner
 from lictor import cli
 from lictor.application.events import new_event
 from lictor.application.spec_history import GreenRecord
+from lictor.application.usecases.assert_scenarios import AssertionProbe
+from lictor.application.usecases.register_scenarios import RegistrationPlan
 from lictor.domain.assertion import (
     AGENT_NOTE,
     ASSERTION_DECIDED,
@@ -29,8 +32,10 @@ from lictor.domain.assertion import (
     YES_REFUSED,
     AssertionDecision,
     Delegation,
+    ProbedTest,
     confirmation_refusal,
     decided_record,
+    terminal_only_text,
 )
 from lictor.domain.conflict_pause import Decision
 from lictor.domain.declared_conflict import (
@@ -773,14 +778,17 @@ def test_the_checkouts_head_is_read_only_from_a_linked_worktree(tmp_path: Path) 
     assert cli._checkout_head(checkout) == ""
 
 
-class _Registering:
-    """`register_scenarios` with one scenario left to assert: what it registers is recorded."""
+# A scenario anyone the person delegated may assert, and one only a terminal does (0.39.0).
+KINDS = {"U": "no_interface_impostor", "T": "interface_final:pasa_con_otro_valor"}
 
-    def __init__(self) -> None:
-        self.executed: list[str] = []
-        self.plan_given = SimpleNamespace(
-            problems=(), proved=[], unproved=["U"], statements=lambda: ["U, afirmado"]
-        )
+
+class _Registering:
+    """`register_scenarios` with scenarios left to assert: what it registers is recorded."""
+
+    def __init__(self, asked: str = "U") -> None:
+        self.executed: list[tuple[list[str], str]] = []
+        tests = {kind: ProbedTest(kind, "unproved", KINDS[kind], f"test_{kind}") for kind in asked}
+        self.plan_given = RegistrationPlan(AssertionProbe(HEAD, tests, notes=("Lo que vio.",)), ANA)
 
     def plan(self, scenarios: list[str], run_id: str) -> Any:
         return self.plan_given
@@ -789,22 +797,17 @@ class _Registering:
         return None
 
     def execute(self, plan: Any, via: str) -> str:
-        self.executed.append(via)
+        self.executed.append((plan.unproved, via))
         return "e" * 40
 
 
-def test_register_reads_the_key_from_heads_commit_never_the_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _registers_with(
+    monkeypatch: pytest.MonkeyPatch,
+    registering: "_Registering",
+    unattended_at: Callable[[str], bool],
 ) -> None:
-    """A `lictor.json` git ignores, or one `git status` doesn't show, leaves a clean tree with the
-    key and HEAD without it: `--yes` is refused as in 0.38.1, and nothing is asserted (C2)."""
-    registering = _Registering()
-    read: list[str] = []
-
-    def unattended_at(rev: str) -> bool:
-        read.append(rev)
-        return False
-
+    """`register` on a project whose tree allows an assertion without a terminal, with no terminal
+    in the input: `unattended_at` says which commit does."""
     runtime = SimpleNamespace(
         config=SimpleNamespace(assertion=SimpleNamespace(unattended=True)),
         unattended_at=unattended_at,
@@ -819,6 +822,21 @@ def test_register_reads_the_key_from_heads_commit_never_the_tree(
     monkeypatch.setattr(cli, "exclusive_run", lambda *args: nullcontext())
     monkeypatch.setattr(cli, "_resumable_run", lambda graph, path: None)
     monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: False)))
+
+
+def test_register_reads_the_key_from_heads_commit_never_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `lictor.json` git ignores, or one `git status` doesn't show, leaves a clean tree with the
+    key and HEAD without it: `--yes` is refused as in 0.38.1, and nothing is asserted (C2)."""
+    registering = _Registering()
+    read: list[str] = []
+
+    def unattended_at(rev: str) -> bool:
+        read.append(rev)
+        return False
+
+    _registers_with(monkeypatch, registering, unattended_at)
 
     result = CliRunner().invoke(cli.app, ["register", "U", "--yes", "--cwd", str(tmp_path)])
 
@@ -844,3 +862,111 @@ def test_the_pause_for_a_service_from_outside_exits_40_and_names_it(
     [stop] = runtime.stops()
     assert (stop["pause"], stop["service"], stop["exit_code"]) == ("external_service", "app", 40)
     assert detail in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("asked", "code", "registered"),
+    [("U", 0, ["U"]), ("UT", 10, ["U"]), ("T", 10, [])],
+    ids=["none-held", "one-held", "only-the-held"],
+)
+def test_register_without_a_terminal_leaves_out_what_only_a_terminal_asserts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str,
+    code: int,
+    registered: list[str],
+) -> None:
+    """0.39.0: with HEAD allowing it the rest is registered, and the exit says one wasn't."""
+    registering = _Registering(asked)
+    _registers_with(monkeypatch, registering, lambda rev: rev == HEAD)
+
+    result = CliRunner().invoke(
+        cli.app, ["register", ",".join(asked), "--yes", "--cwd", str(tmp_path)]
+    )
+
+    assert result.exit_code == code
+    assert registering.executed == ([(registered, "unattended")] if registered else [])
+    assert result.stdout.startswith("Lo que vio.\n")
+    assert (terminal_only_text("T", "register") in result.stderr) is ("T" in asked)
+    assert "U no se afirma" not in result.stderr
+    assert ("Afirmados en" in result.stdout) is bool(registered)
+    assert "Aun así afirmas" not in result.stdout, "nobody asserts what the option leaves out"
+
+
+# B passes with other values of its scenario; C is any other a person may delegate.
+_ONLY_AT_A_TERMINAL = {
+    **PROBE,
+    "ids": {
+        **cast(dict[str, Any], PROBE["ids"]),
+        "B": {"test": "test_b", "outcome": "unproved", "kind": KINDS["T"]},
+    },
+}
+
+
+def test_the_option_asserts_the_rest_and_says_the_next_run_will_ask(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal
+) -> None:
+    """The first ending: something is asserted, so the pause closes without B."""
+    snapshot = _started(assertion_probe=_ONLY_AT_A_TERMINAL)
+
+    code, graph = _resume(_delegating(), tmp_path, snapshot, _assert(["B", "C"], yes=True))
+
+    assert (code, terminal.asked) == (0, 0)
+    [command] = graph.invoked
+    assert command.resume["asserted"] == ["C"]
+    assert command.resume["via"] == "unattended"
+    told = capsys.readouterr()
+    assert terminal_only_text("B", "closed") in told.err
+    assert "Quedan sin afirmar: B." in told.out
+    assert "la pausa sigue" not in told.err
+
+
+def test_the_option_with_nothing_else_to_assert_leaves_the_pause_as_it_was(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal
+) -> None:
+    """The second: 10, nothing written, and no empty decision nobody gave."""
+    runtime = _delegating()
+    snapshot = _started(assertion_probe=_ONLY_AT_A_TERMINAL)
+
+    code, graph = _resume(runtime, tmp_path, snapshot, _assert(["B"], yes=True))
+
+    assert (code, terminal.asked, graph.invoked) == (10, 0, [])
+    assert runtime.event_log.recorded == []
+    assert terminal_only_text("B", "paused") in capsys.readouterr().err
+
+
+def test_what_isnt_asserted_isnt_refused_either(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = _started(assertion_probe=_ONLY_AT_A_TERMINAL)
+
+    code, _ = _resume(_delegating(), tmp_path, snapshot, _assert(["C"], yes=True))
+
+    assert code == 0
+    assert "no se afirma sin terminal" not in capsys.readouterr().err
+
+
+def test_a_terminal_asserts_both_after_reading_the_fact_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal
+) -> None:
+    snapshot = _started(assertion_probe=_ONLY_AT_A_TERMINAL)
+
+    code, graph = _resume(_delegating(), tmp_path, snapshot, _assert(["B", "C"]))
+
+    assert (code, terminal.asked) == (0, 1)
+    assert graph.invoked[0].resume["asserted"] == ["B", "C"]
+    assert "- Con otro valor en lugar de cada valor de su escenario" in capsys.readouterr().out
+
+
+def test_the_journals_decision_without_a_terminal_on_such_a_test_is_asked_again(
+    tmp_path: Path, terminal: _Terminal
+) -> None:
+    decided = decided_record(AssertionDecision(("B",), ("C",), ANA, "unattended"), "h1", ["B", "C"])
+    runtime = _delegating()
+    runtime.event_log.append(new_event(runtime.clock, ASSERTION_DECIDED, "r1", data=decided))
+    snapshot = _started(assertion_probe=_ONLY_AT_A_TERMINAL)
+
+    code, graph = _resume(runtime, tmp_path, snapshot, _assert(["B"]))
+
+    assert (code, terminal.asked) == (0, 1)
+    assert graph.invoked[0].resume["via"] == "terminal"

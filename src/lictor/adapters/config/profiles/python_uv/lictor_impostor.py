@@ -34,6 +34,11 @@ In the control mode only, it also observes the entry points Lictor names (`entri
 step of the test the driver called each one, a function of the project or of a library. What watches
 a library's function only notes the call, and nothing else it reports changes with it (ADR-0029).
 
+In that mode too, an audit hook notes the connections opened and the processes launched while a step
+runs (ADR-0031): what each step kind opened from its own thread, and apart what other threads did.
+It says where to, never with which arguments, and not that the product was there: a test that opens
+a log's socket looks the same. It sees nothing a library in C opens.
+
 It runs in the same process as the code under test, which could see it and behave otherwise, as it
 could forge the whole report.
 """
@@ -85,6 +90,12 @@ TRACE = "lictor.interface.trace"  # each call of the driver's: its step, the fun
 ENTERED = "lictor.interface.entered"
 LAST_STEP = "lictor.interface.last_step"  # the index of the last step that began, -1 if none
 ENTRIES = "lictor.interface.entries"  # each entry point it was told, `id:state`
+# What the steps opened or launched, JSON `[step, how, where to]` each: from the step's own thread,
+# and from any other while the step ran (ADR-0031).
+LEFT = "lictor.interface.left"
+LEFT_OTHER = "lictor.interface.left_other"
+CONNECTED, LAUNCHED = "connect", "launch"
+_MOST_LEFT = 5  # how many places the report names of each kind of step
 STEPS = ("given", "when", "then")
 CONTROL = "control"
 MORE = "mas"  # one more: number + 1, one element more, the exception swallowed
@@ -349,6 +360,31 @@ def _returnable(value: Any) -> bool:
     return False
 
 
+def _program(path: Any) -> str:
+    """The name of a program, without its directory: its arguments may carry a secret."""
+    return (
+        os.path.basename(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else "?"
+    )
+
+
+def _address(address: Any) -> str:
+    """Where a socket connected: `host:port`, or the path of a local one."""
+    if isinstance(address, (str, bytes)):
+        return os.fsdecode(address).replace("\0", "@")
+    host, port = address[:2]
+    return f"[{host}]:{port}" if ":" in str(host) else f"{host}:{port}"
+
+
+# The audit events that open a connection or launch a process, and where each one goes.
+_DEPARTURES: dict[str, Callable[[Any], tuple[str, str]]] = {
+    "socket.connect": lambda args: (CONNECTED, _address(args[1])),
+    "subprocess.Popen": lambda args: (LAUNCHED, _program(args[0])),
+    "os.system": lambda args: (LAUNCHED, "sh"),
+    "os.exec": lambda args: (LAUNCHED, _program(args[0])),
+    "os.posix_spawn": lambda args: (LAUNCHED, _program(args[0])),
+}
+
+
 class _Impostor:
     """What one run of the acceptance was told: the mode, and where the boundary lies."""
 
@@ -401,6 +437,10 @@ class _Impostor:
         self.step_index = -1  # which step of the test is in progress, from 0
         self.step_thread: int | None = None  # the thread that runs the step in progress
         self.entered: dict[str, None] = {}  # the entries, each once, in order of appearance
+        # What the steps opened or launched, by property and step, each once and in order.
+        self.departures: dict[str, dict[str, dict[tuple[str, str], None]]] = {
+            name: {step: {} for step in STEPS} for name in (LEFT, LEFT_OTHER)
+        }
 
     def where(self) -> str | None:
         """The kind of step a call is made from; a fixture's setup is outside any step."""
@@ -409,6 +449,35 @@ class _Impostor:
     def in_step_thread(self) -> bool:
         """Whether this is the thread that runs the step in progress."""
         return self.step_thread == threading.get_ident()
+
+    def heard(self, event: str, args: Any) -> None:
+        """Note what a step opens or launches: a fixture's setup is outside any step.
+
+        An audit hook can't be taken out, hears everything the process does and, if it raised,
+        would stop what it heard.
+        """
+        if event not in _DEPARTURES:
+            return
+        step = self.where()
+        if step is None:
+            return
+        try:
+            found = _DEPARTURES[event](args)
+        except Exception:  # an address of a family it can't read: it says nothing of it
+            return
+        seen = self.departures[LEFT if self.in_step_thread() else LEFT_OTHER][step]
+        if len(seen) < _MOST_LEFT:
+            seen.setdefault(found)
+
+    def left(self) -> list[tuple[str, str]]:
+        """What the test's steps opened or launched, as the report keeps it; nothing from a run
+        that alters, which hears nothing."""
+        if self.mode != CONTROL:
+            return []
+        return [
+            (name, json.dumps([[step, *to] for step in STEPS for to in by_step[step]]))
+            for name, by_step in self.departures.items()
+        ]
 
     def note_entry(self, entry_id: str) -> None:
         """Note an entry for the step in progress, whatever thread or fixture makes it.
@@ -916,6 +985,8 @@ if IMPOSTOR is not None:
     # Before anything imports the code: a driver that imports a function keeps what it got.
     sys.meta_path.insert(0, _Finder(IMPOSTOR))
     IMPOSTOR.watch_loaded()  # for the same reason: before a test's setup would be too late
+    if IMPOSTOR.mode == CONTROL:
+        sys.addaudithook(IMPOSTOR.heard)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -985,6 +1056,7 @@ def pytest_runtest_makereport(
             props.append((f"{ENTRY}.{step}", ",".join(sorted(IMPOSTOR.entries[step]))))
         props.append((RAISED_AT, ",".join(map(str, IMPOSTOR.raised_at))))
         props.append((SWALLOWED_AT, ",".join(IMPOSTOR.swallowed_at)))
+        props.extend(IMPOSTOR.left())
         if IMPOSTOR.trace_on:
             props.append((TRACE, ",".join(IMPOSTOR.trace)))
             props.append((OPAQUE, str(IMPOSTOR.opaque_calls)))

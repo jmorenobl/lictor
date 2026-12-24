@@ -164,6 +164,9 @@ def test_an_unclassified_failure_is_named_as_such() -> None:
         ("a_la_interfaz", "no_llama", "rechazado"),
         # A command that passes without the stubs: never accepted unchecked.
         ("a_la_interfaz", "a_traves", "rechazado"),
+        # A test that leaves the process passes with a no-op too: the stubs still reject it.
+        ("a_la_interfaz", "fuera_del_proceso", "rechazado"),
+        ("a_la_interfaz", "pasa_con_otro_valor", "rechazado"),
         ("a_la_interfaz", "no_concluyente", "rechazado"),
         ("a_la_interfaz", None, "rechazado"),  # a profile without an impostor of the interface
         ("fuera_del_entonces", None, "rechazado"),

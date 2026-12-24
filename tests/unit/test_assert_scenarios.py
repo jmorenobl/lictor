@@ -25,6 +25,7 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.assertion import Asserter, ProbedTest
+from lictor.domain.departures import Departure
 from lictor.domain.driver_measures import (
     PROBE_BATCHES,
     PROBE_CROWDED,
@@ -32,12 +33,14 @@ from lictor.domain.driver_measures import (
     crowded_from_record,
 )
 from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep
+from lictor.domain.errors import UnattendedAssertionError
 from lictor.domain.external_service import ExternalServiceDownError, Unanswered
 from lictor.domain.interface_proof import (
     HANDED,
     ONLY_FROM_A_GIVEN,
     InterfaceImpostor,
     InterfaceProof,
+    out_of_process_note,
     unproved_reason,
 )
 from lictor.domain.model import Candidate, CommandOutput, TestCaseResult
@@ -588,3 +591,38 @@ def test_the_probe_s_control_says_which_new_tests_go_in_beneath_their_point(
         assert probe.tests["IVA-001"].kind == "entry_point:cli:7"
     else:
         use_case.spec_source.steps.assert_not_called()
+
+
+def test_no_commit_says_nobody_answered_for_what_only_a_terminal_asserts(tmp_path: Path) -> None:
+    """The third closure (0.39.0): whoever signs refuses it, whatever let it get there."""
+    use_case, vcs, event_log, _ = _use_case(tmp_path, "")
+    tests = {
+        "IVA-001": ProbedTest("IVA-001", "unproved", "respecified", "t1"),
+        "IVA-002": ProbedTest("IVA-002", "unproved", "interface_final:pasa_con_otro_valor", "t2"),
+    }
+    probe = AssertionProbe("head", tests)
+    unattended = replace(ANA_AT_TERMINAL, via="unattended")
+
+    with pytest.raises(UnattendedAssertionError, match="IVA-002 no se afirma sin terminal"):
+        use_case.commit_asserted(probe, ["IVA-001", "IVA-002"], unattended, "r1", "pause")
+
+    vcs.commit_tree.assert_not_called()
+    event_log.append.assert_not_called()
+    assert use_case.commit_asserted(probe, ["IVA-001"], unattended, "r1", "pause") == "nuevo"
+    assert use_case.commit_asserted(probe, ["IVA-002"], ANA_AT_TERMINAL, "r1", "pause") == "nuevo"
+
+
+def test_what_lictor_saw_of_what_a_person_asserts_is_kept_in_memory(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED, iva_002=PASSED))
+    outside = InterfaceProof(
+        "fuera_del_proceso", "sin_valores", left=(Departure("when", "launch", "kubectl"),)
+    )
+    proofs = {"IVA-001": outside, "IVA-002": InterfaceProof("sobrevive", "cero")}
+    interface.prove.return_value = InterfaceRuns(proofs, {}, {})
+
+    interface.service_uses = [ServiceUse("instancia", probes=2)]
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new"})
+
+    assert probe.notes == (out_of_process_note("IVA-001", outside, ("instancia",)),)
+    assert probe.record() == replace(probe, notes=()).record()

@@ -18,7 +18,7 @@ once: the same one given again changes nothing, and another is refused with 10, 
 decision on a sealed conflict (`conflict_pause`).
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
 
@@ -99,6 +99,11 @@ _WHY: Final[Mapping[str, str]] = {
     NO_TEST: "no tiene test",
     AMBIGUOUS: "su test no se puede atribuir a un solo escenario",
 }
+# What only an answer at a terminal asserts, whatever the run's commit delegated (0.39.0): the test
+# passes with other values of its scenario, and whether it compares anything takes reading it.
+TERMINAL_ONLY: Final = frozenset({interface_final("pasa_con_otro_valor")})
+# The kinds of the tests that call no code from their steps, which the report counts apart (O9).
+UNCALLED: Final = TERMINAL_ONLY | {interface_final("fuera_del_proceso")}
 _REGISTER_NOTE: Final = "el test lo escribió una persona: Lictor no lo ha juzgado frente al rojo"
 
 
@@ -124,6 +129,11 @@ class ProbedTest:
         if outcome is None or not isinstance(kind, str):
             return None
         return ProbedTest(sid, outcome, kind, test if isinstance(test, str) else "")
+
+
+def terminal_only(tests: Iterable[ProbedTest]) -> tuple[str, ...]:
+    """The scenarios whose test is only asserted at a terminal."""
+    return tuple(test.sid for test in tests if test.kind in TERMINAL_ONLY)
 
 
 def probed(
@@ -206,11 +216,21 @@ def assertion_text(sid: str, test: str, kind: str, moment: Moment = "pause") -> 
     if kind == RESPECIFIED:
         told = f"solo cambió la redacción de {sid}; su test `{test}` sigue pasando"
     else:
-        told = (
-            f"el código de HEAD cumple {sid} y su test `{test}` lo comprueba; Lictor no pudo "
-            f"probarlo: {why_text(kind)}"
-        )
+        told = f"el código de HEAD cumple {sid} y su test `{test}` lo comprueba"
+        if kind not in TERMINAL_ONLY:
+            told = f"{told}; Lictor no pudo probarlo: {why_text(kind)}"
     return f"{told}; {_REGISTER_NOTE}" if moment == "register" else told
+
+
+def claim_text(verb: str, test: ProbedTest, moment: Moment = "pause") -> str:
+    """The whole sentence a person reads before asserting one, without its final stop: `verb`
+    («Afirmas», «afirmarías») and what; the fact against a test goes first (0.39.0)."""
+    said = f"que {assertion_text(test.sid, test.test, test.kind, moment)}"
+    if test.kind not in TERMINAL_ONLY:
+        return f"{verb} {said}"
+    fact = why_text(test.kind)
+    first = fact[0].upper() if verb[0].isupper() else fact[0]
+    return f"{first}{fact[1:]}. Aun así {verb.lower()} {said}"
 
 
 def problem_text(found: ProbedTest, moment: Moment = "register") -> str:
@@ -353,15 +373,31 @@ class AssertionDecision:
         """The same decision, answered the way `via` says."""
         return replace(self, via=via)
 
-    def against(self, waiting: Sequence[str], vias: Sequence[Via]) -> "AssertionDecision | None":
-        """The decision over what waits: every other one declined; None if it names another, or
-        asserts something without saying with whose identity, or answered in a way that doesn't
-        count here (`vias`: without a terminal only where the run's commit allows it, 0.38.2)."""
-        if not set(self.asserted) <= set(waiting):
+    def leaving(self, ids: Collection[str]) -> "AssertionDecision":
+        """The same decision without asserting those."""
+        return replace(self, asserted=tuple(sid for sid in self.asserted if sid not in ids))
+
+    def counts(self, vias: Sequence[Via], held: Collection[str]) -> bool:
+        """Whether the answer counts: it arrived in a way that does here (`vias`: without a
+        terminal only where the run's commit allows it, 0.38.2) and, without one, asserts none of
+        `held`, which only a terminal asserts (0.39.0)."""
+        if not self.via or self.via not in vias:
+            return False
+        return self.via == "terminal" or not set(self.asserted) & set(held)
+
+    def against(
+        self, waiting: Sequence[ProbedTest], vias: Sequence[Via]
+    ) -> "AssertionDecision | None":
+        """The decision over the tests that wait: every other one declined; None if it names
+        another, or asserts something without saying with whose identity, or by an answer that
+        doesn't count (`counts`). It takes the tests, not their IDs, so what they are is never
+        left out."""
+        ids = [test.sid for test in waiting]
+        if not set(self.asserted) <= set(ids):
             return None
-        if self.asserted and not (self.by and self.via in vias):
+        if self.asserted and not (self.by and self.counts(vias, terminal_only(waiting))):
             return None
-        declined = tuple(sid for sid in waiting if sid not in self.asserted)
+        declined = tuple(sid for sid in ids if sid not in self.asserted)
         return AssertionDecision(self.asserted, declined, self.by, self.via)
 
     @staticmethod
@@ -380,10 +416,10 @@ class AssertionDecision:
             return None
         return AssertionDecision(asserted, declined, by, how)
 
-    def asserter(self, vias: Sequence[Via]) -> "Asserter | None":
+    def asserter(self, vias: Sequence[Via], held: Collection[str]) -> "Asserter | None":
         """With whose identity and how it was answered; None for a decision that asserts nothing,
-        says nothing of how, or was answered in a way that doesn't count here (0.38.2)."""
-        if not self.via or self.via not in vias or not self.asserted:
+        says nothing of how, or whose answer doesn't count (`counts`)."""
+        if not self.via or not self.asserted or not self.counts(vias, held):
             return None
         return Asserter(self.by, self.via)
 
@@ -457,13 +493,20 @@ def unattended_start(raw: object) -> str:
     return commit if isinstance(commit, str) else ""
 
 
+# What a delegation doesn't cover, wherever one is told (0.39.0).
+_BUT_AT_A_TERMINAL: Final = (
+    "salvo el test que sigue pasando con otro valor en lugar de cada valor de su escenario, que "
+    "solo se afirma en un terminal"
+)
+
+
 def unattended_line(start: str) -> str:
     """What the run's start, its report and `status` say of a start that allows an assertion
     without a terminal, beside the level of proof (0.38.2)."""
     return (
         f"Este run salió de `{start[:12]}`, cuyo `lictor.json` permite afirmar sin terminal: lo "
-        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta; esos "
-        "verdes quedan marcados «afirmados sin terminal»."
+        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta, "
+        f"{_BUT_AT_A_TERMINAL}; esos verdes quedan marcados «afirmados sin terminal»."
     )
 
 
@@ -484,8 +527,8 @@ def unattended_check(*, at_head: bool, in_tree: bool) -> str | None:
     or only the tree's says so and it doesn't count; None when neither says so."""
     if at_head:
         return (
-            "`lictor.json` de HEAD permite afirmar sin terminal; esos verdes quedan marcados "
-            "«afirmados sin terminal»."
+            f"`lictor.json` de HEAD permite afirmar sin terminal, {_BUT_AT_A_TERMINAL}; esos "
+            "verdes quedan marcados «afirmados sin terminal»."
         )
     if in_tree:
         return (
@@ -545,6 +588,8 @@ UNATTENDED_YES: Final = (
     "«afirmados sin terminal» (`Lictor-Asserted-Via: unattended`), nunca como respondidos en un "
     "terminal."
 )
+# What the pause adds of a test that option doesn't assert, where it asserts the rest (0.39.0).
+UNATTENDED_LEAVES: Final = "solo se afirma en un terminal: con `--yes` queda sin afirmar."
 # What an assertion's pause and its refusal say to an agent where the commit allows it.
 DELEGATED_AGENT_NOTE: Final = (
     "Si eres un agente: afirma solo si la persona te lo delegó a ti; si no, o si no lo sabes, no "
@@ -565,6 +610,45 @@ def confirmation_refusal(kind: Confirmation, delegation: Delegation = NO_DELEGAT
             f"terminal: {UNATTENDED_YES} {DELEGATED_AGENT_NOTE}"
         )
     return f"{NO_TERMINAL_REFUSED}{_uncounted(delegation)}"
+
+
+def not_unattended(sid: str) -> str:
+    """Why an answer without a terminal doesn't assert one, wherever a delegation allows the
+    rest (0.39.0)."""
+    return (
+        f"{sid} no se afirma sin terminal: con otro valor en lugar de cada valor de su escenario "
+        "su test sigue pasando, y eso lo lee una persona."
+    )
+
+
+def terminal_only_text(sid: str, then: Literal["paused", "closed", "register"]) -> str:
+    """Why the option doesn't assert one, and what comes next: the pause goes on, it closes
+    without it, or `register` leaves it out."""
+    why = not_unattended(sid)
+    if then == "paused":
+        return (
+            f"{why} No se ha afirmado nada: la pausa sigue. Lanza `lictor run --assert {sid}` en "
+            "un terminal."
+        )
+    if then == "closed":
+        return (
+            f"{why} Queda sin afirmar: el run siguiente en este worktree te lo preguntará al "
+            "final, en un terminal."
+        )
+    return f"{why} No se ha registrado: lanza `lictor register {sid}` en un terminal."
+
+
+def uncalled_note(kinds: Mapping[str, str]) -> str | None:
+    """How many of these asserted scenarios (their kind, by ID) have a test that calls no code
+    from its steps, and of them how many pass with other values too; None without any (O9)."""
+    uncalled = [sid for sid, kind in kinds.items() if kind in UNCALLED]
+    if not uncalled:
+        return None
+    blind = sum(kinds[sid] in TERMINAL_ONLY for sid in uncalled)
+    return (
+        f"{len(uncalled)} ({', '.join(uncalled)}); de ellos, con un test que sigue pasando con "
+        f"otros valores: {blind}"
+    )
 
 
 def _uncounted(delegation: Delegation) -> str:
@@ -612,18 +696,20 @@ def decided_record(
 def last_asserted(
     decided: Iterable[Mapping[str, object]],
     head: str,
-    waiting: Sequence[str],
+    waiting: Sequence[ProbedTest],
     vias: Sequence[Via],
 ) -> AssertionDecision | None:
     """The last decision the journal recorded on this pause, matched by HEAD and what waited.
 
     Only one `against` accepts counts: a decision that asserts without saying how (0.38.0's) is
     no decision, and the pause asks as if there were none (review of P7-A, C3); nor is one
-    without a terminal where the run's commit doesn't allow it (0.38.2)."""
+    without a terminal where the run's commit doesn't allow it (0.38.2), or that asserts what only
+    a terminal does (0.39.0)."""
+    ids = sorted(test.sid for test in waiting)
     found: AssertionDecision | None = None
     for data in decided:
         decision = AssertionDecision.of(data)
-        answers = data.get("head") == head and data.get("waiting") == sorted(waiting)
+        answers = data.get("head") == head and data.get("waiting") == ids
         if decision is not None and answers and decision.against(waiting, vias) is not None:
             found = decision
     return found
@@ -772,11 +858,8 @@ def pause_text(
     """
     ids = [test.sid for test in waiting]
     branch = f" --branch {name}" if name else ""
-    each = "\n".join(
-        f"- {test.sid}: afirmarías que {assertion_text(test.sid, test.test, test.kind)}."
-        for test in waiting
-    )
     allowed = delegation.allowed
+    each = "\n".join(_waiting_line(test, delegated=allowed) for test in waiting)
     who = (
         f"o quien ella delegó: `lictor.json` en `{delegation.sha[:12]}` permite afirmar sin "
         "terminal"
@@ -795,6 +878,14 @@ def pause_text(
         f"{_plural(ids, 'el escenario pendiente', 'los escenarios pendientes')} con "
         f"`lictor run{branch} --no-assert`. {note} Detalle en {report}"
     )
+
+
+def _waiting_line(test: ProbedTest, *, delegated: bool) -> str:
+    """What asserting one test means, and, where the option asserts, that it doesn't this one."""
+    line = f"- {test.sid}: {claim_text('afirmarías', test)}."
+    if not delegated or test.kind not in TERMINAL_ONLY:
+        return line
+    return f"{line} {test.sid} {UNATTENDED_LEAVES}"
 
 
 # What every assertion's pause says to whoever reads it, which is most often an agent (0.38.1).

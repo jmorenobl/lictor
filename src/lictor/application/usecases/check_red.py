@@ -1264,7 +1264,8 @@ class CheckRed:
                 ran.proofs, ran.control, ran.modes, ran.unweighed, ran.gherkin
             )
             measures = replace(measures, interface=found)
-        proved = _judge_proofs(judging, unproven, ran.proofs, request.oracle.writable)
+        external = external_ids(self.interface.service_uses)
+        proved = _judge_proofs(judging, unproven, ran.proofs, request.oracle.writable, external)
         return None, replace(registration, measures=measures, already_met=proved)
 
     def _measured(
@@ -2268,9 +2269,10 @@ def _judge_proofs(
     unproven: Mapping[str, TestCaseResult],
     proofs: Mapping[str, InterfaceProof],
     writable: Sequence[str],
+    external: Sequence[str],
 ) -> tuple[str, ...]:
     """Judge each new test that passes by what the impostor of the interface told of it; give
-    back those it proved."""
+    back those it proved. A person reads which services of the acceptance are `external`."""
     for sid, case in unproven.items():
         proof = proofs[sid]
         if proof.proved:
@@ -2279,7 +2281,7 @@ def _judge_proofs(
         kind = INTERFACE_FIXABLE if proof.fixable else interface_final(proof.outcome)
         judging.add(sid, kind, unproved_reason(sid, case.name, proof, writable))
     final = {sid: p for sid, p in proofs.items() if not (p.proved or p.fixable)}
-    judging.person.extend(person_notes(final))
+    judging.person.extend(person_notes(final, external))
     return tuple(sid for sid in unproven if proofs[sid].proved)
 
 

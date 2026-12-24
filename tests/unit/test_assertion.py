@@ -25,6 +25,7 @@ from lictor.domain.assertion import (
     assertion_verdict,
     awaited,
     awaiting_assertion,
+    claim_text,
     confirmation,
     confirmation_refusal,
     decided_line,
@@ -36,6 +37,7 @@ from lictor.domain.assertion import (
     how_note,
     last_asserted,
     moved_reason,
+    not_unattended,
     options_problem,
     pause_text,
     paused_line,
@@ -46,10 +48,13 @@ from lictor.domain.assertion import (
     proved_subject,
     refusal_text,
     stop_reason,
+    terminal_only,
+    terminal_only_text,
     unasked_note,
     unattended_check,
     unattended_line,
     unattended_start,
+    uncalled_note,
     unfinished_scenarios,
     waited_test,
     waiting_tests,
@@ -57,7 +62,7 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.conflict_pause import SEALED_CONFLICT
 from lictor.domain.controls import ACCEPTANCE_ID
-from lictor.domain.driver_verdict import INTERFACE_FIXABLE, verdict_of
+from lictor.domain.driver_verdict import verdict_of
 from lictor.domain.entry_points import (
     Entered,
     EntryFacts,
@@ -76,6 +81,17 @@ from lictor.domain.services import Consumer, Service, service_warnings
 
 PASSES = TestCaseResult("test_iva_001")
 BY = "Ana <ana@x>"
+OTHER_VALUE = "interface_final:pasa_con_otro_valor"
+
+
+def _waiting(ids: list[str], terminal: tuple[str, ...] = ()) -> list[ProbedTest]:
+    """Tests that wait for an assertion; those of `terminal`, one only a terminal gives."""
+    return [
+        ProbedTest(
+            sid, "unproved", OTHER_VALUE if sid in terminal else "respecified", f"test_{sid}"
+        )
+        for sid in ids
+    ]
 
 
 @pytest.mark.parametrize(
@@ -101,34 +117,29 @@ def test_each_probed_test_gets_one_outcome_and_kind(
     assert got.sid == "IVA-001"
 
 
-def test_a_met_scenario_that_only_enters_by_a_service_cant_be_asserted_today() -> None:
+def test_a_met_scenario_that_only_enters_by_a_service_goes_to_a_person() -> None:
     """E5: the acceptance needs a service, the code already meets the scenario, and its test
     reaches the product only through that service, so the impostor of the interface traces no
-    call from it.
-
-    This holds TODAY's behaviour, which contradicts what `doctor` promises. The promised one: the
-    test goes to a person's assertion, so `probed` gives `unproved`, outside `STOPPING`, and the
-    red check's verdict is `to_assert`. Whoever fixes E5 changes the marked lines, and
-    the kind and the text that go with them.
-    """
+    call from it. What it saw the test open sends it to a person, as `doctor` promises (0.39.0)."""
     api = Service("api", "python api.py {port.http}", "python ready.py", ports=("http",))
     acceptance = Consumer(ACCEPTANCE_ID, (api.id,))
     (promise,) = service_warnings([api], [acceptance], interface_impostor=True)
-    assert "si un escenario solo pasa por ahí, va a la aserción de una persona" in promise
+    assert "no lo puede probar Lictor: va a tu afirmación" in promise
 
-    by_service = TestCaseResult("test_iva_001", properties={"lictor.interface.calls": "0"})
+    left = '[["when", "connect", "127.0.0.1:41233"]]'
+    by_service = TestCaseResult(
+        "test_iva_001",
+        properties={"lictor.interface.calls": "0", "lictor.interface.left": left},
+    )
     proof = interface_proof(by_service, {"mas": by_service, "menos": by_service}, ["tests/"])
     got = probed("IVA-001", "new", by_service, proof)
 
-    assert got.kind == "interface_fixable:no_llama"
-    assert got.outcome == "invalid"  # promised: "unproved"
-    assert got.outcome in STOPPING  # promised: not in it, a person is asked
-    assert proof.fixable  # promised: final, so the red check's verdict is "to_assert"
-    assert verdict_of(INTERFACE_FIXABLE) == "to_fix"
-    assert problem_text(got) == (
-        "IVA-001: su test `test_iva_001` no comprueba el resultado: no llama a la interfaz desde "
-        "un Cuando ni desde un Entonces; corrígelo"
-    )
+    assert got.kind == "interface_final:fuera_del_proceso"
+    assert got.outcome == "unproved"
+    assert got.outcome not in STOPPING
+    assert not proof.fixable
+    assert verdict_of(got.kind) == "to_assert"
+    assert waiting_tests({"ids": {"IVA-001": got.record()}}) == [got]
 
 
 def test_a_probed_test_goes_to_the_state_and_back() -> None:
@@ -236,15 +247,19 @@ def test_the_reasons_of_10_name_the_tests() -> None:
 def test_a_decision_is_over_what_waits_and_names_who_and_how() -> None:
     decision = AssertionDecision(("B",), by=BY, via="terminal")
 
-    assert decision.against(["A", "B"], ANSWERED) == AssertionDecision(
+    assert decision.against(_waiting(["A", "B"]), ANSWERED) == AssertionDecision(
         ("B",), ("A",), BY, "terminal"
     )
-    assert decision.against(["A"], ANSWERED) is None, "an ID that doesn't wait decides nothing"
-    assert AssertionDecision(("A",), via="terminal").against(["A"], ANSWERED) is None, (
+    assert decision.against(_waiting(["A"]), ANSWERED) is None, (
+        "an ID that doesn't wait decides nothing"
+    )
+    assert AssertionDecision(("A",), via="terminal").against(_waiting(["A"]), ANSWERED) is None, (
         "it names who"
     )
-    assert AssertionDecision(("A",), by=BY).against(["A"], ANSWERED) is None, "0.38.1: and how"
-    assert AssertionDecision(()).against(["A"], ANSWERED) == AssertionDecision((), ("A",))
+    assert AssertionDecision(("A",), by=BY).against(_waiting(["A"]), ANSWERED) is None, (
+        "0.38.1: and how"
+    )
+    assert AssertionDecision(()).against(_waiting(["A"]), ANSWERED) == AssertionDecision((), ("A",))
     assert decision.same(AssertionDecision(("B",), ("A",), "otra"))
     assert decision.same(AssertionDecision(("B",), by=BY)), "M8: how doesn't count either"
     assert not decision.same(AssertionDecision(()))
@@ -276,11 +291,11 @@ def test_the_journal_gives_the_last_decision_on_this_pause() -> None:
 
     assert first["waiting"] == ["A", "B"]
     assert last_asserted(
-        [first, second, other_head], "h1", ["B", "A"], ANSWERED
+        [first, second, other_head], "h1", _waiting(["B", "A"]), ANSWERED
     ) == AssertionDecision((), ("A", "B"))
-    assert last_asserted([other_head], "h1", ["A", "B"], ANSWERED) is None
-    assert last_asserted([first], "h1", ["A"], ANSWERED) is None
-    assert last_asserted([first], "h1", ["A", "B"], ANSWERED) == AssertionDecision(
+    assert last_asserted([other_head], "h1", _waiting(["A", "B"]), ANSWERED) is None
+    assert last_asserted([first], "h1", _waiting(["A"]), ANSWERED) is None
+    assert last_asserted([first], "h1", _waiting(["A", "B"]), ANSWERED) == AssertionDecision(
         ("A",), ("B",), BY, "terminal"
     )
 
@@ -297,13 +312,13 @@ def test_a_journals_decision_that_asserts_without_how_is_no_decision() -> None:
         "waiting": ["A", "B"],
     }
 
-    assert last_asserted([old], "h1", ["A", "B"], ANSWERED) is None
-    assert last_asserted([old_none], "h1", ["A", "B"], ANSWERED) == AssertionDecision(
+    assert last_asserted([old], "h1", _waiting(["A", "B"]), ANSWERED) is None
+    assert last_asserted([old_none], "h1", _waiting(["A", "B"]), ANSWERED) == AssertionDecision(
         (), ("A", "B")
     )
-    assert last_asserted([old_none, old], "h1", ["A", "B"], ANSWERED) == AssertionDecision(
-        (), ("A", "B")
-    )
+    assert last_asserted(
+        [old_none, old], "h1", _waiting(["A", "B"]), ANSWERED
+    ) == AssertionDecision((), ("A", "B"))
 
 
 ASSERT_B = AssertionDecision(("B",), by=BY)
@@ -540,7 +555,9 @@ def test_a_decision_may_assert_everything_that_waits() -> None:
     both = AssertionDecision(("A", "B"), by=BY, via="terminal")
 
     assert both.flags() == "--assert A,B"
-    assert both.against(["A", "B"], ANSWERED) == AssertionDecision(("A", "B"), (), BY, "terminal")
+    assert both.against(_waiting(["A", "B"]), ANSWERED) == AssertionDecision(
+        ("A", "B"), (), BY, "terminal"
+    )
     assert assertion_verdict("assertion", ["A", "B"], None, both) == "apply"
 
 
@@ -695,11 +712,11 @@ def test_how_a_green_was_asserted_says_how_the_answer_arrived_never_who() -> Non
 
 
 def test_a_decision_gives_who_and_how_only_when_it_asserts_and_says_how() -> None:
-    assert AssertionDecision(("A",), (), BY, "terminal").asserter(ANSWERED) == Asserter(
+    assert AssertionDecision(("A",), (), BY, "terminal").asserter(ANSWERED, ()) == Asserter(
         BY, "terminal"
     )
-    assert AssertionDecision(("A",), (), BY).asserter(ANSWERED) is None
-    assert AssertionDecision((), ("A",), BY, "terminal").asserter(ANSWERED) is None
+    assert AssertionDecision(("A",), (), BY).asserter(ANSWERED, ()) is None
+    assert AssertionDecision((), ("A",), BY, "terminal").asserter(ANSWERED, ()) is None
     assert AssertionDecision(("A",), (), BY).answered("terminal").via == "terminal"
     assert Asserter(BY, "terminal").subject() == "afirmado en un terminal"
 
@@ -790,15 +807,15 @@ def test_a_delegation_counts_the_way_without_a_terminal_only_when_allowed() -> N
 
 def test_a_decision_without_a_terminal_counts_only_where_the_commit_allows_it() -> None:
     unattended = AssertionDecision(("A",), (), BY, "unattended")
-    assert unattended.against(["A", "B"], ANSWERED) is None
-    assert unattended.against(["A", "B"], ALLOWED.vias()) == AssertionDecision(
+    assert unattended.against(_waiting(["A", "B"]), ANSWERED) is None
+    assert unattended.against(_waiting(["A", "B"]), ALLOWED.vias()) == AssertionDecision(
         ("A",), ("B",), BY, "unattended"
     )
-    assert unattended.asserter(ANSWERED) is None
-    assert unattended.asserter(ALLOWED.vias()) == Asserter(BY, "unattended")
+    assert unattended.asserter(ANSWERED, ()) is None
+    assert unattended.asserter(ALLOWED.vias(), ()) == Asserter(BY, "unattended")
     terminal = AssertionDecision(("A",), (), BY, "terminal")
-    assert terminal.against(["A"], ANSWERED) == terminal
-    assert terminal.asserter(ALLOWED.vias()) == Asserter(BY, "terminal")
+    assert terminal.against(_waiting(["A"]), ANSWERED) == terminal
+    assert terminal.asserter(ALLOWED.vias(), ()) == Asserter(BY, "terminal")
     assert AssertionDecision.of(unattended.record()) == unattended
 
 
@@ -806,8 +823,8 @@ def test_the_journal_counts_a_decision_without_a_terminal_only_where_allowed() -
     """§2.4 of the note: the same rule as C3, for a decision whose way doesn't count here."""
     record = decided_record(AssertionDecision(("A",), (), BY, "unattended"), "h1", ["A", "B"])
 
-    assert last_asserted([record], "h1", ["A", "B"], ANSWERED) is None
-    assert last_asserted([record], "h1", ["A", "B"], ALLOWED.vias()) == AssertionDecision(
+    assert last_asserted([record], "h1", _waiting(["A", "B"]), ANSWERED) is None
+    assert last_asserted([record], "h1", _waiting(["A", "B"]), ALLOWED.vias()) == AssertionDecision(
         ("A",), (), BY, "unattended"
     )
 
@@ -905,8 +922,9 @@ def test_the_start_that_allows_is_read_from_run_started_and_told() -> None:
     assert unattended_start(None) == ""
     assert unattended_line(START) == (
         "Este run salió de `abcdef123456`, cuyo `lictor.json` permite afirmar sin terminal: lo "
-        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta; esos "
-        "verdes quedan marcados «afirmados sin terminal»."
+        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta, salvo "
+        "el test que sigue pasando con otro valor en lugar de cada valor de su escenario, que solo "
+        "se afirma en un terminal; esos verdes quedan marcados «afirmados sin terminal»."
     )
 
 
@@ -917,8 +935,9 @@ def test_doctor_tells_a_delegation_only_when_one_says_so() -> None:
     )
     at_head = unattended_check(at_head=True, in_tree=False) or ""
     assert at_head == (
-        "`lictor.json` de HEAD permite afirmar sin terminal; esos verdes quedan marcados "
-        "«afirmados sin terminal»."
+        "`lictor.json` de HEAD permite afirmar sin terminal, salvo el test que sigue pasando con "
+        "otro valor en lugar de cada valor de su escenario, que solo se afirma en un terminal; "
+        "esos verdes quedan marcados «afirmados sin terminal»."
     )
     only_tree = unattended_check(at_head=False, in_tree=True) or ""
     assert only_tree == (
@@ -974,3 +993,103 @@ def test_a_step_beneath_several_points_names_them_all() -> None:
         "no entra por ninguno de los puntos de entrada `cli` y `api`, que nombra el paso de la "
         "línea 14"
     )
+
+
+def test_what_passes_with_another_value_is_only_asserted_at_a_terminal() -> None:
+    """O8: the delegation covers the rest; one rule, `counts`, for the journal, the graph and
+    who signs the commit."""
+    waiting = _waiting(["A", "B"], terminal=("B",))
+    both = AssertionDecision(("A", "B"), (), BY, "unattended")
+    vias = ALLOWED.vias()
+
+    assert terminal_only(waiting) == ("B",)
+    assert terminal_only([replace(waiting[0], kind="interface_final:fuera_del_proceso")]) == ()
+    assert not both.counts(vias, ("B",))
+    assert both.counts(vias, ())
+    assert both.answered("terminal").counts(ANSWERED, ("B",))
+    assert not both.answered("terminal").counts((), ())
+    assert not replace(both, via="").counts(vias, ())
+    assert both.against(waiting, vias) is None
+    assert both.asserter(vias, ("B",)) is None
+    assert both.answered("terminal").against(waiting, vias) == both.answered("terminal")
+    assert both.answered("terminal").asserter(vias, ("B",)) == Asserter(BY, "terminal")
+    rest = both.leaving(("B",))
+    assert rest == AssertionDecision(("A",), (), BY, "unattended")
+    assert rest.against(waiting, vias) == AssertionDecision(("A",), ("B",), BY, "unattended")
+    assert AssertionDecision((), via="").against(waiting, vias) == AssertionDecision((), ("A", "B"))
+
+
+def test_the_journals_unattended_decision_on_such_a_test_is_none() -> None:
+    waiting = _waiting(["A", "B"], terminal=("B",))
+    record = decided_record(AssertionDecision(("A", "B"), (), BY, "unattended"), "h1", ["A", "B"])
+    rest = decided_record(AssertionDecision(("A",), ("B",), BY, "unattended"), "h1", ["A", "B"])
+
+    assert last_asserted([record], "h1", waiting, ALLOWED.vias()) is None
+    assert last_asserted([rest], "h1", waiting, ALLOWED.vias()) == AssertionDecision(
+        ("A",), ("B",), BY, "unattended"
+    )
+
+
+def test_what_a_person_reads_first_of_such_a_test_is_the_fact_against_it() -> None:
+    found = ProbedTest("INS-005", "unproved", OTHER_VALUE, "test_ins")
+    fact = (
+        "on otro valor en lugar de cada valor de su escenario, su test sigue pasando: nada de lo "
+        "que Lictor cambió lo hace fallar. Puede ser una negación o una entrada, o un test que no "
+        "compara nada. Léelo. Aun así"
+    )
+    claim = "que el código de HEAD cumple INS-005 y su test `test_ins` lo comprueba"
+
+    assert claim_text("Afirmas", found) == f"C{fact} afirmas {claim}"
+    assert claim_text("afirmarías", found) == f"c{fact} afirmarías {claim}"
+    assert claim_text("Afirmas", found, "register") == (
+        f"C{fact} afirmas {claim}; el test lo escribió una persona: Lictor no lo ha juzgado "
+        "frente al rojo"
+    )
+    plain = replace(found, kind="interface_final:fuera_del_proceso")
+    assert claim_text("Afirmas", plain) == (
+        f"Afirmas {claim}; Lictor no pudo probarlo: no llama al código desde sus pasos, y desde el "
+        "Cuando y el Entonces abre conexiones o lanza procesos"
+    )
+
+
+def test_the_pause_says_which_test_the_option_leaves_only_where_it_asserts() -> None:
+    waiting = _waiting(["A", "B"], terminal=("B",))
+    line = "B solo se afirma en un terminal: con `--yes` queda sin afirmar."
+    told = pause_text(waiting, name=None, report="r", delegation=ALLOWED)
+
+    assert f"lo comprueba. {line}\n" in told
+    assert "A solo se afirma" not in told
+    assert "solo se afirma en un terminal" not in pause_text(waiting, name=None, report="r")
+
+
+def test_each_ending_of_a_test_the_option_doesnt_assert_says_what_comes_next() -> None:
+    why = (
+        "INS-005 no se afirma sin terminal: con otro valor en lugar de cada valor de su escenario "
+        "su test sigue pasando, y eso lo lee una persona."
+    )
+    assert not_unattended("INS-005") == why
+    assert terminal_only_text("INS-005", "paused") == (
+        f"{why} No se ha afirmado nada: la pausa sigue. Lanza `lictor run --assert INS-005` en un "
+        "terminal."
+    )
+    assert terminal_only_text("INS-005", "closed") == (
+        f"{why} Queda sin afirmar: el run siguiente en este worktree te lo preguntará al final, "
+        "en un terminal."
+    )
+    assert terminal_only_text("INS-005", "register") == (
+        f"{why} No se ha registrado: lanza `lictor register INS-005` en un terminal."
+    )
+
+
+def test_the_asserted_whose_test_calls_no_code_are_counted() -> None:
+    """O9: what stops being proved is told and counted."""
+    kinds = {
+        "INS-003": "interface_final:fuera_del_proceso",
+        "OK-001": "interface_final:a_traves",
+        "INS-005": OTHER_VALUE,
+    }
+
+    assert uncalled_note(kinds) == (
+        "2 (INS-003, INS-005); de ellos, con un test que sigue pasando con otros valores: 1"
+    )
+    assert uncalled_note({"OK-001": "interface_final:a_traves"}) is None

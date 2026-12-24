@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -56,7 +56,7 @@ from lictor.domain.person_tests import DUE_VARIABLE, WaitingTest, WaitRules
 from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
-from lictor.domain.services import Service, ServiceDown
+from lictor.domain.services import Service, ServiceDown, ServiceUse
 from tests.environments import APP, OutsideApp
 from tests.readers import all_readers
 
@@ -2558,6 +2558,40 @@ def test_check_red_a_command_only_a_runner_invokes_is_sealed_for_a_person(
     assert "Lictor no pudo comprobar IVA-002, a través de typer.testing:" in text
     assert "no llama a la interfaz" not in text
     spec_source.write_seal.assert_called_once()
+
+
+def test_check_red_a_test_that_leaves_the_process_is_sealed_with_what_was_seen(
+    tmp_path: Path,
+) -> None:
+    """0.39.0 (ADR-0031): no retry, no proof; the note names the services Lictor doesn't start."""
+    listed = "[[&quot;when&quot;, &quot;connect&quot;, &quot;127.0.0.1:41233&quot;]]"
+    leaves = (
+        '<testcase name="test_iva_002"><properties>'
+        '<property name="lictor.interface.calls" value="0"/>'
+        f'<property name="lictor.interface.left" value="{listed}"/>'
+        "</properties></testcase>"
+    )
+    control = _suite(_iface_xml("test_iva_001", "assertion"), leaves)
+    reports = {**_proved_reports(), "control": (control, 1)}
+    use_case, request, event_log, _, _, _ = _interface_check(tmp_path, reports)
+    real = use_case.interface.prove
+
+    def prove(*args: Any) -> Any:
+        use_case.interface.service_uses.append(ServiceUse("instancia", probes=2))
+        return real(*args)
+
+    with patch.object(use_case.interface, "prove", prove):
+        result = use_case.execute(request)
+
+    assert result.to_assert == ("IVA-002",)
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    kind = sealed.data["scenarios"]["IVA-002"]["kind"]
+    assert kind == "interface_final:fuera_del_proceso"
+    [told] = tmp_path.rglob("to_assert.txt")
+    text = told.read_text(encoding="utf-8")
+    assert "Este test no lo cambies" in text
+    assert "(se conectó a 127.0.0.1:41233)" in text
+    assert "La aceptación usa el servicio de fuera 'instancia', que Lictor no arranca." in text
 
 
 def test_check_red_an_impostor_run_that_crashed_proves_nothing(tmp_path: Path) -> None:

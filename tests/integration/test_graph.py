@@ -5112,3 +5112,46 @@ def test_the_commit_of_an_assertion_checks_its_way_again(tmp_path: Path) -> None
     assert context.vcs.get_head_sha() == head
     allowing = dataclasses.replace(context, unattended_at=lambda rev: rev == paused["started_at"])
     assert _GraphNodes(allowing).commit_assertions(state)["status"] == {"IVA-002": "green"}
+
+
+# --- 0.39.0 (ADR-0025, amendment): what only a terminal asserts -------------------------------
+
+_OTHER_VALUE = {"IVA-002": ("unproved", "interface_final:pasa_con_otro_valor")}
+
+
+def test_no_delegation_asserts_a_test_that_passes_with_another_value(tmp_path: Path) -> None:
+    """The start allows an assertion without a terminal, and still a decision that names such a
+    test is none: the run goes on waiting. One answered at a terminal asserts it."""
+    graph, config, context, _ = _left_to_assert(
+        tmp_path, _OTHER_VALUE, unattended_at=lambda rev: True
+    )
+    _start(graph, config, _ASSERT_RUN)
+    head = context.vcs.get_head_sha()
+
+    graph.invoke(Command(resume=_UNATTENDED), config=config, durability=DURABILITY)
+
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    assert _assertion_events(context, "lictor.assertion.decided.v1") == []
+    assert context.vcs.get_head_sha() == head
+
+    answered = {**_UNATTENDED, "via": "terminal"}
+    final = graph.invoke(Command(resume=answered), config=config, durability=DURABILITY)
+
+    assert final["status"]["IVA-002"] == "green"
+    [asserted] = _assertion_events(context, "lictor.scenario.asserted.v1")
+    assert (asserted.data["via"], asserted.data["kind"]) == ("terminal", _OTHER_VALUE["IVA-002"][1])
+
+
+def test_the_commit_of_an_assertion_checks_again_what_only_a_terminal_asserts(
+    tmp_path: Path,
+) -> None:
+    """A checkpointed decision that names one, however it got there, commits nothing."""
+    graph, config, context, _ = _left_to_assert(
+        tmp_path, _OTHER_VALUE, unattended_at=lambda rev: True
+    )
+    paused = _start(graph, config, _ASSERT_RUN)
+    head = context.vcs.get_head_sha()
+    state = cast(GraphState, {**paused, "assertion_decision": _UNATTENDED})
+
+    assert _GraphNodes(context).commit_assertions(state) == {}
+    assert context.vcs.get_head_sha() == head

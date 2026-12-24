@@ -662,9 +662,11 @@ def service_warnings(
     acceptance = next((c for c in consumers if c.id == ACCEPTANCE_ID), None)
     if interface_impostor and acceptance is not None and acceptance.needs:
         warnings.append(
-            "El impostor de la interfaz no entra en los servicios de la aceptación: lo que corre "
-            "en ellos queda sin probar por la interfaz y, si un escenario solo pasa por ahí, va a "
-            "la aserción de una persona, nunca a un verde."
+            "El impostor de la interfaz no entra en los servicios de la aceptación. Un escenario "
+            "nuevo cuyo test entra por un servicio que Lictor arranca se prueba con las constantes "
+            "de sus stubs, que llegan a él. Uno que el código ya cumple y cuyo test no llama al "
+            "código desde sus pasos y abre conexiones o lanza procesos no lo puede probar Lictor: "
+            "va a tu afirmación, con lo que Lictor vio de él."
         )
     return warnings
 

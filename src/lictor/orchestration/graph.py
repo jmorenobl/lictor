@@ -108,6 +108,7 @@ from lictor.domain.assertion import (
     moved_reason,
     probe_error_reason,
     stop_reason,
+    terminal_only,
     unasked_note,
     waiting_tests,
 )
@@ -2838,7 +2839,7 @@ class _GraphNodes:
         the same decision again, read from there.
         """
         probe = state.get("assertion_probe") or {}
-        waiting = [test.sid for test in waiting_tests(probe)]
+        waiting = waiting_tests(probe)
         given = AssertionDecision.of(answer)
         vias = self._delegation(state).vias()
         decision = given.against(waiting, vias) if given is not None else None
@@ -2849,7 +2850,9 @@ class _GraphNodes:
                 self.ctx.clock,
                 ASSERTION_DECIDED,
                 state["run_id"],
-                data=decided_record(decision, str(probe.get("head", "")), waiting),
+                data=decided_record(
+                    decision, str(probe.get("head", "")), [test.sid for test in waiting]
+                ),
             )
         )
         return {"assertion_decision": decision.record()}
@@ -2863,14 +2866,15 @@ class _GraphNodes:
         nobody judged: 10.
         """
         decision = AssertionDecision.of(state.get("assertion_decision"))
-        vias = self._delegation(state).vias()
-        asserter = decision.asserter(vias) if decision is not None else None
+        raw = state.get("assertion_probe") or {}
+        waiting = waiting_tests(raw)
+        vias, held = self._delegation(state).vias(), terminal_only(waiting)
+        asserter = decision.asserter(vias, held) if decision is not None else None
         if decision is None or asserter is None:
             return {}
         asserted = list(decision.asserted)
         greens = {"status": dict.fromkeys(asserted, "green"), "agent_signal": None}
-        raw = state.get("assertion_probe") or {}
-        probe = AssertionProbe.of(raw, {test.sid: test for test in waiting_tests(raw)})
+        probe = AssertionProbe.of(raw, {test.sid: test for test in waiting})
         run_id = state["run_id"]
         if self._asserted_at_head(state, asserted):
             registered = Registered(self.ctx.vcs.get_head_sha(), run_id, "pause")
