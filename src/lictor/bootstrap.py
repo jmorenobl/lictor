@@ -69,9 +69,11 @@ from lictor.application.ports import (
 from lictor.application.run_files import CHECK_DIR, DOCTOR_DIR, aside_dir, lock_held
 from lictor.application.run_index import RunEntry, read_run_index
 from lictor.application.skill import (
+    SKILLS,
     ProjectProfile,
     profile_part,
     render_skill,
+    skill_spec,
 )
 from lictor.application.spec_history import SpecHistory
 from lictor.application.start_survey import StartSurvey, SurveyedCommandSpec
@@ -181,13 +183,24 @@ def bootstrap_init(project_root: Path) -> InitProject:
     return InitProject(initializer=initializer)
 
 
-def skill_content(cwd: Path, profile: str | None = None) -> str:
-    """Lictor's skill as the installed version tells it, with the project's profile.
+def skill_content(
+    cwd: Path, name: str | None = None, part: str | None = None, profile: str | None = None
+) -> str:
+    """One of Lictor's skills as the installed version tells it, with the project's profile, or
+    one of its parts alone. Without a name, the first.
 
     The profile is the one asked for, the one `lictor.json` names, or the one `lictor init` would
     detect, from the project's root even when asked from a subdirectory; with none of them, the
     skill lists them for the person to choose.
     """
+    spec = SKILLS[0] if name is None else skill_spec(name)
+    catalog = PackagedProfiles()
+    text = catalog.skill_text(spec.name, part)
+    if profile is not None and (part is not None or spec.profile_suffix is None):
+        msg = "--profile solo vale con una skill entera que tenga una parte por perfil"
+        raise ConfigError(msg)
+    if part is not None:
+        return text
     root = project_root_of(cwd)
     declared: str | None = None
     unreadable: str | None = None
@@ -196,7 +209,8 @@ def skill_content(cwd: Path, profile: str | None = None) -> str:
     except ConfigError as err:
         unreadable = str(err)
     project = ProjectProfile(root=root, cwd=cwd.resolve(), declared=declared, unreadable=unreadable)
-    return render_skill(__version__, profile_part(project, PackagedProfiles(), requested=profile))
+    chosen = profile_part(project, catalog, spec, requested=profile)
+    return render_skill(__version__, spec, text, chosen)
 
 
 def project_journal(project_root: Path) -> EventLog:

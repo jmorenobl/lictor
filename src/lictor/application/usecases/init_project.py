@@ -5,7 +5,7 @@ from pathlib import Path
 
 from lictor.application.ports import ConfigInitializer
 from lictor.application.run_files import own_dir
-from lictor.application.skill import install_skill_stub
+from lictor.application.skill import install_skill_stubs
 from lictor.domain.errors import ConfigError
 from lictor.domain.gitignore import missing_entries
 
@@ -31,7 +31,7 @@ class InitProjectResult:
     config_path: Path
     profile_name: str
     gitignore_updated: bool
-    skill_path: Path | None = None
+    skill_paths: tuple[Path, ...] = ()
     model: str = ""
     hints: str = ""
     gitignore_added: tuple[str, ...] = ()
@@ -41,7 +41,7 @@ class InitProjectResult:
 
 
 class InitProject:
-    """Use case to initialize lictor.json, .lictor/, .gitignore entries and the skill's stub."""
+    """Use case to initialize lictor.json, .lictor/, .gitignore entries and the skills' stubs."""
 
     def __init__(self, initializer: ConfigInitializer) -> None:
         self.initializer = initializer
@@ -75,7 +75,7 @@ class InitProject:
             config_path=config_path,
             profile_name=init_data.profile_name,
             gitignore_updated=bool(added),
-            skill_path=install_skill_stub(req.project_root) if req.skill else None,
+            skill_paths=install_skill_stubs(req.project_root) if req.skill else (),
             model=init_data.model,
             hints=init_data.hints,
             gitignore_added=added,

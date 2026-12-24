@@ -21,7 +21,7 @@ from lictor.application.api_baseline import ApiBaseline
 from lictor.application.batches import RedBatches
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
-from lictor.application.skill import install_skill_stub
+from lictor.application.skill import install_skill_stubs
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases import preconditions
 from lictor.application.usecases.preconditions import (
@@ -608,7 +608,8 @@ def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     parts = _parts(tmp_path, bin_dir)
-    install_skill_stub(tmp_path).write_text("---\nname: lictor\n---\nviejo\n", encoding="utf-8")
+    [stub] = install_skill_stubs(tmp_path)
+    stub.write_text("---\nname: lictor\n---\nviejo\n", encoding="utf-8")
 
     assert "Skill de Lictor" not in [check.name for check in parts.use_case.execute(RUN).checks]
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", skill=True))

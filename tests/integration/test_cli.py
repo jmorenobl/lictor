@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 import lictor
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.application.run_files import exclusive_run
-from lictor.application.skill import SKILL_FILE, skill_stub
+from lictor.application.skill import SKILL_FILE, SKILLS, skill_stub
 from lictor.cli import app, version_line
 from lictor.domain.model import Health
 
@@ -190,7 +190,7 @@ def test_cli_init_installs_the_skill_stub_and_says_so(tmp_path: Path) -> None:
     result = runner.invoke(app, ["init", "--cwd", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub()
+    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub(SKILLS[0])
     assert ".claude/skills/lictor/SKILL.md" in result.output
 
 
@@ -230,7 +230,7 @@ def test_cli_skill_restores_the_stub_without_touching_the_configuration(tmp_path
     result = runner.invoke(app, ["skill", "--cwd", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub()
+    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub(SKILLS[0])
     assert (tmp_path / "lictor.json").read_text(encoding="utf-8") == "{}"
 
 
@@ -279,6 +279,14 @@ def test_cli_skill_show_from_a_subdirectory_speaks_of_the_project(tmp_path: Path
     assert "Aún no hay `lictor.json`: este es el perfil que `lictor init` detecta" in result.output
 
 
+def test_cli_skill_show_by_name_prints_what_it_prints_without_one(tmp_path: Path) -> None:
+    default = runner.invoke(app, ["skill", "--show", "--cwd", str(tmp_path)])
+    named = runner.invoke(app, ["skill", "--show", "--name", "lictor", "--cwd", str(tmp_path)])
+
+    assert named.exit_code == 0, named.output
+    assert named.output == default.output
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
@@ -286,11 +294,13 @@ def test_cli_skill_show_from_a_subdirectory_speaks_of_the_project(tmp_path: Path
         (["skill", "--show", "--profile", "python-uv@0.1"], "ya no existe"),
         (["skill", "--show", "--profile", ""], "--profile necesita el nombre de un perfil"),
         (["skill", "--profile", "python-uv"], "--profile solo vale con --show"),
+        (["skill", "--name", "lictor"], "--name solo vale con --show"),
+        (["skill", "--part", "pasos"], "--part solo vale con --show"),
+        (["skill", "--show", "--name", "bootstrap"], "No hay ninguna skill 'bootstrap'"),
+        (["skill", "--show", "--part", "pasos"], "no tiene la parte 'pasos'. Tiene: ninguna"),
     ],
 )
-def test_cli_skill_refuses_a_profile_it_cant_show(
-    tmp_path: Path, args: list[str], message: str
-) -> None:
+def test_cli_skill_refuses_what_it_cant_show(tmp_path: Path, args: list[str], message: str) -> None:
     result = runner.invoke(app, [*args, "--cwd", str(tmp_path)])
 
     assert result.exit_code == 10
