@@ -100,6 +100,10 @@ class VerificationEnvSpec:
     prepare_home_files: Mapping[str, str] = field(default_factory=dict)
     env: Mapping[str, str] = field(default_factory=dict)
     inherit: Sequence[str] = ()
+    # What `lictor.json` asks to inherit, without the profile's names (0.38.3): only what the
+    # person wrote is worth a warning when it is missing.
+    asked_inherit: Sequence[str] = ()
+    asked_prepare_inherit: Sequence[str] = ()
     files_dir_command: str = ""
     files: Sequence[Path] = ()
     plugin_variable: str = ""
@@ -220,6 +224,19 @@ class VerificationEnvironment:
         Without a `plugins_command` nothing is found, and no control may need a plugin (ADR-0008).
         """
         return (*self.spec.plugins, *self._installed_plugins)
+
+    def missing_inherit(self) -> dict[str, tuple[str, ...]]:
+        """The names `lictor.json` asks to inherit that the environment doesn't have, by the key
+        that asks for them (0.38.3): never a value. One exported empty is there."""
+        asked = {
+            "verification.inherit": self.spec.asked_inherit,
+            "verification.prepare_inherit": self.spec.asked_prepare_inherit,
+        }
+        missing = {
+            key: tuple(name for name in names if name not in os.environ)
+            for key, names in asked.items()
+        }
+        return {key: names for key, names in missing.items() if names}
 
     def search_path(self) -> str:
         """Return where a verification command looks for its program, as `Popen` reads it."""

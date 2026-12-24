@@ -522,6 +522,25 @@ def person_only_entries_message() -> str:
     return "Los puntos de entrada y la base de pruebas los declara el proyecto, no el perfil"
 
 
+def entry_id_message(written: str) -> str:
+    """Why an entry point can't have that id, instead of pydantic's pattern."""
+    return (
+        f"El id '{written}' de un punto de entrada debe empezar por minúscula y llevar solo "
+        "minúsculas, cifras, '-' y '_', hasta 32 caracteres"
+    )
+
+
+def enters_message(owner: str, written: str) -> str:
+    """Why an `enters` isn't one, with what was meant when only its colon is missing."""
+    module, _, name = written.rpartition(".")
+    meant = f"{module}:{name}"
+    example = f", como '{meant}'" if ENTERS.fullmatch(meant) else ""
+    return (
+        f"El punto de entrada '{owner}' tiene `enters` '{written}': se escribe módulo:nombre"
+        f"{example}"
+    )
+
+
 class EntryPointConfig(BaseModel):
     """Un punto de entrada del proyecto (0.39.0): cómo se entra en él y cómo lo nombra un paso."""
 
@@ -544,23 +563,42 @@ class EntryPointConfig(BaseModel):
     named_by: list[str] = Field(
         default_factory=list,
         description=(
-            "Los literales, de 3 caracteres o más, con los que un Cuando o un Entonces lo nombra: "
-            "tal cual, con mayúsculas."
+            "Los literales con los que un Cuando o un Entonces lo nombra: tal cual, con "
+            "mayúsculas, y de 3 caracteres o más sin contar los espacios de los extremos."
         ),
     )
     how: str = Field(
         default="", max_length=1000, description="Cómo se prueba por él, para el driver."
     )
 
+    # Before the patterns, which stay for the schema: their error would say only the pattern, and
+    # bury the other messages of the file under pydantic's text.
+    @field_validator("id", mode="before")
+    @classmethod
+    def _explain_id(cls, value: object) -> object:
+        if isinstance(value, str) and not ENTRY_ID.fullmatch(value):
+            raise ValueError(entry_id_message(value))
+        return value
+
+    @field_validator("enters", mode="before")
+    @classmethod
+    def _explain_enters(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, str) and not ENTERS.fullmatch(value):
+            raise ValueError(enters_message(info.data.get("id", ""), value))
+        return value
+
     @field_validator("named_by")
     @classmethod
     def _check_literals(cls, literals: list[str], info: ValidationInfo) -> list[str]:
+        """Measured without the spaces at its ends, since `" a "` is in almost any step, and kept
+        as written."""
         owner = info.data.get("id", "")
         kept: list[str] = []
         for literal in (normalize("NFC", written) for written in literals):
-            if len(literal) < _MIN_LITERAL:
+            if len(literal.strip()) < _MIN_LITERAL:
                 msg = (
-                    f"El literal '{literal}' de '{owner}' tiene menos de {_MIN_LITERAL} caracteres"
+                    f"El literal '{literal}' de '{owner}' tiene menos de {_MIN_LITERAL} caracteres "
+                    "sin contar los espacios de los extremos"
                 )
                 raise ValueError(msg)
             if literal in kept:

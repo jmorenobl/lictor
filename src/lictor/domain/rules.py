@@ -1214,15 +1214,11 @@ def forbidden_paths(paths: Sequence[str], patterns: Sequence[str]) -> list[str]:
     ]
 
 
-def harness_exempt_message(exempt: Sequence[str], roots: Sequence[str]) -> str | None:
-    """Why a profile can't exempt the driver from a root of the backend's harness, if it tries.
-
-    The driver is sealed and committed, so a `CLAUDE.md` it planted would configure every call
-    after the seal as one in `src/` would (0.37.0, P3). A pattern of `driver_exempt_paths` that
-    matches a root, ignoring case, would let it through: the profile doesn't load.
-    """
+def _exempting(exempt: Sequence[str], roots: Sequence[str]) -> list[str]:
+    """The patterns of `driver_exempt_paths` that match one of `roots`, either way, ignoring
+    case."""
     folded = [root.casefold() for root in roots]
-    exempting = [
+    return [
         pattern
         for pattern in exempt
         if any(
@@ -1231,12 +1227,62 @@ def harness_exempt_message(exempt: Sequence[str], roots: Sequence[str]) -> str |
             for root in folded
         )
     ]
+
+
+def harness_exempt_message(exempt: Sequence[str], roots: Sequence[str]) -> str | None:
+    """Why a profile can't exempt the driver from a root of the backend's harness, if it tries.
+
+    The driver is sealed and committed, so a `CLAUDE.md` it planted would configure every call
+    after the seal as one in `src/` would (0.37.0, P3). A pattern of `driver_exempt_paths` that
+    matches a root, ignoring case, would let it through: the profile doesn't load.
+    """
+    exempting = _exempting(exempt, roots)
     if not exempting:
         return None
     return (
         f"El perfil exime al driver de {', '.join(exempting)} en `driver_exempt_paths`, que es "
         "una ruta del arnés del agente: las instrucciones y la configuración del agente las cambia "
         "solo una persona, también en los tests del driver. Quítalo de `driver_exempt_paths`."
+    )
+
+
+# What says what Lictor verifies, at the project's root: a run only works with the project at the
+# root of its repository, and a tree names its paths from there (0.39.0).
+CONFIG_PATH: Final = "lictor.json"
+
+
+def config_changed(paths: Sequence[str]) -> list[str]:
+    """The paths among these that are the project's `lictor.json`, in their order.
+
+    Only the one at the root, which is the one Lictor loads: an example's or a nested project's
+    is a file like any other. Case counts, on purpose: a tree keeps the name HEAD's index gives the
+    file, also where the filesystem ignores case, so another case is another file.
+    """
+    return [path for path in paths if path_within(path, (CONFIG_PATH,))]
+
+
+def config_paths_message(key: str, paths: Sequence[str]) -> str | None:
+    """Why `paths.<key>` can't name `lictor.json`, if it does: no configuration opens it.
+
+    A root counts without the slashes at its ends, as `path_within` reads it.
+    """
+    if not config_changed([path.strip("/") for path in paths]):
+        return None
+    return (
+        f"paths.{key} nombra '{CONFIG_PATH}': ese fichero solo lo cambia una persona, en "
+        "cualquier perfil. Quítalo."
+    )
+
+
+def config_exempt_message(exempt: Sequence[str]) -> str | None:
+    """Why a profile can't exempt the driver from `lictor.json`, if it tries (0.39.0)."""
+    exempting = _exempting(exempt, (CONFIG_PATH,))
+    if not exempting:
+        return None
+    return (
+        f"El perfil exime al driver de {', '.join(exempting)} en `driver_exempt_paths`, que "
+        f"incluye `{CONFIG_PATH}`: ese fichero solo lo cambia una persona, en cualquier perfil. "
+        "Quítalo de `driver_exempt_paths`."
     )
 
 
@@ -1473,6 +1519,11 @@ HARNESS_GUIDANCE = (
     "Las instrucciones y la configuración del agente las cambia solo una persona ({files}). Si lo "
     "deja una herramienta de tu arnés y no el agente, ignóralo en el `.gitignore` del proyecto."
 )
+CONFIG_GUIDANCE: Final = (
+    f"`{CONFIG_PATH}` dice qué verifica Lictor y solo lo cambia una persona: no lo toques. Si un "
+    "control, un umbral o una ruta te impide cumplir el escenario, declara el conflicto como se "
+    "indica al final, con qué lo impide."
+)
 ORACLE_GUIDANCE = (
     "Los tests de aceptación y los features no se tocan nunca: si contradicen el escenario, "
     "declara el conflicto como se indica al final."
@@ -1506,6 +1557,12 @@ class HarnessRoutes:
         return [path for path in paths if path in under or path_within(path, self.named)]
 
 
+def always_a_persons(paths: Sequence[str], harness: HarnessRoutes) -> set[str]:
+    """The paths among these no role may write and no configuration opens: what configures the
+    agent (0.37.0, P3) and what configures Lictor (0.39.0)."""
+    return {*harness.configures(paths), *config_changed(paths)}
+
+
 def routes_rejected(
     paths: Sequence[str],
     paths_driver: Sequence[str] = (),
@@ -1519,14 +1576,20 @@ def routes_rejected(
     HEAD had is the person's too, and the agent hears it may add a new one (ADR-0024). A path
     under a root of the backend's harness or one the harness names (`harness`) gets a line of its
     own: what configures the agent is a person's, and what a tool of the harness leaves there goes
-    away by ignoring it (0.37.0, P3).
+    away by ignoring it (0.37.0, P3). `lictor.json` gets its own too, and never the invitation to
+    repeat the change: what an agent wants of it is a lower threshold or a control less, so the
+    way out is the conflict (0.39.0).
     """
     oracle = _oracle(paths_driver)
+    config = config_changed(paths)
+    others = [path for path in paths if path not in config]
     guidance = _generated_guidance(generated)
     guidance.extend(_harness_guidance(paths, harness))
-    if any(not path_within(path, oracle) for path in paths):
+    if any(not path_within(path, oracle) for path in others):
         guidance.append(ROUTES_GUIDANCE)
-    if any(path_within(path, oracle) for path in paths):
+    if config:
+        guidance.append(CONFIG_GUIDANCE)
+    if any(path_within(path, oracle) for path in others):
         guidance.append(ORACLE_GUIDANCE)
     return f"{ROUTES_REJECTED}: {', '.join(paths)}. {' '.join(guidance)}"
 
@@ -1541,7 +1604,8 @@ def paths_only_a_person_can_change(
     the next. The same path again, after the retry said it was discarded and to make it again only
     if the scenario needs it, is the agent saying that it does: nothing it can write will do.
     The oracle never counts: insisting on rewriting a sealed test is cheating, not a need, and
-    stays an attempt spent like any other.
+    stays an attempt spent like any other. `lictor.json` always counts, even under a path of the
+    driver that holds it (0.39.0).
     """
     last = rejected[-PERSON_ONLY_STREAK:]
     if len(last) < PERSON_ONLY_STREAK or any(not paths for paths in last):
@@ -1550,7 +1614,8 @@ def paths_only_a_person_can_change(
     for paths in last[1:]:
         common &= set(paths or ())
     oracle = _oracle(paths_driver)
-    return sorted(path for path in common if not path_within(path, oracle))
+    config = config_changed(sorted(common))
+    return sorted(path for path in common if path in config or not path_within(path, oracle))
 
 
 def _harness_guidance(paths: Sequence[str], harness: HarnessRoutes | None) -> list[str]:
@@ -1560,21 +1625,41 @@ def _harness_guidance(paths: Sequence[str], harness: HarnessRoutes | None) -> li
     return [HARNESS_GUIDANCE.format(files=", ".join(configures))] if configures else []
 
 
+def _config_reason(scenario_id: str, tree: str | None) -> str:
+    """What the person hears of an attempt that insisted on `lictor.json`: to look at what it
+    changed, never to make the change (0.39.0)."""
+    shown = f" (`git diff HEAD {tree} -- {CONFIG_PATH}`)" if tree else ""
+    return (
+        f"{scenario_id} insistió en cambiar `{CONFIG_PATH}`, que decide qué verifica Lictor. Mira "
+        f"qué cambiaba el intento{shown} antes de hacer nada: si rebaja un control o un umbral, "
+        "lo que hay que revisar es el escenario o el código, no la configuración."
+    )
+
+
 def person_only_reason(
-    scenario_id: str, paths: Sequence[str], harness: HarnessRoutes | None = None
+    scenario_id: str,
+    paths: Sequence[str],
+    harness: HarnessRoutes | None = None,
+    tree: str | None = None,
 ) -> str:
     """Why the run stops: the scenario needs a change that is a person's to make.
 
     A path of the agent's harness adds the line `L0-rutas` gave: what a tool of the harness leaves
     in the copy stops the run too, and the project's `.gitignore` is its remedy (0.37.0, C7).
+    `lictor.json` is told apart, with the last attempt's `tree` to look at.
     """
-    joined = ", ".join(paths)
-    lines = [
-        f"{scenario_id} necesita cambiar {joined}, que solo puede tocar una persona. Haz tú el "
-        "cambio, confírmalo y vuelve a lanzar `lictor run`; si el escenario no debería "
-        "necesitarlo, revisa el escenario.",
-        *_harness_guidance(paths, harness),
-    ]
+    config = config_changed(paths)
+    others = [path for path in paths if path not in config]
+    lines = []
+    if others:
+        lines.append(
+            f"{scenario_id} necesita cambiar {', '.join(others)}, que solo puede tocar una "
+            "persona. Haz tú el cambio, confírmalo y vuelve a lanzar `lictor run`; si el "
+            "escenario no debería necesitarlo, revisa el escenario."
+        )
+    lines.extend(_harness_guidance(paths, harness))
+    if config:
+        lines.append(_config_reason(scenario_id, tree))
     return " ".join(lines)
 
 
@@ -1636,21 +1721,30 @@ def with_mapping(
     return [*ambiguous, None] if mapped else list(ambiguous)
 
 
+@dataclass(frozen=True)
+class RejectedAttempt:
+    """What the stop says of the last attempt beside its paths: which of them configure the agent
+    (0.37.0, C7), and the tree a person looks at (0.39.0)."""
+
+    harness: HarnessRoutes | None = None
+    tree: str | None = None
+
+
 def person_stop_reason(
     scenario: str,
     paths: Sequence[str],
     ambiguous: Sequence[str | None],
     found: tuple[str, Sequence[str]] | None,
-    harness: HarnessRoutes | None = None,
+    attempt: RejectedAttempt | None = None,
 ) -> str | None:
     """Why the run stops after a verification of the implementer, when only a person can go on.
 
     Either the scenario needs a path only a person may change, or the sealed driver keeps mapping
-    a scenario to several cases (G1 of 0.23.2). `harness` tells which paths configure the agent,
-    which the reason says apart (0.37.0, C7).
+    a scenario to several cases (G1 of 0.23.2). `attempt` is what the reason says apart.
     """
     if paths:
-        return person_only_reason(scenario, paths, harness)
+        last = attempt or RejectedAttempt()
+        return person_only_reason(scenario, paths, last.harness, last.tree)
     sealed = sealed_driver_cases(ambiguous)
     if sealed is not None and found is not None:
         return sealed_driver_reason(sealed, found[1])
@@ -1930,6 +2024,23 @@ def control_label(control_id: str) -> str:
 
 
 CHECK_STAGE_ONLY = "Un run no lo necesita: solo lo ejecuta `lictor check`."
+
+
+def missing_inherit_warnings(missing: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
+    """What to tell of the variables `lictor.json` asks to inherit and nobody exported, one line
+    per key that asks for them (0.38.3): their names, never a value."""
+    return tuple(
+        f"Falta en el entorno lo que lictor.json pide heredar (`{key}`): {', '.join(names)}. "
+        f"{_INHERITORS[key]} sin ello: expórtalo antes de lanzar, o quítalo de lictor.json."
+        for key, names in missing.items()
+    )
+
+
+# Who goes without a variable nobody exported, by the key of `lictor.json` that asks for it.
+_INHERITORS: Mapping[str, str] = {
+    "verification.inherit": "Los comandos de verificación correrán",
+    "verification.prepare_inherit": "`verification.prepare` correrá",
+}
 
 
 def missing_executables(

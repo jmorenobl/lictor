@@ -14,6 +14,7 @@ from lictor.application.waited_run import WaitedRun
 from lictor.domain.controls import CommandControl
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import DUE_VARIABLE, HELD_FAILED, WaitingTest, WaitRules
+from lictor.domain.services import Service, ServiceUse
 from lictor.domain.waited_proof import SUITE_CRASHED, WaitedRequest
 from tests.environments import PlainEnvironment
 from tests.readers import all_readers
@@ -259,3 +260,72 @@ def test_each_command_of_the_second_run_starts_from_the_commit(repo: Path) -> No
     WaitedRun(PlainEnvironment(runner), all_readers(), GitCli(repo), repo).prove(request)
 
     assert runner.found[:2] == [False, False]
+
+
+# 0.38.3 (F1c): what the services of every pass did, in every outcome.
+_DB = Service("db", "serve", "listo")
+_NEEDY = replace(PEOPLE, needs=("db",))
+
+
+class _Served(PlainEnvironment):
+    """An environment with `db`, whose `ready` answers at once, as the runner's tests don't."""
+
+    problem: str | None = None
+
+    def __init__(self, runner: FakeRunner) -> None:
+        super().__init__(runner, services=(_DB,))
+
+    def ensure(self, run_id: str) -> str | None:
+        return self.problem
+
+    def service_command(self, *args: object, **kwargs: object) -> CommandOutput:
+        return CommandOutput(returncode=0, stdout="", stderr="")
+
+
+@pytest.mark.parametrize(
+    ("runner", "waits", "starts"),
+    [
+        (_People(), _WAITS, 1),
+        (_People(), None, 2),
+        (_People(failing=["A-002"]), _WAITS, 2),
+        (_People(failing=["A-002"]), None, 3),
+        (_Crashes(None), None, 1),
+    ],
+    ids=["una", "buscando", "repetida", "buscando-y-repetida", "suite-caida"],
+)
+def test_the_uses_of_every_pass_add_up(
+    repo: Path, runner: FakeRunner, waits: Sequence[WaitingTest] | None, starts: int
+) -> None:
+    outcome = WaitedRun(_Served(runner), all_readers(), GitCli(repo), repo).prove(
+        replace(_request(repo, waits), controls=[_NEEDY])
+    )
+
+    assert outcome.services == (ServiceUse("db", starts=starts),)
+
+
+@pytest.mark.parametrize("waits", [_WAITS, None], ids=["probando", "buscando"])
+def test_a_pass_that_rejects_tells_its_uses_too(
+    repo: Path, waits: Sequence[WaitingTest] | None
+) -> None:
+    environment = _Served(_People())
+    environment.problem = "el entorno cambió"
+
+    outcome = WaitedRun(environment, all_readers(), GitCli(repo), repo).prove(
+        replace(_request(repo, waits), controls=[_NEEDY])
+    )
+
+    assert outcome.failed_at == "L0-entorno"
+    assert outcome.services == (ServiceUse("db", starts=1),)
+
+
+def test_a_state_a_pass_changed_tells_its_uses_too(repo: Path) -> None:
+    seal = repo / ".lictor" / "seal.json"
+    seal.parent.mkdir(parents=True)
+    seal.write_text("{}", encoding="utf-8")
+
+    outcome = WaitedRun(_Served(_Tampering(seal)), all_readers(), GitCli(repo), repo).prove(
+        replace(_request(repo, _WAITS), controls=[_NEEDY])
+    )
+
+    assert outcome.failed_at == "L0-estado"
+    assert outcome.services == (ServiceUse("db", starts=1),)

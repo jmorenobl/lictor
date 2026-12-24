@@ -22,7 +22,7 @@ JUDGED_STEPS: Final = ("when", "then")
 STATES: Final = ("envuelta", "fija", "sin_nombre", "sin_cargar")
 ENTRY_ID: Final = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # The call that enters a point: `module:qualified.name`.
-ENTERS: Final = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*")
+ENTERS: Final = re.compile(r"[A-Za-z_]\w*(\.\w+)*:[A-Za-z_]\w*(\.\w+)*")
 
 # What a test keeps of its steps, the first that any of them has.
 _WORST_FIRST: Final = (

@@ -240,6 +240,15 @@ def test_a_then_says_the_line_of_the_last_step_that_entered_before_it() -> None:
     assert judged.entered == ("cli", "api")
 
 
+def test_an_entry_of_a_step_that_is_not_given_has_no_line() -> None:
+    then = _steps(WHEN, THEN_CLI)[1:]
+
+    judged = entry_outcome(then, _saw(1, (0, "when", "cli")), POINTS)
+
+    assert judged.outcome == "entra_antes"
+    assert judged.steps[0].read_from is None
+
+
 def test_a_step_that_entered_reads_from_no_other() -> None:
     steps = _steps(WHEN, THEN_CLI)
     facts = _saw(1, (0, "when", "cli"), (1, "then", "cli"))
@@ -325,4 +334,5 @@ def test_the_best_state_of_a_point_is_the_first_in_their_order() -> None:
     assert STATES == ("envuelta", "fija", "sin_nombre", "sin_cargar")
     assert best_state(["sin_cargar", "fija", "sin_nombre"]) == "fija"
     assert best_state(["sin_cargar", "envuelta"]) == "envuelta"
+    assert best_state(["sin_cargar", "sin_nombre"]) == "sin_nombre"
     assert best_state([]) == "sin_cargar"

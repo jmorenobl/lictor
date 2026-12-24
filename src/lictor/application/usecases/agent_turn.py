@@ -1,4 +1,4 @@
-"""One call to the agent in a copy of HEAD, as the implementer and the refactor make it.
+"""One call to the agent in a copy of the project, as the implementer and the refactor make it.
 
 The call is recorded before it starts, runs inside `IntegritySnapshot`, and ends with what it means
 for the run (`classify_agent`) and its events. What differs between roles is the prompt and which
@@ -12,6 +12,7 @@ from pathlib import Path
 from lictor.application.harness import NO_LOCAL_FILES, LocalHarness, LocalHarnessFiles
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
+from lictor.application.repair_start import RepairStart
 from lictor.application.run_files import agent_workspace
 from lictor.application.usecases.agent_events import (
     AgentCall,
@@ -23,6 +24,7 @@ from lictor.application.usecases.agent_events import (
 )
 from lictor.application.usecases.verify_attempt import AgentCopyOutcome
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
+from lictor.domain.driver_repair import FROM_HEAD
 from lictor.domain.errors import CandidateError
 from lictor.domain.harness import HarnessRefusal, blocking_refusal, harness_blocks
 from lictor.domain.harness_record import HarnessCall
@@ -77,7 +79,8 @@ def record_finished(event_log: EventLog, finished: Event, outcome: AgentCopyOutc
 
 @dataclass(frozen=True)
 class AgentTurns:
-    """Make calls to the agent, each in a fresh copy of HEAD outside the project."""
+    """Make calls to the agent, each in a fresh copy of HEAD, or of the attempt it repairs,
+    outside the project."""
 
     vcs: Vcs
     executor: Executor
@@ -85,6 +88,8 @@ class AgentTurns:
     clock: Clock
     driver_roots: Sequence[str] = ()  # where a path a declaration names is the driver's
     local: LocalHarness | None = None  # the person's local files of the harness (0.37.0, P3)
+    # What a role that may repair its attempt starts from, which the journal tells; None: HEAD.
+    start: RepairStart | None = None
 
     def take(
         self,
@@ -99,8 +104,10 @@ class AgentTurns:
 
         Its scenario is implicit in what it declares: anything but an empty declaration stops it.
         """
-        self.event_log.append(agent_started_event(self.clock, started, max_attempts))
-        outcome = self._run_in_copy(task, started.project_root)
+        repairs = self.start.started_data(attempt_if_kept) if self.start is not None else None
+        start = self.start or RepairStart(FROM_HEAD)
+        self.event_log.append(agent_started_event(self.clock, started, max_attempts, repairs))
+        outcome = self._run_in_copy(task, started.project_root, start.rev)
         result = outcome.agent_result
 
         failures = count_agent_failures(result.status, agent_failures)
@@ -119,13 +126,18 @@ class AgentTurns:
             signal=signal,
             cli_version=result.cli_version,
         )
-        extra = {**harness.data, **local_data(outcome), **conflict_data(conflict)}
+        extra = {
+            **harness.data,
+            **local_data(outcome),
+            **conflict_data(conflict),
+            **start.finished_data(),
+        }
         event = agent_finished_event(self.clock, call, result, extra=extra)
         record_finished(self.event_log, event, outcome)
         return AgentTurn(outcome, signal, failures, keeps, conflict, blocked_by(signal, harness))
 
-    def _run_in_copy(self, task: AgentTask, project_root: Path) -> AgentCopyOutcome:
-        return AgentCopy(self.vcs, self.executor, self.local).run(task, project_root)
+    def _run_in_copy(self, task: AgentTask, project_root: Path, rev: str) -> AgentCopyOutcome:
+        return AgentCopy(self.vcs, self.executor, self.local).run(task, project_root, rev=rev)
 
 
 def local_data(outcome: AgentCopyOutcome) -> dict[str, object]:
@@ -157,8 +169,8 @@ class AgentCopy:
     ) -> AgentCopyOutcome:
         """Run one call in a fresh copy of `rev` inside `IntegritySnapshot`, and read what it left.
 
-        What it leaves is read over HEAD, whatever `rev` is (the driver's retry starts from its
-        attempt's tree, 0.33.0), so what `discard` names of that tree, the paths a role may not
+        What it leaves is read over HEAD, whatever `rev` is (a retry may start from its attempt's
+        tree, 0.33.0 and 0.39.0), so what `discard` names of that tree, the paths a role may not
         write, is measured against HEAD too; the tree is read again without them.
         """
         vcs = self.vcs

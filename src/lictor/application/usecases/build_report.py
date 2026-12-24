@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
 from lictor.application.person_tests_report import PersonTestsReport
@@ -26,10 +26,13 @@ from lictor.domain.assertion import (
     unattended_line,
     unattended_start,
 )
+from lictor.domain.attempt_repair import RepairsTold
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
     RELEASED_STUBS_NOTE,
     UNCHECKED_BY_INTERFACE,
+    UNMARKED,
+    UNMARKED_WITH_CODE,
     driver_exempt_note,
     unchecked_text,
 )
@@ -63,6 +66,7 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
+from lictor.domain.driver_verdict import RED
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Budgets, Durations
 from lictor.domain.gherkin_proof import GherkinFacts
@@ -274,6 +278,11 @@ def _verified_outcome(data: Mapping[str, Any]) -> str:
     return "verde" if data.get("ok") else str(data.get("failed_at") or "falló")
 
 
+def _on_agent_started(ev: Event, info: dict[str, Any]) -> None:
+    """Only what the attempt repairs, for its line (0.39.0)."""
+    info["repairs"].started(ev.scenarioid, ev.data)
+
+
 def _error_cell(data: Mapping[str, Any]) -> str:
     """Where a verification's full error is, or a dash."""
     error_path = data.get("error_path")
@@ -299,7 +308,9 @@ def _note_api(info: dict[str, Any], controls: Mapping[str, Any]) -> None:
 
 
 def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
-    """Keep how long a red check took, if its event says it (F52)."""
+    """Keep how long a red check took, if its event says it (F52), and what its services did
+    that no event before told (0.38.3)."""
+    info["service_red"].extend(uses_from_record(ev.data.get("services")))
     timing = red_timing_text(ev.data)
     if timing is None:
         return
@@ -1109,11 +1120,11 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         *_exempt_lines(info),
         "",
         "## Tests que prueba un solo valor",
-        *_lone_catch_lines(info["driver_measures"]),
+        *_lone_catch_lines(info),
         *_crowded_lines(info["driver_measures"], info["probe_crowded"]),
         "",
         "## Datos de un Dado que no llegan al código",
-        *_unused_given_lines(info["driver_measures"]),
+        *_unused_given_lines(info),
         "",
         "## Interfaz que creó el driver",
         *_driver_names_lines(info["driver_names"]),
@@ -1132,9 +1143,58 @@ _UNUSED_GIVEN_NOTE = (
 )
 
 
-def _unused_given_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
+class _Ran(NamedTuple):
+    """Which measures ran on the sealed driver: «none» is said only of what did (E2)."""
+
+    stubs: bool
+    constants: bool  # the stubs' impostors, or the driver's own constants (ADR-0021)
+    given: bool
+
+
+def _sealed_measures(info: Mapping[str, Any]) -> list[tuple[int, str, DriverMeasures]]:
+    """What the sealed attempt measured; with no seal in the journal, every attempt's. What a
+    rejected one measured was of other tests (E2)."""
+    entries: list[tuple[int, str, DriverMeasures]] = info["driver_measures"]
+    sealed: int | None = info["sealed_attempt"]
+    return entries if sealed is None else [e for e in entries if e[0] == sealed]
+
+
+def _ran(info: Mapping[str, Any]) -> _Ran:
+    measures = [m for *_, m in _sealed_measures(info)]
+    stubs = any(m.stubs is not None for m in measures)
+    return _Ran(
+        stubs=stubs,
+        constants=stubs or any(m.declared is not None for m in measures),
+        given=any(m.given is not None for m in measures),
+    )
+
+
+def _red_only(data: Mapping[str, Any]) -> list[str]:
+    """The tests a seal accepted by their red alone: the driver created no stub (E2)."""
+    scenarios = data.get("scenarios")
+    if data.get("stub_impostors") != 0 or not isinstance(scenarios, Mapping):
+        return []
+    return sorted(
+        str(sid)
+        for sid, judged in scenarios.items()
+        if judged == {"verdict": "accepted", "kind": RED}
+    )
+
+
+def _given_unmeasured(info: Mapping[str, Any]) -> str:
+    """No red check weighed a Given, and why when the driver created no stub (E2). One that marked
+    none of its own constants (ADR-0021) isn't that case: its profile never weighs the Givens."""
+    unmarked = info["unchecked_why"] in (UNMARKED, UNMARKED_WITH_CODE)
+    no_stubs = info["stub_impostors"] == 0 and not unmarked
+    why = ": el driver no creó stubs" if no_stubs else ""
+    return f"- *Sin medir: ninguna comprobación del rojo cambió los valores de los Dados{why}.*"
+
+
+def _unused_given_lines(info: Mapping[str, Any]) -> list[str]:
     """The Given values no code received, in the last red check that weighed them (S55)."""
-    given = _last_measured(entries, lambda measures: measures.given) or {}
+    if not _ran(info).given:
+        return [_given_unmeasured(info)]
+    given = _last_measured(_sealed_measures(info), lambda measures: measures.given) or {}
     lines = [
         f"- **{sid}**: el Dado «{value.step}» fija `{value.parameter}` = «{value.value}», y "
         "cambiarlo no cambia ninguna llamada a la interfaz"
@@ -1142,12 +1202,16 @@ def _unused_given_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[
         for value in facts.unused
     ]
     unjudged = sum(facts.unjudged for facts in given.values())
-    tail = [f"- *{unjudged} valores de un Dado sin juzgar: {_UNJUDGED_GIVEN}.*"] if unjudged else []
+    values = sum(facts.values for facts in given.values())
+    told = f"- *{unjudged} de {values} valores de un Dado sin juzgar: {_UNJUDGED_GIVEN}.*"
+    tail = [told] if unjudged else []
     return [_UNUSED_GIVEN_NOTE, "", *lines, *tail] if lines else ["- *Ninguno.*", *tail]
 
 
 _UNJUDGED_GIVEN = (
-    "viajan en un objeto que la traza solo nombra por su clase, o la ejecución no dijo nada"
+    "su test hace una llamada con un objeto que la traza solo nombra por su clase (no se ejecutó "
+    "el cambio), el cambio rompió un Dado o cortó el test antes de sus llamadas, las llamadas del "
+    "test cambian solas de una ejecución a otra, o la ejecución no dijo nada"
 )
 
 
@@ -1159,6 +1223,12 @@ _LONE_CATCH_NOTE = (
 )
 
 
+_RED_ONLY_NOTE = (
+    "*Su test falló en el rojo contra el código que había, y ningún impostor corrió porque el "
+    "driver no creó stubs: los prueba un solo valor, el de ese código.*"
+)
+
+
 def _last_measured[M](
     entries: list[tuple[int, str, DriverMeasures]], pick: Callable[[DriverMeasures], M | None]
 ) -> M | None:
@@ -1167,9 +1237,12 @@ def _last_measured[M](
     return max(measured, key=lambda entry: entry[:2])[2] if measured else None
 
 
-def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[str]:
-    """The tests one constant alone proved in the last red check that ran the stubs (S50)."""
-    stubs = _last_measured(entries, lambda measures: measures.stubs)
+def _lone_catch_lines(info: Mapping[str, Any]) -> list[str]:
+    """The tests one value alone proved: one constant, in the last red check that ran the stubs
+    (S50), or the code there was, when the driver created none (E2)."""
+    if not _ran(info).stubs:
+        return _red_only_lines(info["red_only"])
+    stubs = _last_measured(_sealed_measures(info), lambda measures: measures.stubs)
     lone = lone_catches(stubs or {})
     if not lone:
         return ["- *Ninguno.*"]
@@ -1178,6 +1251,13 @@ def _lone_catch_lines(entries: list[tuple[int, str, DriverMeasures]]) -> list[st
         "",
         *(f"- **{sid}**: solo con `{name}`" for sid, name in sorted(lone.items())),
     ]
+
+
+def _red_only_lines(red_only: Sequence[str]) -> list[str]:
+    """The tests only their red proved, or that nothing measured it."""
+    if not red_only:
+        return ["- *Sin medir: los impostores de los stubs no corrieron.*"]
+    return [_RED_ONLY_NOTE, "", *(f"- **{sid}**: solo con el código que había" for sid in red_only)]
 
 
 def _crowded_lines(
@@ -1218,11 +1298,25 @@ def _unchecked_text(info: Mapping[str, Any]) -> str:
 
 
 def _none_unchecked(info: Mapping[str, Any]) -> str:
-    """Nothing unchecked, or nothing checked at all: a basic level whose impostors never ran."""
+    """Nothing unchecked, or nothing checked at all: a basic level whose impostors never ran, a
+    run that sealed no driver, or one with no stub, whose tests only their red accepted (E2)."""
     proof: ProofLevel | None = info["proof"]
-    ran = any(m.stubs is not None or m.declared is not None for *_, m in info["driver_measures"])
+    ran = _ran(info).constants
     if proof is not None and proof.level == BASIC and not ran:
         return "- *Este perfil no comprueba los tests del driver: nivel básico.*"
+    if not info["driver_sealed"]:
+        return "- *Sin medir: este run no selló ningún driver.*"
+    if info["red_only"] and not ran:
+        count = len(info["red_only"])
+        told = (
+            "1 test se aceptó solo por su rojo; está"
+            if count == 1
+            else f"{count} tests se aceptaron solo por su rojo; están"
+        )
+        return (
+            "- *Sin medir: el driver no creó stubs y ningún impostor corrió. "
+            f"{told} en «Tests que prueba un solo valor».*"
+        )
     return "- *Ninguno: cada test pendiente del driver se comprobó.*"
 
 
@@ -1710,6 +1804,12 @@ class BuildReport:
             "green_rewrites": GreenRewrites(),
             "stub_unchecked": [],
             "unchecked_why": "",
+            # The last seal's: its attempt, the stubs its impostors replaced, and what only the
+            # red proved.
+            "driver_sealed": False,
+            "sealed_attempt": None,
+            "stub_impostors": None,
+            "red_only": [],
             "driver_exempt": [],
             "retired": [],
             "denials": [],
@@ -1725,6 +1825,8 @@ class BuildReport:
             "person_tests": PersonTestsReport(),
             # The controls of the run's end, and each control's failures in the run (0.38.0).
             "run_stage": RunStageReport(),
+            # Which attempts repaired the one before (0.39.0).
+            "repairs": RepairsTold(),
             "started_at": "",
             "finished_at": "",
         }
@@ -1738,6 +1840,7 @@ class BuildReport:
         handlers: dict[str, Any] = {
             "lictor.run.started.v1": self._on_run_started,
             "lictor.spec.loaded.v1": self._on_spec_loaded,
+            "lictor.agent.started.v1": _on_agent_started,
             "lictor.agent.finished.v1": self._process_agent_finished,
             "lictor.agent.denied.v1": self._on_agent_denied,
             VERIFY_FINISHED: self._process_verify_finished,
@@ -1784,6 +1887,9 @@ class BuildReport:
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
         info["run_stage"].started(ev.data, _check_control_line)
+        # What the start did on HEAD counts as one more verification's (0.38.3).
+        if used := uses_from_record(ev.data.get("services")):
+            info["service_verifications"].append(used)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
         scens = ev.data.get("scenarios", [])
@@ -1902,6 +2008,11 @@ class BuildReport:
         # The lists the seal names: what it exempted, retired, and was sealed without (0.33.0).
         _note_lists(info, ev.data, ("driver_exempt", "retired", "to_assert"))
         info["driver_names"].extend(_created_lines(ev.data))
+        info["driver_sealed"] = True
+        attempt = ev.data.get("attempt")
+        info["sealed_attempt"] = attempt if isinstance(attempt, int) else None
+        info["stub_impostors"] = ev.data.get("stub_impostors")
+        info["red_only"] = _red_only(ev.data)
         unchecked = ev.data.get("stub_unchecked")
         if isinstance(unchecked, list) and unchecked:
             info["stub_unchecked"] = [str(sid) for sid in unchecked]
@@ -2082,6 +2193,8 @@ class BuildReport:
 
         attempt = f"{attempt} ({label})" if refactor else attempt
         outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
+        info["repairs"].verified(sid, ev.data)
+        outcome += info["repairs"].note(sid, ev.data)
         info["attempts"].append(f"| {name} | {attempt} | {outcome} | {_error_cell(ev.data)} |")
         info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 

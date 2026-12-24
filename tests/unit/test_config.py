@@ -1417,6 +1417,9 @@ def test_a_project_adds_what_it_needs_on_top_of_the_profile(tmp_path: Path) -> N
     }
     assert list(spec.inherit) == [*profile.inherit, "MI_TOKEN"]
     assert list(spec.prepare_inherit) == [*profile.prepare_inherit, "MI_ESPEJO"]
+    # Without the profile's: only what the person wrote is told when it is missing (0.38.3).
+    assert list(spec.asked_inherit) == ["MI_TOKEN"]
+    assert list(spec.asked_prepare_inherit) == ["MI_ESPEJO"]
     assert spec.prepare == profile.prepare
 
 

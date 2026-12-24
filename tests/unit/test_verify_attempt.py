@@ -272,6 +272,32 @@ def test_l0_routes_refuses_a_harness_root_with_a_line_of_its_own(tmp_path: Path,
 
 
 @pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
+def test_l0_routes_refuses_the_configuration_whatever_the_paths_open(
+    tmp_path: Path, role: str
+) -> None:
+    """0.39.0: `lictor.json` is a person's even if every path holds it and none protects it: the
+    rule doesn't lean on the configuration. An example's is a file like any other."""
+    verifier, req = _verify(
+        tmp_path,
+        _PlantingRunner({}),
+        role=role,
+        paths_writable=("",),
+        paths_driver=("",),
+        paths_protected=(),
+        target=_green("c" * 40) if role == "refactor" else None,
+    )
+    assert isinstance(verifier.vcs, FakeVcs)
+    verifier.vcs._changed_files = ["src/code.py", "lictor.json", "examples/iva/lictor.json"]
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("lictor.json",)
+    assert "no lo toques" in (result.condensed_error or "")
+    assert "repite exactamente el mismo cambio" not in (result.condensed_error or "")
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
 def test_l0_routes_refuses_a_path_the_harness_names_inside_writable(
     tmp_path: Path, role: str
 ) -> None:
@@ -3096,3 +3122,76 @@ def test_a_path_a_command_removed_is_back_before_the_next_ones_when_exists(
     assert result.ok is True
     assert runner.found == {"lint": [True], "unit": [True], "suite": [True]}
     assert control_summaries(result)["lint"]["restored"] == ["src/code.py"]
+
+
+@pytest.mark.parametrize(
+    ("proof", "kind"),
+    [(_HELD, None), (WaitedProof(()), "L0-estado"), (WaitedProof(()), "L0-entorno")],
+    ids=["retiene", "estado", "entorno"],
+)
+def test_a_verification_adds_what_its_second_run_used(
+    tmp_path: Path, proof: WaitedProof, kind: str | None
+) -> None:
+    """F1c (0.38.3): the second run opens sessions of its own, also when it rejects."""
+    verifier, req, _, runner = _with_service(tmp_path, _DB)
+    runner.set_report("pytest", _OK, _BOTH_GREEN)
+    req = replace(
+        req,
+        all_scenario_ids=("IVA-001", "IVA-002"),
+        collateral_candidates=("IVA-002",),
+        waits=_WAITS,
+        person_waits=_WAITING,
+    )
+    used = (ServiceUse("api", starts=2), ServiceUse("db", starts=1))
+    _second_run(verifier, WaitedOutcome(proof, kind, "x", used))
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == kind
+    assert result.services == (ServiceUse("api", starts=3, resets=1), ServiceUse("db", starts=1))
+
+
+# The first control uses the service; the format, which Lictor may fix, comes after it.
+_USES_API = replace(_DB, level="L1")
+
+
+def _serving(verifier: VerifyAttempt, runner: FakeRunner) -> None:
+    verifier.environment = PlainEnvironment(runner, services=(_API,))
+
+
+def test_an_environment_changed_after_the_commands_keeps_what_the_services_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O1 of the review of 0.38.3 A: the verification failed, and its session ran all the same."""
+    verifier, req, environment, _ = _with_service(tmp_path, _DB)
+    problems = iter([None, "manipulado"])
+    monkeypatch.setattr(environment, "ensure", lambda _run_id: next(problems))
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-entorno"
+    assert result.services == (ServiceUse("api", starts=1, resets=1),)
+
+
+def test_a_fixed_verification_adds_what_the_first_one_used(tmp_path: Path) -> None:
+    runner = _Formatter()
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_USES_API, _FORMAT))
+    _serving(verifier, runner)
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    assert result.services == (ServiceUse("api", starts=2),)
+
+
+def test_a_fix_that_changes_the_state_keeps_what_the_first_verification_used(
+    tmp_path: Path,
+) -> None:
+    runner = _Formatter(tamper=tmp_path / ".lictor" / "seal.json")
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_USES_API, _FORMAT))
+    _serving(verifier, runner)
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-estado"
+    assert result.services == (ServiceUse("api", starts=1),)

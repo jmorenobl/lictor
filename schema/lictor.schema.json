@@ -523,7 +523,7 @@
         "enters": {
           "anyOf": [
             {
-              "pattern": "^[A-Za-z_][\\w.]*:[A-Za-z_][\\w.]*$",
+              "pattern": "^[A-Za-z_]\\w*(\\.\\w+)*:[A-Za-z_]\\w*(\\.\\w+)*$",
               "type": "string"
             },
             {
@@ -543,7 +543,7 @@
           "type": "array"
         },
         "named_by": {
-          "description": "Los literales, de 3 caracteres o más, con los que un Cuando o un Entonces lo nombra: tal cual, con mayúsculas.",
+          "description": "Los literales con los que un Cuando o un Entonces lo nombra: tal cual, con mayúsculas, y de 3 caracteres o más sin contar los espacios de los extremos.",
           "items": {
             "type": "string"
           },

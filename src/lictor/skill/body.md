@@ -427,7 +427,7 @@ ejecutar, y el run lo salta.
    apaga. Sin hallazgos no se llama («omitido» en el informe); un perfil sin controles que midan el
    código solo refactoriza por un nombre provisional, salvo que el proyecto declare uno: las
    reglas de refactor del proyecto (en `hints` o en sus instrucciones) solo llegan al agente junto a un
-   hallazgo. La última línea del run dice lo que queda por cerrar del diseño del trabajo, que
+   hallazgo. La última línea del run dice lo que sigue abierto del diseño del trabajo, que
    nunca bloquea un verde, o que no se midió. Al acabar, la persona integra la rama (un merge o una pull request) y
    `lictor retire <nombre>` retira el worktree. Retira antes de borrar la rama: una pull
    request integrada con `--delete-branch` puede llevarse el worktree. La evidencia del run queda
@@ -447,7 +447,7 @@ ejecutar, y el run lo salta.
   dicen son «Verificaciones» (qué puerta paró cada intento), «Intentos fallidos por nivel»,
   «Cuarentenas», «Drivers rechazados», «Denegaciones» (órdenes que el agente intentó y no podía),
   «Verdes colaterales», «Refactors» (cómo acabó cada uno, dónde falló el descartado y qué dejó
-  abierto, con el motivo que dio), «Diseño» (lo que queda por cerrar en lo que escribió el
+  abierto, con el motivo que dio), «Diseño» (lo que sigue abierto en lo que escribió el
   trabajo, o por qué no se midió) y
   «Verdes registrados a mano» (afirmados en un terminal, en un run o con `lictor register`, con
   la identidad de git de quien respondió; o commits a mano) y, aparte, «Afirmados sin terminal»
@@ -527,7 +527,8 @@ segunda, y otra distinta sale con 10.
 commit del que salió el run (o del HEAD de `lictor register`), y esos verdes quedan marcados
 «afirmados sin terminal», nunca como respondidos en un terminal. Permitirlo es de la persona:
 **nunca escribas ni commitees `assertion` en `lictor.json`, ni lo propongas como salida de una
-pausa**. Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
+pausa**. Dentro de un run, Lictor rechaza cualquier cambio de un intento a `lictor.json`.
+Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
 y la persona te lo delegó a ti; si no, o si no lo sabes, haz lo de arriba. Antes de afirmar,
 comprueba cada test: cambia lo que espera, míralo fallar y déjalo como estaba, sin ningún cambio
 en el árbol.

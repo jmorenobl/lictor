@@ -1,4 +1,4 @@
-"""Warn, without failing, when the CI goes over its time budget; fail only a test far too slow.
+"""Warn when the CI goes over its time budget; fail a test far too slow and a slow week of nights.
 
 Its uses:
 
@@ -8,7 +8,7 @@ Its uses:
     ci_budget.py api-jobs <endpoint>           the same, asking GitHub's API for the jobs
     ci_budget.py apart-jobs <endpoint>         each job that runs apart, with no critical path
     ci_budget.py trend <repo> <run_id>         the nightly: the median of a job's last five
-                                               nights against its budget (warns, `TREND_FAILS`)
+                                               nights against its budget (fails, `TREND_FAILS`)
 
 `jobs.json` is what `gh api repos/<repo>/actions/runs/<id>/attempts/<n>/jobs` returns, and
 `api-jobs` and `apart-jobs` take that endpoint. The critical path is a pull request's: the full
@@ -18,21 +18,26 @@ waits on the slowest.
 Each finding is a GitHub annotation (`::warning::`), and the job commands also append a table to
 `$GITHUB_STEP_SUMMARY`. They exit 0 whatever they find: a budget is an alarm, not a gate, and a
 timeout (the cut against a hung job) is set apart and much looser. A runner can be up to 1.8 times
-slower than another, so a gate set at the budget would fail work that didn't grow. The one
-exception is a test outside `repro` from its OS's limit on (SLOW_TEST_LIMITS_S, by `RUNNER_OS`):
-30 s on Linux, about 2.6 times the slowest such test there (11.6 s), and 60 s on macOS, which runs
-them up to 4 times slower and where one already took 18.8 s. Past it a test is a `repro` case
-without its mark, or a test at the wrong level, and `slow-tests` fails (exit 1) with an
-`::error::`. What a pull request's repro
-runs is held by count instead, in test_repro_layers.py (one cell per mechanism class).
+slower than another, so a gate set at the budget would fail work that didn't grow. There are two
+exceptions. One is the nightly's trend, below, which no single slow runner moves. The other is a
+test outside `repro` from its OS's limit on (SLOW_TEST_LIMITS_S, by `RUNNER_OS`): 30 s on Linux,
+about 2.6 times the slowest such test there (11.6 s), and 60 s on macOS, which runs them up to 4
+times slower and where one already took 18.8 s. Past it a test is a `repro` case without its mark,
+or a test at the wrong level, and `slow-tests` fails (exit 1) with an `::error::`. What a pull
+request's repro runs is held by count instead, in test_repro_layers.py (one cell per mechanism
+class).
 
 The nightly reads its trend (`trend`, its job «Tendencia del presupuesto», only on the scheduled
 run): the median of a job's last five nights against its budget. One slow night means nothing; a
 week over it is the alarm. Only a job that succeeded is a night of that job: one GitHub cancelled,
 as a macOS job that found no runner, or one that failed, isn't, and the trend waits for five that
-ran. The current night counts, with the four scheduled runs before it. For now the trend warns
-(`TREND_FAILS`): it starts failing, through a one-line `chore(ci)`, on the first scheduled night
-when every job reads «Tendencia: dentro» after tranche 2 of step 3 of the CI's plan.
+ran, looked for in the current night and the scheduled runs before it (ten at most). A run
+rerun counts by its last attempt: a cancelled job that then succeeds is a night, with the minutes
+of its rerun. A median over its budget fails the night (`TREND_FAILS`). A job with fewer than five
+nights has no trend, and that only warns: without a runner there is no measure, and without a
+measure no red. Only the current run's jobs are judged, a cancelled one included: one taken out of
+the matrix isn't. The summary shows each job's nights, and reads «Tendencia: dentro» only when
+every job has its five and is within its budget.
 
 The API fails now and then (a 502 once failed the job): the commands that ask it ask again after a
 short wait, and if it never answers they say so with a warning and check nothing. A failure of the
@@ -47,7 +52,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -82,10 +87,9 @@ API_RETRY_WAITS_S = (5.0, 15.0)
 API_TIMEOUT_S = 60.0
 # The nights whose median the nightly's trend reads, and the workflow they are of.
 TREND_NIGHTS = 5
-# Whether a trend over its budget fails the night or only warns. It warns until every job of a
-# scheduled night reads «Tendencia: dentro» after tranche 2 of step 3; then a one-line
-# `chore(ci)` sets it to True. The budget itself (60 min) doesn't move.
-TREND_FAILS = False
+# Whether a trend over its budget fails the night or only warns. The answer to a red trend is work
+# on the suite, never a looser budget nor turning this off. A job without a trend always warns.
+TREND_FAILS = True
 NIGHTLY_WORKFLOW = "suite-completa.yml"
 USAGE = (
     "Uso: ci_budget.py slow-tests <junit.xml> | ci_budget.py jobs <jobs.json> "
@@ -152,16 +156,20 @@ def _time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _raw_jobs(payload: dict[str, object]) -> list[dict[str, object]]:
+    raw = payload.get("jobs")
+    return [item for item in (raw if isinstance(raw, list) else []) if isinstance(item, dict)]
+
+
 def finished_jobs(payload: dict[str, object]) -> list[Job]:
     """The jobs that ran to the end; the one reading them is still running, and is left out.
 
     A skipped job ran nothing: one that only `site/` changes skips (`ci_changes.py`) would count
     as a job of 0 minutes.
     """
-    raw = payload.get("jobs")
     jobs: list[Job] = []
-    for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or not item.get("completed_at") or not item.get("started_at"):
+    for item in _raw_jobs(payload):
+        if not item.get("completed_at") or not item.get("started_at"):
             continue
         if item.get("conclusion") == "skipped":
             continue
@@ -182,13 +190,25 @@ def ran_jobs(payload: dict[str, object]) -> list[Job]:
     A macOS job that never found a runner ends `cancelled`, as one cut by a cancelled run, and one
     that failed may have stopped early or hung to its cut: none is a night of that job.
     """
-    raw = payload.get("jobs")
     succeeded = {
         str(item.get("name", ""))
-        for item in (raw if isinstance(raw, list) else [])
-        if isinstance(item, dict) and item.get("conclusion") == "success"
+        for item in _raw_jobs(payload)
+        if item.get("conclusion") == "success"
     }
     return [job for job in finished_jobs(payload) if job.name in succeeded]
+
+
+def budgeted_names(payload: dict[str, object]) -> set[str]:
+    """The jobs with a budget, however they ended; a skipped one had nothing to run.
+
+    One that never succeeded is in no night of `ran_jobs`: this is how the trend knows of it.
+    """
+    names = {
+        str(item.get("name", ""))
+        for item in _raw_jobs(payload)
+        if item.get("conclusion") != "skipped"
+    }
+    return {name for name in names if budget_of(name) is not None}
 
 
 def _median(values: Sequence[float]) -> float:
@@ -199,29 +219,76 @@ def _median(values: Sequence[float]) -> float:
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def trend_errors(nights: Sequence[Sequence[Job]], count: int = TREND_NIGHTS) -> list[str]:
-    """Each budgeted job whose median over its last `count` nights passes its budget.
+@dataclass(frozen=True)
+class TrendRow:
+    """A job's last nights, from the newest: `count` at most, and a trend only with all of them."""
 
-    `nights` goes from the newest; a job with fewer nights than `count` has no trend yet.
-    """
-    minutes: dict[str, list[float]] = {}
-    for night in nights:
-        for job in night:
-            minutes.setdefault(job.name, []).append(job.run_min)
-    errors = []
-    for name, values in sorted(minutes.items()):
+    name: str
+    minutes: tuple[float, ...]
+    budget: float
+    count: int
+
+    @property
+    def median(self) -> float | None:
+        return _median(self.minutes) if len(self.minutes) >= self.count else None
+
+    @property
+    def over(self) -> bool:
+        return self.median is not None and self.median > self.budget
+
+    @property
+    def shown_minutes(self) -> str:
+        return ", ".join(f"{value:.1f}" for value in self.minutes)
+
+
+def trend_rows(
+    nights: Sequence[Sequence[Job]], names: Iterable[str], count: int = TREND_NIGHTS
+) -> list[TrendRow]:
+    """The row of each budgeted job of `names`; `nights` goes from the newest."""
+    rows = []
+    for name in sorted(names):
         budget = budget_of(name)
-        last = values[:count]
-        if budget is None or len(last) < count:
-            continue
-        median = _median(last)
-        if median > budget:
-            shown = ", ".join(f"{value:.1f}" for value in last)
-            errors.append(
-                f"{name}: mediana de {median:.1f} min en sus últimas {count} noches ({shown}), "
-                f"presupuesto {budget:.0f} min"
-            )
-    return errors
+        if budget is not None:
+            minutes = [job.run_min for night in nights for job in night if job.name == name]
+            rows.append(TrendRow(name, tuple(minutes[:count]), budget, count))
+    return rows
+
+
+def trend_errors(rows: Sequence[TrendRow]) -> list[str]:
+    """Each job whose median over its last nights passes its budget."""
+    return [
+        f"{row.name}: mediana de {row.median:.1f} min en sus últimas {row.count} noches "
+        f"({row.shown_minutes}), presupuesto {row.budget:.0f} min"
+        for row in rows
+        if row.over
+    ]
+
+
+def trend_gaps(rows: Sequence[TrendRow], read: int) -> list[str]:
+    """Each job without a trend: too few good nights among the `read` scheduled ones."""
+    return [
+        f"{row.name}: sin tendencia, {len(row.minutes)} de {row.count} noches buenas "
+        f"en las últimas {read} programadas"
+        for row in rows
+        if row.median is None
+    ]
+
+
+def trend_summary(rows: Sequence[TrendRow], findings: Sequence[str]) -> str:
+    """A table of every job's nights, and what was found; «dentro» only with nothing found."""
+    lines = [
+        "| Trabajo | Noches | Minutos | Mediana (min) | Presupuesto (min) |",
+        "|:--|--:|:--|--:|--:|",
+    ]
+    for row in rows:
+        median = "—" if row.median is None else f"{row.median:.1f}"
+        lines.append(
+            f"| {row.name} | {len(row.minutes)} de {row.count} | {row.shown_minutes or '—'} "
+            f"| {median} | {row.budget:.0f} |"
+        )
+    lines.append("")
+    lines.extend([f"- {finding}" for finding in findings] or ["Tendencia: dentro."])
+    return "\n".join(lines) + "\n"
 
 
 def budget_of(name: str) -> float | None:
@@ -328,19 +395,25 @@ def _previous_runs(repo: str, run_id: str) -> list[str] | ApiFailure:
 
 
 def _trend(repo: str, run_id: str) -> tuple[list[str], list[str]]:
-    """The warnings and the errors of the nightly's trend; the API's failures only warn."""
+    """The warnings and the errors of the nightly's trend.
+
+    The API's failures and a job without a trend only warn. The jobs are asked for without
+    `attempts/`: GitHub then gives a rerun night's last attempt.
+    """
     previous = _previous_runs(repo, run_id)
     if isinstance(previous, ApiFailure):
         return [previous.warning], []
-    nights = []
+    payloads: list[dict[str, object]] = []
     for found in [run_id, *previous]:
         fetched = fetch_jobs(f"repos/{repo}/actions/runs/{found}/jobs?per_page=100")
         if isinstance(fetched, ApiFailure):
             return [fetched.warning], []
-        nights.append(ran_jobs(fetched))
-    over = trend_errors(nights)
-    _append_summary("".join(f"- {line}\n" for line in over) or "Tendencia: dentro.\n")
-    return ([], over) if TREND_FAILS else (over, [])
+        payloads.append(fetched)
+    # This run has its whole matrix, cancelled jobs included; a job only older nights have is gone.
+    rows = trend_rows([ran_jobs(payload) for payload in payloads], budgeted_names(payloads[0]))
+    gaps, over = trend_gaps(rows, len(payloads)), trend_errors(rows)
+    _append_summary(trend_summary(rows, over + gaps))
+    return (gaps, over) if TREND_FAILS else (gaps + over, [])
 
 
 def summary(jobs: Sequence[Job], critical_path_min: float | None = CRITICAL_PATH_MIN) -> str:

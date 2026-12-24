@@ -4,7 +4,7 @@ import tomllib
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from pydantic import ValidationError
@@ -56,10 +56,13 @@ from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import AGENT_ROLES
 from lictor.domain.refactor_scope import code_paths_problem
 from lictor.domain.rules import (
+    CONFIG_PATH,
     DRIVER_VARIABLE,
     Impostors,
     MapLink,
     StubConstant,
+    config_exempt_message,
+    config_paths_message,
     driver_value,
     forbidden_paths,
     path_within,
@@ -76,7 +79,7 @@ from lictor.domain.sources import (
     sources_value,
 )
 
-CONFIG_FILENAME = "lictor.json"
+CONFIG_FILENAME = CONFIG_PATH
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
 
 _PROFILE_FALLBACK_KEYS = (
@@ -403,6 +406,7 @@ def _merge_profile_defaults(
     merged["acceptance"] = _resolve_acceptance(raw_data.get("acceptance"), profile)
     if written.paths is not None:
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
+    _protect(merged, [CONFIG_PATH])
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
     merged["services"] = _resolve_services(
         profile_dump["services"], merged.get("services"), profile
@@ -551,16 +555,26 @@ def _refuse_placeholder(value: object, where: str, *, allowed: bool) -> None:
 
 def _protect_members(merged: dict[str, object], sources: Sources) -> None:
     """Each member's project file joins the protected paths: it decides what `prepare` installs."""
-    paths = merged.get("paths")
-    if sources.workspace is None or not isinstance(paths, dict):
+    if sources.workspace is None:
         return
     owners = sorted({r.owner for r in sources.roots} | set(sources.without_root))
     files = [f"{owner}/{sources.workspace}" for owner in owners if owner != PROJECT_OWNER]
+    _protect(merged, files)
+
+
+def _protect(merged: dict[str, object], files: Sequence[str]) -> None:
+    """Join files to the resolved `paths.protected`, each one it doesn't name yet.
+
+    `lictor.json` joins it in every profile (0.39.0): the rule is `always_a_persons`; here it is
+    for the prompts and `doctor` to say it.
+    """
+    paths = merged.get("paths")
+    if not isinstance(paths, dict):
+        return
     protected = list(paths.get("protected", []))
-    merged["paths"] = {
-        **paths,
-        "protected": [*protected, *(f for f in files if f not in protected)],
-    }
+    named = {PurePosixPath(path) for path in protected}
+    added = [file for file in files if PurePosixPath(file) not in named]
+    merged["paths"] = {**paths, "protected": [*protected, *added]}
 
 
 def _grant_generators(merged: dict[str, object], generators: Sequence[str]) -> None:
@@ -576,7 +590,9 @@ def _resolve_paths(
     """The project's `paths` over the profile's (S27): `writable` and `driver` replace, and
     `protected` joins the profile's, in that order and without repeating, since it only protects
     more. `generated` is the project's alone: a profile doesn't know its framework (ADR-0024).
-    Without the profile's, every key is the project's to write."""
+    Without the profile's, every key is the project's to write. No profile lets either name
+    `lictor.json` (0.39.0)."""
+    _refuse_naming_config(written)
     if profile is None:
         missing = [
             f"paths.{key}"
@@ -598,6 +614,14 @@ def _resolve_paths(
         "protected": protected,
         "generated": written.generated,
     }
+
+
+def _refuse_naming_config(written: PathsChange) -> None:
+    """`lictor.json` among the agent's or the driver's paths, in any profile (0.39.0)."""
+    for key, value in (("writable", written.writable), ("driver", written.driver)):
+        problem = config_paths_message(key, value or [])
+        if problem is not None:
+            raise ConfigError(problem)
 
 
 def _refuse_unprotecting(writable: list[str], profile: PathsConfig, profile_name: str) -> None:
@@ -879,8 +903,17 @@ def _base_path_problem(path: str, paths: PathsConfig, forbidden: Sequence[str]) 
 
     The driver's paths are usually protected too, from the implementer: the driver writes them.
     """
-    if any(path_within(path, (own,)) or path_within(own, (path,)) for own in paths.driver):
-        return f"'{path}' es de la base de pruebas y la escribe el driver: sácala de `paths.driver`"
+    for own in paths.driver:
+        if path_within(path, (own,)):
+            return (
+                f"'{path}' es de la base de pruebas y está en '{own}', que escribe el driver: "
+                "lleva la base a una carpeta propia"
+            )
+        if path_within(own, (path,)):
+            return (
+                f"'{path}' es de la base de pruebas y contiene '{own}', que escribe el driver: da "
+                f"a la base una carpeta propia, como '{PurePosixPath(own).parent / 'base'}'"
+            )
     if path_within(path, paths.protected) or forbidden_paths([path], forbidden):
         return None
     return (
@@ -1230,7 +1263,9 @@ def resolve_defences(config: LictorConfig, profiles_dir: Path | None = None) -> 
     _reject_plugin_conditions(config, profile.verification)
     roots = config.sources.domain().paths if config.sources is not None else ()
     code_paths = _union(expand_paths(profile.code_paths, roots), config.code_paths)
-    problem = code_paths_problem(code_paths, config.paths.writable)
+    problem = config_exempt_message(profile.driver_exempt_paths) or code_paths_problem(
+        code_paths, config.paths.writable
+    )
     if problem is not None:
         raise ConfigError(problem)
     return Defences(
@@ -1292,6 +1327,8 @@ def _verification_spec(
         prepare_ask=profile.prepare_ask,
         prepare_home_files=profile.prepare_home_files,
         inherit=[*profile.inherit, *project.inherit],
+        asked_inherit=project.inherit,
+        asked_prepare_inherit=project.prepare_inherit,
         env={**project.env, **profile.env, **fixed},
         files_dir_command=profile.files_dir_command,
         files=_profile_files(profile, profiles_dir),
@@ -1358,6 +1395,10 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
         source.name: hashlib.sha256(source.read_bytes()).hexdigest()
         for source in defences.verification.files
     }
+    # The person's names again, apart from the profile's, only for a warning (0.38.3): `inherit`
+    # and `prepare_inherit` already have them.
+    for told_only in ("asked_inherit", "asked_prepare_inherit"):
+        del resolved["verification"][told_only]
     # Retention is read only when a run starts: changing it mustn't keep one from resuming.
     # So are the blind spots a person accepts: only the reports read them (ADR-0015).
     # The budget is each invocation's own: a resume may bring another (S61). The selector of the

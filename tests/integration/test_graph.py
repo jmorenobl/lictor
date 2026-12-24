@@ -90,7 +90,7 @@ from lictor.domain.progress import node_text
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
-from lictor.domain.services import Service
+from lictor.domain.services import Service, ServiceUse
 from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
@@ -691,6 +691,61 @@ def test_a_run_keeps_what_its_start_measured_of_the_drivers_prompt(tmp_path: Pat
     assert started.data["driver_prompt_measure"] == {"bytes": 30, "tokens": 10, "window": 200_000}
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_run_keeps_what_it_was_asked_to_inherit_and_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    """0.38.3, E4: with everything exported the journal is the one before, without the key."""
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    environment = context.preconditions.environment
+    assert environment is not None
+    environment.spec = dataclasses.replace(
+        environment.spec, asked_inherit=("P0383_TOKEN", "P0383_OTRA")
+    )
+    monkeypatch.setenv("P0383_TOKEN", "valor-del-token")
+    monkeypatch.setenv("P0383_OTRA", "valor-de-otra")
+    if missing:
+        monkeypatch.delenv("P0383_TOKEN")
+
+    final = _run_to_the_end(context, "20261113-100000-0010")
+
+    assert final["exit_code"] == 0
+    events = context.event_log.events(run_id="20261113-100000-0010")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert ("inherit" in started.data) is missing
+    if missing:
+        [line] = started.data["inherit"]
+        assert "(`verification.inherit`): P0383_TOKEN." in line
+    told = json.dumps(started.data)
+    assert "valor-del-token" not in told
+    assert "valor-de-otra" not in told, "the journal never holds a value of the environment"
+
+
+def test_the_start_tells_its_services_and_what_it_misses_to_inherit_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    environment = context.preconditions.environment
+    assert environment is not None
+    environment.spec = dataclasses.replace(environment.spec, asked_inherit=("P0383_TOKEN",))
+    monkeypatch.delenv("P0383_TOKEN", raising=False)
+    checked = MagicMock(wraps=context.preconditions)
+    checked.execute.side_effect = lambda req: dataclasses.replace(
+        context.preconditions.execute(req), services=(ServiceUse("db", starts=2),)
+    )
+
+    _run_to_the_end(replace(context, preconditions=checked), "20261113-100000-0011")
+
+    events = context.event_log.events(run_id="20261113-100000-0011")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert started.data["services"] == {"db": {"starts": 2}}
+    assert len(started.data["inherit"]) == 1
+
+
 def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     tmp_path: Path,
 ) -> None:
@@ -946,8 +1001,8 @@ def test_a_run_that_leaves_a_finding_open_exits_0_and_its_last_line_names_it(
 
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert (
-        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
-        in (final["exit_reason"])
+        "Diseño del trabajo: sigue abierto en 1 módulo muerto "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)." in (final["exit_reason"])
     )
     [finished] = [
         json.loads(line)
@@ -1103,7 +1158,7 @@ def test_a_declared_reason_changes_nothing_but_its_own_text(tmp_path: Path) -> N
         }
 
     assert projected(plain, plain_root) == projected(declared, declared_root)
-    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in plain["exit_reason"]
+    assert "Diseño del trabajo: sigue abierto en 1 módulo muerto" in plain["exit_reason"]
     [_, said] = _journal(declared_root, "lictor.scenario.refactored.v1")
     assert said["data"]["outcome"] == "applied"
     assert said["data"]["declared"] == {"M1": "lo carga un plugin por su ruta"}
@@ -1330,8 +1385,8 @@ def test_an_applied_attempt_that_closes_nothing_is_the_last_and_the_run_says_wha
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert executor.calls.count("consolidation") == 1
     assert (
-        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
-        in (final["exit_reason"])
+        "Diseño del trabajo: sigue abierto en 1 módulo muerto "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)." in (final["exit_reason"])
     )
     [applied] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
     assert (applied["outcome"], applied["stopped"]) == ("applied", "closed_none")
@@ -1430,7 +1485,7 @@ def test_with_the_consolidation_off_the_run_still_says_what_stays_open(tmp_path:
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert "consolidation" not in executor.calls
     assert _journal_data(tmp_path, "lictor.run.consolidated.v1") == []
-    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in final["exit_reason"]
+    assert "Diseño del trabajo: sigue abierto en 1 módulo muerto" in final["exit_reason"]
 
 
 # How the consolidation ended, always in the journal (0.38.2, H8 of P7).
@@ -4864,6 +4919,29 @@ def test_what_the_acceptance_needs_starts_in_every_verification_and_red_run(
     [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
     assert measured["services"]["db"]["starts"] >= 1
     assert host.running == 0
+
+
+def test_the_start_of_a_run_records_its_services_only_when_it_used_some(tmp_path: Path) -> None:
+    """F1b (0.38.3): what the controls on HEAD and the probe used goes in `run.started`."""
+    told = []
+    for name, uses in (("con", (ServiceUse("db", starts=2),)), ("sin", ())):
+        (tmp_path / name).mkdir()
+        executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+        context = _setup_test_environment(tmp_path / name, executor)
+        checked = MagicMock(wraps=context.preconditions)
+        checked.execute.side_effect = lambda req, c=context, u=uses: dataclasses.replace(
+            c.preconditions.execute(req), services=u
+        )
+        assert _run_to_the_end(replace(context, preconditions=checked), "run-inicio")
+        [started] = [
+            e.data
+            for e in context.event_log.events(run_id="run-inicio")
+            if e.type == "lictor.run.started.v1"
+        ]
+        told.append(started)
+
+    assert told[0]["services"] == {"db": {"starts": 2}}
+    assert "services" not in told[1]
 
 
 # --- 0.38.2 (P7-B): the graph's own check of an assertion without a terminal -----------------

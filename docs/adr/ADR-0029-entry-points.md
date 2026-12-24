@@ -26,7 +26,8 @@ person says it.
      object that is called isn't observed: its `invoke`, or a `main` function, is declared.
    - `needs`, instead of `enters`: the services that carry it when it runs **outside the
      process**. Exactly one of the two.
-   - `named_by`: the person's literals, of three characters or more. A step **names** the point
+   - `named_by`: the person's literals, of three characters or more without the spaces at their
+     ends, since `" a "` is in almost any step. A step **names** the point
      when its text, without the keyword, holds the literal as written, case included, both in NFC.
      Tables and doc strings don't count. Only a When or a Then names one, an «And» or a «But» by
      the kind it takes; a Given never does. The same literal may be of two points.

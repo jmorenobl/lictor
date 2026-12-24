@@ -15,6 +15,7 @@ import textwrap
 import threading
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -188,6 +189,14 @@ def _turns_built(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, Path]]:
     return built
 
 
+def _told_starts(use_case: CheckRed) -> int:
+    """The starts of `db` in every event of the red check: each use is told once (0.38.3)."""
+    log = use_case.event_log
+    assert isinstance(log, MagicMock)
+    events = [call.args[0] for call in log.append.call_args_list]
+    return sum(event.data.get("services", {}).get("db", {}).get("starts", 0) for event in events)
+
+
 @pytest.mark.parametrize("served", [False, True], ids=["sin-servicio", "con-servicio"])
 def test_four_at_once_prove_what_one_at_a_time_proves(
     tmp_path: Path, cpus: None, served: bool, monkeypatch: pytest.MonkeyPatch
@@ -228,7 +237,7 @@ def test_four_at_once_prove_what_one_at_a_time_proves(
         for use_case, notes in ((serial, seen_serial), (side, seen)):
             pids = _service_pids(notes)
             assert len(pids) == len(_notes(notes)) == 4, "the red's, then one per impostor"
-            assert sum(use.starts for use in use_case.interface.service_uses) == 4
+            assert _told_starts(use_case) == 4
             assert [pid for pid in pids if _alive(pid)] == []
 
 
