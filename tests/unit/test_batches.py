@@ -110,9 +110,17 @@ def test_a_stop_cuts_the_batch_and_what_ran_past_it_is_discarded() -> None:
     assert run_batch([stop, later], 2, _stops) == Ordered(("stop-0",), 1)
 
 
-def test_after_a_stop_the_tasks_not_started_never_run() -> None:
+def test_after_a_stop_the_tasks_not_started_never_run(monkeypatch: pytest.MonkeyPatch) -> None:
     ran: list[str] = []
     release = threading.Event()
+    stop_after = batches._Gate.stop_after
+
+    def cut(gate: batches._Gate, index: int) -> None:
+        stop_after(gate, index)
+        release.set()
+
+    # The blocker lets its worker go only once the stop's cut is in.
+    monkeypatch.setattr(batches._Gate, "stop_after", cut)
 
     def stop(cancel: threading.Event | None) -> str:
         return "stop-0"
@@ -130,12 +138,8 @@ def test_after_a_stop_the_tasks_not_started_never_run() -> None:
 
     # Two workers: the blocker and the stop take them; the rest wait in the queue.
     tasks: list[Task[str]] = [blocker, stop, waiting("c"), waiting("d")]
-    timer = threading.Timer(0.3, release.set)
-    timer.start()
-    try:
-        result = run_batch(tasks, 2, _stops)
-    finally:
-        timer.cancel()
+
+    result = run_batch(tasks, 2, _stops)
 
     assert result.read == ("b", "stop-0")
     assert ran == []
@@ -198,19 +202,27 @@ def test_a_run_abandoned_for_another_failure_is_never_its_cause() -> None:
 
 def test_after_an_exception_the_tasks_not_started_never_run() -> None:
     ran: list[str] = []
+    second_started = threading.Event()
 
     def boom(cancel: threading.Event | None) -> str:
+        assert second_started.wait(_WAIT_S)
         raise _BoomError("una")
 
-    def later(cancel: threading.Event | None) -> str:
-        ran.append("later")
-        return "later"
+    def later(value: str) -> Task[str]:
+        def task(cancel: threading.Event | None) -> str:
+            second_started.set()
+            assert cancel is not None
+            assert cancel.wait(_WAIT_S)
+            ran.append(value)
+            return value
+
+        return task
 
     with pytest.raises(_BoomError):
-        run_batch([boom, *([later] * 6)], 2, _stops)
+        run_batch([boom, *(later(f"l{i}") for i in range(1, 7))], 2, _stops)
 
-    # The second worker may have taken one before the failure was known; never the queue.
-    assert len(ran) <= 1
+    # The second worker took the first of the queue before the failure; the rest never start.
+    assert ran == ["l1"]
 
 
 def test_an_interrupt_in_the_calling_thread_cancels_and_is_raised(

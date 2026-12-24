@@ -8,6 +8,7 @@ is left once it ends: neither a directory, nor a process, nor a service.
 """
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -59,10 +60,14 @@ SUITE = textwrap.dedent(
     sys.exit(1)
     """
 )
-# The service: it serves its port until stopped; `ready` connects to it, `reset` too.
+# The service: it notes its pid beside the runs' notes, and serves its port until stopped;
+# `ready` connects to it, `reset` too.
 SERVICE = textwrap.dedent(
     """
-    import socket, sys, time
+    import json, os, socket, sys
+    seen = json.loads(open("suite.json").read())[0]
+    with open(os.path.join(seen, f"servicio-{os.getpid()}.pid"), "w") as f:
+        f.write(str(os.getpid()))
     sock = socket.socket()
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", int(sys.argv[1])))
@@ -132,7 +137,20 @@ def _check(
 
 
 def _notes(seen: Path) -> list[dict[str, object]]:
-    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(seen.iterdir())]
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(seen.glob("*.json"))]
+
+
+def _service_pids(seen: Path) -> list[int]:
+    return [int(p.read_text(encoding="utf-8")) for p in sorted(seen.glob("servicio-*.pid"))]
+
+
+def _alive(pid: int) -> bool:
+    """Whether `pid` still exists: a service the host stopped was waited for, so it doesn't."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _ours_alive(root: Path) -> list[str]:
@@ -206,8 +224,12 @@ def test_four_at_once_prove_what_one_at_a_time_proves(
     assert not [Path(t) for t in tmpdirs if Path(t).exists()]
     assert _ours_alive(tmp_path) == []
     if served:
-        uses = side.interface.service_uses
-        assert sum(use.starts for use in uses) >= 4, "the red's, then one per run of the batch"
+        # One start per run, serial or side by side, each stopped once the run ended (R1).
+        for use_case, notes in ((serial, seen_serial), (side, seen)):
+            pids = _service_pids(notes)
+            assert len(pids) == len(_notes(notes)) == 4, "the red's, then one per impostor"
+            assert sum(use.starts for use in use_case.interface.service_uses) == 4
+            assert [pid for pid in pids if _alive(pid)] == []
 
 
 def test_runs_that_step_on_each_other_fall_back_to_serial(tmp_path: Path, cpus: None) -> None:

@@ -192,6 +192,7 @@ class SuiteRun:
     output: CommandOutput | None
     tampered: list[str]
     down: ServiceDown | None = None
+    uses: tuple[ServiceUse, ...] = ()
 
     @property
     def told(self) -> CommandOutput | None:
@@ -543,7 +544,7 @@ class InterfaceCheck:
         broken = self.after_run(setup, item.run_dir, ran)
         if broken is not None:
             return broken
-        facts = RunFacts(item.run_dir, ran, clone, env, self._moved(tmp))
+        facts = RunFacts(item.run_dir, ran, clone, env, self._moved(tmp), ran.uses)
         return item.read(facts), facts
 
     @contextlib.contextmanager
@@ -647,10 +648,12 @@ class InterfaceCheck:
         self, setup: AcceptanceSetup, plan: BatchPlan[T], final: Sequence[_Done[T]]
     ) -> list[T]:
         """Tell each run of a batch that counts, in task order, from the main thread (invariant
-        7), and give what they found; an added control is never among them."""
+        7), and give what they found; an added control is never among them. Their services' uses
+        are theirs alone: a run set aside, repeated or added uses nothing that is told."""
         counted = [d for d in final if plan.counted(d.index)]
         for d in counted:
             facts = d.facts
+            self.service_uses.extend(facts.uses)
             out_file = facts.run_dir / "acceptance.xml"
             self._count_run(setup, out_file, (facts.suite.output, facts.env))
         return [d.value for d in counted]
@@ -676,8 +679,6 @@ class InterfaceCheck:
         for item in items[len(done) :]:
             if item.run_dir.exists():
                 _aside(item.run_dir)
-        for d in done:
-            self.service_uses.extend(d.facts.uses)
         if snapshot.changes:
             return RunBroken("L0-estado", describe_tampering(snapshot.changes))
         env_problem = self.environment.ensure(setup.run_id)
@@ -826,10 +827,10 @@ class InterfaceCheck:
         command = _Command(cmd_args, out_file.parent, alone.extra_env, alone.tmp)
         executed = self._execute(setup, command, tree, None)
         snapshot.verify_and_restore()
-        self.service_uses.extend(executed.uses)
         if alone.count:
+            self.service_uses.extend(executed.uses)
             self._count_run(setup, out_file, (executed.output, alone.extra_env or {}))
-        return SuiteRun(cmd_args, executed.output, snapshot.changes, executed.down)
+        return SuiteRun(cmd_args, executed.output, snapshot.changes, executed.down, executed.uses)
 
     def _execute(
         self,

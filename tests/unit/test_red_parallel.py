@@ -598,3 +598,34 @@ def test_a_batch_that_changed_the_environment_breaks_the_check(
 
     assert (result.ok, result.failed_at) == (False, "L0-entorno")
     assert "cambió" in (result.last_error or "")
+
+
+def _starts(case: str, root: Path, parallel: int, swap: Any = None) -> int:
+    """The starts of `db` the red check tells, its acceptance needing it."""
+    root.mkdir()
+    use_case, request, _ = _CASES[case](root)
+    environment = use_case.environment
+    environment.spec = dataclasses.replace(
+        environment.spec, services=ServiceHosting((_PORTED,), FakeServiceHost())
+    )
+    runner = _SideBySide(environment.runner)
+    runner.swap = swap
+    environment.runner = runner
+    use_case.interface.batches = RedBatches(parallel, 4)
+    use_case.execute(dataclasses.replace(request, acceptance_needs=("db",)))
+    return sum(use.starts for use in use_case.interface.service_uses)
+
+
+@pytest.mark.parametrize(
+    ("case", "swap"),
+    [("interface crashed", None), ("interface caught", _control_told_otherwise)],
+    ids=["a-repeat", "an-interference"],
+)
+def test_the_services_uses_are_those_of_the_runs_that_count(
+    tmp_path: Path, case: str, swap: Any
+) -> None:
+    """R2: a run set aside and repeated alone, or a batch read again in serial, uses its
+    services once in what is told, as serial does."""
+    serial = _starts(case, tmp_path / "uno", 1)
+
+    assert _starts(case, tmp_path / "cuatro", 4, swap) == serial > 0
