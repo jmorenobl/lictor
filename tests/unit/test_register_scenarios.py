@@ -200,3 +200,23 @@ def test_nothing_to_commit_commits_nothing() -> None:
     proved, _, _, only = _use_case(PROVED)
     assert proved.execute(proved.plan(["IVA-003"], "r"), "terminal") is None
     only.commit_asserted.assert_not_called()
+
+
+def test_a_test_the_impostor_objects_to_is_told_with_what_it_saw() -> None:
+    """E11 of encina: three `register` of FIA-003 without a step, an exception or a value."""
+    invalid = ProbedTest("IVA-001", "invalid", "interface_fixable:no_aserta", "t")
+    failing = ProbedTest("IVA-003", "failing", "failing:failure", "t3")
+    use_case, _, _, asserting = _use_case()
+    asserting.probe.return_value = AssertionProbe(
+        "head",
+        {"IVA-001": invalid, "IVA-003": failing},
+        reasons={"IVA-001": "lo que vio, en a.py:3"},
+    )
+
+    plan = use_case.plan(["IVA-001", "IVA-003"], "r")
+
+    assert plan.probe is None
+    assert plan.problems == (
+        PreconditionProblem("config", "lo que vio, en a.py:3"),
+        PreconditionProblem("config", "IVA-003: su test no pasa en HEAD (failure), `t3`"),
+    )

@@ -7,11 +7,12 @@ whole environment, the log, and the bounds. The guard starts `start` in G, says 
 the kernel closes it when Lictor dies, however it dies. That is the only way to stop it, the same
 every time.
 
-The stop: `stop`, if any, bounded; SIGTERM to G and a grace for the leader; the log written and
-`stopped` said; and in a `finally`, SIGKILL to G, which takes whatever is left of it and the guard
-itself. Nothing in G outlives the guard, and the guard never outlives its stop. All along the stop
-the guard reads the service's output, so a service that writes much as it ends doesn't block on a
-full pipe and get forced; the reading keeps the same bounds.
+The stop: `stop`, if any, bounded; SIGTERM to G and a grace for the leader; what is still alive in
+G counted once, bounded, without waiting for it; the log written and `stopped` said; and in a
+`finally`, SIGKILL to G, which takes whatever is left of it and the guard itself. Nothing in G
+outlives the guard, and the guard never outlives its stop. All along the stop the guard reads the
+service's output, so a service that writes much as it ends doesn't block on a full pipe and get
+forced; the reading keeps the same bounds.
 
 Whatever the service sends to its group reaches the guard too (`kill 0`, a script's
 `trap 'kill 0' EXIT`). The guard survives it with empty handlers, never by ignoring the signal: an
@@ -47,6 +48,9 @@ SURVIVED = (
     signal.SIGALRM,
 )
 DRAIN_GRACE_S = 1.0
+# What counting the group may take, and what the count's own process may to be reaped if killed.
+_COUNT_S = 2.0
+_REAP_S = 0.5
 _POLL_S = 0.05
 _CHUNK = 1 << 16
 _LINE_MAX = 1 << 20
@@ -60,6 +64,53 @@ def _survive(signum: int, frame: FrameType | None) -> None:
 def _signal_own_group(signum: int) -> None:
     with contextlib.suppress(OSError):
         os.killpg(0, signum)
+
+
+def _own_group() -> list[tuple[int, str]] | None:
+    """Who is alive in the guard's group besides the guard and the `ps` that looks: the pid and
+    the program of each; None if it can't be told. Never an exception, and never past its bound.
+
+    The four columns are the same in Linux and in macOS, where the program is a path.
+    """
+    try:
+        ps = subprocess.Popen(
+            ["/bin/ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat=", "-o", "comm="],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    try:
+        table, _ = ps.communicate(timeout=_COUNT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            ps.kill()
+            cast(IO[bytes], ps.stdout).close()
+            ps.wait(_REAP_S)
+        return None
+    if ps.returncode != 0:
+        return None
+    return _members(table.decode("utf-8", "replace"), os.getpgrp(), {os.getpid(), ps.pid})
+
+
+def _members(table: str, group: int, own: set[int]) -> list[tuple[int, str]] | None:
+    """The processes of `group` in what `ps` printed, without `own` nor the zombies, which run
+    nothing; None if a line of the group, or whose group it is, can't be read."""
+    found: list[tuple[int, str]] = []
+    for line in table.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            pid, pgid, *rest = line.split(None, 3)
+            if int(pgid) != group or int(pid) in own:
+                continue
+            stat, program = rest
+        except ValueError:
+            return None
+        if not stat.startswith("Z"):
+            found.append((int(pid), program.strip()))
+    return found
 
 
 @dataclass(frozen=True)
@@ -150,8 +201,9 @@ class Outputs:
 class Guard:
     """One instance: start it, watch it, and stop it when the input ends.
 
-    It reads its input from `input_fd`, tells its events on `output_fd` and signals its group
-    with `signal_group`: the guard's own descriptors and group, unless a test says otherwise.
+    It reads its input from `input_fd`, tells its events on `output_fd`, signals its group with
+    `signal_group` and counts it with `count_group`: the guard's own descriptors and group,
+    unless a test says otherwise.
     """
 
     def __init__(
@@ -160,11 +212,13 @@ class Guard:
         input_fd: int = 0,
         output_fd: int = 1,
         signal_group: Callable[[int], None] = _signal_own_group,
+        count_group: Callable[[], list[tuple[int, str]] | None] = _own_group,
     ) -> None:
         self.order = order
         self.input_fd = input_fd
         self.output_fd = output_fd
         self.signal_group = signal_group
+        self.count_group = count_group
         self.capture = Capture()
         self.stop_capture = Capture()
         self.exit_code: int | None = None
@@ -220,8 +274,19 @@ class Guard:
             outputs.read(lambda: proc.poll() is not None, self.order.grace_s)
             forced = proc.poll() is None
         outputs.read(lambda: outputs.closed(out_fd), DRAIN_GRACE_S)
-        self._write_log()
-        self.say({"stopped": {"stop": status, "forced": forced, "exit": self.exit_code}})
+        # A measure, not a verdict: only the leader had a grace, and nobody waits for the rest.
+        left = self.count_group()
+        self._write_log(left)
+        self.say(
+            {
+                "stopped": {
+                    "stop": status,
+                    "forced": forced,
+                    "exit": self.exit_code,
+                    "left": None if left is None else len(left),
+                }
+            }
+        )
 
     def _run_stop(self, outputs: Outputs) -> str:
         """Run `stop` in the group, bounded, reading the service meanwhile: ok, failed, timeout."""
@@ -250,14 +315,25 @@ class Guard:
         finally:
             outputs.forget(stop_fd)
 
-    def _write_log(self) -> None:
+    def _write_log(self, left: list[tuple[int, str]] | None) -> None:
         text = self.capture.text()
         if self.order.stop is not None:
             text += "\n--- stop ---\n" + self.stop_capture.text()
+        text += _group_note(left)
         with contextlib.suppress(OSError):
             log = Path(self.order.log)
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(text, encoding="utf-8")
+
+
+def _group_note(left: list[tuple[int, str]] | None) -> str:
+    """What the log says of the group at its end: nothing when nobody was left."""
+    if left is None:
+        return "\n--- grupo ---\nNo se pudo contar el grupo antes de matarlo.\n"
+    if not left:
+        return ""
+    alive = "".join(f"{pid} {program}\n" for pid, program in left)
+    return f"\n--- grupo ---\nAl matar el grupo seguían vivos {len(left)} procesos:\n{alive}"
 
 
 def main() -> int:

@@ -7,10 +7,11 @@ import re
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 import yaml
@@ -765,7 +766,11 @@ def _night(minutes: float, name: str = "Suite completa (macos-15, Python 3.12)")
 def test_the_nightly_fails_when_the_median_of_five_nights_passes_a_budget(
     nights: list[float], fails: bool
 ) -> None:
-    errors = _load("ci_budget").trend_errors([_night(minutes) for minutes in nights])
+    budget = _load("ci_budget")
+    rows = budget.trend_rows(
+        [_night(minutes) for minutes in nights], {"Suite completa (macos-15, Python 3.12)"}
+    )
+    errors = budget.trend_errors(rows)
 
     assert bool(errors) is fails
     if fails:
@@ -791,7 +796,7 @@ def test_only_a_job_that_succeeded_is_a_night_of_it(conclusion: str) -> None:
 def test_trend_reads_this_night_and_the_scheduled_ones_before_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fails: bool
 ) -> None:
-    """It warns until `TREND_FAILS` turns on, after tranche 2 of step 3; then it fails the night."""
+    """Over the budget it fails the night, or only warns with `TREND_FAILS` off."""
     slow = {
         "jobs": [
             {**_long_job("Suite completa (macos-15)", "10:00", "11:20"), "conclusion": "success"}
@@ -821,6 +826,191 @@ def test_trend_reads_this_night_and_the_scheduled_ones_before_it(
     assert "mediana de 80.0 min" in step_summary.read_text(encoding="utf-8")
 
 
+MACOS = "Suite completa (macos-15, Python 3.12)"
+LINUX = "Suite completa (ubuntu-24.04, Python 3.12)"
+
+
+def _ended(name: str, minutes: float | None) -> dict[str, object]:
+    """A job as the API gives it: `None` is one cancelled after 15 min without a runner."""
+    start = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+    return {
+        "name": name,
+        "started_at": start.isoformat(),
+        "completed_at": (start + timedelta(minutes=15 if minutes is None else minutes)).isoformat(),
+        "conclusion": "cancelled" if minutes is None else "success",
+    }
+
+
+class Trend(NamedTuple):
+    """What `trend` did: its exit code, its annotations, its summary and what it asked the API."""
+
+    code: int
+    out: str
+    summary: str
+    asked: list[str]
+
+
+type RunTrend = Callable[[list[dict[str, float | None]]], Trend]
+
+
+@pytest.fixture
+def run_trend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> RunTrend:
+    """Run `trend` over nights given from the newest, each job with its minutes."""
+
+    def run(nights: list[dict[str, float | None]]) -> Trend:
+        asked, step_summary, budget, run_id = _serve_nights(tmp_path, monkeypatch, nights)
+        code = budget.main(["trend", "o/r", run_id])
+        return Trend(
+            code,
+            capsys.readouterr().out,
+            step_summary.read_text(encoding="utf-8"),
+            asked.read_text(encoding="utf-8").split(),
+        )
+
+    return run
+
+
+def _serve_nights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nights: list[dict[str, float | None]]
+) -> tuple[Path, Path, ModuleType, str]:
+    """A `gh` that answers with these nights, and where it writes what it was asked."""
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    ids = [100 - number for number in range(len(nights))]
+    for run_id, night in zip(ids, nights, strict=True):
+        jobs = {"jobs": [_ended(name, minutes) for name, minutes in night.items()]}
+        (answers / f"{run_id}.json").write_text(json.dumps(jobs), encoding="utf-8")
+    runs = {"workflow_runs": [{"id": run_id} for run_id in ids[1:]]}
+    (answers / "runs.json").write_text(json.dumps(runs), encoding="utf-8")
+    _fake_gh(
+        tmp_path,
+        f'echo "$2" >> "{answers}/asked"\n'
+        f'case "$2" in */workflows/*) cat "{answers}/runs.json";; '
+        f'*) run="${{2#*/runs/}}"; cat "{answers}/${{run%%/*}}.json";; esac',
+    )
+    budget, step_summary = _api_jobs(tmp_path, monkeypatch)
+    return answers / "asked", step_summary, budget, str(ids[0])
+
+
+@pytest.mark.parametrize(
+    ("minutes", "code", "row"),
+    [
+        (
+            [None, None, 50, 70, 70, 50, 50],
+            0,
+            "| 5 de 5 | 50.0, 70.0, 70.0, 50.0, 50.0 | 50.0 | 60 |",
+        ),
+        (
+            [None, 70, 70, 70, 50, 50],
+            1,
+            "| 5 de 5 | 70.0, 70.0, 70.0, 50.0, 50.0 | 70.0 | 60 |",
+        ),
+        (
+            [70, None, 70, None, 70, 50, 50],
+            1,
+            "| 5 de 5 | 70.0, 70.0, 70.0, 50.0, 50.0 | 70.0 | 60 |",
+        ),
+    ],
+)
+def test_a_night_without_a_runner_neither_breaks_the_trend_nor_adds_to_it(
+    run_trend: RunTrend, minutes: list[float | None], code: int, row: str
+) -> None:
+    trend = run_trend([{MACOS: value} for value in minutes])
+
+    assert trend.code == code
+    assert f"| {MACOS} {row}" in trend.summary
+    assert ("::error::" in trend.out) is bool(code)
+    assert "::warning::" not in trend.out
+    assert ("Tendencia: dentro." in trend.summary) is not bool(code)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "good", "shown"),
+    [
+        # Over the budget in all four, and still no red: there is no median of five.
+        ([70, None, 70, 70, 70], 4, "70.0, 70.0, 70.0, 70.0"),
+        # Never a good night: the job is still told.
+        ([None, None, None, None, None], 0, "—"),
+    ],
+)
+def test_a_job_without_five_good_nights_warns_that_it_has_no_trend(
+    run_trend: RunTrend, minutes: list[float | None], good: int, shown: str
+) -> None:
+    trend = run_trend([{MACOS: value, LINUX: 30} for value in minutes])
+
+    gap = f"{MACOS}: sin tendencia, {good} de 5 noches buenas en las últimas 5 programadas"
+    assert trend.code == 0
+    assert trend.out == f"::warning::{gap}\n"
+    assert f"| {MACOS} | {good} de 5 | {shown} | — | 60 |" in trend.summary
+    assert f"- {gap}" in trend.summary
+    assert "Tendencia: dentro" not in trend.summary
+
+
+def test_a_job_over_its_budget_fails_the_night_while_another_has_no_trend(
+    run_trend: RunTrend,
+) -> None:
+    trend = run_trend([{MACOS: 70, LINUX: None}, *[{MACOS: 70, LINUX: 30}] * 4])
+
+    over = (
+        f"{MACOS}: mediana de 70.0 min en sus últimas 5 noches "
+        "(70.0, 70.0, 70.0, 70.0, 70.0), presupuesto 60 min"
+    )
+    gap = f"{LINUX}: sin tendencia, 4 de 5 noches buenas en las últimas 5 programadas"
+    assert trend.code == 1
+    assert trend.out == f"::warning::{gap}\n::error::{over}\n"
+    assert trend.summary.endswith(f"\n- {over}\n- {gap}\n")
+
+
+@pytest.mark.parametrize("old", [[70] * 5, [70, 70]])
+def test_a_job_taken_out_of_the_matrix_is_no_longer_judged(
+    run_trend: RunTrend, old: list[float]
+) -> None:
+    """Neither over its budget nor without a trend; one cancelled tonight is still judged."""
+    nights: list[dict[str, float | None]] = [{MACOS: None}]
+    nights += [{MACOS: 50, LINUX: minutes} for minutes in old]
+    nights += [{MACOS: 50}] * (5 - len(old))
+
+    trend = run_trend(nights)
+
+    assert trend.code == 0
+    assert trend.out == ""
+    assert LINUX not in trend.summary
+    assert f"| {MACOS} | 5 de 5 |" in trend.summary
+
+
+def test_the_trend_s_summary_has_a_row_per_budgeted_job(run_trend: RunTrend) -> None:
+    trend = run_trend([{MACOS: 50, "Dependencias y secretos": 1, "Presupuesto": 1}] * 5)
+
+    assert trend.code == 0
+    assert trend.out == ""
+    assert trend.summary == (
+        "| Trabajo | Noches | Minutos | Mediana (min) | Presupuesto (min) |\n"
+        "|:--|--:|:--|--:|--:|\n"
+        "| Dependencias y secretos | 5 de 5 | 1.0, 1.0, 1.0, 1.0, 1.0 | 1.0 | 3 |\n"
+        f"| {MACOS} | 5 de 5 | 50.0, 50.0, 50.0, 50.0, 50.0 | 50.0 | 60 |\n"
+        "\n"
+        "Tendencia: dentro.\n"
+    )
+
+
+def test_the_trend_reads_the_last_attempt_of_each_night(run_trend: RunTrend) -> None:
+    """Without `attempts/` GitHub gives the last one: a job rerun into a success is a night."""
+    trend = run_trend([{MACOS: 50}] * 3)
+
+    assert trend.asked[1:] == [
+        f"repos/o/r/actions/runs/{run_id}/jobs?per_page=100" for run_id in (100, 99, 98)
+    ]
+
+
+def test_a_skipped_job_has_no_row_in_the_trend() -> None:
+    skipped = {**_ended(LINUX, 0), "conclusion": "skipped"}
+    payload = {"jobs": [skipped, _ended(MACOS, None), _ended("Presupuesto", 1)]}
+
+    assert _load("ci_budget").budgeted_names(payload) == {MACOS}
+
+
 def test_trend_warns_and_passes_when_the_api_keeps_failing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -833,7 +1023,7 @@ def test_trend_warns_and_passes_when_the_api_keeps_failing(
 
 def test_the_trend_runs_only_the_scheduled_night_never_a_release() -> None:
     """Called by release.yml the event is the tag's push: the trend skips, the release goes on.
-    It warns for now (`TREND_FAILS` off), without `continue-on-error`, so turning it on is one line.
+    Over its budget it fails the night: `TREND_FAILS` is on, and nothing continues on its error.
     """
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "suite-completa.yml").read_text(encoding="utf-8")
@@ -844,7 +1034,7 @@ def test_the_trend_runs_only_the_scheduled_night_never_a_release() -> None:
     assert "continue-on-error" not in trend
     assert 'ci_budget.py trend "$REPO" "$RUN_ID"' in trend["steps"][-1]["run"]
     assert workflow["jobs"]["budget"]["continue-on-error"] is True
-    assert _load("ci_budget").TREND_FAILS is False
+    assert _load("ci_budget").TREND_FAILS is True
 
 
 # `ci_changes.py`: a change that touches only `site/` doesn't run the Python suite.

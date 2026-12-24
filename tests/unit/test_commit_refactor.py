@@ -129,6 +129,8 @@ def test_the_record_says_what_it_rewrote_outside_its_scenario() -> None:
         "driver": {"src/tarifas.py": [[2, 2]]},
         "work": {"src/prestamos.py": [[15, 15]]},
     }
+    # Nobody asked the scenarios of the commit before the base: it isn't said to have none.
+    assert "unowned" not in event.data["rewritten"]
     assert event.data["added"] == {"names": ["p.plazo"], "modules": ["src/p/ayudas.py"]}
 
 

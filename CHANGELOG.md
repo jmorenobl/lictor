@@ -7,6 +7,53 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.38.3] - 2026-12-24
+
+Lo que Lictor registra y dice: el informe distingue «ninguno» de «sin medir», los servicios cuentan
+todas sus sesiones y `register` dice por qué rechaza. Ningún veredicto cambia.
+
+### Cambiado
+
+- **`lictor report` sin `--branch` desde el checkout** nombra las ejecuciones que hay y sale con 10,
+  en vez de escribir un informe vacío.
+- **`report.md` ya no dice «Ninguno» donde no midió.** Si el driver no creó stubs, o el run no selló
+  ningún driver, «Tests aceptados sin comprobar», «Tests que prueba un solo valor» y «Datos de un
+  Dado que no llegan al código» dicen «Sin medir» con su causa, y la segunda nombra los tests
+  aceptados solo por su rojo. Solo cuenta lo que midió el intento sellado.
+- La última línea del run dice que el diseño «sigue abierto en…», no que «queda por cerrar».
+
+### Añadido
+
+- **`doctor` y el arranque avisan de una variable heredada que falta** (⚠ «Variables heredadas»):
+  cada nombre de `verification.inherit` o `verification.prepare_inherit` escrito en `lictor.json`
+  que no está en el entorno. Dice el nombre, nunca un valor, y nunca es un error.
+- **`lictor register` dice qué vio el impostor** en el test que rechaza (el paso, la línea y el
+  modo), con el mismo texto que recibe el agente del driver.
+- «Código anterior reescrito por la implementación» cuenta y nombra también los commits sin
+  escenario que escribieron esas líneas, y el terminal dice cuántos son.
+- «Servicios» dice cuántas paradas de un servicio dejaron procesos vivos para el último SIGKILL, y
+  el registro del servicio los nombra. Es una medida: no avisa de nada.
+
+### Corregido
+
+- **La medida de los Dados ya no da avisos falsos.** No llama «sin efecto» a un valor cuyo cambio
+  cortó el test antes de las llamadas que hizo su control, ni a los de un test cuyas llamadas
+  cambian solas (un correo con una parte al azar). Y un test con una llamada que lleva un objeto
+  que la traza no ve por dentro no ejecuta sus cambios, que siempre se descartaban: en un proyecto
+  real, 31 de 35 ejecuciones. Los valores sin juzgar salen como «X de Y», con todas sus causas.
+- **El diario y el informe cuentan los servicios de cada sesión del run.** Se perdían los de los
+  controles sobre el commit del driver, la segunda pasada de los tests de una persona, el rojo de
+  un driver ya sellado, el arranque, y la verificación que sustituye el arreglo de Lictor o que
+  falla porque cambió su entorno. El terminal avisa también de un servicio que cayó, se paró a la
+  fuerza o perdió su guardián en el arranque.
+- Los segundos y las medias de «Servicios» y el coste por modelo llevan coma decimal (19,1 s).
+
+### Interno
+
+- La suite nocturna falla si la mediana de las últimas cinco noches buenas de un trabajo pasa de su
+  presupuesto, y avisa de los trabajos que aún no tienen cinco. Una celda cancelada sin runner no
+  cuenta.
+
 ## [0.38.2] - 2026-12-24
 
 Cada orden de una verificación arranca del commit; los impostores del rojo pueden correr a la vez
