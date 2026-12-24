@@ -29,8 +29,8 @@ import shlex
 import shutil
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn
 
@@ -215,6 +215,20 @@ class VerificationEnvironment:
         other.reused = (root / "env.json").is_file() or (root / "env").is_dir()
         root.mkdir(parents=True, exist_ok=True)
         other._move_to(EnvironmentPlace(root / "env", root / "env.json", rev, log_dir))
+        return other
+
+    def withholding(self, names: Collection[str]) -> "VerificationEnvironment":
+        """This same environment, already built, whose commands don't get these variables, whether
+        they are inherited or fixed (0.39.0): how the test base runs without a service Lictor
+        doesn't start. The services of those commands still open in the one it is made from."""
+        other = self._copy()
+        other.spec = replace(
+            self.spec,
+            inherit=tuple(name for name in self.spec.inherit if name not in names),
+            env={name: value for name, value in self.spec.env.items() if name not in names},
+        )
+        other._installed_plugins = list(self._installed_plugins)
+        other._move_to(self.place)
         return other
 
     def _copy(self) -> "VerificationEnvironment":

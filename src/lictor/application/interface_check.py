@@ -32,7 +32,7 @@ from lictor.application.run_files import (
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.driver_measures import Crowded, red_check_phase
-from lictor.domain.entry_points import EntryPoint
+from lictor.domain.entry_points import EntryPoint, told_entries
 from lictor.domain.errors import AbandonedError, DriverError
 from lictor.domain.external_service import ExternalServiceDownError, unjudged
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
@@ -161,11 +161,7 @@ class Proving:
         nothing is the only one that may wrap a library (ADR-0029)."""
         if mode != self.impostor.control or not self.impostor.entries:
             return {}
-        told = [
-            {"id": point.id, "module": point.enters.module, "name": point.enters.name}
-            for point in self.entries
-            if point.enters is not None
-        ]
+        told = told_entries(self.entries)
         return {"entries": told} if told else {}
 
 

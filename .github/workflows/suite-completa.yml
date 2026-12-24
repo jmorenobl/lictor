@@ -5,6 +5,11 @@ name: Suite completa
 # doesn't repeat. Every night, by hand, and before every release (release.yml calls it, and
 # publishes only if it passes).
 #
+# On the scheduled night each macOS cell runs one third of `repro`, and everything else whole: the
+# three cells together run every case, and the thirds rotate among the Pythons each day (the job
+# `turn`). By hand and before a release macOS runs every case in the three Pythons, so a failure of
+# one Python alone shows before publishing; `split_macos` asks for the night's form by hand.
+#
 # Two cells also measure, without blocking anything:
 # - Linux with Python 3.12 runs under coverage. A pull request enforces the coverage of everything
 #   but `repro` (the `coverage` control of lictor.json); this is the whole number, `repro` included.
@@ -17,14 +22,39 @@ on:
     # Not on the hour: GitHub delays the scheduled runs it has most of, by hours.
     - cron: "17 1 * * *"
   workflow_dispatch:
+    inputs:
+      split_macos:
+        description: "macOS como en la noche: un tercio de repro en cada versión de Python"
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  # Once per run, so that the macOS cells agree on the day however long they wait for a runner. It
+  # runs on every event: skipped, it could skip what waits on `full`, the publishing job included.
+  turn:
+    name: Turno de repro en macOS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      groups: ${{ steps.turn.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: turn
+        run: python3 scripts/ci_repro_turn.py >> "$GITHUB_OUTPUT"
+
   full:
-    name: Suite completa (${{ matrix.os }}, Python ${{ matrix.python }})
+    # A split cell has a name of its own: the trend reads a job's nights by its name, so it never
+    # mixes them with nights that ran every case.
+    name: Suite completa (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.os == 'macos-15' && (github.event_name == 'schedule' || inputs.split_macos) && ', un tercio de repro' || '' }})
+    needs: turn
+    # Without its turn a split cell fails (an empty `--group` is an error), and no other needs it.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     # `--dist worksteal`: with the default (`load`) each worker starts with a run of consecutive
     # tests, a quarter of its share, and the `repro` cases are collected first. Once that run held
@@ -41,6 +71,8 @@ jobs:
       UV_PYTHON: ${{ matrix.python }}
       MEASURES_COVERAGE: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.12' }}
       KEEPS_DURATIONS: ${{ matrix.os == 'ubuntu-24.04' && matrix.python == '3.13' }}
+      SPLITS_REPRO: ${{ matrix.os == 'macos-15' && (github.event_name == 'schedule' || inputs.split_macos) }}
+      REPRO_GROUP: ${{ fromJSON(needs.turn.outputs.groups || '{}')[matrix.python] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,8 +81,25 @@ jobs:
         with:
           version: "0.12.18"
       - run: uv sync --all-groups --frozen
-      - if: env.MEASURES_COVERAGE != 'true' && env.KEEPS_DURATIONS != 'true'
-        run: uv run pytest tests -n auto --dist worksteal -q -m "not toolchain"
+      - if: env.MEASURES_COVERAGE != 'true' && env.KEEPS_DURATIONS != 'true' && env.SPLITS_REPRO != 'true'
+        run: uv run pytest tests -n auto --dist worksteal -q -m "not toolchain" --junitxml "$RUNNER_TEMP/durations/all.xml"
+      - if: env.SPLITS_REPRO == 'true'
+        run: uv run pytest tests -n auto --dist worksteal -q -m "not repro and not toolchain" --junitxml "$RUNNER_TEMP/durations/rest.xml"
+      # Its third runs even if the rest failed: no other cell runs those cases on macOS tonight. The
+      # thirds come from .test_durations; a case missing there counts as the average.
+      - if: ${{ !cancelled() && env.SPLITS_REPRO == 'true' }}
+        run: >-
+          uv run pytest tests -n auto --dist worksteal -q -m "repro and not toolchain"
+          --splits 3 --group "$REPRO_GROUP" --splitting-algorithm least_duration
+          --junitxml "$RUNNER_TEMP/durations/repro.xml"
+      # The time of each test on macOS, which only its runners tell.
+      - if: ${{ !cancelled() && matrix.os == 'macos-15' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: durations-macos-${{ matrix.python }}
+          path: ${{ runner.temp }}/durations
+          retention-days: 14
+          overwrite: true
       - if: env.MEASURES_COVERAGE == 'true'
         run: uv run pytest tests -n auto --dist worksteal -q -m "not toolchain" --cov=lictor --cov-branch --cov-report=term
       - if: always() && env.MEASURES_COVERAGE == 'true'

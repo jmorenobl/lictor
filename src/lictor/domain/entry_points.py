@@ -172,6 +172,15 @@ class EntryOutcome:
         }
 
 
+def told_entries(points: Iterable[EntryPoint]) -> list[dict[str, str]]:
+    """The points in process as a run that observes them is told: each one's id and its call."""
+    return [
+        {"id": point.id, "module": point.enters.module, "name": point.enters.name}
+        for point in points
+        if point.enters is not None
+    ]
+
+
 def names(text: str, literal: str) -> bool:
     """Whether a step's text, without its keyword, holds the literal: as written, case included,
     once both are in NFC."""
@@ -208,8 +217,13 @@ def entry_outcome(
     findings = tuple(
         _step_finding(named, steps, facts, in_process) for named in named_steps(steps, points)
     )
-    outcome = min((f.finding for f in findings), key=_WORST_FIRST.index, default="sin_nombrar")
+    outcome = worst_finding(f.finding for f in findings)
     return EntryOutcome(outcome, findings, _entries(_judged(facts)))
+
+
+def worst_finding(findings: Iterable[str]) -> str:
+    """What a test keeps of its steps: the worst of them, or `sin_nombrar` without any."""
+    return min(findings, key=_WORST_FIRST.index, default="sin_nombrar")
 
 
 def names_in_process(steps: Iterable[ScenarioStep], points: Sequence[EntryPoint]) -> bool:

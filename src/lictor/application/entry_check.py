@@ -77,6 +77,17 @@ def observation(cases: Mapping[str, TestCaseResult]) -> Observation:
     return Observation(facts, {entry: best_state(found) for entry, found in states.items()})
 
 
+def joined(one: Observation, other: Observation) -> Observation:
+    """What two observations saw together: a test of both counts as the second saw it."""
+    entries = dict.fromkeys([*one.states, *other.states])
+    found = (
+        (entry, [o.states[entry] for o in (one, other) if entry in o.states]) for entry in entries
+    )
+    return Observation(
+        {**one.facts, **other.facts}, {entry: best_state(states) for entry, states in found}
+    )
+
+
 class EntryCheck:
     """Observe the entry points some tests go in through, and judge them."""
 

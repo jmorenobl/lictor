@@ -23,6 +23,12 @@ from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.service_session import NO_OPENER
 from lictor.application.skill import install_skill_stubs
+from lictor.application.start_foundations import (
+    FoundationCheck,
+    Foundations,
+    HeadGround,
+    StartFoundations,
+)
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases import preconditions
 from lictor.application.usecases.preconditions import (
@@ -2509,3 +2515,103 @@ def test_a_control_on_head_without_its_service_is_not_the_projects(
         assert "'lint' no se pudo juzgar en HEAD" in head[1].message
         assert asked
         assert [kind for kind, _ in _services_problems(report)] == ["environment"]
+
+
+# --- 0.39.0 (ADR-0030): what the scenarios stand on ------------------------------------------
+
+
+def _founded(
+    tmp_path: Path, bin_dir: Path, codes: dict[str, int], **request: Any
+) -> tuple[PreconditionsReport, HeadGround | None]:
+    """A start with entry points and a base, and what their checks were asked."""
+    parts, _ = _with_head_controls(tmp_path, bin_dir, codes)
+    parts.use_case.needs_plugins = {}
+    parts.use_case.survey = None
+    founded = MagicMock(spec=StartFoundations)
+    founded.names = ("Puntos de entrada", "Base de pruebas")
+    problem = PreconditionProblem("config", "nadie entra")
+    check = FoundationCheck("Puntos de entrada", (problem,), ("ojo",), "3", None)
+    founded.execute.return_value = Foundations((check,), {"entry_points": {"points": []}})
+    parts.use_case.foundations = founded
+    asked = PreconditionsRequest(**{"run_id": "r1", "survey_dir": tmp_path / "s", **request})
+    report = parts.use_case.execute(asked)
+    calls = founded.execute.call_args_list
+    return report, calls[0].args[0] if calls else None
+
+
+def test_the_foundations_are_checked_after_the_controls_on_head(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    report, ground = _founded(tmp_path, bin_dir, {"lint": 0})
+
+    names = [check.name for check in report.checks]
+    assert names.index("Puntos de entrada") == names.index(preconditions.HEAD_CONTROLS) + 1
+    assert _by_name(report)["Puntos de entrada"] == PreconditionCheck(
+        "Puntos de entrada",
+        (PreconditionProblem("config", "nadie entra"),),
+        warnings=("ojo",),
+        detail="3",
+    )
+    assert report.foundations == {"entry_points": {"points": []}}
+    assert ground is not None
+    assert (ground.env_id, ground.survey_dir, ground.stop, ground.fresh) == (
+        "r1",
+        tmp_path / "s",
+        None,
+        False,
+    )
+    assert ground.result is not None
+    assert [entry.control.id for entry in ground.result.controls] == ["lint"]
+
+
+def test_a_run_that_is_going_to_stop_is_told_to_observe_nothing(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    _, stopped = _founded(tmp_path, bin_dir, {"lint": 1})
+    assert stopped is not None
+    assert stopped.stop == "no comprobado: antes hay que resolver lo anterior"
+
+
+def test_doctor_still_checks_them_when_the_project_s_own_controls_fail(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def built(self: CheckPreconditions, env: Any, req: Any, *_: Any, **__: Any) -> Any:
+        return self._built(env, req)
+
+    monkeypatch.setattr(CheckPreconditions, "_environment", built)
+
+    _, ground = _founded(tmp_path, bin_dir, {"lint": 1}, environment="kept", fresh=True)
+
+    assert ground is not None
+    assert (ground.stop, ground.fresh) == (None, True)
+
+
+def test_doctor_checks_none_of_them_when_what_failed_is_the_machine_s(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that doesn't answer says nothing of the points nor of the base."""
+    silent = PreconditionProblem("environment", "no responde")
+    probed = PreconditionCheck(preconditions.SERVICES, (silent,))
+    monkeypatch.setattr(CheckPreconditions, "_probe_services", lambda *_: (probed, ()))
+    monkeypatch.setattr(
+        CheckPreconditions, "_environment", lambda self, env, req, *_, **__: self._built(env, req)
+    )
+
+    _, ground = _founded(tmp_path, bin_dir, {"lint": 0}, environment="kept")
+
+    assert ground is not None
+    assert ground.stop == "no comprobado: antes hay que resolver lo anterior"
+
+
+def test_the_foundations_are_told_unchecked_when_nothing_is_built(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    report, ground = _founded(
+        tmp_path, bin_dir, {"lint": 0}, environment="none", skip_reason="no comprobado: x"
+    )
+
+    assert ground is None
+    checks = _by_name(report)
+    assert checks["Puntos de entrada"].skipped == "no comprobado: x"
+    assert checks["Base de pruebas"].skipped == "no comprobado: x"
+    assert report.foundations == {}

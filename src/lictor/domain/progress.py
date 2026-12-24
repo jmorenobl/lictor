@@ -55,6 +55,7 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
+from lictor.domain.entry_journal import EntryJournal
 from lictor.domain.entry_texts import RUN_ENTRIES, end_lines, sealed_lines
 from lictor.domain.excluded import ExclusionReason, excluded_for
 from lictor.domain.external_service import EXTERNAL_SERVICE, silent_line
@@ -92,6 +93,7 @@ from lictor.domain.run_standing import Resumption, resumption_lines
 from lictor.domain.services import service_troubles, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
 from lictor.domain.start_context import StartCall, run_end_lines
+from lictor.domain.unmoved_tests import UnmovedTests
 from lictor.domain.verdicts import budget_seconds, over_budget
 
 DRIVER_OWNER: Final[str] = "driver"
@@ -481,6 +483,10 @@ class RunProgress:
     _over_budget: set[str] = field(default_factory=set)
     # What the agents decided where the specification is silent, counted at the end (0.39.0).
     _decisions: AcceptedDecisions = field(default_factory=AcceptedDecisions)
+    # Where each scenario goes in (ADR-0029), for `status --json`, and the tests no constant of
+    # the stubs moved from their red (0.39.0).
+    entries: EntryJournal = field(default_factory=EntryJournal)
+    _unmoved: UnmovedTests = field(default_factory=UnmovedTests)
 
     def _all_spend(self) -> list[Spend]:
         return [*self._spend.values(), *self._refactor_spend.values()]
@@ -523,6 +529,8 @@ class RunProgress:
     def observe(self, event: Event) -> list[str]:
         """Take one event and return the lines it tells, if any."""
         self._decisions.observe(event)
+        self.entries.observe(event)
+        self._unmoved.observe(event)
         collateral = event.type == "lictor.scenario.green.v1" and bool(event.data.get("collateral"))
         told = [] if collateral else self.flush()
         handler = self._handlers().get(event.type)
@@ -775,7 +783,7 @@ class RunProgress:
         if warning is not None:
             self.unchecked = len(ids)
             lines.append(f"⚠ {warning}")
-        lines += sealed_lines(event.data)
+        lines += [*self._unmoved.sealed_lines(), *sealed_lines(event.data)]
         conflict = sealed_line(event.data.get("conflict"))
         return [*lines, conflict] if conflict else lines
 

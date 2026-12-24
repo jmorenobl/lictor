@@ -5043,6 +5043,39 @@ def test_the_start_of_a_run_records_its_services_only_when_it_used_some(tmp_path
     assert "services" not in told[1]
 
 
+def test_the_start_of_a_run_records_what_its_scenarios_stand_on(tmp_path: Path) -> None:
+    """ADR-0030: the entry points seen and what the base proved; no key without them."""
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    checked = MagicMock(wraps=context.preconditions)
+    found = {"entry_points": {"seen": {"cli": "base"}}, "base": {"runs": 2}}
+    checked.execute.side_effect = lambda req: dataclasses.replace(
+        context.preconditions.execute(req), foundations=found
+    )
+
+    assert _run_to_the_end(replace(context, preconditions=checked), "run-inicio")
+
+    started = _started_data(context)
+    assert {key: started[key] for key in found} == found
+
+
+def test_a_run_without_entry_points_nor_base_records_nothing_of_them(tmp_path: Path) -> None:
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+
+    assert _run_to_the_end(context, "run-inicio")
+
+    assert not {"entry_points", "base", "base_missing"} & set(_started_data(context))
+
+
+def _started_data(context: GraphContext) -> dict[str, Any]:
+    events = context.event_log.events(run_id="run-inicio")
+    [started] = [e.data for e in events if e.type == "lictor.run.started.v1"]
+    return dict(started)
+
+
 # --- 0.38.2 (P7-B): the graph's own check of an assertion without a terminal -----------------
 
 _UNATTENDED = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "unattended"}

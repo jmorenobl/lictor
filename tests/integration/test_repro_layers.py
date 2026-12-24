@@ -330,33 +330,30 @@ class Collected:
         return "exhaustive" not in self.marks
 
 
-@pytest.fixture(scope="module")
-def collected(tmp_path_factory: pytest.TempPathFactory) -> list[Collected]:
-    """Collect `repro/` as a PR's jobs do, in a pytest of its own, and read each case's classes."""
-    report = tmp_path_factory.mktemp("clases") / "clases.json"
-    env = {
+def _collect(*args: str | Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Collect `repro/` in a pytest of its own, without running a case."""
+    clean = {
         name: value
         for name, value in os.environ.items()
         if name not in VERIFICATION_VARIABLES and not name.startswith("COV_CORE_")
     }
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "--collect-only",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            REPRO_DIR,
-        ],
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+    return subprocess.run(
+        [*command, REPRO_DIR, *args],
         cwd=REPO,
-        env={**env, CLASSES_REPORT: str(report)},
+        env={**clean, **env},
         capture_output=True,
         text=True,
         timeout=120,
         check=False,
     )
+
+
+@pytest.fixture(scope="module")
+def collected(tmp_path_factory: pytest.TempPathFactory) -> list[Collected]:
+    """Collect `repro/` as a PR's jobs do, and read each case's classes."""
+    report = tmp_path_factory.mktemp("clases") / "clases.json"
+    result = _collect(**{CLASSES_REPORT: str(report)})
     assert result.returncode == 0, result.stdout + result.stderr
     return [
         Collected(
@@ -447,6 +444,37 @@ def test_the_durations_know_nine_cases_in_ten(collected: list[Collected]) -> Non
         f".test_durations no conoce {len(missing)} de {len(split)} casos: copia encima el "
         "artefacto test_durations de la celda Linux 3.13 de la nocturna"
     )
+
+
+# How each macOS cell of the nightly takes its third (suite-completa.yml, ci_repro_turn.py).
+THIRDS = ("-m", "repro and not toolchain", "--splits=3", "--splitting-algorithm=least_duration")
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["measured", "unknown"])
+def test_the_three_thirds_of_a_night_are_every_repro_case_once(
+    collected: list[Collected], tmp_path: Path, known: bool
+) -> None:
+    """A case in no third would run on no macOS cell that night, and nobody would see it. One
+    without its duration, as a new one, lands in a third too."""
+    durations = json.loads((REPO / ".test_durations").read_text(encoding="utf-8"))
+    path = tmp_path / "durations"
+    path.write_text(json.dumps(durations if known else {}), encoding="utf-8")
+
+    thirds = []
+    for group in (1, 2, 3):
+        result = _collect(*THIRDS, f"--group={group}", f"--durations-path={path}")
+        assert result.returncode == 0, result.stdout + result.stderr
+        thirds.append([line for line in result.stdout.splitlines() if "::" in line])
+
+    assert all(thirds)
+    cases = [case.id for case in collected if "toolchain" not in case.marks]
+    assert sorted(case for third in thirds for case in third) == sorted(cases)
+
+
+@pytest.mark.parametrize("group", ["", "0", "4"])
+def test_a_third_that_doesnt_exist_fails_instead_of_running_less(group: str) -> None:
+    """What a cell gets when its turn wasn't computed."""
+    assert _collect(*THIRDS, f"--group={group}").returncode == pytest.ExitCode.USAGE_ERROR
 
 
 def test_cells_keeps_each_values_id_and_marks_and_runs_one_in_a_pr() -> None:

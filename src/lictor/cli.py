@@ -542,7 +542,8 @@ def doctor(
         bool,
         typer.Option(
             "--fresh",
-            help="Rehace el entorno de verificación de doctor en vez de reutilizar el anterior",
+            help="Rehace el entorno de verificación de doctor y vuelve a observar los puntos de "
+            "entrada, en vez de reutilizar lo anterior",
         ),
     ] = False,
     as_json: Annotated[
@@ -579,6 +580,7 @@ def doctor(
                 check_stage=True,
                 survey_dir=log_dir / "survey",
                 config_advice=True,
+                fresh=fresh,
             )
             report = preconditions.execute(request)
         return _checks_json(report) if as_json else _echo_checks(report)
@@ -2700,6 +2702,8 @@ def _status_payload(view: StatusView, people: _People) -> dict[str, Any]:
         "excluded": dict(values.get("excluded") or {}),
         # The person's tests that still wait for a scenario, and why a second run held it.
         "person_tests": person_tests_of(view, values.get("status") or {}),
+        # Where the test of each scenario went in (ADR-0029); None without entry points.
+        "entry_points": progress.entries.outcomes(),
         "awaiting_decision": _awaiting_payload(view),
         "awaiting_assertion": _awaiting_assertion_payload(view),
         **_resumption_payload(view),
