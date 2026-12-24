@@ -323,6 +323,11 @@ ejecutar, y el run lo salta.
      `deny`, `ask` y hooks sí se aplican. Una herramienta de un servidor MCP solo corre si una
      regla `allow` de sus ajustes de usuario la nombra. `lictor doctor` dice en «Arnés del
      agente» y «Rutas del arnés» lo que llega y avisa de las reglas `allow` que no se aplicarán.
+     En «Contexto de partida» dice con cuántos tokens empezó cada llamada del último run que lo
+     midió, y cuántos, al menos, no eran del prompt de Lictor. No es el coste del arnés: ahí van
+     también la base del backend, que no se quita, y las instrucciones; no le prometas un ahorro.
+     Debajo dice qué puede quitar en su configuración: enséñaselo y que decida, no lo cambies tú.
+     `lictor doctor --json` da lo mismo como dato (`start_context`; `null` es «sin medir»).
      Lo que el arnés deja en la copia sin que el agente lo pida (la memoria de un subagente con
      `memory: project` en `.claude/agent-memory/`, la caché de una herramienta) entra en el
      intento, y `L0-rutas` lo rechaza; si se repite, el run para con 10: que la persona lo ignore
@@ -446,6 +451,7 @@ ejecutar, y el run lo salta.
   queda también en `.lictor/runs/<run_id>/report.md`, para compararlos. Las secciones que más
   dicen son «Verificaciones» (qué puerta paró cada intento), «Intentos fallidos por nivel»,
   «Cuarentenas», «Drivers rechazados», «Denegaciones» (órdenes que el agente intentó y no podía),
+  «Contexto de partida» (con qué empezó cada llamada además del prompt de Lictor),
   «Verdes colaterales», «Refactors» (cómo acabó cada uno, dónde falló el descartado y qué dejó
   abierto, con el motivo que dio), «Diseño» (lo que sigue abierto en lo que escribió el
   trabajo, o por qué no se midió) y

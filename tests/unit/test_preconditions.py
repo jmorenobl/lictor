@@ -43,6 +43,7 @@ from lictor.domain.harness_paths import HARNESS_PATHS_CHECK, in_reach_warning, u
 from lictor.domain.hints import ScopedHint, guidance_texts
 from lictor.domain.model import (
     CommandOutput,
+    HarnessDeclaration,
     Health,
     PreconditionProblem,
     Scenario,
@@ -58,6 +59,13 @@ from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
 from lictor.domain.rules import NO_COMMITS, precondition_exit_code
 from lictor.domain.services import Consumer, Service, ServiceUse
+from lictor.domain.start_context import (
+    NO_MEASURE_YET,
+    REMEDY_TITLE,
+    START_CONTEXT_CHECK,
+    StartCall,
+    StartContext,
+)
 from lictor.domain.survey import (
     LaunchedProgram,
     ProjectMetadata,
@@ -1674,6 +1682,58 @@ def test_without_commits_nothing_of_the_harness_is_read(tmp_path: Path, bin_dir:
 
     assert HARNESS_CHECK not in _by_name(report)
     parts.vcs.read_file.assert_not_called()
+
+
+# What the last run's calls started with (0.39.0, D2)
+
+_ADVICE = PreconditionsRequest(run_id="r1", config_advice=True)
+
+
+def test_doctor_tells_the_last_measure_with_the_backends_remedies(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    harness = HarnessDeclaration(skills=("demo",))
+    measured = StartContext("r0", (StartCall(39_000, 9_000),), harness=harness)
+    parts.use_case.last_start = lambda: measured
+    parts.executor.harness_remedies.return_value = ("quita la skill",)
+
+    report = parts.use_case.execute(_ADVICE)
+
+    check = _by_name(report)[START_CONTEXT_CHECK]
+    assert check.detail is not None
+    assert check.detail.startswith("en el run `r0`, 1 llamada medida: empezó con")
+    assert check.detail.endswith(f"\n  {REMEDY_TITLE}\n  - quita la skill")
+    assert (check.warnings, check.problems) == ((), ())
+    assert report.start_context is measured
+    parts.executor.harness_remedies.assert_called_once_with(harness)
+
+
+def test_doctor_says_when_no_run_left_a_measure_and_a_run_doesnt_look(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    looked: list[int] = []
+    parts.use_case.last_start = lambda: looked.append(1)
+
+    report = parts.use_case.execute(_ADVICE)
+
+    assert _by_name(report)[START_CONTEXT_CHECK].detail == NO_MEASURE_YET
+    assert report.start_context is None
+    parts.executor.harness_remedies.assert_not_called()
+    assert START_CONTEXT_CHECK not in _by_name(parts.use_case.execute(RUN))
+    assert looked == [1]
+
+
+def test_a_measure_without_a_declaration_gives_no_remedy(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.last_start = lambda: StartContext("r0", (StartCall(39_000, 9_000),))
+
+    detail = _by_name(parts.use_case.execute(_ADVICE))[START_CONTEXT_CHECK].detail
+
+    assert detail is not None
+    assert REMEDY_TITLE not in detail
+    parts.executor.harness_remedies.assert_not_called()
 
 
 # The harness's paths, which only a person changes, and the local files (0.37.0, P3)

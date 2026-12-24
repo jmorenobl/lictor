@@ -18,6 +18,7 @@ from lictor.domain.model import (
     Candidate,
     CommandOutput,
     Event,
+    HarnessDeclaration,
     Health,
     JournalDamage,
     RepoPin,
@@ -81,6 +82,12 @@ class Executor(Protocol):
 
         Each is a path matched in any folder; one ending in `/` stands for what is under that
         folder. They reach every call's copy, never a candidate.
+        """
+        ...
+
+    def harness_remedies(self, harness: HarnessDeclaration) -> tuple[str, ...]:
+        """How the person leaves out, in their own configuration, each piece a declaration shows
+        (0.39.0). The names are the backend's; Lictor tells them and sets none (ADR-0028).
         """
         ...
 

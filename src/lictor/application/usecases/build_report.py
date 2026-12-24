@@ -71,7 +71,7 @@ from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Budgets, Durations
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.green_origin import GreenOrigin
-from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport
+from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport, denial_lines
 from lictor.domain.model import Event, JournalDamage, role_text
 from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
 from lictor.domain.open_findings import (
@@ -147,6 +147,7 @@ from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
 from lictor.domain.services import services_report, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.start_context import START_CONTEXT_CHECK, start_context, start_context_lines
 from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
@@ -1793,6 +1794,8 @@ class BuildReport:
             "pyramid": None,
             "turns": Turns(),
             "harness": HarnessReport(),
+            # What each call's context held before the agent worked (0.39.0).
+            "start_context": start_context(events[0].runid or "" if events else "", events),
             # Every conflict the calls declared, and what became of each (N1).
             "conflicts": DeclaredConflicts(),
             # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
@@ -2311,7 +2314,7 @@ class BuildReport:
         )
 
         lines.extend(["", "## Denegaciones"])
-        lines.extend(info["denials"] or ["- *El backend no denegó nada al agente.*"])
+        lines.extend(denial_lines(info["denials"]))
 
         lines.extend(_attempt_sections(info))
 
@@ -2416,6 +2419,7 @@ def _agent_sections(info: Mapping[str, Any], suggested: Sequence[str] = ()) -> l
         *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],
         *["", "## Turnos del agente", *info["turns"].lines(whole_run_ms(info["acceptance_ms"]))],
         *["", f"## {HARNESS_TITLE}", *info["harness"].lines()],
+        *["", f"## {START_CONTEXT_CHECK}", *start_context_lines(info["start_context"])],
     ]
 
 

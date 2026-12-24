@@ -143,6 +143,7 @@ from lictor.domain.spec_rules import pending_order
 from lictor.domain.stages import (
     moment_detail,
 )
+from lictor.domain.start_context import START_CONTEXT_CHECK, StartContext, start_context_detail
 from lictor.domain.survey import SurveyReport, module_names_warning
 from lictor.domain.turns import TURN_LIMITS_CHECK, limits_detail
 from lictor.domain.verdicts import report_cases
@@ -205,6 +206,8 @@ class PreconditionCheck:
     # The controls on HEAD: the cases of their blocking JUnit ones that wait for a scenario
     # (ADR-0026), which a new run keeps in its state.
     waiting: tuple[WaitingTest, ...] = ()
+    # «Contexto de partida»: what the last run measured, which its text comes from (0.39.0).
+    start_context: StartContext | None = None
 
 
 @dataclass(frozen=True)
@@ -259,6 +262,9 @@ class PreconditionsReport:
     harness_paths: HarnessPaths | None = None
     # What the driver's prompt measured at its worst, which `run.started` keeps (0.38.2).
     prompt_measure: PromptMeasure | None = None
+    # The size of the project's instructions the harness loads, which `run.started` keeps
+    # (0.39.0); None: nothing read the harness.
+    instruction_bytes: int | None = None
     # What the services did on HEAD, with its controls and in their probe (0.38.3).
     services: tuple[ServiceUse, ...] = ()
 
@@ -280,6 +286,11 @@ class PreconditionsReport:
     def person_waits(self) -> tuple[WaitingTest, ...]:
         """The person's tests that wait for a scenario on HEAD, as its controls found them."""
         return tuple(test for check in self.checks for test in check.waiting)
+
+    @property
+    def start_context(self) -> StartContext | None:
+        """What the last run measured of its calls' start, as data; None is «sin medir»."""
+        return next((c.start_context for c in self.checks if c.start_context is not None), None)
 
     @property
     def prompt_warnings(self) -> tuple[str, ...]:
@@ -393,6 +404,8 @@ class CheckPreconditions:
     interface_impostor: bool = False
     # How many of the red's impostors' runs go at once (0.38.2): `doctor` tells it above 1.
     red_batches: RedBatches | None = None
+    # What the last run with a measure says its calls started with (0.39.0), for `doctor`.
+    last_start: Callable[[], StartContext | None] | None = None
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
@@ -402,8 +415,8 @@ class CheckPreconditions:
         checks.append(self._identity())
         executor, cli_version = self._executor()
         checks.append(executor)
-        instructions = harness.instruction_bytes if harness is not None else 0
-        prompt, measure = self._driver_prompt(instructions, has_commits=has_commits)
+        instructions = harness.instruction_bytes if harness is not None else None
+        prompt, measure = self._driver_prompt(instructions or 0, has_commits=has_commits)
         if prompt is not None:
             checks.append(prompt)
         scratch = self._scratch()
@@ -421,6 +434,7 @@ class CheckPreconditions:
                 ignored_allow=_ignored_allow(harness),
                 harness_paths=paths,
                 prompt_measure=measure,
+                instruction_bytes=instructions,
             )
         checks.append(
             self._commands(req, lambda program: self._found(environment, program, has_commits))
@@ -441,6 +455,7 @@ class CheckPreconditions:
             _ignored_allow(harness),
             paths,
             measure,
+            instructions,
             services=uses,
         )
 
@@ -550,7 +565,23 @@ class CheckPreconditions:
                 PreconditionCheck(TURN_LIMITS_CHECK, detail=limits_detail(self.turn_limits))
             )
             checks.extend(self._unattended())
+            checks.extend(self._start_context())
         return checks
+
+    def _start_context(self) -> list[PreconditionCheck]:
+        """What the last run's calls started with, and what the person can leave out of it: told,
+        never warned of, since how much is too much is theirs to say (ADR-0028, 0.39.0)."""
+        if self.last_start is None:
+            return []
+        found = self.last_start()
+        harness = found.harness if found is not None else None
+        remedies = (
+            self.executor.harness_remedies(harness)
+            if self.executor is not None and harness is not None
+            else ()
+        )
+        detail = start_context_detail(found, remedies)
+        return [PreconditionCheck(START_CONTEXT_CHECK, detail=detail, start_context=found)]
 
     def _unattended(self) -> list[PreconditionCheck]:
         """Whether HEAD's `lictor.json` allows an assertion without a terminal (0.38.2): ✓ when

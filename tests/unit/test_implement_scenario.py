@@ -806,6 +806,7 @@ def test_the_prompt_is_saved_beside_the_raw_output_before_the_call(tmp_path: Pat
     assert finished.data["prompt"] == {
         "path": prompt_file.relative_to(tmp_path).as_posix(),
         "hash": hash_file(prompt_file),
+        "bytes": len(task.prompt.encode("utf-8")),
     }
     assert prompt_file.name == "002-implement.prompt.md"
 
