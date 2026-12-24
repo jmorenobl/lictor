@@ -204,6 +204,16 @@ the case is common.
 3. What the trace can't see stays unjudged (`sin_concluir`): a call that carried an object it can
    only name by its class (an ORM instance, whose fields it doesn't hash), a run that didn't change
    the value or told nothing, and a change the Given itself broke on.
+
+   *Note of 0.38.3 (2026-12-24).* Two more causes leave a value unjudged when no call changed: the
+   changed test stopped before calls its second control made (its When broke on the value), and
+   the test's calls differ between the two controls by themselves (a mail with a random part), as
+   the value may travel right there. Both gave a false `sin_efecto` before. A call that changed is
+   still `llega`, looked at first. And a test whose control carried an opaque object isn't run
+   again: the veto already discarded whatever its runs said (in a real project, 64 values in 14
+   tests, none judged). Reading inside a `Path`, a value the trace takes for an opaque object,
+   stays out: the same trace decides `entrada` for the Then's values, so it needs its own measure.
+
 4. **It never rejects.** A value the code reads from a place no call shows (a clock, a setting)
    looks the same as one no code receives, and a rejection would cost every attempt of a right
    driver. `lictor.driver.measured.v1` keeps `given` by scenario (`values`, `unused`, `unjudged`),
