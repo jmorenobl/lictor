@@ -29,8 +29,8 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -129,20 +129,18 @@ def test_en_un_dado():
 
 
 def test_otro_hilo():
-    parar = threading.Event()
+    # Each step waits for its own: with the server's queue full a connection takes a second, and
+    # a thread left to beat could spend a whole step on the one it opened before it.
+    def abre():
+        socket.create_connection(("127.0.0.1", PUERTO)).close()
 
-    def late():
-        while not parar.is_set():
-            socket.create_connection(("127.0.0.1", PUERTO)).close()
-            time.sleep(0.01)
-
-    with paso("given"):
-        hilo = threading.Thread(target=late)
-        hilo.start()
-    with paso("when"):
-        time.sleep(0.2)
-    parar.set()
-    hilo.join()
+    with ThreadPoolExecutor(1) as hilo:
+        hilo.submit(abre).result()
+        with paso("given"):
+            hilo.submit(abre).result()
+        with paso("when"):
+            hilo.submit(abre).result()
+        hilo.submit(abre).result()
 
 
 def test_nada():
@@ -213,9 +211,8 @@ def test_another_thread_is_told_apart_and_only_while_a_step_runs(
 ) -> None:
     told = {name: _places(case.interface_left_other) for name, case in runs[CONTROL].items()}
 
-    beats = told.pop("test_otro_hilo")
-    assert ("when", "connect", SERVER) in beats
-    assert {place for _, _, place in beats} == {SERVER}
+    other = told.pop("test_otro_hilo")
+    assert other == [("given", "connect", SERVER), ("when", "connect", SERVER)]
     assert all(found == [] for found in told.values()), told
 
 
