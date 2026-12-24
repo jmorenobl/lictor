@@ -3,7 +3,7 @@
 The code already meets the three scenarios, and their tests call none of it from their steps: they
 ask an HTTP server of the clone that Lictor starts. IVA-001 compares its total; IVA-002 compares
 nothing, and IVA-003 says what the total isn't. Lictor can't tell these two apart, and only a
-terminal asserts either.
+terminal asserts either. The three name the entry point that service carries, which runs outside.
 """
 
 import json
@@ -130,6 +130,9 @@ def _by_http(make_project: ProjectFactory) -> Path:
         }
     ]
     config["acceptance"] = {**config.get("acceptance", {}), "needs": ["api"]}
+    config["entry_points"] = [
+        {"id": "servida", "form": "http", "needs": ["api"], "named_by": ["pido el IVA"]}
+    ]
     config["assertion"] = {"unattended": True}
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     git(root, "add", "-A")
@@ -159,6 +162,8 @@ def test_a_run_seals_and_a_person_decides_what_its_tests_do_out_of_the_steps(
     notes = told.read_text(encoding="utf-8")
     assert "y con otro valor en lugar de «121» falla por una aserción de su Entonces" in notes
     assert "Con otro valor en lugar de «999» sigue pasando" in notes
+    assert notes.count("Su escenario nombra `servida`, que corre fuera del proceso.") == 3
+    assert notes.count("(el servicio `api`)") == 3
     assert green_ids(root) == []
 
     everything = cli._Assertion(("IVA-001", "IVA-002", "IVA-003"), no_assert=False, yes=True)
@@ -167,10 +172,13 @@ def test_a_run_seals_and_a_person_decides_what_its_tests_do_out_of_the_steps(
     assert green_ids(root) == ["IVA-001"]
     [asserted] = [e["data"] for e in events_of(root, "scenario.asserted")]
     assert (asserted["kind"], asserted["via"]) == (OUTSIDE, "unattended")
+    assert asserted["entry_point"] == ["servida"]
     [decided] = [e["data"] for e in events_of(root, "assertion.decided")]
     assert decided["declined"] == ["IVA-002", "IVA-003"]
     report = (root / ".lictor" / "report.md").read_text(encoding="utf-8")
     assert "llame al código desde sus pasos**: 1 (IVA-001); de ellos" in report
+    unproved = report.split("## Verdes que no prueban la interfaz que nombran")[1].split("\n## ")[0]
+    assert "IVA-" not in unproved, "an asserted green is only told as asserted"
 
 
 @pytest.mark.mechanism("oracle/out-of-process")
@@ -196,9 +204,11 @@ def test_register_asks_with_what_it_saw_and_records_an_assertion(
 
     assert done.exit_code == 0, done.output
     assert "su test abre conexiones o lanza procesos (se conectó a 127.0.0.1:" in done.stdout
+    assert "cumple IVA-001 por `servida` y su test" in done.stdout
     assert "- Con otro valor en lugar de alguno de los de su escenario" in done.stdout
     message = git(root, "log", "-1", "--format=%B")
     assert "Lictor-Asserted-Via: terminal" in message
     assert "Lictor-Proof" not in message
+    assert message.count("; afirmado por `servida`; ") == 2
     kinds = {e["scenarioid"]: e["data"]["kind"] for e in events_of(root, "scenario.asserted")}
     assert kinds == {"IVA-001": OUTSIDE, "IVA-002": OTHER_VALUE}

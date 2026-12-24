@@ -24,6 +24,7 @@ from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
     UNATTENDED_NOTE,
     AssertionDecision,
+    asserted_by_note,
     asserted_how,
     how_note,
     unattended_line,
@@ -2008,8 +2009,9 @@ class BuildReport:
             info["unattended_now"] += 1
         how = asserted_how(ev.data.get("by"), via)
         info[_asserted_list(via)].append(
-            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}; Lictor no "
-            f"lo ha probado: {ev.data.get('interface') or '-'}"
+            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}"
+            f"{asserted_by_note(ev.data)}; Lictor no lo ha probado: "
+            f"{ev.data.get('interface') or '-'}"
         )
 
     @staticmethod

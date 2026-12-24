@@ -31,10 +31,12 @@ from lictor.domain.departures import (
     Departure,
     ValuesSeen,
     acting,
+    at_services,
     departures_text,
     other_value,
     survivors_text,
 )
+from lictor.domain.entry_points import EntryOutcome, EntryPoint
 from lictor.domain.gherkin_proof import GherkinFacts, driver_statements, reads_what_broke
 from lictor.domain.model import Statement, Step, StepValue, TestCaseResult
 from lictor.domain.rules import path_within
@@ -137,6 +139,9 @@ class InterfaceProof:
     left_other: tuple[Departure, ...] = ()
     # What it did with other values of its scenario, when a person has to know.
     values: ValuesSeen = NO_VALUES
+    # The entry points outside the process its scenario names: what is declared, not what the
+    # test did (`naming`).
+    named: tuple[EntryPoint, ...] = ()
 
     @property
     def proved(self) -> bool:
@@ -316,11 +321,32 @@ def _not_called(control: TestCaseResult, entries: Mapping[str, str]) -> Interfac
         return InterfaceProof("a_traves", libraries=libraries)
     if through := _entered_by(control, entries):
         return InterfaceProof("a_traves", libraries=through)
-    left, other = acting(control.interface_left), acting(control.interface_left_other)
+    left = at_services(acting(control.interface_left), control.services)
+    other = at_services(acting(control.interface_left_other), control.services)
     if left:
         return InterfaceProof("fuera_del_proceso", NO_VALUE, left=left, left_other=other)
     detail = "" if control.interface_calls == 0 else ONLY_FROM_A_GIVEN
     return InterfaceProof("no_llama", detail, left_other=other)
+
+
+def naming(
+    proofs: Mapping[str, InterfaceProof],
+    outcomes: Mapping[str, EntryOutcome],
+    points: Sequence[EntryPoint],
+) -> dict[str, InterfaceProof]:
+    """Each proof with the points outside the process its scenario names, for its texts: the
+    result is the same (ADR-0031)."""
+    return {
+        sid: replace(proof, named=_named_outside(outcomes.get(sid), points))
+        for sid, proof in proofs.items()
+    }
+
+
+def _named_outside(
+    outcome: EntryOutcome | None, points: Sequence[EntryPoint]
+) -> tuple[EntryPoint, ...]:
+    named = outcome.outside_points if outcome is not None else ()
+    return tuple(point for point in points if point.id in named)
 
 
 def _entered_by(control: TestCaseResult, entries: Mapping[str, str]) -> tuple[str, ...]:
@@ -433,6 +459,7 @@ def _inconclusive(scenario_ids: Sequence[str], reason: str) -> dict[str, Interfa
     return {sid: InterfaceProof("no_concluyente", reason) for sid in scenario_ids}
 
 
+_NAMES_OUTSIDE = "nombra_fuera"
 # What each outcome tells the driver's agent, from `{head}`, the interface and the detail.
 _REASONS: Mapping[str, str] = {
     ONLY_FROM_A_GIVEN: (
@@ -444,6 +471,12 @@ _REASONS: Mapping[str, str] = {
         "{head}, pero no llama a la interfaz en {interface} desde sus pasos: se la pasa a "
         "{libraries}, que es quien la llama. Llámala desde el Cuando o el Entonces y comprueba "
         "con assert lo que devuelve, con el valor que da su escenario."
+    ),
+    # Its scenario names a point that runs outside: calling the interface isn't how to enter it.
+    _NAMES_OUTSIDE: (
+        "{head}, pero su escenario nombra {points}, y desde el Cuando y el Entonces tu test no "
+        "llama al código, no se conecta a nada ni lanza nada: entra por ahí desde el paso y "
+        "comprueba con assert lo que obtienes, con el valor que da su escenario."
     ),
     "no_llama": (
         "{head}, pero no llama a la interfaz en {interface}: tiene que llamarla y comprobar con "
@@ -519,16 +552,29 @@ def unproved_reason(
 
     `passes` says when the test passed: with a fresh driver, or with the stubs not implemented.
     """
-    key = proof.detail if proof.detail in (ONLY_FROM_A_GIVEN, HANDED) else proof.outcome
-    told = _REASONS[key].format(
+    told = _REASONS[_reason_key(proof)].format(
         head=f"El test {test_name} del escenario {sid} {passes}",
         interface=", ".join(writable) or "el código del proyecto",
         detail=proof.detail,
         libraries=libraries_text(proof.libraries),
+        points=_points_text(proof.named),
     )
     if proof.outcome == "no_llama" and proof.left_other:
         return told + _ANOTHER_THREAD.format(departures_text(proof.left_other))
     return told
+
+
+def _reason_key(proof: InterfaceProof) -> str:
+    if proof.detail == HANDED:
+        return HANDED
+    if proof.outcome == "no_llama" and proof.named:
+        return _NAMES_OUTSIDE
+    return proof.detail if proof.detail == ONLY_FROM_A_GIVEN else proof.outcome
+
+
+def _points_text(points: Sequence[EntryPoint]) -> str:
+    names = " y ".join(f"`{point.id}`" for point in points)
+    return f"{names}, que {'corre' if len(points) == 1 else 'corren'} fuera del proceso"
 
 
 def libraries_text(libraries: Sequence[str]) -> str:
@@ -606,6 +652,7 @@ def out_of_process_note(sid: str, proof: InterfaceProof, external: Sequence[str]
             f"Lictor no pudo comprobar {sid}: desde el Cuando y el Entonces su test abre "
             f"conexiones o lanza procesos ({departures_text(proof.left)}) y no llama al código "
             "desde sus pasos.",
+            *([f"Su escenario nombra {_points_text(proof.named)}."] if proof.named else []),
             f"Lo que sí vio: {_seen_outside(proof)}",
             *([other] if proof.left_other else []),
             "Lo que no vio: que lo que compara venga del código de este commit.",

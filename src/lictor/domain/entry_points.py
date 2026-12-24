@@ -163,6 +163,11 @@ class EntryOutcome:
         green doesn't prove that step."""
         return any(step.outside for step in self.steps)
 
+    @property
+    def outside_points(self) -> tuple[str, ...]:
+        """The points outside the process its steps name, each once and in order."""
+        return tuple(dict.fromkeys(entry for step in self.steps for entry in step.outside))
+
     def record(self) -> dict[str, object]:
         """The outcome as every event carries it."""
         return {

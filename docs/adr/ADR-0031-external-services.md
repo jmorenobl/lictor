@@ -86,7 +86,10 @@ that may be about it.
     only another thread, a Given or a fixture took outside is still `no_llama`.
 11. **A person asserts it, and it is never proved.** The green is an assertion (ADR-0025), with no
     `Lictor-Proof`. The note says what Lictor saw and what it didn't: that what the test compares
-    comes from the code of this commit.
+    comes from the code of this commit. If the scenario names an entry point outside the process
+    (ADR-0029), the note and the assertion name it: it is what the scenario says, not what the test
+    was seen to do. That a connection went to a service is said only of a port Lictor gave it. A
+    test beneath a point in process is the driver's to fix first, whatever it opened.
 12. **`pasa_con_otro_valor` is asserted only at a terminal**, whatever the project delegates: an
     input, a negation and a test that compares nothing look the same from here, and only reading it
     tells them apart (ADR-0025, amendment for 0.39.0).

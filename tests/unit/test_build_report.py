@@ -3413,6 +3413,69 @@ def _entries_run(**started: object) -> list[Event]:
     ]
 
 
+def test_an_asserted_green_that_names_a_point_outside_is_only_in_the_assertions(
+    tmp_path: Path,
+) -> None:
+    """0.39.0 (P4b): three scenarios name the same point outside. The two a person asserted are
+    told by what a person asserted, with their point; the one with a plain green, by its step."""
+    outside = "interface_final:fuera_del_proceso"
+    other_value = "interface_final:pasa_con_otro_valor"
+    kinds = {"INS-003": outside, "INS-005": other_value, "INS-007": "red"}
+    step = {"index": 0, "kind": "when", "line": 5, "entries": ["instalacion"], "finding": "fuera"}
+    entry = {
+        sid: {"entered": [], "steps": [{**step, "entered": [], "outside": ["instalacion"]}]}
+        for sid in kinds
+    }
+    accepted = {
+        sid: {"verdict": "accepted" if kind == "red" else "to_assert", "kind": kind}
+        for sid, kind in kinds.items()
+    }
+    points = {"entered": {}, "below": [], "unobserved": [], "outside": list(kinds)}
+    events = [
+        _event("lictor.run.started.v1", {"entry_points": {"points": [], "below": []}}),
+        _event(
+            "lictor.spec.loaded.v1",
+            {"scenarios": [{"id": sid, "name": "n", "file": "f"} for sid in kinds]},
+        ),
+        _event("lictor.driver.measured.v1", {"attempt": 1, "entry": entry}),
+        _event(
+            "lictor.driver.sealed.v1",
+            {"attempt": 1, "stub_impostors": 0, "scenarios": accepted, **points},
+        ),
+        _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "INS-007"),
+        *(
+            _event(
+                "lictor.scenario.asserted.v1",
+                {
+                    "commit": "c2",
+                    "kind": kinds[sid],
+                    "by": "Ana",
+                    "via": "terminal",
+                    "interface": "no llama al código",
+                    "entry_point": ["instalacion"],
+                },
+                sid,
+            )
+            for sid in ("INS-003", "INS-005")
+        ),
+    ]
+
+    report = _report(tmp_path, events)
+
+    asserted = "Afirmados sin que su test llame al código desde sus pasos"
+    assert (
+        f"- **{asserted}**: 2 (INS-003, INS-005); de ellos, con un test que sigue pasando con "
+        "otros valores: 1\n"
+    ) in report
+    unproved = _section(report, "Verdes que no prueban la interfaz que nombran")
+    assert "**INS-007**" in unproved
+    assert "INS-003" not in unproved
+    assert "INS-005" not in unproved
+    lines = [line for line in report.splitlines() if line.startswith("- **INS-00")]
+    told = [line for line in lines if "; afirmado por `instalacion`; Lictor no lo ha" in line]
+    assert [line[:13] for line in told] == ["- **INS-003**", "- **INS-005**"]
+
+
 def test_the_report_tells_where_each_scenario_goes_in(tmp_path: Path) -> None:
     report = _report(tmp_path, _entries_run(entry_points={"points": [], "below": []}))
 

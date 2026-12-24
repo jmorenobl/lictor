@@ -542,6 +542,44 @@ def test_every_run_of_a_batch_and_its_service_get_the_batchs_cancel(tmp_path: Pa
     assert len(events) == 1
 
 
+@pytest.mark.parametrize("parallel", [1, 4])
+def test_the_control_s_cases_keep_the_ports_their_own_run_gave(
+    tmp_path: Path, parallel: int
+) -> None:
+    """Each run has a service, and ports, of its own: what a test connected to is named by
+    those of the run that saw it (0.39.0, ADR-0031)."""
+    root = tmp_path / "p"
+    root.mkdir()
+    use_case, request, _ = _CASES["interface caught"](root)
+    host = FakeServiceHost()
+    environment = use_case.environment
+    environment.spec = dataclasses.replace(
+        environment.spec, services=ServiceHosting((_PORTED,), host)
+    )
+    environment.runner = _SideBySide(environment.runner)
+    use_case.interface.batches = RedBatches(parallel, 4)
+    proved = MagicMock(wraps=use_case.interface.prove)
+    seen: list[Any] = []
+
+    def prove(*args: Any) -> Any:
+        seen.append(proved(*args))
+        return seen[-1]
+
+    use_case.interface.prove = prove
+
+    assert use_case.execute(dataclasses.replace(request, acceptance_needs=("db",))).ok is True
+
+    [ran] = seen
+    given = {
+        launch.cwd: {int(v): "db" for k, v in launch.env.items() if "_PORT_" in k}
+        for launch in host.launches
+    }
+    assert {tuple(case.services.items()) for case in ran.control.values()} <= {
+        tuple(ports.items()) for ports in given.values()
+    }
+    assert all(case.services for case in ran.control.values())
+
+
 class _BoomError(Exception):
     pass
 

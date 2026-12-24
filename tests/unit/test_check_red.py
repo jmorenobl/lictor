@@ -2594,6 +2594,58 @@ def test_check_red_a_test_that_leaves_the_process_is_sealed_with_what_was_seen(
     assert "La aceptación usa el servicio de fuera 'instancia', que Lictor no arranca." in text
 
 
+@pytest.mark.parametrize(
+    ("place", "told"),
+    [
+        ("127.0.0.1:{port}", "(se conectó a 127.0.0.1:{port} (el servicio `db`))"),
+        ("192.168.1.7:{port}", "(se conectó a 192.168.1.7:{port})"),
+    ],
+    ids=["its-port", "another-machine"],
+)
+def test_check_red_a_connection_to_a_port_lictor_gave_names_its_service(
+    tmp_path: Path, place: str, told: str
+) -> None:
+    """0.39.0 (ADR-0031): the port is the one the service had in the run that saw the test."""
+
+    class _Opens(_InterfaceRunner):
+        def run(
+            self,
+            cmd: Sequence[str],
+            cwd: Path,
+            timeout_s: int | None = None,
+            env: dict[str, str] | None = None,
+        ) -> CommandOutput:
+            if json.loads((env or {}).get("LICTOR_IMPOSTOR", "{}")).get("mode") != "control":
+                return super().run(cmd, cwd, timeout_s, env)
+            port = (env or {})["LICTOR_SERVICE_DB_PORT_SQL"]
+            ports.append(port)
+            listed = html.escape(json.dumps([["when", "connect", place.format(port=port)]]))
+            leaves = (
+                '<testcase name="test_iva_002"><properties>'
+                f'<property name="lictor.interface.left" value="{listed}"/>'
+                "</properties></testcase>"
+            )
+            control = _suite(_iface_xml("test_iva_001", "assertion"), leaves)
+            self.reports = {**self.reports, "control": (control, 1)}
+            return super().run(cmd, cwd, timeout_s, env)
+
+    ports: list[str] = []
+    use_case, request, _, _, _, _ = _interface_check(
+        tmp_path, _proved_reports(), acceptance_needs=("db",)
+    )
+    environment = use_case.environment
+    served = ServiceHosting((replace(_DB, ports=("sql",)),), FakeServiceHost())
+    environment.spec = replace(environment.spec, services=served)
+    environment.runner = _ServedRunner(_Opens(_proved_reports()), lambda _number: None)
+
+    result = use_case.execute(request)
+
+    assert result.to_assert == ("IVA-002",)
+    [kept] = tmp_path.rglob("to_assert.txt")
+    [port] = ports
+    assert told.format(port=port) in kept.read_text(encoding="utf-8")
+
+
 def test_check_red_an_impostor_run_that_crashed_proves_nothing(tmp_path: Path) -> None:
     """A run of the impostor that told nothing is the whole driver's problem, not a test's: a
     retry may fix it, and no test goes to a person for it (0.33.0)."""

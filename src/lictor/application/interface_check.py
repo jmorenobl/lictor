@@ -66,7 +66,13 @@ from lictor.domain.rules import (
     stub_lines,
 )
 from lictor.domain.scenario_tests import map_scenario_tests
-from lictor.domain.services import Consumer, ServiceDown, ServiceUse, service_untold
+from lictor.domain.services import (
+    Consumer,
+    ServiceDown,
+    ServiceUse,
+    service_untold,
+    services_by_port,
+)
 from lictor.domain.stub_proof import caught
 from lictor.domain.value_runs import ValueGroup, value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
@@ -213,6 +219,8 @@ class SuiteRun:
     tampered: list[str]
     down: ServiceDown | None = None
     uses: tuple[ServiceUse, ...] = ()
+    # The services Lictor started for it, by the port it gave each.
+    services: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def told(self) -> CommandOutput | None:
@@ -312,6 +320,7 @@ class Executed:
     output: CommandOutput | None
     down: ServiceDown | None
     uses: tuple[ServiceUse, ...]
+    services: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def silenced(self) -> bool:
@@ -767,7 +776,7 @@ class InterfaceCheck:
             executed = self._execute(setup, command, clone, cancel)
         if executed.silenced:
             silent.append(executed)
-        suite = SuiteRun(cmd_args, executed.output, [], executed.down)
+        suite = SuiteRun(cmd_args, executed.output, [], executed.down, services=executed.services)
         _keep_log(item.run_dir, suite)
         facts = RunFacts(item.run_dir, suite, clone, env, self._moved(tmp), executed.uses)
         return _Done(index, facts, item.read(facts))
@@ -837,7 +846,8 @@ class InterfaceCheck:
             return f"la aceptación con el modo {mode} del impostor no dejó un informe válido: " + (
                 trusted.reason
             )
-        return trusted.cases
+        services = ran.suite.services
+        return [replace(case, services=services) for case in trusted.cases]
 
     def impersonate(
         self, clone: Path, oracle: RedOracle, pattern: str, replacement: str | None
@@ -902,7 +912,14 @@ class InterfaceCheck:
         if alone.count:
             self.service_uses.extend(executed.uses)
             self._count_run(setup, out_file, (executed.output, alone.extra_env or {}))
-        suite = SuiteRun(cmd_args, executed.output, snapshot.changes, executed.down, executed.uses)
+        suite = SuiteRun(
+            cmd_args,
+            executed.output,
+            snapshot.changes,
+            executed.down,
+            executed.uses,
+            executed.services,
+        )
         if executed.silenced and not snapshot.changes:
             _keep_log(out_file.parent, suite)
             self._raise_silent([replace(executed, uses=() if alone.count else executed.uses)])
@@ -922,17 +939,19 @@ class InterfaceCheck:
         plan = [Consumer(ACCEPTANCE_ID, tuple(setup.acceptance_needs))]
         own = {} if command.tmp is None else {"TMPDIR": str(command.tmp)}
         output: CommandOutput | None = None
+        ports: dict[int, str] = {}
         with self._services(tree, plan, command.log_dir, own, cancel) as session:
             told = session.before(ACCEPTANCE_ID)
             if isinstance(told, ServiceDown):
                 down: ServiceDown | None = told
             else:
                 env = {**ACCEPTANCE_ENV, **(command.extra_env or {}), **own, **told}
+                ports = services_by_port(self.environment.spec.services.declared, told)
                 output = self._run(command.args, tree, setup.acceptance_timeout_s, env, cancel)
                 down = _after(session, output)
         if output is not None and output.abandoned:
             raise AbandonedError("La aceptación se abandonó con su lote")
-        return Executed(command.args, output, down, session.uses)
+        return Executed(command.args, output, down, session.uses, ports)
 
     def _services(
         self,

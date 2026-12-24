@@ -116,9 +116,21 @@ class ProbedTest:
     outcome: ProbeOutcome
     kind: str
     test: str = ""
+    # The entry points outside the process its scenario names, when its test only opens
+    # connections or launches processes: what a person asserts it by (0.39.0).
+    by: tuple[str, ...] = ()
 
-    def record(self) -> dict[str, str]:
-        return {"test": self.test, "outcome": self.outcome, "kind": self.kind}
+    def record(self) -> dict[str, object]:
+        told: dict[str, object] = {
+            "test": self.test,
+            "outcome": self.outcome,
+            "kind": self.kind,
+        }
+        return {**told, **self.entry_point()}
+
+    def entry_point(self) -> dict[str, object]:
+        """What an event keeps of those points; nothing without one."""
+        return {"entry_point": list(self.by)} if self.by else {}
 
     @staticmethod
     def of(sid: str, raw: object) -> "ProbedTest | None":
@@ -129,7 +141,14 @@ class ProbedTest:
         kind, test = raw.get("kind"), raw.get("test", "")
         if outcome is None or not isinstance(kind, str):
             return None
-        return ProbedTest(sid, outcome, kind, test if isinstance(test, str) else "")
+        named = test if isinstance(test, str) else ""
+        return ProbedTest(sid, outcome, kind, named, asserted_by_point(raw))
+
+
+def asserted_by_point(raw: Mapping[str, object]) -> tuple[str, ...]:
+    """The entry points an event or the state says a test is asserted by; none if it says none."""
+    found = raw.get("entry_point")
+    return tuple(str(point) for point in found) if isinstance(found, list) else ()
 
 
 def terminal_only(tests: Iterable[ProbedTest]) -> tuple[str, ...]:
@@ -179,7 +198,9 @@ def _passing(sid: str, cls: str, test: str, proof: InterfaceProof | None) -> Pro
         return ProbedTest(sid, "proved", PROVED, test)
     if proof.fixable:
         return ProbedTest(sid, "invalid", f"{INTERFACE_FIXABLE}:{proof.outcome}", test)
-    return ProbedTest(sid, "unproved", interface_final(proof.outcome), test)
+    kind = interface_final(proof.outcome)
+    by = tuple(point.id for point in proof.named) if kind in UNCALLED else ()
+    return ProbedTest(sid, "unproved", kind, test, by)
 
 
 def why_text(kind: str) -> str:
@@ -212,12 +233,18 @@ def _entry_why(detail: str) -> str:
     )
 
 
-def assertion_text(sid: str, test: str, kind: str, moment: Moment = "pause") -> str:
+def by_text(points: Sequence[str]) -> str:
+    """« por `instalacion`», the points a scenario is asserted by; nothing without one."""
+    return f" por {' y '.join(f'`{point}`' for point in points)}" if points else ""
+
+
+def assertion_text(found: ProbedTest, moment: Moment = "pause") -> str:
     """What a person asserts of one scenario: a clause, «Afirmas que …» before it."""
+    sid, test, kind = found.sid, found.test, found.kind
     if kind == RESPECIFIED:
         told = f"solo cambió la redacción de {sid}; su test `{test}` sigue pasando"
     else:
-        told = f"el código de HEAD cumple {sid} y su test `{test}` lo comprueba"
+        told = f"el código de HEAD cumple {sid}{by_text(found.by)} y su test `{test}` lo comprueba"
         if kind not in TERMINAL_ONLY:
             told = f"{told}; Lictor no pudo probarlo: {why_text(kind)}"
     return f"{told}; {_REGISTER_NOTE}" if moment == "register" else told
@@ -226,7 +253,7 @@ def assertion_text(sid: str, test: str, kind: str, moment: Moment = "pause") -> 
 def claim_text(verb: str, test: ProbedTest, moment: Moment = "pause") -> str:
     """The whole sentence a person reads before asserting one, without its final stop: `verb`
     («Afirmas», «afirmarías») and what; the fact against a test goes first (0.39.0)."""
-    said = f"que {assertion_text(test.sid, test.test, test.kind, moment)}"
+    said = f"que {assertion_text(test, moment)}"
     if test.kind not in TERMINAL_ONLY:
         return f"{verb} {said}"
     fact = why_text(test.kind)
@@ -955,9 +982,16 @@ def asserted_body(tests: Sequence[ProbedTest], passed_at: str, moment: Moment) -
     result and the moment (F3)."""
     return "\n".join(
         f"{test.sid}: test `{test.test}`; pasó en {passed_at[:12]}; interfaz: "
-        f"{why_text(test.kind)}; momento: {_MOMENT[moment]}."
+        f"{why_text(test.kind)}{asserted_by_note(test.entry_point())}; momento: {_MOMENT[moment]}."
         for test in tests
     )
+
+
+def asserted_by_note(told: Mapping[str, object]) -> str:
+    """«; afirmado por `instalacion`», after what a commit or the report says of an assertion;
+    nothing for one that names no point outside."""
+    points = asserted_by_point(told)
+    return f"; afirmado{by_text(points)}" if points else ""
 
 
 _SUBJECT_MOMENT: Final[Mapping[Moment, str]] = {
