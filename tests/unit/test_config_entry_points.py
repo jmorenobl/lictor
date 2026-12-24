@@ -237,6 +237,26 @@ def test_a_path_under_a_protected_or_a_forbidden_one_is_the_persons(
     assert load_config(_with_base(tmp_path, {**BASE, "paths": [path]})).base is not None
 
 
+@pytest.mark.parametrize("profile", ["python-uv@0.5", "generic@0.2"])
+def test_the_base_is_protected_beside_lictor_json(tmp_path: Path, profile: str) -> None:
+    """Both rules hold at once: the engine protects `lictor.json` and the person, the base."""
+    paths = {"writable": ["app/"], "driver": ["accept/"], "protected": ["tests/base"]}
+    fields: dict[str, object] = {
+        "paths": paths,
+        "acceptance": {"run": "make accept OUT={out}"},
+        "code_paths": ["app/"],
+    }
+    config = load_config(_with_base(tmp_path, profile=profile, **fields))
+
+    assert domain_base(config) == Base("base", ("tests/base",))
+    assert {"lictor.json", "tests/base"} <= set(config.paths.protected)
+
+    unprotected = {**fields, "paths": {**paths, "protected": ["features/"]}}
+    assert "'tests/base' es de la base de pruebas y el agente puede escribirla" in _refusal(
+        _with_base(tmp_path, profile=profile, **unprotected)
+    )
+
+
 def test_a_path_the_project_forbids_is_the_persons(tmp_path: Path) -> None:
     root = _with_base(tmp_path, paths={}, forbidden_paths=["base"])
 

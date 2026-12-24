@@ -12,6 +12,7 @@ from lictor.application.usecases.prepare_driver import (
     PrepareDriver,
     PrepareDriverRequest,
     PrepareDriverResult,
+    _discarded_paths,
 )
 from lictor.domain.controls import AgentFix
 from lictor.domain.declared_conflict import conflict_record, read_declaration
@@ -511,6 +512,32 @@ def test_prepare_driver_discards_a_path_the_harness_names_whatever_exempts_it(
         "tests/acceptance/guia.md",
         "src/reglas.md",
     )
+
+
+def test_the_driver_never_writes_the_configuration_whatever_holds_or_exempts_it(
+    tmp_path: Path,
+) -> None:
+    """0.39.0: neither a `paths.driver` that holds it nor an exemption makes it the driver's."""
+    request = PrepareDriverRequest(
+        project_root=tmp_path,
+        run_id="R",
+        model="m",
+        allowed_tools=[],
+        max_turns=1,
+        timeout_s=1,
+        paths_writable=[""],
+        paths_driver=[""],
+        paths_protected=[],
+        driver_hints="",
+        hints="",
+        green_ids=[],
+        driver_attempts=0,
+        forbidden_paths=["lictor.json"],
+        driver_exempt_paths=["lictor.json"],
+    )
+    changes = [_changed("lictor.json"), _changed("tests/lictor.json"), _changed("tests/test_a.py")]
+
+    assert _discarded_paths(changes, request) == ["lictor.json"]
 
 
 def test_prepare_driver_discards_a_protected_file_inside_writable(tmp_path: Path) -> None:
