@@ -56,3 +56,4 @@ termina tu respuesta con una línea
 LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste, en una frase>", "where": "<fichero>"}]}
 No sustituye al conflicto ni lo evita: Lictor no la lee para decidir nada, solo se la enseña a una
 persona. Si no decidiste nada, no la escribas.
+Si además declaras un conflicto, cada marca va en su propia línea.

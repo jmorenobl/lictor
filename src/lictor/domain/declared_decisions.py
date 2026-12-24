@@ -88,48 +88,44 @@ def decisions_from_record(raw: object) -> tuple[Decision, ...]:
     return _declaration(raw).decisions
 
 
-def _call(event: Event) -> tuple[str | None, str | None, object]:
-    """What an event shares with the call it comes from: its run, its scenario and its attempt."""
-    return event.runid, event.scenarioid, event.data.get("attempt")
-
-
 @dataclass
 class AcceptedDecisions:
     """The decisions that stand in a run, gathered event by event.
 
-    A call that spends no attempt is recorded under the number of the one before it, so several
-    `agent.finished` may share scenario and attempt: the last one with the signal `ok` counts.
+    The last call before a green or a seal is the one it comes from, whatever its signal: one that
+    declared a conflict may end green too. Its attempt tells nothing, since numbers repeat.
     """
 
     driver: tuple[Decision, ...] = ()
     scenarios: dict[str, tuple[Decision, ...]] = field(default_factory=dict)
     # The scenarios the implementation of each one turned green too.
     along: dict[str, list[str]] = field(default_factory=dict)
-    _calls: dict[tuple[str | None, str | None, object], tuple[Decision, ...]] = field(
-        default_factory=dict
-    )
+    # The last call of each run and scenario (None: the driver), until its green or its seal.
+    _last: dict[tuple[str | None, str | None], tuple[Decision, ...]] = field(default_factory=dict)
 
     def observe(self, event: Event) -> None:
         if event.type == "lictor.agent.finished.v1":
             self._finished(event)
         elif event.type == "lictor.driver.sealed.v1":
-            self.driver = self._of_call(event)
+            self.driver = self._take(event, self.driver)
         elif event.type == "lictor.scenario.green.v1" and event.scenarioid:
             self._green(event.scenarioid, event)
 
     def _finished(self, event: Event) -> None:
-        if event.data.get("role") in _DECIDING_ROLES and event.data.get("signal") == "ok":
-            self._calls[_call(event)] = decisions_from_record(event.data.get("decisions"))
+        if event.data.get("role") in _DECIDING_ROLES:
+            found = decisions_from_record(event.data.get("decisions"))
+            self._last[event.runid, event.scenarioid] = found
 
-    def _of_call(self, event: Event) -> tuple[Decision, ...]:
-        """The decisions of the call a seal or a green comes from."""
-        return self._calls.get(_call(event), ())
+    def _take(self, event: Event, kept: tuple[Decision, ...]) -> tuple[Decision, ...]:
+        """The decisions of the call a seal or a green comes from; without one since the last,
+        as for HEAD's driver judged before any call, those `kept`."""
+        return self._last.pop((event.runid, event.scenarioid), kept)
 
     def _green(self, sid: str, event: Event) -> None:
         origin = GreenOrigin.of(event.data.get("origin"))
         if origin is not None and origin.kind == "implementation":
             self.along.setdefault(origin.scenario, []).append(sid)
-        found = self._of_call(event)
+        found = self._take(event, self.scenarios.get(sid, ()))
         if found and not event.data.get("collateral"):
             self.scenarios[sid] = found
 

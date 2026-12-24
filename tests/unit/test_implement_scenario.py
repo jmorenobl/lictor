@@ -1124,4 +1124,5 @@ def test_the_implementer_hears_when_a_silence_is_a_conflict_and_when_it_says_wha
     assert "si dos lecturas razonables darían un Entonces distinto" in prompt
     assert 'LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste' in prompt
     assert "No sustituye al conflicto ni lo evita" in prompt
+    assert "cada marca va en su propia línea" in prompt
     assert prompt.index("en `reason` qué falta decidir") < prompt.index("LICTOR: DECIDED")

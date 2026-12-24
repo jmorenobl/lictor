@@ -258,8 +258,9 @@ oracle.
    that is what its green promises.
 4. *It goes to the journal and to `report.md`, never to a commit nor to another prompt.* An agent's
    text in a commit message could forge a trailer, and git is the source of the greens.
-5. *The report shows only what stands*: the decisions of the call that turned its scenario green,
-   or of the driver that was sealed; the rest stays in the journal.
+5. *The report shows only what stands*: the decisions of the last call before the green or the
+   seal, whatever its signal: one that declared a conflict may end green too. The rest stays in the
+   journal.
 
 **Consequences.** No defence of the oracle changes. The risk is indirect: an agent that decides
 what it should ask. So the mark is on trial, measured in the next real pass by reading each

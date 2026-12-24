@@ -3087,14 +3087,13 @@ def _decided(attempt: int, signal: str, raw: str, what: str = "") -> Event:
 
 
 def test_the_report_tells_the_decisions_of_the_green_attempt_alone(tmp_path: Path) -> None:
-    """0.39.0: a call cut by the usage limit is recorded under the number of the one before it."""
+    """0.39.0: the last call before the green, also one that declared a conflict."""
     report = _report(
         tmp_path,
         [
             _decided(1, "ok", "001", "la rechazada"),
             _decided(1, "rate_limited", "002", "la cortada"),
-            _decided(2, "ok", "003", "la buena"),
-            _decided(2, "rate_limited", "004", "otra cortada"),
+            _decided(2, "spec_conflict", "003", "la buena"),
             _event("lictor.scenario.green.v1", {"attempt": 2, "commit": "c1"}, "IVA-001"),
         ],
     )

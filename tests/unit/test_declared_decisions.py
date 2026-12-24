@@ -115,6 +115,15 @@ def test_a_relative_path_is_kept(where: str) -> None:
     assert WHERE_CHARS == 200
 
 
+def test_two_marks_in_one_line_lose_both() -> None:
+    """Why the prompts ask for a line each: the conflict can't be read, and nothing is decided."""
+    answer = f'LICTOR: SPEC_CONFLICT {{"scenarios": ["IVA-002"]}} {_line(_entry())}'
+
+    conflict = declaration_in(answer)
+    assert conflict is not None
+    assert (conflict.readable, decisions_in(answer)) == (False, None)
+
+
 def test_each_mark_is_read_on_its_own_line() -> None:
     answer = "\n".join(
         [
@@ -215,28 +224,49 @@ def test_only_the_sealed_driver_stands() -> None:
     assert sealed.count() == 2
 
 
-def test_head_s_driver_judged_without_a_call_decided_nothing() -> None:
-    assert _accepted(_event("driver.sealed", attempt=0)).count() == 0
+def test_a_seal_without_a_call_inherits_nothing_and_erases_nothing() -> None:
+    head = _event("driver.sealed", attempt=0)
+
+    assert _accepted(head).count() == 0
+    kept = _accepted(_call(None, 1, "sellada"), _event("driver.sealed", attempt=1), head)
+    assert [d.what for d in kept.driver] == ["sellada"]
 
 
-@pytest.mark.parametrize("signal", ["rate_limited", "unavailable", "error"])
-def test_a_call_that_spent_no_attempt_never_replaces_the_one_it_shares_its_number_with(
-    signal: str,
-) -> None:
+@pytest.mark.parametrize("sid", ["A", None])
+def test_a_call_with_a_conflict_that_ended_green_or_sealed_stands(sid: str | None) -> None:
+    """O1 of the review: the green decides, not the signal; and never another call's decisions."""
     accepted = _accepted(
-        _call("A", 1, "buena"),
-        _call("A", 1, "cortada", signal=signal),
-        _event("scenario.green", "A", attempt=1),
+        _call(sid, 1, "del intento que falló"),
+        _call(sid, 1, "del verde", signal="spec_conflict"),
+        _event("scenario.green" if sid else "driver.sealed", sid, attempt=1),
     )
 
-    assert _whats(accepted, "A") == ["buena"]
+    stand = accepted.scenarios["A"] if sid else accepted.driver
+    assert stand == (Decision("del verde"),)
+    assert accepted.count() == 1
 
 
-def test_the_last_finished_call_of_an_attempt_counts_even_when_it_decided_nothing() -> None:
+def test_a_green_whose_call_decided_nothing_never_shows_a_failed_attempts() -> None:
+    green = _event("scenario.green", "A", attempt=2)
+
+    assert _accepted(_call("A", 1, "falló"), _call("A", 2), green).scenarios == {}
+
+
+def test_the_last_call_counts_whatever_the_attempts_numbers_say() -> None:
+    """Numbers repeat in a run and between calls: only the order of the journal tells."""
+    accepted = _accepted(
+        _call("A", 2, "de antes"),
+        _call("A", 1, "la última"),
+        _event("scenario.green", "A", attempt=2),
+    )
+
+    assert _whats(accepted, "A") == ["la última"]
+
+
+def test_a_green_told_twice_keeps_its_decisions() -> None:
     green = _event("scenario.green", "A", attempt=1)
 
-    assert _whats(_accepted(_call("A", 1, "a"), _call("A", 1, "b"), green), "A") == ["b"]
-    assert _accepted(_call("A", 1, "a"), _call("A", 1), green).scenarios == {}
+    assert _whats(_accepted(_call("A", 1, "a"), green, green), "A") == ["a"]
 
 
 def test_a_refactor_or_another_run_never_counts() -> None:

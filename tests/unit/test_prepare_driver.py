@@ -392,9 +392,10 @@ def test_the_driver_hears_when_a_silence_is_a_conflict_and_when_it_says_what_it_
 
     prompt = " ".join(_prompt(executor).split())
     assert "si dos lecturas razonables darían un Entonces distinto" in prompt
-    assert "no nombra por dónde se entra y lo eliges tú, dilo siempre aquí" in prompt
+    assert "no nombra por dónde se entra y lo eliges tú, va siempre en esa línea" in prompt
     assert 'LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste' in prompt
     assert "No sustituye al conflicto ni lo evita" in prompt
+    assert "cada marca va en su propia línea" in prompt
 
 
 def test_prepare_driver_tampering_with_the_repository_is_rejected(tmp_path: Path) -> None:
