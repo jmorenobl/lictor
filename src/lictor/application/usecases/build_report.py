@@ -1173,17 +1173,19 @@ def _red_only(data: Mapping[str, Any]) -> list[str]:
     )
 
 
+def _given_unmeasured(info: Mapping[str, Any]) -> str:
+    """No red check weighed a Given, and why when the driver created no stub (E2). One that marked
+    none of its own constants (ADR-0021) isn't that case: its profile never weighs the Givens."""
+    unmarked = info["unchecked_why"] in (UNMARKED, UNMARKED_WITH_CODE)
+    no_stubs = info["stub_impostors"] == 0 and not unmarked
+    why = ": el driver no creó stubs" if no_stubs else ""
+    return f"- *Sin medir: ninguna comprobación del rojo cambió los valores de los Dados{why}.*"
+
+
 def _unused_given_lines(info: Mapping[str, Any]) -> list[str]:
     """The Given values no code received, in the last red check that weighed them (S55)."""
     if not _ran(info).given:
-        # A driver that marked none of its own constants (ADR-0021) isn't one without stubs: its
-        # profile never weighs the Givens.
-        unmarked = info["unchecked_why"] in (UNMARKED, UNMARKED_WITH_CODE)
-        no_stubs = info["stub_impostors"] == 0 and not unmarked
-        why = ": el driver no creó stubs" if no_stubs else ""
-        return [
-            f"- *Sin medir: ninguna comprobación del rojo cambió los valores de los Dados{why}.*"
-        ]
+        return [_given_unmeasured(info)]
     given = _last_measured(_sealed_measures(info), lambda measures: measures.given) or {}
     lines = [
         f"- **{sid}**: el Dado «{value.step}» fija `{value.parameter}` = «{value.value}», y "
