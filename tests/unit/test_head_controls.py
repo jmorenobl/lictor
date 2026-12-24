@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from lictor.domain.controls import CommandControl, ReaderControl
 from lictor.domain.head_controls import (
     blocking_on_head,
@@ -13,6 +15,8 @@ from lictor.domain.head_controls import (
     head_not_started,
     head_tampered,
     not_measured_yet,
+    stub_tolerance,
+    stub_tolerance_note,
     stub_tolerance_warning,
 )
 from lictor.domain.reports import ApiBreak, ApiComparison, ApiReport
@@ -102,11 +106,47 @@ def test_a_persons_control_on_the_drivers_commit_is_told_to_tolerate_stubs() -> 
     assert stub_tolerance_warning(["arquitectura", "dominio"]) == (
         "'arquitectura', 'dominio' bloquean cada intento y corren también sobre el commit del "
         "driver, cuyos stubs lanzan NotImplementedError: tienen que tolerarlos, o escribe "
-        '"driver": false en cada uno, y no comprobarán nada del commit del driver.'
+        '"driver": false en cada uno, y no comprobarán nada del commit del driver. Si es lo que '
+        'quieres, escribe "driver": true en cada uno.'
     )
-    assert stub_tolerance_warning(["arquitectura"]).startswith(
-        "'arquitectura' bloquea cada intento y corre también"
+    assert stub_tolerance_warning(["arquitectura"]) == (
+        "'arquitectura' bloquea cada intento y corre también sobre el commit del driver, cuyos "
+        'stubs lanzan NotImplementedError: tiene que tolerarlos, o escribe "driver": false en '
+        'él, y no comprobará nada del commit del driver. Si es lo que quieres, escribe "driver": '
+        "true en él."
     )
+
+
+def test_a_written_driver_true_is_told_with_a_tick_in_its_number() -> None:
+    """0.38.2: `"driver": true` written in lictor.json is the person's decision."""
+    assert stub_tolerance_note(["arquitectura"]) == (
+        "'arquitectura' corre también sobre el commit del driver, como dice tu lictor.json "
+        '("driver": true): tiene que tolerar sus stubs, que lanzan NotImplementedError.'
+    )
+    assert stub_tolerance_note(["arquitectura", "dominio"]) == (
+        "'arquitectura', 'dominio' corren también sobre el commit del driver, como dice tu "
+        'lictor.json ("driver": true): tienen que tolerar sus stubs, que lanzan '
+        "NotImplementedError."
+    )
+
+
+@pytest.mark.parametrize(
+    ("written", "warned", "decided"),
+    [
+        (set(), ["arquitectura", "dominio"], []),
+        ({"arquitectura"}, ["dominio"], ["arquitectura"]),
+        ({"arquitectura", "dominio"}, [], ["arquitectura", "dominio"]),
+        # A written `driver` of another control decides nothing of these.
+        ({"lint"}, ["arquitectura", "dominio"], []),
+    ],
+)
+def test_only_a_written_driver_turns_the_warning_into_a_tick(
+    written: set[str], warned: list[str], decided: list[str]
+) -> None:
+    warnings, detail = stub_tolerance(["arquitectura", "dominio"], written)
+
+    assert warnings == ((stub_tolerance_warning(warned),) if warned else ())
+    assert detail == (stub_tolerance_note(decided) if decided else None)
 
 
 _BROKEN = ApiComparison(

@@ -42,6 +42,7 @@ from lictor.domain.controls import (
     refactor_measures,
     refactor_measures_text,
     run_selection,
+    run_stage_refused,
     runnable_fixes,
     scenario_check,
     stage_problems,
@@ -1090,3 +1091,130 @@ def test_the_whole_acceptance_turned_off_without_an_order_is_warned_of(
         else ()
     )
     assert whole_without_check("", None, tools, whole=False) == ()
+
+
+# What the mutation found unsaid (0.38.2): each message whole, and the edges of the measures.
+
+
+def test_a_complexity_report_without_limit_names_its_control_and_what_limit_is() -> None:
+    with pytest.raises(ConfigError) as missing:
+        CommandControl("cx", "L4", "measure", "complexity")
+    with pytest.raises(ConfigError) as stray:
+        CommandControl("lint", "L1", "ruff", "exit-code", limit=10)
+
+    assert str(missing.value) == (
+        "El control 'cx' con report='complexity' necesita limit: la complejidad que ninguna "
+        "función puede superar"
+    )
+    assert str(stray.value) == (
+        "El control 'lint' declara limit, que solo vale con report='complexity' o 'lizard'"
+    )
+
+
+@pytest.mark.parametrize(
+    ("acceptance", "command", "counted"),
+    [
+        # Without an option the whole command is its leading words.
+        pytest.param("make acceptance", "make acceptance", 1, id="no-option"),
+        pytest.param("make acceptance", "make lint", 0, id="no-option-other"),
+        # The leading words are all of them before the first option, however many.
+        pytest.param("uv run pytest -q tests/acceptance", "uv run pytest tests/acceptance", 1),
+        pytest.param("uv run pytest -q tests/acceptance", "uv run pytest tests/unit", 0),
+        pytest.param("uv run pytest tests/acceptance -q", "make tests/acceptance", 0),
+        # A command that starts with an option has no leading words: its paths alone.
+        pytest.param("-q tests/acceptance", "run tests/acceptance", 1, id="option-first"),
+        # An option's value that looks like a path isn't a path the acceptance names.
+        pytest.param(
+            "uv run pytest tests/acceptance --confcutdir=tests/x",
+            "uv run pytest tests/acceptance",
+            1,
+        ),
+        # `.` alone is a path, and a path ending in a capital is kept whole.
+        pytest.param("go test -json .", "go test -v", 0, id="dot-missing"),
+        pytest.param("go test -json .", "go test -v .", 1, id="dot-there"),
+        pytest.param("go test -json ./pkg/X", "go test -json ./pkg", 0, id="capital-path"),
+    ],
+)
+def test_the_whole_acceptance_is_told_by_its_words_and_its_paths(
+    acceptance: str, command: str, counted: int
+) -> None:
+    assert whole_acceptance_runs([command], acceptance) == counted
+
+
+def test_a_selector_option_is_the_name_before_its_first_equals() -> None:
+    run = "npx playwright test tests/acceptance --reporter=junit"
+
+    assert (
+        whole_acceptance_runs(
+            ["npx playwright test tests/acceptance --grep=other"], run, "--grep=title={scenario}"
+        )
+        == 0
+    )
+
+
+def test_the_agent_unable_to_narrow_the_acceptance_is_told_whole() -> None:
+    told = unrunnable_by_agent(
+        [], _ACCEPTANCE, ["Bash(uv run pytest tests/acceptance)"], (), "-k test_{scenario_name}"
+    )
+
+    assert told[-1] == (
+        "agent_tools no deja al agente acotar la aceptación a su escenario "
+        "(`-k test_{scenario_name}`): mientras trabaja ejecutará la aceptación entera. Dale una "
+        "regla por prefijo de la orden de la aceptación."
+    )
+
+
+def test_the_refactor_told_what_its_green_left_reads_whole() -> None:
+    text = refactor_measures_text([("a", "x")], {"a": {"mutants": 2}})
+
+    assert text.splitlines()[-1] == (
+        "  Si sube, es código que el verde no cubría y que has partido o movido (cada función "
+        "nueva es una línea más sin cubrir): cúbrelo con un test unitario o no lo partas."
+    )
+
+
+def test_two_readers_and_a_reader_of_a_reader_are_told_whole() -> None:
+    (two,) = reader_problems([UNIT, COVERAGE, replace(COVERAGE, id="otro")])
+    (chained,) = reader_problems([UNIT, COVERAGE, replace(COVERAGE, id="otro", reads="coverage")])
+
+    assert two == (
+        "El control 'unit' tiene 2 lectores ('coverage', 'otro'): la ejecución de un control la "
+        "lee como mucho uno. Quita los que sobren o dales un run propio."
+    )
+    assert chained == (
+        "El control 'otro' lee la ejecución de 'coverage', que también es un lector y no ejecuta "
+        "nada: solo se lee la ejecución de un control con run y report 'junit'."
+    )
+
+
+def test_a_reader_selected_first_leaves_the_steps_after_it() -> None:
+    steps = verification_steps([COVERAGE, LINT], [UNIT, COVERAGE, LINT], COV)
+
+    assert steps == (ReadStep(COVERAGE, None), RunStep(EffectiveCommand(LINT)))
+
+
+def test_check_names_every_unknown_id_it_refuses() -> None:
+    with pytest.raises(ConfigError) as refused:
+        check_selection([LINT], None, ["b", "a"], ())
+
+    assert str(refused.value) == (
+        "No hay ningún control a, b. Los controles son: acceptance, lint."
+    )
+
+
+def test_a_reader_whose_control_is_selected_leaves_the_next_reader_its_own() -> None:
+    other = replace(UNIT, id="unit2")
+    reader = replace(COVERAGE, id="cov2", reads="unit2")
+
+    selection = check_selection(
+        [UNIT, COVERAGE, other, reader], None, ["unit", "coverage", "cov2"], COV
+    )
+
+    assert [a.control.id for a in selection.added] == ["unit2"]
+
+
+def test_only_the_api_control_cant_run_at_the_runs_end() -> None:
+    api = CommandControl(id="api", level="L4", run="api {out}", report="api")
+    unit = CommandControl(id="unit", level="L2", run="t {out}", report="junit")
+
+    assert run_stage_refused([unit, api]) == ("api",)

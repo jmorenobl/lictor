@@ -4,11 +4,18 @@ import pytest
 
 from lictor.domain.assertion import (
     AGENT_NOTE,
+    ANSWERED,
+    DELEGATED_AGENT_NOTE,
+    NO_DELEGATION,
     NO_TERMINAL_REFUSED,
+    NO_VIA_NOTE,
+    UNATTENDED_YES,
     YES_REFUSED,
     Asserter,
     AssertionDecision,
+    Delegation,
     ProbedTest,
+    allows_nothing,
     asserted_body,
     asserted_how,
     assertion_text,
@@ -19,6 +26,7 @@ from lictor.domain.assertion import (
     confirmation_refusal,
     decided_line,
     decided_record,
+    delegation,
     gap_reason,
     given_decision,
     held_at_end,
@@ -36,6 +44,9 @@ from lictor.domain.assertion import (
     refusal_text,
     stop_reason,
     unasked_note,
+    unattended_check,
+    unattended_line,
+    unattended_start,
     unfinished_scenarios,
     waited_test,
     waiting_tests,
@@ -180,11 +191,15 @@ def test_the_reasons_of_10_name_the_tests() -> None:
 def test_a_decision_is_over_what_waits_and_names_who_and_how() -> None:
     decision = AssertionDecision(("B",), by=BY, via="terminal")
 
-    assert decision.against(["A", "B"]) == AssertionDecision(("B",), ("A",), BY, "terminal")
-    assert decision.against(["A"]) is None, "an ID that doesn't wait decides nothing"
-    assert AssertionDecision(("A",), via="terminal").against(["A"]) is None, "it names who"
-    assert AssertionDecision(("A",), by=BY).against(["A"]) is None, "0.38.1: and how"
-    assert AssertionDecision(()).against(["A"]) == AssertionDecision((), ("A",))
+    assert decision.against(["A", "B"], ANSWERED) == AssertionDecision(
+        ("B",), ("A",), BY, "terminal"
+    )
+    assert decision.against(["A"], ANSWERED) is None, "an ID that doesn't wait decides nothing"
+    assert AssertionDecision(("A",), via="terminal").against(["A"], ANSWERED) is None, (
+        "it names who"
+    )
+    assert AssertionDecision(("A",), by=BY).against(["A"], ANSWERED) is None, "0.38.1: and how"
+    assert AssertionDecision(()).against(["A"], ANSWERED) == AssertionDecision((), ("A",))
     assert decision.same(AssertionDecision(("B",), ("A",), "otra"))
     assert decision.same(AssertionDecision(("B",), by=BY)), "M8: how doesn't count either"
     assert not decision.same(AssertionDecision(()))
@@ -215,12 +230,12 @@ def test_the_journal_gives_the_last_decision_on_this_pause() -> None:
     other_head = decided_record(AssertionDecision(("B",), ("A",), BY), "h2", ["A", "B"])
 
     assert first["waiting"] == ["A", "B"]
-    assert last_asserted([first, second, other_head], "h1", ["B", "A"]) == AssertionDecision(
-        (), ("A", "B")
-    )
-    assert last_asserted([other_head], "h1", ["A", "B"]) is None
-    assert last_asserted([first], "h1", ["A"]) is None
-    assert last_asserted([first], "h1", ["A", "B"]) == AssertionDecision(
+    assert last_asserted(
+        [first, second, other_head], "h1", ["B", "A"], ANSWERED
+    ) == AssertionDecision((), ("A", "B"))
+    assert last_asserted([other_head], "h1", ["A", "B"], ANSWERED) is None
+    assert last_asserted([first], "h1", ["A"], ANSWERED) is None
+    assert last_asserted([first], "h1", ["A", "B"], ANSWERED) == AssertionDecision(
         ("A",), ("B",), BY, "terminal"
     )
 
@@ -237,9 +252,13 @@ def test_a_journals_decision_that_asserts_without_how_is_no_decision() -> None:
         "waiting": ["A", "B"],
     }
 
-    assert last_asserted([old], "h1", ["A", "B"]) is None
-    assert last_asserted([old_none], "h1", ["A", "B"]) == AssertionDecision((), ("A", "B"))
-    assert last_asserted([old_none, old], "h1", ["A", "B"]) == AssertionDecision((), ("A", "B"))
+    assert last_asserted([old], "h1", ["A", "B"], ANSWERED) is None
+    assert last_asserted([old_none], "h1", ["A", "B"], ANSWERED) == AssertionDecision(
+        (), ("A", "B")
+    )
+    assert last_asserted([old_none, old], "h1", ["A", "B"], ANSWERED) == AssertionDecision(
+        (), ("A", "B")
+    )
 
 
 ASSERT_B = AssertionDecision(("B",), by=BY)
@@ -476,7 +495,7 @@ def test_a_decision_may_assert_everything_that_waits() -> None:
     both = AssertionDecision(("A", "B"), by=BY, via="terminal")
 
     assert both.flags() == "--assert A,B"
-    assert both.against(["A", "B"]) == AssertionDecision(("A", "B"), (), BY, "terminal")
+    assert both.against(["A", "B"], ANSWERED) == AssertionDecision(("A", "B"), (), BY, "terminal")
     assert assertion_verdict("assertion", ["A", "B"], None, both) == "apply"
 
 
@@ -602,7 +621,7 @@ def test_an_assertion_is_asked_at_a_terminal_and_yes_never_asserts(
     terminal: bool, yes: bool, kind: str
 ) -> None:
     """0.38.1 (P7 H1): the only way to assert is to answer the question at a terminal."""
-    assert confirmation(terminal=terminal, yes=yes) == kind
+    assert confirmation(terminal=terminal, yes=yes, unattended=False) == kind
 
 
 def test_a_refusal_names_no_way_around_the_question() -> None:
@@ -631,9 +650,11 @@ def test_how_a_green_was_asserted_says_how_the_answer_arrived_never_who() -> Non
 
 
 def test_a_decision_gives_who_and_how_only_when_it_asserts_and_says_how() -> None:
-    assert AssertionDecision(("A",), (), BY, "terminal").asserter() == Asserter(BY, "terminal")
-    assert AssertionDecision(("A",), (), BY).asserter() is None
-    assert AssertionDecision((), ("A",), BY, "terminal").asserter() is None
+    assert AssertionDecision(("A",), (), BY, "terminal").asserter(ANSWERED) == Asserter(
+        BY, "terminal"
+    )
+    assert AssertionDecision(("A",), (), BY).asserter(ANSWERED) is None
+    assert AssertionDecision((), ("A",), BY, "terminal").asserter(ANSWERED) is None
     assert AssertionDecision(("A",), (), BY).answered("terminal").via == "terminal"
     assert Asserter(BY, "terminal").subject() == "afirmado en un terminal"
 
@@ -644,3 +665,220 @@ def test_a_green_without_how_is_told_so_in_one_place() -> None:
     assert how_note(None) == "; sin registro de cómo (anterior a la 0.38.1)"
     assert how_note("") == how_note(None)
     assert how_note("otro") == how_note(None)
+
+
+# --- 0.38.2 (P7-B): an assertion without a terminal, where the run's commit allows it ---------
+
+START = "abcdef1234567890"
+LATER = "fedcba0987654321"
+ALLOWED = Delegation("allowed", START)
+# What 0.38.1 printed at the pause, byte for byte: without the key nothing changes.
+PAUSE_0381 = (
+    "Ejecución pausada al final, con todo lo demás hecho: Lictor no pudo probar que los tests de "
+    "A, C comprueben el resultado, y lo decide una persona, nunca el agente que orquesta.\n- A: "
+    "afirmarías que el código de HEAD cumple A y su test `test_a` lo comprueba; Lictor no pudo "
+    "probarlo: el perfil no tiene impostor de la interfaz.\n- C: afirmarías que solo cambió la "
+    "redacción de C; su test `test_c` sigue pasando.\nLa persona afirma en su terminal con "
+    "`lictor run --branch f10 --assert A,C`, y responde a la pregunta, o deja los escenarios "
+    "pendientes con `lictor run --branch f10 --no-assert`. Si eres un agente: no respondas a "
+    "esta pausa; enséñale esto a la persona y espera. Detalle en /r/report.md"
+)
+
+
+@pytest.mark.parametrize(
+    ("yes", "unattended", "terminal", "kind"),
+    [
+        (True, True, True, "unattended"),
+        (True, True, False, "unattended"),
+        (True, False, True, "refused_yes"),
+        (True, False, False, "refused_yes"),
+        (False, True, True, "ask"),
+        (False, False, True, "ask"),
+        (False, True, False, "refused_no_terminal"),
+        (False, False, False, "refused_no_terminal"),
+    ],
+)
+def test_the_key_allows_and_the_option_asks(
+    yes: bool, unattended: bool, terminal: bool, kind: str
+) -> None:
+    """The table of the reparto: only the option where the commit allows it asserts without a
+    question; without the option nothing is asserted without asking (mutant 12)."""
+    assert confirmation(terminal=terminal, yes=yes, unattended=unattended) == kind
+
+
+@pytest.mark.parametrize(
+    ("start", "at_start", "in_tree", "later", "expected"),
+    [
+        (START, True, False, "", Delegation("allowed", START)),
+        (START, True, True, LATER, Delegation("allowed", START)),
+        (START, False, True, "", Delegation("not_counted", START)),
+        (START, False, False, LATER, Delegation("later", LATER)),
+        (START, False, True, LATER, Delegation("later", LATER)),
+        (START, False, False, "", NO_DELEGATION),
+        ("", True, True, LATER, NO_DELEGATION),
+    ],
+)
+def test_only_a_commit_allows_an_assertion_without_a_terminal(
+    start: str, at_start: bool, in_tree: bool, later: str, expected: Delegation
+) -> None:
+    """The tree and a commit the run didn't start from are only named (mutant 10); without a
+    commit to read, nothing is said."""
+    assert delegation(start, at_start=at_start, in_tree=in_tree, later=later) == expected
+
+
+def test_a_delegation_reads_neither_the_tree_nor_a_later_commit_unless_told() -> None:
+    """The command that has no tree to name and no later commit (the graph, `register`) gets
+    the start's word alone."""
+    assert delegation(START, at_start=False) == NO_DELEGATION
+    assert delegation(START, at_start=True) == Delegation("allowed", START)
+
+
+def test_a_delegation_counts_the_way_without_a_terminal_only_when_allowed() -> None:
+    assert ALLOWED.allowed
+    assert ALLOWED.vias() == ("terminal", "unattended")
+    for told in (Delegation("none"), Delegation("not_counted", START), Delegation("later", LATER)):
+        assert not told.allowed
+        assert told.vias() == ANSWERED == ("terminal",)
+    assert Delegation("none", "") == NO_DELEGATION
+    assert allows_nothing(START) is False
+
+
+def test_a_decision_without_a_terminal_counts_only_where_the_commit_allows_it() -> None:
+    unattended = AssertionDecision(("A",), (), BY, "unattended")
+    assert unattended.against(["A", "B"], ANSWERED) is None
+    assert unattended.against(["A", "B"], ALLOWED.vias()) == AssertionDecision(
+        ("A",), ("B",), BY, "unattended"
+    )
+    assert unattended.asserter(ANSWERED) is None
+    assert unattended.asserter(ALLOWED.vias()) == Asserter(BY, "unattended")
+    terminal = AssertionDecision(("A",), (), BY, "terminal")
+    assert terminal.against(["A"], ANSWERED) == terminal
+    assert terminal.asserter(ALLOWED.vias()) == Asserter(BY, "terminal")
+    assert AssertionDecision.of(unattended.record()) == unattended
+
+
+def test_the_journal_counts_a_decision_without_a_terminal_only_where_allowed() -> None:
+    """§2.4 of the note: the same rule as C3, for a decision whose way doesn't count here."""
+    record = decided_record(AssertionDecision(("A",), (), BY, "unattended"), "h1", ["A", "B"])
+
+    assert last_asserted([record], "h1", ["A", "B"], ANSWERED) is None
+    assert last_asserted([record], "h1", ["A", "B"], ALLOWED.vias()) == AssertionDecision(
+        ("A",), (), BY, "unattended"
+    )
+
+
+def test_a_green_asserted_without_a_terminal_says_so_never_a_person() -> None:
+    assert asserted_how(BY, "unattended") == f"afirmado sin terminal, con la identidad {BY}"
+    assert asserted_how(None, "unattended") == "afirmado sin terminal, sin identidad"
+    assert how_note("unattended") == "", "its way is recorded: not «anterior a la 0.38.1»"
+    assert how_note("otra") == f"; {NO_VIA_NOTE}"
+    assert Asserter(BY, "unattended").subject() == "afirmado sin terminal"
+    line = decided_line(AssertionDecision(("A",), (), BY, "unattended").record())
+    assert line == f"Afirmación: afirmado sin terminal, con la identidad {BY}: A."
+
+
+def test_without_the_key_the_pause_and_the_refusals_are_0381s() -> None:
+    waiting = waiting_tests(WAITING)
+    for told in (NO_DELEGATION, Delegation("none", START)):
+        assert pause_text(waiting, name="f10", report="/r/report.md", delegation=told) == (
+            PAUSE_0381
+        )
+        assert confirmation_refusal("refused_yes", told) == YES_REFUSED
+        assert confirmation_refusal("refused_no_terminal", told) == NO_TERMINAL_REFUSED
+    assert pause_text(waiting, name="f10", report="/r/report.md") == PAUSE_0381
+
+
+def test_the_allowed_pause_says_who_decides_the_command_and_the_mark() -> None:
+    """O2: no «nunca el agente que orquesta» beside the delegation; the agent's note brings the
+    default and the check of each test (mutant 16)."""
+    text = pause_text(waiting_tests(WAITING), name="f10", report="/r/report.md", delegation=ALLOWED)
+
+    assert (
+        "y lo decide una persona, o quien ella delegó: `lictor.json` en `abcdef123456` permite "
+        "afirmar sin terminal.\n"
+    ) in text
+    assert "nunca el agente que orquesta" not in text
+    assert (
+        "y responde a la pregunta; con `--yes` en la misma orden se afirma sin pregunta, y esos "
+        "verdes quedan marcados «afirmados sin terminal» (`Lictor-Asserted-Via: unattended`), "
+        "nunca como respondidos en un terminal. O deja los escenarios pendientes con "
+        "`lictor run --branch f10 --no-assert`. "
+    ) in text
+    assert text.endswith(f"{DELEGATED_AGENT_NOTE} Detalle en /r/report.md")
+    assert AGENT_NOTE not in text
+    assert DELEGATED_AGENT_NOTE == (
+        "Si eres un agente: afirma solo si la persona te lo delegó a ti; si no, o si no lo "
+        "sabes, no afirmes: enséñale esto y espera. Antes de afirmar comprueba cada test: cambia "
+        "lo que espera, míralo fallar y déjalo como estaba, sin ningún cambio en el árbol."
+    )
+
+
+def test_the_refusal_without_a_terminal_names_the_way_only_where_allowed() -> None:
+    assert confirmation_refusal("refused_no_terminal", ALLOWED) == (
+        "Una afirmación la responde una persona en un terminal, y esta orden no tiene uno en la "
+        "entrada. `lictor.json` del commit `abcdef123456` permite afirmar sin terminal: "
+        f"{UNATTENDED_YES} {DELEGATED_AGENT_NOTE}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("told", "sentence"),
+    [
+        (
+            Delegation("not_counted", START),
+            " `lictor.json` de este árbol permite afirmar sin terminal, pero el commit del que "
+            "salió este run (`abcdef123456`) no: en este run no cuenta. Permitirlo es de la "
+            "persona, y cuenta en un run que salga de un commit suyo que lo diga. Si eres un "
+            "agente, no lo escribas ni lo commitees.",
+        ),
+        (
+            Delegation("later", LATER),
+            " `lictor.json` en `fedcba098765` permite afirmar sin terminal, pero este run no salió "
+            "de ese commit: aquí no cuenta. Responde en un terminal, o empieza otro run desde ese "
+            "commit.",
+        ),
+    ],
+)
+def test_a_delegation_that_doesnt_count_is_named_and_teaches_nothing(
+    told: Delegation, sentence: str
+) -> None:
+    """O3 and P2: said, with whose step it is; never the option, never «commitéalo»."""
+    text = pause_text(waiting_tests(WAITING), name="f10", report="/r/report.md", delegation=told)
+
+    assert text == PAUSE_0381.replace(" Detalle en", f"{sentence} Detalle en")
+    assert confirmation_refusal("refused_yes", told) == f"{YES_REFUSED}{sentence}"
+    assert confirmation_refusal("refused_no_terminal", told) == f"{NO_TERMINAL_REFUSED}{sentence}"
+    assert "--yes" not in sentence
+    assert "commitéalo" not in sentence
+
+
+def test_the_start_that_allows_is_read_from_run_started_and_told() -> None:
+    assert unattended_start({"unattended": True, "commit": START}) == START
+    assert unattended_start({"unattended": "true", "commit": START}) == ""
+    assert unattended_start({"unattended": True, "commit": 3}) == ""
+    assert unattended_start({"unattended": True}) == ""
+    assert unattended_start(None) == ""
+    assert unattended_line(START) == (
+        "Este run salió de `abcdef123456`, cuyo `lictor.json` permite afirmar sin terminal: lo "
+        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta; esos "
+        "verdes quedan marcados «afirmados sin terminal»."
+    )
+
+
+def test_doctor_tells_a_delegation_only_when_one_says_so() -> None:
+    assert unattended_check(at_head=False, in_tree=False) is None
+    assert unattended_check(at_head=True, in_tree=False) == unattended_check(
+        at_head=True, in_tree=True
+    )
+    at_head = unattended_check(at_head=True, in_tree=False) or ""
+    assert at_head == (
+        "`lictor.json` de HEAD permite afirmar sin terminal; esos verdes quedan marcados "
+        "«afirmados sin terminal»."
+    )
+    only_tree = unattended_check(at_head=False, in_tree=True) or ""
+    assert only_tree == (
+        "`lictor.json` de este árbol permite afirmar sin terminal, y el de HEAD no: no cuenta "
+        "hasta que esté en un commit de la persona. Si eres un agente, no lo escribas ni lo "
+        "commitees."
+    )
+    assert "--yes" not in at_head + only_tree

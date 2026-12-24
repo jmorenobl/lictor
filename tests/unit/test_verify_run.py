@@ -18,6 +18,7 @@ from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.errors import EnvironmentUnavailableError
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import WaitRules
+from lictor.domain.results import Executed
 from lictor.domain.run_stage import ENVIRONMENT_REASON, TAMPERED_REASON
 from lictor.domain.services import Service
 from tests.environments import PlainEnvironment
@@ -70,6 +71,9 @@ class _Environment(NoOpener):
         return CommandOutput(returncode=self.codes.get(tool, 0), stdout="", stderr="fallo")
 
 
+_HEAD_SHA = "c0ffee" * 6 + "abcd"
+
+
 def _verify(
     tmp_path: Path,
     controls: Sequence[Control],
@@ -77,6 +81,7 @@ def _verify(
     restored: Sequence[str] = (),
 ) -> tuple[module.VerifyRunResult, MagicMock]:
     vcs = MagicMock(spec=Vcs)
+    vcs.resolve_commit.return_value = _HEAD_SHA
     vcs.export_tree.side_effect = lambda _rev, dest: dest.mkdir(parents=True)
     vcs.restore.return_value = list(restored)
     env = cast(VerificationEnvironment, environment)
@@ -95,7 +100,9 @@ def test_controls_that_pass_block_nothing_and_leave_their_reports(tmp_path: Path
     assert res.step == tmp_path / ".lictor" / "runs" / "r1" / "run-stage"
     assert (res.step / "unit.xml").is_file(), "the name `CheckProject` gives its report"
     vcs.export_tree.assert_called_once()
-    assert vcs.export_tree.call_args.args[0] == "HEAD"
+    # HEAD is resolved once, and its commit exported (A1 of the P7-C review).
+    vcs.resolve_commit.assert_called_once_with("HEAD")
+    assert vcs.export_tree.call_args.args[0] == _HEAD_SHA
 
 
 def test_every_control_runs_after_one_fails(tmp_path: Path) -> None:
@@ -250,3 +257,34 @@ def test_a_run_control_whose_service_does_not_start_blocks_without_running(
     assert "db" in res.verdict.reasons["e2e"]
     assert [call for call in runner.calls if call["cmd"] == ["e2e-runner"]] == []
     assert [use.broken is not None for use in res.services] == [True]
+
+
+class _LeavingEnvironment(_Environment):
+    """Each command notes whether it found what the one before it left in the clone."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+        self.found: list[bool] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> CommandOutput:
+        left = Path(cwd) / ".dejado"
+        self.found.append(left.exists())
+        left.write_text("x", encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, extra_env)
+
+
+def test_each_command_at_the_runs_end_starts_from_head(tmp_path: Path) -> None:
+    environment = _LeavingEnvironment()
+
+    res, _ = _verify(tmp_path, [UNIT, LINT], environment)
+
+    assert environment.found == [False, False]
+    unit = res.entries[0].outcome
+    assert isinstance(unit, Executed)
+    assert unit.ran.left.left_behind == (".dejado",)

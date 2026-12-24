@@ -73,6 +73,51 @@ class NotExecuted:
     reason: str
 
 
+# How many paths of each kind a command's record names of what it left in the clone (0.38.2).
+LEFT_KEPT: Final = 20
+
+
+@dataclass(frozen=True)
+class Leftovers:
+    """What a command left in a verification clone that the next one doesn't see (0.38.2).
+
+    `left_behind`: what the commit doesn't have, removed (a directory with its `/`).
+    `restored`: versioned files and links it changed or removed, brought back from the commit.
+    """
+
+    left_behind: tuple[str, ...] = ()
+    restored: tuple[str, ...] = ()
+
+    def merged(self, other: "Leftovers") -> "Leftovers":
+        """Both, each path once and in order: a command's second run leaves its own."""
+        return Leftovers(
+            tuple(sorted({*self.left_behind, *other.left_behind})),
+            tuple(sorted({*self.restored, *other.restored})),
+        )
+
+
+def restored_warning(owner: str, restored: Sequence[str]) -> str:
+    """The ⚠ of a command that changed versioned files: the only case where starting each
+    command from the commit can turn a failure into a pass (C5 of P7-C)."""
+    shown = ", ".join(restored[:LEFT_KEPT])
+    more = f" y {len(restored) - LEFT_KEPT} más" if len(restored) > LEFT_KEPT else ""
+    return (
+        f"La orden {owner} cambió ficheros versionados ({shown}{more}): la siguiente no los ve. "
+        "Si otro control comprobaba ese cambio, únelos en una orden"
+    )
+
+
+def leftovers_record(left: Leftovers) -> dict[str, object]:
+    """What the journal keeps of what a command left: no key when it left nothing."""
+    record: dict[str, object] = {}
+    for key, paths in (("left_behind", left.left_behind), ("restored", left.restored)):
+        if paths:
+            record[key] = list(paths[:LEFT_KEPT])
+        if len(paths) > LEFT_KEPT:
+            record[f"{key}_more"] = len(paths) - LEFT_KEPT
+    return record
+
+
 @dataclass(frozen=True)
 class Ran:
     """What a command left: what ran, how it ended, and where its log is."""
@@ -80,6 +125,8 @@ class Ran:
     command: tuple[str, ...]
     execution: Execution
     log: str  # relative to the project
+    # What it left in the clone that the next command didn't see (0.38.2).
+    left: Leftovers = Leftovers()
 
 
 @dataclass(frozen=True)
@@ -487,6 +534,11 @@ class RecordedRun:
     output_path: str
     # The suite's budget it ran with (0.38.0), kept so the report needn't read today's config.
     budget_s: int | None = None
+    # What it left in the clone (0.38.2), as its record names it, and how many more of each.
+    left_behind: tuple[str, ...] = ()
+    left_behind_more: int = 0
+    restored: tuple[str, ...] = ()
+    restored_more: int = 0
 
 
 @dataclass(frozen=True)
@@ -601,6 +653,7 @@ def _run_record(ran: Ran, budget_s: int | None = None) -> dict[str, object]:
         "timed_out": ran.execution.timed_out,
         "output_path": ran.log,
         **budget,
+        **leftovers_record(ran.left),
     }
 
 
@@ -797,7 +850,17 @@ def _ran_from(raw: Mapping[str, object]) -> RecordedRun | None:
         return None
     if not isinstance(timed_out, bool):
         return None
-    return RecordedRun(exit_code, duration, timed_out, output_path, _int(raw, "budget_s"))
+    return RecordedRun(
+        exit_code,
+        duration,
+        timed_out,
+        output_path,
+        _int(raw, "budget_s"),
+        _changes(raw.get("left_behind", [])) or (),
+        _int(raw, "left_behind_more") or 0,
+        _changes(raw.get("restored", [])) or (),
+        _int(raw, "restored_more") or 0,
+    )
 
 
 def _changes(raw: object) -> tuple[str, ...] | None:

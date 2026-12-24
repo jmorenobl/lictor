@@ -193,8 +193,71 @@ says «Lictor registra cómo llegó la respuesta, no quién la dio». The decisi
 (`--conflict`) has the same «never the orchestrating agent» and no confirmation; it creates no
 green Lictor didn't prove, and stays out of this amendment. The same `via` would fit it as is.
 
-**Not decided here: the form of an assertion without a terminal that the project allows.** Allowing
-it changes what an asserted green means, so it can't be the default. Jorge decided on 2026-12-16
-that it will exist: asked for by the person in `lictor.json` and marked on every green it makes,
-never told as answered at a terminal. Its form is the amendment of 0.38.2; the `via` of point 3
-leaves room for its second value.
+**An assertion without a terminal that the project allows** is decided in the amendment for
+0.38.2, below.
+
+## Amendment for 0.38.2 (2026-12-17): an assertion without a terminal, where the project allows it
+
+The amendment of 0.38.1 left one question to Jorge: may a project allow an assertion that nobody
+answers at a terminal, as he had delegated it by word to the orchestrating agent in aip-runner?
+He answered yes on 2026-12-16 (`.audits/qa/0.38.1/p7-hallazgos-decision.md`, «Respuesta de
+Jorge»): allowed in `lictor.json`, and every green it makes marked as asserted without a
+terminal, never as asserted by a person. A delegation that exists by word and leaves no trace is
+worse than one written in the project and marked on each green.
+
+**What it amends.** Point 2 of the 0.38.1 amendment («there is no way to assert without
+answering») and its point 4 («No text of Lictor teaches `--yes`») hold from now on **without the
+key**. The decision's «the orchestrating agent never answers for them» becomes «unless the
+project allows it, and then marked».
+
+1. **It is allowed in a commit.** `"assertion": {"unattended": true}` in `lictor.json`, false by
+   default, a strict boolean: `"yes"` or `1` neither loads nor allows. No profile can declare it.
+   It is read from the `lictor.json` of a commit, never from the working tree: for
+   `run --assert`, the commit the run started from (`started_at`); for `register`, HEAD, read
+   once before anything is registered. So the delegation is in the project's history before
+   anyone asserts, and a run can't gain it halfway: it counts in the next run started from a
+   commit that has it. A file that doesn't say a valid `true` allows nothing. Removing it works
+   the same way: a run already started keeps what its commit says; `lictor retire` or a new run
+   is how the person withdraws it. The key stays out of `config_fingerprint`, the one exception
+   that does change what a green means: the other exclusions don't change what a green proves,
+   and this one is left out because it is never read from the tree a resume compares, only from a
+   commit that can't change under the run.
+2. **The key allows; the option asks.** With the key, `--yes` asserts without asking, with or
+   without a terminal, and the record is `unattended`: nobody answered a question, and that is the
+   fact. Without `--yes` an assertion is still asked at a terminal, and refused without one.
+   Without the key, `--yes` is refused as in 0.38.1. The four cases are one pure function of the
+   domain, `confirmation(terminal, yes, unattended)`.
+3. **The record says the fact.** `via: unattended` in `assertion.decided` and
+   `scenario.asserted`, `Lictor-Asserted-Via: unattended` on the commit, subject «afirmado sin
+   terminal», and in every text «afirmado sin terminal, con la identidad X». The report's table
+   says «verde (afirmado sin terminal)», a section of its own lists them apart from those
+   answered at a terminal («Afirmados sin terminal (lo permite `lictor.json`)»), from this run and
+   from the trailers of earlier ones, with «Un verde «afirmado sin terminal» no lo respondió
+   nadie: vale lo que valga la delegación que la persona escribió en `lictor.json`, no una prueba
+   de Lictor», and its summary counts them. `lictor status` labels and counts them apart.
+   `run.started` carries `assertion: {unattended: true, commit}` only when the start's commit
+   allows it, and the run's start, the report beside the level of proof and `status` say so. A
+   decision without a terminal counts only where the run's commit allows it: the command line
+   refuses it, a resume doesn't count one from the journal, and the graph, which reads the same
+   commit, neither records it nor commits it, whatever brings it.
+4. **Texts teach it only where it works.** Without the key, every text is 0.38.1's. With it, the
+   pause says the person decides «o quien ella delegó», names the command with `--yes` and the
+   mark it leaves, and tells an agent to assert only if the person delegated it to them, and to
+   check each test first (change what it expects, see it fail, and leave the tree as it was); the
+   refusal without a terminal says the same. Lictor checks neither: they are texts. A key written
+   in the tree and not in the run's commit, or in a commit the run didn't start from, is named and
+   teaches nothing: no text tells anyone to write the key or to commit it, nor names the option.
+   The skill and the README don't name it; the test over the sources counts the strings that do,
+   one by one.
+
+**What this doesn't settle.** Lictor still can't know who decided: the key says the commit
+allows answers that nobody gives at a terminal, and the green says it was one. Nor can Lictor
+know who wrote the commit that holds the key: a commit made by an agent allows as much as a
+person's. A run can't grant it to itself, since what it commits comes after the commit it started
+from; the next run started from those commits would have it: after the person integrates the
+branch, or at once for a run started inside the run's own worktree (`lictor run --new` there, or
+`lictor run` there once the run has finished, starts from the previous run's HEAD, and an
+attempt that changed `lictor.json` where the profile doesn't protect it would have been
+committed). No text of Lictor tells anyone to write the key or to commit it. What such a
+green is worth is the delegation's, not Lictor's proof, and the report says so. The conflict's
+decision (`--conflict`) stays out, as in 0.38.1.

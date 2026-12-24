@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictBool,
     Tag,
     ValidationInfo,
     field_validator,
@@ -676,6 +677,34 @@ class BlindSpotsConfig(BaseModel):
     accepted: list[str] = Field(default_factory=list)
 
 
+def assertion_message() -> str:
+    """Why a profile can't declare `assertion`: only the person allows an assertion without a
+    terminal (0.38.2, ADR-0025)."""
+    return (
+        "Un perfil no puede declarar assertion: si se puede afirmar sin terminal lo permite la "
+        "persona en el lictor.json de un commit."
+    )
+
+
+class AssertionConfig(BaseModel):
+    """Whether an assertion may be taken without a terminal (0.38.2, ADR-0025).
+
+    The only model for both readings: the tree's `lictor.json` at load and a commit's
+    (`unattended_in`), with a strict boolean, so `"yes"` or `1` neither loads nor allows.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    unattended: StrictBool = False
+
+
+ASSERTION_DESCRIPTION: Final = (
+    "Si se puede afirmar sin terminal (`unattended`): solo cuenta en el lictor.json del commit "
+    "del que sale el run, o del HEAD de `lictor register`, y esos verdes quedan marcados "
+    "«afirmados sin terminal», nunca como respondidos en un terminal."
+)
+
+
 class ApiConfig(BaseModel):
     """What the person accepts to break of the public API that existed (ADR-0017).
 
@@ -927,6 +956,37 @@ DRIVER_DESCRIPTION = (
 )
 
 
+EXECUTES_DESCRIPTION = (
+    "Las rutas de los tests que ejecuta el comando de este control, cuando el análisis del perfil "
+    "no sabe leerlo: con ellas, lo que los controles no ven se juzga también para esos tests. "
+    "Lista vacía: no ejecuta tests. Solo en un control que ejecuta y cuyo comando el perfil no lee."
+)
+
+
+def executes_message(control_id: str, why: str) -> str:
+    return f"executes del control '{control_id}' {why}."
+
+
+def _check_executes(control_id: str, paths: list[str] | None) -> list[str] | None:
+    """Each path relative, inside the project and once; `"."` only written as such (0.38.2).
+
+    `""` and `"/"` would normalise to `"."`, which every test is under: «runs every test» has to
+    be written on purpose.
+    """
+    if paths is None:
+        return None
+    normalized: list[str] = []
+    for raw in paths:
+        path = PurePosixPath(raw.strip())
+        if raw.strip() in ("", "/") or path.is_absolute() or ".." in path.parts:
+            why = f"debe ser una ruta relativa dentro del proyecto: '{raw}'"
+            raise ValueError(executes_message(control_id, why))
+        if path.as_posix() in normalized:
+            raise ValueError(executes_message(control_id, f"repite la ruta '{path.as_posix()}'"))
+        normalized.append(path.as_posix())
+    return normalized
+
+
 class CommandControlConfig(BaseModel):
     """Un control que ejecuta su propio comando (`run`) y se juzga por lo que deja."""
 
@@ -953,11 +1013,18 @@ class CommandControlConfig(BaseModel):
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
     needs: list[ServiceName] = Field(default_factory=list, description=NEEDS_DESCRIPTION)
     budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
+    # Only the person writes it (0.38.2): the profile's validator refuses it.
+    executes: list[str] | None = Field(default=None, description=EXECUTES_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_allow_empty(cls, data: object) -> object:
         return _reject_allow_empty_field(data)
+
+    @field_validator("executes")
+    @classmethod
+    def _validate_executes(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        return _check_executes(str(info.data.get("id", "")), value)
 
     @model_validator(mode="after")
     def _validate_junit_out(self) -> Self:
@@ -1214,6 +1281,7 @@ class ControlChange(BaseModel):
     max_skipped: int | None = Field(default=None, ge=0, description=MAX_SKIPPED_DESCRIPTION)
     needs: list[ServiceName] = _unwritten(description=NEEDS_DESCRIPTION)
     budget_s: int | None = Field(default=None, gt=0, description=BUDGET_DESCRIPTION)
+    executes: list[str] = _unwritten(description=EXECUTES_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -1535,6 +1603,14 @@ class Profile(BaseModel):
     def _check_regexes(cls, patterns: list[str]) -> list[str]:
         return _validate_regexes(patterns)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_assertion(cls, data: object) -> object:
+        """Only the person allows an assertion without a terminal, never a profile (0.38.2)."""
+        if isinstance(data, dict) and "assertion" in data:
+            raise ValueError(assertion_message())
+        return data
+
     @model_validator(mode="after")
     def _validate_retired_versions(self) -> Self:
         if self.version in self.retired_versions:
@@ -1564,6 +1640,18 @@ class Profile(BaseModel):
                 raise ValueError(
                     f"El perfil {self.name} declara el control '{control.id}' con stage 'run': "
                     "solo la persona lo decide, en su lictor.json."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_no_executes(self) -> Self:
+        """What a command executes is declared only by the person, for a command the profile's
+        survey can't read (0.38.2): a profile reads its own commands."""
+        for control in self.controls:
+            if isinstance(control, CommandControlConfig) and control.executes is not None:
+                raise ValueError(
+                    f"El perfil {self.name} declara executes en el control '{control.id}': "
+                    "solo la persona lo declara, en su lictor.json."
                 )
         return self
 
@@ -1713,6 +1801,11 @@ class LictorConfig(ProjectDefences):
     sources: SourcesConfig | None = None
     # The profile's services, in their order, and then the project's (0.38.1).
     services: list[ServiceConfig] = Field(default_factory=list)
+    # As written: only a commit's decides, never this one read from the tree (0.38.2).
+    assertion: AssertionConfig = Field(default_factory=AssertionConfig)
+    # Resolved at load, never written: the controls whose `driver` lictor.json writes, `true` or
+    # `false`. Written, it is the person's decision, and `doctor` tells it with ✓ (0.38.2).
+    driver_written: list[str] = Field(default_factory=list)
 
     @field_validator("controls")
     @classmethod
@@ -1807,6 +1900,9 @@ class LictorFile(ProjectDefences):
             "Las órdenes de larga duración (un backend, una base de datos) que necesitan algunas "
             "órdenes de verificación (needs). Se añaden a las del perfil."
         ),
+    )
+    assertion: AssertionConfig = Field(
+        default_factory=AssertionConfig, description=ASSERTION_DESCRIPTION
     )
 
     @model_validator(mode="before")

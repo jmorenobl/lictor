@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, RunIn
+from lictor.application.clean_turns import CleanTurns, verification_clone
 from lictor.application.control_reports import (
     ControlEvidence,
     ControlRun,
@@ -150,7 +151,8 @@ from lictor.domain.waited_proof import WaitedRequest, waits_found
 
 RoleKind = Literal["implement", "driver", "refactor"]
 # The session of the clone, and why each control's service died while it ran, if one did.
-type _Services = tuple[ServiceGate, dict[str, str]]
+# The services of the clone, why each one died while a command ran, and the clone's turns.
+type _Services = tuple[ServiceGate, dict[str, str], CleanTurns]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -385,11 +387,16 @@ class VerifyAttempt:
             if any(consumer.needs for consumer in plan)
             else None
         )
-        with (
-            verification_tree(self.vcs, candidate.sha, self.project_root) as tree,
-            self.environment.services(tree, plan, self._step_dir(req)) as session,
-        ):
-            result = self._run_commands(replace(req, tree_dir=tree), session)
+        with verification_clone(self.vcs, candidate.sha, self.project_root) as clone:
+            # Each command starts from the commit (0.38.2): the base is taken before any service.
+            turns = CleanTurns(self.vcs, clone)
+            with self.environment.services(clone.tree, plan, self._step_dir(req)) as session:
+                result = self._run_commands(replace(req, tree_dir=clone.tree), session, turns)
+        result = replace(
+            result,
+            controls=turns.told(result.controls),
+            acceptance=turns.told_acceptance(result.acceptance),
+        )
         if session.uses:
             result = replace(result, services=session.uses)
         if guard is None or guard.verify_and_restore():
@@ -627,17 +634,22 @@ class VerifyAttempt:
             },
         )
 
-    def _run_commands(self, req: VerifyAttemptRequest, session: ServiceGate) -> VerifyResult:
-        """Run the controls of a run, which are all the `attempt` ones, then the acceptance."""
+    def _run_commands(
+        self, req: VerifyAttemptRequest, session: ServiceGate, turns: CleanTurns
+    ) -> VerifyResult:
+        """Run the controls of a run, which are all the `attempt` ones, then the acceptance,
+        each from the commit (0.38.2)."""
         entries: list[ControlEntry] = []
         readings = Readings()
         installed = self.environment.installed_plugins
         died: dict[str, str] = {}
         for step in verification_steps(req.controls, req.controls, installed):
+            # Before its path is looked at, or a service reset.
+            turns.before()
             ctrl_run = take_turn(
                 step,
                 readings,
-                lambda run: self._run_present_control(run, req, readings, (session, died)),
+                lambda run: self._run_present_control(run, req, readings, (session, died, turns)),
             )
             entries.append(ctrl_run.entry)
             ctrl = step.control
@@ -666,7 +678,8 @@ class VerifyAttempt:
                     REFACTOR_REGRESSION, regression_reason(regressions), controls=tuple(entries)
                 )
                 return self._fail(req, failure)
-        return self._run_acceptance(req, tuple(entries), session)
+        turns.before()
+        return self._run_acceptance(req, tuple(entries), (session, died, turns))
 
     def _fail(self, req: VerifyAttemptRequest, failure: _Failure) -> VerifyResult:
         """Condense the failure for the agent and keep it whole in the attempt's directory."""
@@ -868,7 +881,7 @@ class VerifyAttempt:
         """Run a control with the services it needs: one that isn't there leaves it unrun, with
         why; one that died while it ran is noted beside its failure."""
         step_dir = self._step_dir(req)
-        session, died = services
+        session, died, turns = services
         ctrl = step.control
         told = served(step, session, readings)
         if isinstance(told, ControlRun):
@@ -884,9 +897,12 @@ class VerifyAttempt:
         def execute(
             command: Sequence[str], timeout_s: int
         ) -> tuple[CommandOutput, tuple[str, ...]]:
+            # Lictor's own restore, outside the window of the untrusted command.
+            turns.before()
             snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
             output = self._run_project_command(command, req, timeout_s, told)
             snapshot.verify_and_restore()
+            turns.ran(ctrl.id)
             return output, tuple(snapshot.changes)
 
         judging = Judging(self.readers, req.api, waits=req.waits)
@@ -901,31 +917,34 @@ class VerifyAttempt:
         req: VerifyAttemptRequest,
         cmd_tokens: list[str],
         told: Mapping[str, str],
-        session: ServiceGate,
+        services: _Services,
     ) -> tuple[CommandOutput, tuple[str, ...] | None, str | None]:
         """Run the acceptance with its services' environment: its output, what it changed if it
         tampered, and why a service it needs died while it ran, if one did."""
+        session, _, turns = services
+        turns.before()
         snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
         cmd_out = self.environment.run(
             cmd_tokens, self._tree_dir(req), req.acceptance_timeout_s, {**ACCEPTANCE_ENV, **told}
         )
         changes = None if snapshot.verify_and_restore() else tuple(snapshot.changes)
+        turns.ran(ACCEPTANCE_ID)
         dead = session.after(ACCEPTANCE_ID)
         return cmd_out, changes, dead.reason if dead is not None else None
 
     def _run_acceptance(
-        self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...], session: ServiceGate
+        self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...], services: _Services
     ) -> VerifyResult:
         step_dir = self._step_dir(req)
         out_file = step_dir / "acceptance.xml"
         log_file = step_dir / "acceptance.log"
         cmd_tokens = fill_report_paths([(req.acceptance_run, out_file)])
 
-        told = session.before(ACCEPTANCE_ID)
+        told = services[0].before(ACCEPTANCE_ID)
         if isinstance(told, ServiceDown):
             reason = service_unavailable(ACCEPTANCE_ID, told.service, told.reason)
             return self._fail(req, _Failure("acceptance", reason, controls=controls))
-        cmd_out, changes, died = self._acceptance_output(req, cmd_tokens, told, session)
+        cmd_out, changes, died = self._acceptance_output(req, cmd_tokens, told, services)
         save_output(log_file, cmd_tokens, cmd_out)
         execution = Execution.of(cmd_out, req.acceptance_timeout_s)
         ran = Ran(tuple(cmd_tokens), execution, relative_to_project(log_file, self.project_root))

@@ -205,3 +205,33 @@ def test_the_refusals_say_what_to_do() -> None:
     with pytest.raises(CandidateError) as other:
         use_case.execute(_request(candidate=LONG))
     assert str(other.value) == f"El commit {'a' * 12} no es el árbol verificado."
+
+
+# What the request says reaches the record (mutation margin, 0.38.2).
+
+
+def test_the_record_keeps_what_was_left_open_as_the_request_says() -> None:
+    use_case, _, event_log = _use_case()
+    request = replace(
+        _request(), open=None, declared={"F1": "lo dejo así"}, open_error="OSError: x"
+    )
+
+    use_case.execute(request)
+
+    (event,) = _events(event_log)
+    assert event.data["open"] is None
+    assert event.data["declared"] == {"F1": "lo dejo así"}
+    assert event.data["open_error"] == "OSError: x"
+
+
+def test_an_unreadable_rewritten_keeps_its_base_and_its_ref() -> None:
+    use_case, vcs, event_log = _use_case()
+    vcs.commits_since.side_effect = subprocess.CalledProcessError(128, ["git", "rev-list"])
+
+    use_case.execute(replace(_request(), refactor_of="g" * 40, base="base", base_ref="origin/main"))
+
+    (event,) = _events(event_log)
+    assert (event.data["rewritten"]["base"], event.data["rewritten"]["ref"]) == (
+        "base",
+        "origin/main",
+    )

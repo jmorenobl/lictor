@@ -18,7 +18,15 @@ from lictor.domain.person_tests import (
     judge_person_tests,
 )
 from lictor.domain.reports import JUnitReport
-from lictor.domain.results import CommandEntry, ControlEntry, Executed, Judged, Ran, Skipped
+from lictor.domain.results import (
+    CommandEntry,
+    ControlEntry,
+    Executed,
+    Judged,
+    Ran,
+    Skipped,
+    Unjudged,
+)
 from lictor.domain.stages import CHECK
 from lictor.domain.verdicts import Execution, Failed, Passed, Verdict
 from lictor.domain.waited_proof import (
@@ -28,6 +36,7 @@ from lictor.domain.waited_proof import (
     held_in_run,
     junit_blocking,
     untold,
+    untold_reason,
     waited_candidates,
     waited_controls,
     waits_found,
@@ -292,3 +301,59 @@ def test_a_control_that_fell_tells_no_one_waits_and_says_so() -> None:
 
     assert untold([crashed, module, unread]) == ("arch", "unit", "unit")
     assert untold([late]) == ("unit",)
+
+
+# What the mutation found unsaid (0.38.2): what can't be judged, and the reason told whole.
+
+
+def test_a_control_that_doesnt_block_leaves_the_next_one_its_turn() -> None:
+    waiting = _case("t", "skipped", message="lictor: espera a MAX-002")
+    measure = CommandControl(id="measure", level="L2", run="w", report="junit", mode="measure")
+
+    found = waits_found([_entry([waiting], control=measure), _entry([waiting])])
+
+    assert found == {"unit": (WaitingTest("MAX-002", "unit", "tests.a", "t"),)}
+
+
+def test_why_a_pass_that_cant_tell_who_waits_proves_nothing_reads_whole() -> None:
+    assert untold_reason(["unit", "arch"]) == (
+        "No se pudo saber qué tests de la persona esperan a un escenario: unit, arch no dejó un "
+        "informe JUnit que se pueda juzgar (la suite cayó, se cortó o un módulo no cargó). "
+        "Corrige la causa y relanza."
+    )
+
+
+def test_a_failure_is_told_by_a_failing_case_or_an_overdue_mark_never_by_a_pass() -> None:
+    module = _entry(
+        [_case("tests.a", "error", classname=""), _case("u", classname="tests.b")],
+        Failed("Fallaron 1 casos de test"),
+    )
+    passing = _entry([_case("u")], Failed("La suite falló con el código 2"))
+    overdue = _entry([_case("w", "skipped", message="lictor: espera a MAX-001")], Failed("vencido"))
+
+    assert untold([module, passing, overdue]) == ("unit", "unit")
+
+
+def test_a_control_whose_report_wasnt_read_proves_nothing_and_tells_nothing() -> None:
+    unjudged = CommandEntry(UNIT, Executed(_RAN, Unjudged(("lictor.json",))))
+    waits = _waits(("MAX-002", "tests.a", "t"))
+
+    assert held_in_run([unjudged], waits, ["MAX-002"]) == {"MAX-002": HELD_ABSENT}
+    assert untold([unjudged]) == ("unit",)
+
+
+def test_a_control_that_didnt_run_holds_only_its_own_candidates() -> None:
+    waits = [
+        WaitingTest("MAX-002", "unit", "tests.a", "t"),
+        WaitingTest("MAX-003", "arch", "tests.b", "t"),
+    ]
+    arch = _entry([_case("t", classname="tests.b")], control=ARCH)
+
+    assert held_in_run([arch], waits, ["MAX-002", "MAX-003"]) == {"MAX-002": HELD_ABSENT}
+
+
+def test_a_report_judged_without_marks_holds_by_its_cases_alone() -> None:
+    plain = CommandEntry(UNIT, Executed(_RAN, Judged(JUnitReport((_case("t"),)), Passed())))
+    waits = _waits(("MAX-002", "tests.a", "t"))
+
+    assert held_in_run([plain], waits, ["MAX-002"]) == {}

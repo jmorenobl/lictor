@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from lictor.application.clean_turns import ExportedClone
 from lictor.application.head_run import HeadPlace, run_on_head
 from lictor.application.run_files import new_step_dir
 from lictor.application.usecases.check_project import CheckProjectRequest, CheckProjectResult
@@ -69,12 +70,12 @@ class VerifyRun:
         step = new_step_dir(self.place.project_root / ".lictor" / "runs" / req.run_id / "run-stage")
         selection = run_selection(self.controls)
 
-        def request(tree: Path) -> CheckProjectRequest:
+        def request(clone: ExportedClone) -> CheckProjectRequest:
             return CheckProjectRequest(
                 project_root=self.place.project_root,
                 controls=self.controls,
                 control_ids=selection,
-                tree=tree,
+                clone=clone,
                 evidence_dir=step,
                 keep_going=True,
                 installed_plugins=environment.installed_plugins,

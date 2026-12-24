@@ -124,12 +124,45 @@ def stub_tolerance_warning(control_ids: Sequence[str]) -> str:
         return (
             f"{names} bloquea cada intento y corre también sobre el commit del driver, cuyos "
             'stubs lanzan NotImplementedError: tiene que tolerarlos, o escribe "driver": false '
-            "en él, y no comprobará nada del commit del driver."
+            "en él, y no comprobará nada del commit del driver. Si es lo que quieres, escribe "
+            '"driver": true en él.'
         )
     return (
         f"{names} bloquean cada intento y corren también sobre el commit del driver, cuyos stubs "
         'lanzan NotImplementedError: tienen que tolerarlos, o escribe "driver": false en cada '
-        "uno, y no comprobarán nada del commit del driver."
+        "uno, y no comprobarán nada del commit del driver. Si es lo que quieres, escribe "
+        '"driver": true en cada uno.'
+    )
+
+
+def stub_tolerance_note(control_ids: Sequence[str]) -> str:
+    """What `doctor` says, with ✓, of the controls whose `"driver": true` lictor.json writes."""
+    names = ", ".join(f"'{cid}'" for cid in control_ids)
+    if len(control_ids) == 1:
+        return (
+            f"{names} corre también sobre el commit del driver, como dice tu lictor.json "
+            '("driver": true): tiene que tolerar sus stubs, que lanzan NotImplementedError.'
+        )
+    return (
+        f"{names} corren también sobre el commit del driver, como dice tu lictor.json "
+        '("driver": true): tienen que tolerar sus stubs, que lanzan NotImplementedError.'
+    )
+
+
+def stub_tolerance(
+    control_ids: Sequence[str], written: Collection[str]
+) -> tuple[tuple[str, ...], str | None]:
+    """What `doctor` says of the added controls the driver's commit passes (0.38.2): a warning
+    for those whose `driver` lictor.json doesn't write, a ✓ detail for those it does.
+
+    Written, `true` or `false`, is the person's decision; `false` already keeps a control off the
+    driver's commit, so only `true` reaches here. Unwritten, the default is no decision.
+    """
+    warned = [cid for cid in control_ids if cid not in written]
+    decided = [cid for cid in control_ids if cid in written]
+    return (
+        (stub_tolerance_warning(warned),) if warned else (),
+        stub_tolerance_note(decided) if decided else None,
     )
 
 

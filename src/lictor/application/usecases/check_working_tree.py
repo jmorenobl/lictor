@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
+from lictor.application.clean_turns import verification_clone
 from lictor.application.ports import ReportReaders, SpecSource, Vcs, VerificationCommands
-from lictor.application.run_files import CHECK_DIR, aside_dir, verification_tree
+from lictor.application.run_files import CHECK_DIR, aside_dir
 from lictor.application.spec_history import (
     SpecHistory,
     history_waits,
@@ -126,9 +127,12 @@ class CheckWorkingTree:
         self.evidence_dir.mkdir(parents=True)
         with self.environment.throwaway(subject.rev, self.evidence_dir) as environment:
             environment.ensure(req.run_id)
-            check = CheckProject(EnvironmentRunner(environment), self.readers, environment)
+            check = CheckProject(
+                EnvironmentRunner(environment), self.readers, environment, vcs=self.vcs
+            )
             api_base = self._api_base(base, environment)
-            with verification_tree(self.vcs, subject.rev, self.project_root) as tree:
+            with verification_clone(self.vcs, subject.rev, self.project_root) as clone:
+                tree = clone.tree
                 pending, note = self._acceptance_state(req, tree)
                 waits, due_note = self._waits(tree, subject.rev)
                 result = check.execute(
@@ -138,7 +142,7 @@ class CheckWorkingTree:
                         acceptance=None if pending else req.acceptance,
                         levels=req.levels,
                         error_max_chars=req.error_max_chars,
-                        tree=tree,
+                        clone=clone,
                         evidence_dir=self.evidence_dir,
                         keep_going=req.keep_going,
                         control_ids=req.control_ids,

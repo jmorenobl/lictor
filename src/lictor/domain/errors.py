@@ -130,6 +130,10 @@ class AbandonedError(LictorError):
     """
 
 
+class CloneRestoreError(EnvironmentUnavailableError):
+    """Un clon de verificación no pudo volver al commit entre dos órdenes (código 40)."""
+
+
 class CleanupError(EnvironmentUnavailableError):
     """Lictor no pudo borrar algo suyo, ni devolviéndole el permiso de escritura (código 40)."""
 

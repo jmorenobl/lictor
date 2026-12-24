@@ -4027,3 +4027,32 @@ def test_a_red_without_services_measures_what_it_always_did(tmp_path: Path) -> N
     [measured] = _events(event_log, "lictor.driver.measured.v1")
     assert "services" not in measured.data
     assert host.calls == []
+
+
+def test_each_control_on_the_drivers_commit_starts_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What one control leaves in the driver's clone the next one doesn't see (0.38.2)."""
+    reports = {"raise NotImplementedError": (_suite(_RED), 1), "return": _PASSES}
+    lint = CommandControl(id="lint", level="L1", run="lint", report="exit-code", mode="block")
+    types = CommandControl(id="types", level="L1", run="types", report="exit-code", mode="block")
+    use_case, request, _, _, runner = _impostor_check(tmp_path, reports, controls=[lint, types])
+    found: dict[str, bool] = {}
+    run = runner.run
+
+    def leaving(
+        cmd: Sequence[str], cwd: Path, timeout_s: int | None = None, env: Any = None
+    ) -> CommandOutput:
+        if cmd[0] in ("lint", "types"):
+            left = Path(cwd) / ".dejado"
+            found[cmd[0]] = left.exists()
+            left.write_text("x", encoding="utf-8")
+            # Not the impostors' runner: it writes its report to the last argument.
+            return CommandOutput(returncode=0, stdout="", stderr="")
+        return run(cmd, cwd, timeout_s, env)
+
+    monkeypatch.setattr(runner, "run", leaving)
+
+    use_case.execute(request)
+
+    assert found == {"lint": False, "types": False}

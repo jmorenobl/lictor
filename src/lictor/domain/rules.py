@@ -1812,13 +1812,12 @@ def score_from_record(raw: object) -> Score | None:
     """
     if not isinstance(raw, dict) or not raw:
         return None
-    fields = {key: value for key, value in raw.items() if key != "kind"}
     kind = raw.get("kind")
     try:
         if kind == "coverage":
-            return CoverageScore(**fields)
+            return CoverageScore(**raw)
         if kind == "mutation":
-            return MutationScore(**fields)
+            return MutationScore(**raw)
     except TypeError:
         return None
     return None

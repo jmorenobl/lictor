@@ -1,18 +1,22 @@
 """Unit tests for domain models (Tramo 2)."""
 
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from lictor.domain.errors import ExitCode, PreconditionError, SpecError
 from lictor.domain.model import (
     AGENT_ROLES,
+    GHERKIN_UNREAD_PROPERTY,
+    INTERFACE_ENTRY_PROPERTY,
     AgentResult,
     AgentRole,
     AgentTask,
     CommandOutput,
     ConflictDeclaration,
     Event,
+    GivenReport,
     Health,
     ModelChoice,
     MutationScore,
@@ -452,3 +456,102 @@ def test_a_case_reads_the_undefined_steps_of_its_scenario() -> None:
 )
 def test_undefined_steps_out_of_their_shape_are_none(text: str) -> None:
     assert undefined_steps_from_text(text) == ()
+
+
+# What each value says of itself, read whole (mutation margin, 0.38.2).
+
+
+def test_a_scenario_id_that_isnt_text_names_its_type() -> None:
+    with pytest.raises(SpecError) as raised:
+        ScenarioId(cast(str, 7))
+
+    assert str(raised.value) == "Scenario ID must be a string, got int"
+
+
+@pytest.mark.parametrize("value", ["@iva-1", "iva-1"])
+def test_an_invalid_scenario_id_or_tag_is_named_in_its_error(value: str) -> None:
+    with pytest.raises(SpecError) as raised:
+        ScenarioId(value)
+
+    assert str(raised.value) == f"Invalid scenario ID or tag: {value!r}"
+
+
+def test_from_tag_takes_only_a_tag() -> None:
+    with pytest.raises(SpecError) as raised:
+        ScenarioId.from_tag("IVA-001")
+
+    assert str(raised.value) == "Invalid scenario ID or tag: 'IVA-001'"
+    assert ScenarioId.from_tag(" @IVA-001 ").value == "IVA-001"
+
+
+def test_an_agent_call_keeps_the_verification_time_and_adds_no_unknown_cost() -> None:
+    totals = Totals(cost_usd=2.0, verify_duration_ms=5).add_agent(Tokens(input=1), None, 3)
+
+    assert totals == Totals(Tokens(input=1), 2.0, 3, 5)
+
+
+def test_an_agent_task_holds_its_sequences_as_tuples_and_its_paths_as_paths() -> None:
+    task = AgentTask(
+        role="implement",
+        prompt="p",
+        prompt_sha="s",
+        cwd=cast(Path, "copia"),
+        model="m",
+        allowed_tools=["Read"],
+        max_turns=1,
+        timeout_s=1,
+        raw_path=cast(Path, "raw.jsonl"),
+        due=["IVA-001"],
+        excluded_skills=["lictor"],
+    )
+
+    assert task.allowed_tools == ("Read",)
+    assert task.excluded_skills == ("lictor",)
+    assert task.due == ("IVA-001",)
+    assert task.cwd == Path("copia")
+    assert task.raw_path == Path("raw.jsonl")
+
+
+def test_a_given_report_without_properties_says_nothing() -> None:
+    assert GivenReport.of({}) == GivenReport()
+    assert TestCaseResult("t").given == GivenReport()
+
+
+@pytest.mark.parametrize(
+    "entries",
+    ['["abc"]', '[["a", "b"]]', "[[1, 2, 3]]", '[["a", "b", 3]]', '{"a": 1}', "no es json"],
+)
+def test_only_whole_step_values_are_read(entries: str) -> None:
+    case = TestCaseResult("t", properties={GHERKIN_UNREAD_PROPERTY: entries})
+
+    assert case.gherkin_unread == ()
+
+
+def test_a_reported_list_is_empty_when_the_plugin_didnt_report_it() -> None:
+    case = TestCaseResult("t")
+
+    assert case.interface_trace == ()
+    assert case.gherkin_alterable == ()
+    assert case.interface_entries(("given", "when", "then")) == ()
+
+
+def test_interface_entries_split_the_libraries_by_comma() -> None:
+    case = TestCaseResult(
+        "t",
+        properties={
+            step_property(INTERFACE_ENTRY_PROPERTY, "when"): "b,a",
+            step_property(INTERFACE_ENTRY_PROPERTY, "then"): "c, d",
+        },
+    )
+
+    assert case.interface_entries(("when",)) == ("a", "b")
+    assert case.interface_entries(("then",)) == (" d", "c")
+
+
+def test_an_event_read_back_keeps_its_spec_version_and_absent_ids() -> None:
+    base = {"id": "1", "source": "s", "type": "t", "time": "now"}
+
+    assert Event.from_dict({**base, "data": ["x"]}) == Event("1", "t", "s", "now", {})
+    assert Event.from_dict({**base, "data": {}, "specversion": "0.3"}).specversion == "0.3"
+    read = Event.from_dict({**base, "data": {}, "runid": "r", "scenarioid": "IVA-001"})
+    assert (read.runid, read.scenarioid) == ("r", "IVA-001")

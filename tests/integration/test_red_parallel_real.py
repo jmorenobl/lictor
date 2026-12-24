@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 import textwrap
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import pytest
 from lictor.adapters.runner.service_host import SubprocessServiceHost
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.adapters.vcs.git_cli import GitCli
+from lictor.application import clean_turns
 from lictor.application.batches import RedBatches
 from lictor.application.run_files import OWN_TMP_PREFIX, scratch_roots
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
@@ -44,6 +46,7 @@ SUITE = textwrap.dedent(
     if port:
         socket.create_connection(("127.0.0.1", int(port)), timeout=5).close()
     note = {"mode": mode, "tmpdir": os.environ.get("TMPDIR"), "pid": os.getpid()}
+    note["cwd"] = os.getcwd()
     with open(os.path.join(seen, f"{mode}-{os.getpid()}.json"), "w") as f:
         json.dump(note, f)
     if mark and raw:
@@ -154,10 +157,24 @@ def _proofs(use_case: CheckRed, request: CheckRedRequest) -> tuple[bool, dict[st
     return result.ok, result.scenario_status
 
 
+def _turns_built(monkeypatch: pytest.MonkeyPatch) -> list[tuple[bool, Path]]:
+    """Each `CleanTurns` made, with whether the main thread made it and over which clone."""
+    built: list[tuple[bool, Path]] = []
+    made = clean_turns.CleanTurns.__init__
+
+    def spy(self: clean_turns.CleanTurns, vcs: GitCli, clone: clean_turns.ExportedClone) -> None:
+        built.append((threading.current_thread() is threading.main_thread(), clone.tree))
+        made(self, vcs, clone)
+
+    monkeypatch.setattr(clean_turns.CleanTurns, "__init__", spy)
+    return built
+
+
 @pytest.mark.parametrize("served", [False, True], ids=["sin-servicio", "con-servicio"])
 def test_four_at_once_prove_what_one_at_a_time_proves(
-    tmp_path: Path, cpus: None, served: bool
+    tmp_path: Path, cpus: None, served: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    built = _turns_built(monkeypatch)
     serial, request, seen_serial = _check(tmp_path / "uno", 1, served=served)
     side, side_request, seen = _check(tmp_path / "cuatro", 4, served=served)
 
@@ -178,6 +195,12 @@ def test_four_at_once_prove_what_one_at_a_time_proves(
     assert len(impostors) == 3
     assert len(tmpdirs) == 3, "a TMPDIR of its own for each run"
     assert all(Path(t).name.startswith(OWN_TMP_PREFIX) for t in tmpdirs)
+    clones = {str(n["cwd"]) for n in impostors}
+    assert len(clones) == 3, "a clone of its own for each run"
+    assert not [Path(c) for c in clones if Path(c).exists()]
+    # An impostor's run is one command in a fresh clone: it restores nothing between commands,
+    # so no `CleanTurns` goes to a worker, let alone one that two runs share (P7-C with D10).
+    assert [tree for main, tree in built if not main] == []
     assert all(n["tmpdir"] is None for n in _notes(seen_serial)), "serial: none of its own"
     assert _own_tmpdirs(tmp_path / "cuatro" / "proyecto") == []
     assert not [Path(t) for t in tmpdirs if Path(t).exists()]
