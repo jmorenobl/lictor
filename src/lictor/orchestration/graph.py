@@ -1144,6 +1144,7 @@ class _GraphNodes:
                 ),
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
+                **_inherit_record(report.inherit_warnings),
                 "driver_prompt": list(report.prompt_warnings),
                 # What the driver's prompt measured at its worst, against the default context
                 # (0.38.2): only when it was measured.
@@ -3407,6 +3408,11 @@ def create_graph(
     builder.add_edge("report", END)
 
     return builder.compile(checkpointer=checkpointer)
+
+
+def _inherit_record(warnings: Sequence[str]) -> dict[str, object]:
+    """`run.started`'s `inherit`, only when a variable `lictor.json` asks for is missing."""
+    return {"inherit": list(warnings)} if warnings else {}
 
 
 def _services_record(uses: Sequence[ServiceUse]) -> dict[str, object]:

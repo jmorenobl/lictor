@@ -118,6 +118,7 @@ from lictor.domain.rules import (
     forbidden_paths,
     guidance_conflicts,
     missing_executables,
+    missing_inherit_warnings,
     path_within,
     project_unstarted,
     retired_text,
@@ -158,6 +159,7 @@ type HeadReader = Callable[[str], str | None]
 EnvironmentCheck = Literal["run", "throwaway", "kept", "none"]
 UNCONFIGURED = "no comprobado: la configuración no carga"
 DEPENDENCIES = "Dependencias de la verificación"
+INHERITED = "Variables heredadas"
 BLIND_SPOTS = "Lo que los controles no ven"
 CI_TESTS = "Tests de la CI"
 SCENARIO_ORDER = "Orden de los escenarios"
@@ -268,6 +270,11 @@ class PreconditionsReport:
     def dependency_warnings(self) -> tuple[str, ...]:
         """What «Dependencias de la verificación» warned of, which a new run tells too."""
         return tuple(w for c in self.checks if c.name == DEPENDENCIES for w in c.warnings)
+
+    @property
+    def inherit_warnings(self) -> tuple[str, ...]:
+        """What «Variables heredadas» warned of, which a new run tells too (0.38.3)."""
+        return tuple(w for c in self.checks if c.name == INHERITED for w in c.warnings)
 
     @property
     def person_waits(self) -> tuple[WaitingTest, ...]:
@@ -420,6 +427,7 @@ class CheckPreconditions:
         )
         if self.services:
             checks.append(self._services(environment, has_commits=has_commits))
+        checks.extend(_inherited(environment))
         built, spots, api_start, proof, uses = self._environment(
             environment, req, checks, scratch_ok=not scratch.problems, has_commits=has_commits
         )
@@ -1183,6 +1191,16 @@ class CheckPreconditions:
             return []
         warning = module_names_warning(surveyed, self.module_names_advice)
         return [] if warning is None else [PreconditionCheck(MODULE_NAMES, warnings=(warning,))]
+
+
+def _inherited(environment: VerificationEnvironment) -> list[PreconditionCheck]:
+    """Whether what `lictor.json` asks to inherit is exported (0.38.3): a warning, never a
+    problem, since a variable may be optional; no check when the person asked for nothing."""
+    spec = environment.spec
+    if not (spec.asked_inherit or spec.asked_prepare_inherit):
+        return []
+    warnings = missing_inherit_warnings(environment.missing_inherit())
+    return [PreconditionCheck(INHERITED, warnings=warnings)]
 
 
 def _unseen_check(skipped: str, contradicted: Sequence[PreconditionProblem]) -> PreconditionCheck:

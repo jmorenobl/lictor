@@ -2282,3 +2282,13 @@ def test_a_stop_the_run_never_needed_is_recorded_but_not_told(
     event = _event("run.consolidated", attempt=attempt, outcome="stopped", stopped=stopped)
 
     assert RunProgress().observe(event) == said
+
+
+def test_the_start_tells_what_it_was_asked_to_inherit_and_is_missing() -> None:
+    lines = _lines(RunProgress(), _event("run.started", inherit=["Falta A.", 3, "Falta B."]))
+
+    assert lines == [
+        "Entorno de verificación listo.",
+        "⚠ Variables heredadas: Falta A.",
+        "⚠ Variables heredadas: Falta B.",
+    ]

@@ -65,6 +65,7 @@ from lictor.domain.rules import (
     map_test_cases_to_scenarios,
     mapping_failure_reason,
     missing_executables,
+    missing_inherit_warnings,
     missing_plugin,
     model_responded,
     mutation_score,
@@ -3133,3 +3134,17 @@ def test_the_proved_commit_may_name_exactly_what_was_left_to_assert() -> None:
     left = CheckpointNames(to_assert=("B",))
     assert _baseline(pending_node="assert_scenarios", trailers=_PROVED, names=left) is True
     assert _baseline(pending_node="implement", trailers=_PROVED, names=left) is False
+
+
+def test_each_key_that_asks_for_a_missing_variable_tells_its_own_line() -> None:
+    missing = {"verification.inherit": ("A", "B"), "verification.prepare_inherit": ("A",)}
+
+    assert missing_inherit_warnings(missing) == (
+        "Falta en el entorno lo que lictor.json pide heredar (`verification.inherit`): A, B. "
+        "Los comandos de verificación correrán sin ello: expórtalo antes de lanzar, o quítalo de "
+        "lictor.json.",
+        "Falta en el entorno lo que lictor.json pide heredar (`verification.prepare_inherit`): A. "
+        "`verification.prepare` correrá sin ello: expórtalo antes de lanzar, o quítalo de "
+        "lictor.json.",
+    )
+    assert missing_inherit_warnings({}) == ()

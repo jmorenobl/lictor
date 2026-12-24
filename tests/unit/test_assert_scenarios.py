@@ -6,7 +6,7 @@ report is real JUnit, read by the real reader. The graph's tests and the repro c
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -31,7 +31,13 @@ from lictor.domain.driver_measures import (
     Crowded,
     crowded_from_record,
 )
-from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
+from lictor.domain.interface_proof import (
+    HANDED,
+    ONLY_FROM_A_GIVEN,
+    InterfaceImpostor,
+    InterfaceProof,
+    unproved_reason,
+)
 from lictor.domain.model import Candidate, CommandOutput
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
 from lictor.domain.progress import red_interference_text
@@ -405,3 +411,73 @@ def test_a_probe_without_batches_tells_none(tmp_path: Path) -> None:
     assert not [
         e for e in [c.args[0] for c in event_log.append.call_args_list] if e.type == PROBE_BATCHES
     ]
+
+
+@pytest.mark.parametrize(
+    "proof",
+    [
+        InterfaceProof("no_llama"),
+        InterfaceProof("no_llama", ONLY_FROM_A_GIVEN),
+        InterfaceProof("no_llama", HANDED, ("typer",)),
+        InterfaceProof("sobrevive", "cero"),
+        InterfaceProof("no_aserta", "ValidationError en un Cuando, en engine.py:38"),
+        InterfaceProof("fuera_del_entonces", "una aserción de un Cuando"),
+        InterfaceProof("ignora_el_valor", "un Entonces recibe «3»"),
+    ],
+    ids=lambda proof: f"{proof.outcome}-{proof.detail[:7]}",
+)
+def test_what_the_impostor_saw_is_kept_in_memory_as_the_driver_is_told_it(
+    tmp_path: Path, proof: InterfaceProof
+) -> None:
+    """0.38.3, E11: the text of `unproved_reason`, and the state still keeps none."""
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED, iva_002=PASSED))
+    oracle = replace(use_case.acceptance.oracle, writable=("src/",))
+    use_case.acceptance = replace(use_case.acceptance, oracle=oracle)
+    proofs = {"IVA-001": proof, "IVA-002": InterfaceProof("probado")}
+    interface.prove.return_value = InterfaceRuns(proofs, {}, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new", "IVA-003": "new"})
+
+    told = unproved_reason("IVA-001", "test_iva_001", proof, ("src/",), "pasa en HEAD")
+    assert probe.reasons == {"IVA-001": told}
+    assert told.startswith("El test test_iva_001 del escenario IVA-001 pasa en HEAD")
+    record = probe.record()
+    assert record == replace(probe, reasons={}).record()
+    assert AssertionProbe.of(record, probe.tests).reasons == {}
+
+
+def test_what_only_a_person_decides_has_no_reason(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.prove.return_value = InterfaceRuns({"IVA-001": InterfaceProof("a_traves")}, {}, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.tests["IVA-001"].outcome == "unproved"
+    assert probe.reasons == {}
+
+
+@pytest.mark.parametrize(
+    ("classes", "outcome"),
+    [
+        ({"IVA-001": "new"}, WaitedOutcome(_PROVED)),
+        ({"IVA-001": "new", "IVA-002": "reopened"}, WaitedOutcome(_PROVED)),
+        (
+            {"IVA-001": "new", "IVA-002": "reopened"},
+            WaitedOutcome(WaitedProof(()), "suite_caida", "se cayó"),
+        ),
+    ],
+    ids=["no-second-run", "held", "rejected"],
+)
+def test_the_second_run_keeps_what_the_impostor_saw(
+    tmp_path: Path, classes: dict[str, ProbeClass], outcome: WaitedOutcome
+) -> None:
+    use_case, waited = _waited_use_case(tmp_path, outcome)
+    interface = cast(MagicMock, use_case.interface)
+    interface.prove.return_value = InterfaceRuns(
+        {"IVA-001": InterfaceProof("sobrevive", "cero")}, {}, {}
+    )
+
+    probe = use_case.probe(ProbeRequest("r1", classes, IDS, waits=WaitRules.of([], IDS)))
+
+    assert waited.prove.called is (len(classes) > 1)
+    assert list(probe.reasons) == ["IVA-001"]

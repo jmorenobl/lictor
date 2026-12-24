@@ -691,6 +691,61 @@ def test_a_run_keeps_what_its_start_measured_of_the_drivers_prompt(tmp_path: Pat
     assert started.data["driver_prompt_measure"] == {"bytes": 30, "tokens": 10, "window": 200_000}
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_run_keeps_what_it_was_asked_to_inherit_and_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    """0.38.3, E4: with everything exported the journal is the one before, without the key."""
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    environment = context.preconditions.environment
+    assert environment is not None
+    environment.spec = dataclasses.replace(
+        environment.spec, asked_inherit=("P0383_TOKEN", "P0383_OTRA")
+    )
+    monkeypatch.setenv("P0383_TOKEN", "valor-del-token")
+    monkeypatch.setenv("P0383_OTRA", "valor-de-otra")
+    if missing:
+        monkeypatch.delenv("P0383_TOKEN")
+
+    final = _run_to_the_end(context, "20261113-100000-0010")
+
+    assert final["exit_code"] == 0
+    events = context.event_log.events(run_id="20261113-100000-0010")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert ("inherit" in started.data) is missing
+    if missing:
+        [line] = started.data["inherit"]
+        assert "(`verification.inherit`): P0383_TOKEN." in line
+    told = json.dumps(started.data)
+    assert "valor-del-token" not in told
+    assert "valor-de-otra" not in told, "the journal never holds a value of the environment"
+
+
+def test_the_start_tells_its_services_and_what_it_misses_to_inherit_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    environment = context.preconditions.environment
+    assert environment is not None
+    environment.spec = dataclasses.replace(environment.spec, asked_inherit=("P0383_TOKEN",))
+    monkeypatch.delenv("P0383_TOKEN", raising=False)
+    checked = MagicMock(wraps=context.preconditions)
+    checked.execute.side_effect = lambda req: dataclasses.replace(
+        context.preconditions.execute(req), services=(ServiceUse("db", starts=2),)
+    )
+
+    _run_to_the_end(replace(context, preconditions=checked), "20261113-100000-0011")
+
+    events = context.event_log.events(run_id="20261113-100000-0011")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert started.data["services"] == {"db": {"starts": 2}}
+    assert len(started.data["inherit"]) == 1
+
+
 def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     tmp_path: Path,
 ) -> None:
