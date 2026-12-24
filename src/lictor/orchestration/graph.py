@@ -323,7 +323,7 @@ from lictor.domain.run_stage import (
 )
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
-from lictor.domain.services import service_uses_record
+from lictor.domain.services import ServiceUse, service_uses_record
 from lictor.domain.stages import (
     NO_RUN_CONTROLS,
     RUN_VERIFIED,
@@ -1169,7 +1169,7 @@ class _GraphNodes:
                 ),
                 # What the services did on HEAD, with its controls and in their probe (0.38.3):
                 # nothing without one, as in a verification.
-                **({"services": service_uses_record(report.services)} if report.services else {}),
+                **_services_record(report.services),
             },
         )
         self.ctx.event_log.append(event)
@@ -3407,6 +3407,11 @@ def create_graph(
     builder.add_edge("report", END)
 
     return builder.compile(checkpointer=checkpointer)
+
+
+def _services_record(uses: Sequence[ServiceUse]) -> dict[str, object]:
+    """What the services did, as an event carries it: no key without one."""
+    return {"services": service_uses_record(uses)} if uses else {}
 
 
 def _harness_paths_record(paths: HarnessPaths | None) -> dict[str, object]:

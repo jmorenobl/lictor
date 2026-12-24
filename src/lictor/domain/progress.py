@@ -629,10 +629,7 @@ class RunProgress:
             ),
             *(f"⚠ {PROMPT_CHECK}: {line}" for line in _strings(event.data.get("driver_prompt"))),
             # What the services of the start did that a person should hear (0.38.3).
-            *(
-                f"⚠ {line}"
-                for line in service_troubles(uses_from_record(event.data.get("services")))
-            ),
+            *_service_lines(event.data.get("services")),
         ]
 
     def _verify_finished(self, event: Event) -> list[str]:
@@ -1296,6 +1293,11 @@ def api_start_names(record: object) -> frozenset[str]:
 
 def _line(line: str | None) -> list[str]:
     return [line] if line else []
+
+
+def _service_lines(record: object) -> list[str]:
+    """A ⚠ line for each service of an event's record that a person should hear of."""
+    return [f"⚠ {line}" for line in service_troubles(uses_from_record(record))]
 
 
 def _unattended_lines(start: str) -> list[str]:
