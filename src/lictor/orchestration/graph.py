@@ -106,7 +106,13 @@ from lictor.domain.assertion import (
     unasked_note,
     waiting_tests,
 )
-from lictor.domain.attempt_repair import IMPLEMENT_BASE, base_after_verify
+from lictor.domain.attempt_repair import (
+    IMPLEMENT_BASE,
+    base_after_verify,
+    implement_base,
+    implement_record,
+    with_status,
+)
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.complexity import OverLimit
@@ -407,6 +413,9 @@ class GraphState(TypedDict, total=False):
     implement_base_tree: str | None
     implement_head_reason: str | None
     implement_base_discarded: list[str]
+    # Whether that attempt was cut, and the tree of the HEAD it was made over.
+    implement_base_cut: bool
+    implement_base_head: str | None
     current: str | None
     attempt: int
     attempt_slot: int
@@ -1684,7 +1693,7 @@ class _GraphNodes:
                     "refactor_of": None,
                     "refactor_outcome": None,
                     # What another scenario's attempt left is never this one's to repair.
-                    **FROM_HEAD.record(IMPLEMENT_BASE),
+                    **implement_record(FROM_HEAD),
                 }
         return {"current": None}
 
@@ -1749,7 +1758,7 @@ class _GraphNodes:
                     agent_files=self.ctx.agent_files,
                     due=attempt_due(green_ids, current_id),
                     person_tests=waits_for(_person_waits(state), current_id),
-                    base=base_from_record(state, IMPLEMENT_BASE),
+                    base=implement_base(state),
                 )
             )
         except SealTamperedError as exc:
@@ -1809,7 +1818,7 @@ class _GraphNodes:
             "failures": [*state.get("failures", []), None],
             "attempt_signs": [*state.get("attempt_signs", []), None],
             "rejected_paths": [*state.get("rejected_paths", []), None],
-            **FROM_HEAD.record(IMPLEMENT_BASE),  # tampered or unreadable: nothing to repair
+            **implement_record(FROM_HEAD),  # tampered or unreadable: nothing to repair
         }
 
     def _left_to_repair(self, state: GraphState, res: VerifyResult) -> RepairBase:
@@ -1823,13 +1832,14 @@ class _GraphNodes:
             return FROM_HEAD
         if res.reverted_files:
             tree = self.ctx.vcs.tree_without(tree, res.reverted_files)
-        return base_after_verify(
+        base = base_after_verify(
             res.failed_at,
             tree,
             self.ctx.vcs.get_tree("HEAD"),
             res.reverted_files,
             started_from=state.get("implement_base_tree"),
         )
+        return with_status(base, state.get("agent_status"))
 
     def verify(self, state: GraphState) -> dict[str, Any]:
         current_id = state.get("current")
@@ -1897,7 +1907,7 @@ class _GraphNodes:
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
-            **self._left_to_repair(state, res).record(IMPLEMENT_BASE),
+            **implement_record(self._left_to_repair(state, res)),
             "idle_attempts": idle,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],

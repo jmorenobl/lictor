@@ -416,7 +416,8 @@ class GitCli(Vcs, Worktrees, TextSearch):
 
     def tree_without(self, tree: str, paths: Sequence[str]) -> str:
         """Take literal paths of a tree back to HEAD, in a throwaway index, as `capture` skips
-        them: no working directory is read or written."""
+        them. `reset` refreshes that index against the project's files, which decide nothing of
+        the tree, and writes none."""
         with tempfile.TemporaryDirectory(prefix="lictor-index-") as tmp:
             env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
             self._run_git(["read-tree", tree], env=env)

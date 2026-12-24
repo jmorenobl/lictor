@@ -318,7 +318,7 @@ def _error_block(request: ImplementScenarioRequest) -> str:
     failed_at = request.failed_at or "verificación"
     error = error_for_agent(request.failed_at, request.last_error, idle=request.idle_attempts > 0)
     failure = (
-        repair_lines(request.base, failed_at, error, cut=bool(block))
+        repair_lines(request.base, failed_at, error)
         or f"El intento anterior falló en {failed_at}:\n{error}"
     )
     return f"{block}\n{failure}".strip()

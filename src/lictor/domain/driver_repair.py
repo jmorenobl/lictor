@@ -19,13 +19,26 @@ from typing import Final, Literal
 from lictor.domain.driver_rejections import DriverRejection, attempt_name, last_judged
 from lictor.domain.driver_verdict import DriverJudgement, regressions, verdict_of
 
-HeadReason = Literal["manipulacion", "entorno", "sin_cambios", "ilegible", "ausente", "judged"]
+HeadReason = Literal[
+    "manipulacion",
+    "entorno",
+    "sin_cambios",
+    "solo_descartes",
+    "ilegible",
+    "ausente",
+    "head_movido",
+    "judged",
+]
 
 TAMPERED: Final = "manipulacion"
 ENVIRONMENT: Final = "entorno"
 UNCHANGED: Final = "sin_cambios"
+# Everything the attempt changed was a path its role may not write (the implementer's, 0.39.0).
+ONLY_DISCARDED: Final = "solo_descartes"
 UNREADABLE: Final = "ilegible"
 GONE: Final = "ausente"
+# HEAD isn't the one the attempt was made over: its tree would undo what came after (0.39.0).
+MOVED: Final = "head_movido"
 # HEAD's driver as it is, judged with no agent call (attempt 0, 0.36.0): the copy of HEAD is the
 # attempt it repairs, though git keeps no tree of its own for it.
 JUDGED: Final = "judged"
@@ -33,8 +46,10 @@ _REASONS: Final[tuple[HeadReason, ...]] = (
     TAMPERED,
     ENVIRONMENT,
     UNCHANGED,
+    ONLY_DISCARDED,
     UNREADABLE,
     GONE,
+    MOVED,
     JUDGED,
 )
 
@@ -56,6 +71,10 @@ class RepairBase:
     reason: HeadReason | None = None
     # What Lictor took out of the attempt's tree: paths the role may not write (N2).
     discarded: tuple[str, ...] = ()
+    # Only the implementer's (0.39.0): whether the attempt ran out of turns or time, and the tree
+    # of the HEAD it was made over.
+    cut: bool = False
+    head: str | None = None
 
     @property
     def holds_attempt(self) -> bool:
@@ -128,8 +147,10 @@ HEAD_WHY: Final[Mapping[str, str]] = {
     TAMPERED: "el estado de la ejecución cambió fuera de tu copia",
     ENVIRONMENT: "el entorno de verificación cambió fuera de tu copia",
     UNCHANGED: "el intento anterior no cambió nada",
+    ONLY_DISCARDED: "todo lo que cambió eran rutas que no puedes escribir y Lictor lo descartó",
     UNREADABLE: "no se pudo leer lo que dejó el intento anterior",
     GONE: "lo que dejó el intento anterior ya no se conserva",
+    MOVED: "el proyecto cambió después del intento anterior",
 }
 
 

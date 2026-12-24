@@ -9,14 +9,16 @@ No verdict changes: every attempt is judged whole, against HEAD, whatever its co
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from lictor.domain.driver_repair import (
     FROM_HEAD,
     HEAD_WHY,
+    ONLY_DISCARDED,
     UNCHANGED,
     RepairBase,
+    base_from_record,
     bounded_ids,
 )
 
@@ -25,6 +27,8 @@ from lictor.domain.driver_repair import (
 KEPT_GATES: Final = frozenset({"L0-supresiones", "L0-rutas"})
 # The prefix of the keys the graph's state keeps the base under (`RepairBase.record`).
 IMPLEMENT_BASE: Final = "implement"
+# How a call ends without finishing its work, though its tree is judged.
+_CUT_STATUSES: Final = frozenset({"max_turns", "timeout"})
 
 _AFTER_SUPPRESSIONS: Final = (
     "Quita cada supresión arreglando lo que tapaba: no la cambies por otra forma de callar la "
@@ -53,19 +57,48 @@ def base_after_verify(
     `tree` is the attempt's without what Lictor `discarded` from it. It is kept only after one of
     `KEPT_GATES`, and never when it is HEAD's or the one its own copy `started_from`: a repair
     that changed nothing over its base repairs nothing, and would be repeated as it is.
+    With something `discarded`, that was all it changed, and the reason says so.
     """
     if failed_at not in KEPT_GATES:
         return FROM_HEAD
     if tree is None or tree in (head_tree, started_from):
-        return RepairBase(reason=UNCHANGED)
-    return RepairBase(tree=tree, discarded=tuple(discarded))
+        return RepairBase(reason=ONLY_DISCARDED if discarded else UNCHANGED)
+    return RepairBase(tree=tree, discarded=tuple(discarded), head=head_tree)
 
 
-def repair_lines(base: RepairBase, failed_at: str, error: str, *, cut: bool = False) -> str:
+def with_status(base: RepairBase, status: str | None) -> RepairBase:
+    """The base knowing whether its own attempt was cut: a later call that spends no attempt
+    changes the run's last status, never what the kept tree is."""
+    return replace(base, cut=base.tree is not None and status in _CUT_STATUSES)
+
+
+def implement_record(base: RepairBase) -> dict[str, object]:
+    """What the graph's state keeps of the implementer's base."""
+    return {
+        **base.record(IMPLEMENT_BASE),
+        "implement_base_cut": base.cut,
+        "implement_base_head": base.head,
+    }
+
+
+def implement_base(state: Mapping[str, object]) -> RepairBase:
+    """The implementer's base the graph's state keeps."""
+    base = base_from_record(state, IMPLEMENT_BASE)
+    head = state.get("implement_base_head")
+    if base.tree is None:
+        return base
+    return replace(
+        base,
+        cut=state.get("implement_base_cut") is True,
+        head=head if isinstance(head, str) else None,
+    )
+
+
+def repair_lines(base: RepairBase, failed_at: str, error: str) -> str:
     """What the next attempt hears of the one it repairs, or of why its copy starts from HEAD.
 
-    Nothing without a base asked for: the prompt then says what it always did. `cut` says the
-    attempt ran out of turns or time, so there is more to do than what the gate says.
+    Nothing without a base asked for: the prompt then says what it always did. An attempt
+    that was cut has more to do than what the gate says.
     """
     if base.tree is None:
         why = HEAD_WHY.get(base.reason or "")
@@ -86,7 +119,7 @@ def repair_lines(base: RepairBase, failed_at: str, error: str, *, cut: bool = Fa
     return (
         f"Tu copia tiene tu intento anterior tal como lo dejaste{left}: no lo rehagas. Lictor lo "
         f"rechazó en {failed_at} antes de ejecutar nada:\n{error}\n\n"
-        f"{_AFTER_A_CUT if cut else after} Lictor verifica el intento entero de nuevo."
+        f"{_AFTER_A_CUT if base.cut else after} Lictor verifica el intento entero de nuevo."
     )
 
 

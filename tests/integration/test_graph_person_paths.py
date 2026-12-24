@@ -190,4 +190,6 @@ def test_an_attempt_that_only_wrote_what_it_may_not_leaves_nothing_to_repair(
 
     _run_to_the_end(context, "run-only-forbidden")
 
-    assert "Tu copia parte del proyecto tal como está" in agent.prompts["IVA-001"][1]
+    retry = agent.prompts["IVA-001"][1]
+    assert "porque todo lo que cambió eran rutas que no puedes escribir" in retry
+    assert "no cambió nada" not in retry

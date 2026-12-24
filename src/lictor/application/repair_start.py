@@ -7,7 +7,7 @@ amendment.
 from dataclasses import dataclass
 
 from lictor.application.ports import Vcs
-from lictor.domain.driver_repair import GONE, UNCHANGED, HeadReason, RepairBase
+from lictor.domain.driver_repair import GONE, MOVED, UNCHANGED, HeadReason, RepairBase
 
 # The loose commit a repair's copy is exported from. It moves no branch and not HEAD; the
 # export points its private ref (`refs/worktree/lictor/verified`) at it, as every export does.
@@ -39,12 +39,16 @@ def start_of(vcs: Vcs, wanted: RepairBase) -> RepairStart:
     """Start from the attempt's tree, through a loose commit that moves no branch and not HEAD.
 
     From HEAD if there is no tree, if git no longer has the whole of it (a `gc` may prune what
-    only the state names), or if it is HEAD's own (HEAD moved after the attempt).
+    only the state names), if HEAD isn't the one its base says it was made over (the copy would
+    undo what came after), or if it is HEAD's own.
     """
     if wanted.tree is None:
         return RepairStart(wanted)
     if not vcs.has_tree(wanted.tree):
         return RepairStart(RepairBase(reason=GONE), lost=GONE)
-    if vcs.get_tree("HEAD") == wanted.tree:
+    head = vcs.get_tree("HEAD")
+    if wanted.head not in (None, head):
+        return RepairStart(RepairBase(reason=MOVED), lost=MOVED)
+    if head == wanted.tree:
         return RepairStart(RepairBase(reason=UNCHANGED), lost=UNCHANGED)
     return RepairStart(wanted, vcs.commit_tree(wanted.tree, REPAIR_COMMIT_MESSAGE).sha)

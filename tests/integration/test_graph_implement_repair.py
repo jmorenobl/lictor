@@ -296,6 +296,37 @@ def test_a_run_resumed_before_its_repair_starts_from_the_attempt_if_git_has_it(
         assert agent.found["IVA-001"][2] == agent.found["IVA-001"][1] != {}
 
 
+def test_a_repair_of_a_cut_attempt_hears_it_after_a_call_that_spent_nothing(
+    tmp_path: Path,
+) -> None:
+    """O2 of the branch's review: the call the usage limit cut hid that the tree is half done,
+    and its repair heard «conserva lo demás»."""
+
+    def work(task: AgentTask, calls: int) -> AgentStatus | None:
+        if calls == 2:
+            return "rate_limited"
+        _whole_then_clean(task, calls)
+        return "max_turns" if calls == 1 else None
+
+    agent = _Agent(work)
+    context = _context(tmp_path, agent)
+    config: Any = {"configurable": {"thread_id": "run-cut"}}
+    graph = create_graph(context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "c.sqlite"))
+    graph.invoke(
+        {"run_id": "run-cut", "config_hash": "h", "driver_attempts": 0, "status": {}},
+        config=config,
+        durability=DURABILITY,
+    )
+
+    final = graph.invoke(Command(resume=True), config=config, durability=DURABILITY)
+
+    assert final.get("exit_code") == 0, final.get("exit_reason")
+    assert _starts(tmp_path, "run-cut") == [(None, True), (1, False), (1, False)]
+    for prompt in agent.prompts[1:]:
+        assert "termina el escenario y corrige además" in prompt
+        assert "Conserva lo demás" not in prompt
+
+
 def test_gates_that_judged_the_fixed_tree_keep_nothing(tmp_path: Path) -> None:
     """S71: the profile's fix comes after the controls, so the attempt's code ran before L0
     rejected the tree it left, which isn't the one the agent would get."""
@@ -305,7 +336,8 @@ def test_gates_that_judged_the_fixed_tree_keep_nothing(tmp_path: Path) -> None:
     fixed = FixRecord(("lint",), ("fix",), "lint", None)
     rejected = VerifyResult(ok=False, failed_at="L0-supresiones")
 
-    assert nodes._left_to_repair(state, rejected) == RepairBase(tree="t1")
+    head = context.vcs.get_tree("HEAD")
+    assert nodes._left_to_repair(state, rejected) == RepairBase(tree="t1", head=head)
     assert nodes._left_to_repair(state, dataclasses.replace(rejected, fixed=fixed)) == RepairBase()
 
 

@@ -16,7 +16,14 @@ from lictor.application.usecases.implement_scenario import (
 )
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.controls import AgentFix, CommandControl, ControlMode, ReaderControl
-from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, HeadReason, RepairBase
+from lictor.domain.driver_repair import (
+    FROM_HEAD,
+    GONE,
+    MOVED,
+    UNCHANGED,
+    HeadReason,
+    RepairBase,
+)
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
 from lictor.domain.hints import ScopedHint, precedence_block
@@ -1135,7 +1142,7 @@ def _repair(
 
 def test_a_repair_works_on_a_copy_of_the_rejected_attempt(tmp_path: Path) -> None:
     """0.39.0: a retry from HEAD made 67 turns of work again for one comment."""
-    base = RepairBase(tree="attempt-tree")
+    base = RepairBase(tree="attempt-tree", head="head-tree")
     result, prompt, vcs, events = _repair(tmp_path, base)
 
     vcs.commit_tree.assert_called_once_with("attempt-tree", REPAIR_COMMIT_MESSAGE)
@@ -1151,16 +1158,22 @@ def test_a_repair_works_on_a_copy_of_the_rejected_attempt(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    ("tree", "has_tree", "reason", "why"),
+    ("base", "has_tree", "reason", "why"),
     [
-        ("attempt-tree", False, GONE, "ya no se conserva"),
-        ("head-tree", True, UNCHANGED, "el intento anterior no cambió nada"),
+        (RepairBase(tree="attempt-tree"), False, GONE, "ya no se conserva"),
+        (
+            RepairBase(tree="attempt-tree", head="otro"),
+            True,
+            MOVED,
+            "el proyecto cambió después del intento anterior",
+        ),
+        (RepairBase(tree="head-tree"), True, UNCHANGED, "el intento anterior no cambió nada"),
     ],
 )
 def test_a_repair_whose_tree_cant_be_used_starts_from_head_and_says_so(
-    tmp_path: Path, tree: str, has_tree: bool, reason: HeadReason, why: str
+    tmp_path: Path, base: RepairBase, has_tree: bool, reason: HeadReason, why: str
 ) -> None:
-    result, prompt, vcs, events = _repair(tmp_path, RepairBase(tree=tree), has_tree=has_tree)
+    result, prompt, vcs, events = _repair(tmp_path, base, has_tree=has_tree)
 
     vcs.commit_tree.assert_not_called()
     assert vcs.export_copy.call_args.args[0] == "HEAD"
@@ -1186,11 +1199,14 @@ def test_an_attempt_with_nothing_to_repair_hears_what_it_always_did(tmp_path: Pa
     assert "Tu copia" not in prompt
 
 
-@pytest.mark.parametrize("status", ["max_turns", "timeout"])
+@pytest.mark.parametrize("status", ["max_turns", "timeout", "rate_limited"])
 def test_a_repair_of_an_attempt_cut_short_is_told_to_finish(
     tmp_path: Path, status: AgentStatus
 ) -> None:
-    _, prompt, _, _ = _repair(tmp_path, RepairBase(tree="attempt-tree"), last_agent_status=status)
+    """The base says it, whatever the run's last call was (O2); the note is the last call's."""
+    base = RepairBase(tree="attempt-tree", cut=True)
+    _, prompt, _, _ = _repair(tmp_path, base, last_agent_status=status)
 
-    note = prompt.index("antes de terminar.\nTu copia tiene tu intento anterior")
-    assert note < prompt.index("termina el escenario y corrige además lo que se dice arriba.")
+    assert "termina el escenario y corrige además lo que se dice arriba." in prompt
+    noted = "antes de terminar.\nTu copia tiene tu intento anterior" in prompt
+    assert noted is (status != "rate_limited")
