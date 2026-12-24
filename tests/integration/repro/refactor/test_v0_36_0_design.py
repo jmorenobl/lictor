@@ -89,7 +89,7 @@ def test_a_finding_left_with_its_reason_is_applied_and_the_run_names_what_stays(
     [finished] = events_of(root, "run.finished")
     assert (
         finished["data"]["reason"].count(
-            "Diseño del trabajo: queda por cerrar 1 función por encima de 10"
+            "Diseño del trabajo: sigue abierto en 1 función por encima de 10"
         )
         == 1
     )

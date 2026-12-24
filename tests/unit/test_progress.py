@@ -1415,6 +1415,30 @@ def test_a_green_warns_of_what_it_rewrote_before_the_base_and_of_the_conflicts_o
     ]
 
 
+@pytest.mark.parametrize(
+    ("owners", "told"),
+    [
+        ((), "de 1 commit sin escenario"),
+        (("ORG-002",), "de ORG-002 y de 1 commit sin escenario"),
+    ],
+)
+def test_a_green_counts_the_commits_without_a_scenario_it_rewrote(
+    owners: tuple[str, ...], told: str
+) -> None:
+    rewritten = Rewritten(
+        prior={"a.py": (LineSpan(4, 4),)},
+        base="2" * 40,
+        owners=owners,
+        unowned=(("7" * 40, "fix: a mano"),),
+    ).record()
+
+    lines = _lines(RunProgress(), _event("scenario.green", "A-001", attempt=1, rewritten=rewritten))
+
+    assert lines[1:] == [
+        f"⚠ A-001 reescribió código anterior a este run (base `222222222222`), {told}: `a.py` 4."
+    ]
+
+
 def test_a_green_or_a_refactor_whose_rewritten_code_couldnt_be_read_says_so() -> None:
     """M3 of the code review of 0.32.0: the step stands, and the terminal says what's missing."""
     unread = unreadable("b" * 40, None, RuntimeError("sin git")).record()

@@ -15,6 +15,7 @@ from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.driver_measures import (
     Crowded,
+    DeclaredMeasure,
     DriverMeasures,
     InterfaceMeasure,
     RedMeasure,
@@ -1658,7 +1659,8 @@ def test_report_names_the_tests_the_stubs_accepted_unchecked(tmp_path: Path) -> 
 
     section = report.split("## Tests aceptados sin comprobar")[1].split("##")[0]
     assert "Lictor aceptó MUL-006 sin comprobarlos" in section
-    assert "*Ninguno: cada test pendiente del driver se comprobó.*" in _report(tmp_path, [])
+    checked = _report(tmp_path, [_event("lictor.driver.sealed.v1", {"commit": "d" * 40})])
+    assert "*Ninguno: cada test pendiente del driver se comprobó.*" in checked
 
 
 def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> None:
@@ -1680,7 +1682,188 @@ def test_report_warns_of_the_tests_a_single_constant_proves(tmp_path: Path) -> N
     assert "- **NEG-001**: solo con `EMPTY`" in section
     assert "POS-001" not in section
     assert "VIE-001" not in section
-    assert "- *Ninguno.*" in _report(tmp_path, []).split("## Tests que prueba un solo valor")[1]
+    both = _report(tmp_path, [_measured(1, "", replace(last, stubs={"POS-001": _BOTH_CATCH}))])
+    assert _section(both, "Tests que prueba un solo valor") == "- *Ninguno.*"
+
+
+_BOTH_CATCH = StubMeasure({"None": "entonces", "EMPTY": "entonces"}, "probado")
+_UNCHECKED = "Tests aceptados sin comprobar"
+_LONE = "Tests que prueba un solo valor"
+_GIVEN = "Datos de un Dado que no llegan al código"
+_ALL_CHECKED = "- *Ninguno: cada test pendiente del driver se comprobó.*"
+_NOTHING_SEALED = "- *Sin medir: este run no selló ningún driver.*"
+_LONE_UNMEASURED = "- *Sin medir: los impostores de los stubs no corrieron.*"
+_GIVEN_UNMEASURED = (
+    "- *Sin medir: ninguna comprobación del rojo cambió los valores de los Dados{why}.*"
+)
+
+
+def _sealed(stub_impostors: int | None, attempt: int = 1, **kinds: str) -> Event:
+    """A seal of the tests `A`, `B`… with the kind of each."""
+    scenarios = {
+        sid: {"verdict": "accepted" if kind in ("red", "proved") else "to_assert", "kind": kind}
+        for sid, kind in kinds.items()
+    }
+    data: dict[str, object] = {"stub_impostors": stub_impostors, "scenarios": scenarios}
+    return _event("lictor.driver.sealed.v1", {"commit": "d" * 40, "attempt": attempt, **data})
+
+
+# An attempt whose stubs' impostors ran and whose Givens were weighed, both with what to tell.
+_WITH_STUBS = DriverMeasures(
+    red={},
+    stubs={"OLD-1": StubMeasure({"None": "pasa", "EMPTY": "entonces"}, "probado")},
+    given={"OLD-1": GivenFacts(2, (StepValue("un socio", "n", "Ana"),), unjudged=1)},
+)
+_WITHOUT_STUBS = DriverMeasures(red={})
+
+
+def test_what_a_rejected_attempt_measured_says_nothing_of_the_sealed_driver(tmp_path: Path) -> None:
+    """The retry sealed without stubs: its attempt is the one that counts, also after a check of
+    the sealed driver, which measures nothing."""
+    events = [
+        _measured(1, "a", _WITH_STUBS),
+        _measured(2, "b", _WITHOUT_STUBS),
+        _sealed(0, attempt=2, A="red"),
+    ]
+    checked = _event("lictor.driver.checked.v1", {"attempt": 1})
+
+    for journal in (events, [*events, checked]):
+        report = _report(tmp_path, journal)
+        assert "1 test se aceptó solo por su rojo" in _section(report, _UNCHECKED)
+        assert _section(report, _LONE).endswith("\n\n- **A**: solo con el código que había")
+        assert _section(report, _GIVEN) == _GIVEN_UNMEASURED.format(why=": el driver no creó stubs")
+        assert "OLD-1" not in _section(report, _LONE)
+
+
+@pytest.mark.parametrize(
+    ("seal", "unchecked"),
+    [([_sealed(1, attempt=2, A="red")], _ALL_CHECKED), ([], _NOTHING_SEALED)],
+)
+def test_an_attempt_with_stubs_is_told_when_it_is_the_sealed_one_or_none_is(
+    tmp_path: Path, seal: list[Event], unchecked: str
+) -> None:
+    measured = [_measured(1, "a", _WITHOUT_STUBS), _measured(2, "b", _WITH_STUBS)]
+
+    report = _report(tmp_path, [*measured, *seal])
+
+    assert _section(report, _UNCHECKED) == unchecked
+    assert "- **OLD-1**: solo con `EMPTY`" in _section(report, _LONE)
+    assert "- **OLD-1**: el Dado «un socio»" in _section(report, _GIVEN)
+    assert "- *1 de 2 valores de un Dado sin juzgar: " in _section(report, _GIVEN)
+
+
+def test_without_a_seal_the_measures_of_every_attempt_count(tmp_path: Path) -> None:
+    measured = [_measured(1, "a", _WITH_STUBS), _measured(2, "b", _WITHOUT_STUBS)]
+
+    assert "- **OLD-1**: solo con `EMPTY`" in _section(_report(tmp_path, measured), _LONE)
+
+
+def test_a_driver_without_stubs_is_told_as_unmeasured_and_its_tests_named(tmp_path: Path) -> None:
+    """E2: no impostor ran, so the report never says each test was checked."""
+    red = _measured(1, "", DriverMeasures(red={}))
+    sealed = _sealed(0, B="red", A="red", C="proved", D="respecified")
+
+    report = _report(tmp_path, [red, sealed])
+
+    assert _section(report, _UNCHECKED) == (
+        "- *Sin medir: el driver no creó stubs y ningún impostor corrió. 2 tests se aceptaron "
+        "solo por su rojo; están en «Tests que prueba un solo valor».*"
+    )
+    assert _section(report, _LONE) == (
+        "*Su test falló en el rojo contra el código que había, y ningún impostor corrió "
+        "porque el driver no creó stubs: los prueba un solo valor, el de ese código.*\n\n"
+        "- **A**: solo con el código que había\n- **B**: solo con el código que había"
+    )
+    assert _section(report, _GIVEN) == _GIVEN_UNMEASURED.format(why=": el driver no creó stubs")
+    one = _report(tmp_path, [red, _sealed(0, A="red")])
+    assert "1 test se aceptó solo por su rojo; está en «Tests que" in _section(one, _UNCHECKED)
+
+
+@pytest.mark.parametrize(
+    "last", [_sealed(2, attempt=2, A="red"), _sealed(None, attempt=2, A="red")]
+)
+def test_only_the_last_seal_without_stubs_names_the_tests_of_its_red(
+    tmp_path: Path, last: Event
+) -> None:
+    report = _report(tmp_path, [_sealed(0, A="red"), last])
+
+    assert _section(report, _UNCHECKED) == _ALL_CHECKED
+    assert _section(report, _LONE) == _LONE_UNMEASURED
+    assert _section(report, _GIVEN) == _GIVEN_UNMEASURED.format(why="")
+
+
+@pytest.mark.parametrize("events", [[], [_event("lictor.driver.checked.v1", {})]])
+def test_a_run_that_sealed_no_driver_measured_neither_the_stubs_nor_the_givens(
+    tmp_path: Path, events: list[Event]
+) -> None:
+    """O1: a new run over a driver already sealed can't say how its tests were accepted."""
+    report = _report(tmp_path, events)
+
+    assert _section(report, _UNCHECKED) == _NOTHING_SEALED
+    assert _section(report, _LONE) == _LONE_UNMEASURED
+    assert _section(report, _GIVEN) == _GIVEN_UNMEASURED.format(why="")
+
+
+def test_a_run_whose_attempts_were_all_rejected_sealed_none(tmp_path: Path) -> None:
+    rejected = _event("lictor.driver.rejected.v1", {"attempt": 1, "reason": "x", "final": True})
+
+    report = _report(tmp_path, [_measured(1, "a", _WITH_STUBS), rejected])
+
+    assert _section(report, _UNCHECKED) == _NOTHING_SEALED
+    assert "- **OLD-1**: solo con `EMPTY`" in _section(report, _LONE)
+
+
+@pytest.mark.parametrize("why", ["sin_marca", "sin_marca_con_codigo"])
+def test_a_driver_that_marked_no_constant_isnt_why_the_givens_went_unweighed(
+    tmp_path: Path, why: str
+) -> None:
+    """P1: the profile of the driver's own constants never weighs them."""
+    data = {"commit": "d", "stub_impostors": 0, "stub_unchecked": ["A"], "unchecked_why": why}
+
+    report = _report(tmp_path, [_BASIC_START, _event("lictor.driver.sealed.v1", data)])
+
+    assert _section(report, _GIVEN) == _GIVEN_UNMEASURED.format(why="")
+
+
+def test_a_basic_level_without_impostors_says_so_of_its_sealed_driver(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_BASIC_START, _sealed(None, A="red")])
+
+    assert _section(report, _UNCHECKED) == (
+        "- *Este perfil no comprueba los tests del driver: nivel básico.*"
+    )
+    assert _section(report, _LONE) == _LONE_UNMEASURED
+
+
+def test_the_drivers_own_constants_check_the_tests_but_no_stub(tmp_path: Path) -> None:
+    declared = DriverMeasures(red={}, declared={"A": DeclaredMeasure(("falla",), "probado")})
+
+    report = _report(tmp_path, [_BASIC_START, _measured(1, "", declared), _sealed(1, A="red")])
+
+    assert _section(report, _UNCHECKED) == _ALL_CHECKED
+    assert _section(report, _LONE) == _LONE_UNMEASURED
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [
+        DriverMeasures(red={}, stubs={"A": _BOTH_CATCH}),
+        DriverMeasures(red={}, declared={"A": DeclaredMeasure(("falla",), "probado")}),
+    ],
+)
+def test_any_constant_that_ran_checked_the_tests_whatever_the_level_or_the_seal(
+    tmp_path: Path, measures: DriverMeasures
+) -> None:
+    report = _report(tmp_path, [_BASIC_START, _measured(1, "", measures), _sealed(0, A="red")])
+
+    assert _section(report, _UNCHECKED) == _ALL_CHECKED
+
+
+def test_the_givens_weighed_with_none_unused_are_none(tmp_path: Path) -> None:
+    weighed = DriverMeasures(red={}, given={"A": GivenFacts(2)})
+
+    report = _report(tmp_path, [_measured(1, "", weighed), _sealed(1, A="red")])
+
+    assert _section(report, _GIVEN) == "- *Ninguno.*"
 
 
 def test_report_says_which_runs_told_to_be_alone_ran_more(tmp_path: Path) -> None:
@@ -1729,9 +1912,12 @@ def test_report_names_the_given_values_no_code_received(tmp_path: Path) -> None:
     )
     assert "VIE-001" not in section
     assert "PRE-002" not in section
-    assert "2 valores de un Dado sin juzgar" in section
-    empty = _report(tmp_path, []).split("## Datos de un Dado que no llegan al código")[1]
-    assert "- *Ninguno.*" in empty
+    assert section.rstrip().endswith(
+        "- *2 de 6 valores de un Dado sin juzgar: su test hace una llamada con un objeto que la "
+        "traza solo nombra por su clase (no se ejecutó el cambio), el cambio rompió un Dado o "
+        "cortó el test antes de sus llamadas, las llamadas del test cambian solas de una "
+        "ejecución a otra, o la ejecución no dijo nada.*"
+    )
 
 
 def _measured(attempt: int, step: str, measures: DriverMeasures) -> Event:

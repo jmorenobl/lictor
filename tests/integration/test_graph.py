@@ -1001,8 +1001,8 @@ def test_a_run_that_leaves_a_finding_open_exits_0_and_its_last_line_names_it(
 
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert (
-        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
-        in (final["exit_reason"])
+        "Diseño del trabajo: sigue abierto en 1 módulo muerto "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)." in (final["exit_reason"])
     )
     [finished] = [
         json.loads(line)
@@ -1158,7 +1158,7 @@ def test_a_declared_reason_changes_nothing_but_its_own_text(tmp_path: Path) -> N
         }
 
     assert projected(plain, plain_root) == projected(declared, declared_root)
-    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in plain["exit_reason"]
+    assert "Diseño del trabajo: sigue abierto en 1 módulo muerto" in plain["exit_reason"]
     [_, said] = _journal(declared_root, "lictor.scenario.refactored.v1")
     assert said["data"]["outcome"] == "applied"
     assert said["data"]["declared"] == {"M1": "lo carga un plugin por su ruta"}
@@ -1385,8 +1385,8 @@ def test_an_applied_attempt_that_closes_nothing_is_the_last_and_the_run_says_wha
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert executor.calls.count("consolidation") == 1
     assert (
-        "Diseño del trabajo: queda por cerrar 1 módulo muerto (ver report.md)."
-        in (final["exit_reason"])
+        "Diseño del trabajo: sigue abierto en 1 módulo muerto "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)." in (final["exit_reason"])
     )
     [applied] = _journal_data(tmp_path, "lictor.run.consolidated.v1")
     assert (applied["outcome"], applied["stopped"]) == ("applied", "closed_none")
@@ -1485,7 +1485,7 @@ def test_with_the_consolidation_off_the_run_still_says_what_stays_open(tmp_path:
     assert final["exit_code"] == 0, final.get("exit_reason")
     assert "consolidation" not in executor.calls
     assert _journal_data(tmp_path, "lictor.run.consolidated.v1") == []
-    assert "Diseño del trabajo: queda por cerrar 1 módulo muerto" in final["exit_reason"]
+    assert "Diseño del trabajo: sigue abierto en 1 módulo muerto" in final["exit_reason"]
 
 
 # How the consolidation ended, always in the journal (0.38.2, H8 of P7).
