@@ -664,9 +664,12 @@ def test_exports_at_once_each_get_their_own_commit(git_repo: Path, tmp_path: Pat
     base = tmp_path.parent / f"{tmp_path.name}-exports"
     asked = [revs[index % 2] for index in range(16)]
 
+    # Two instances over the one repository: the lock must be the module's, not an instance's.
+    instances = (cli, GitCli(repo_dir=git_repo))
+
     def export(index: int) -> Path:
         dest = base / str(index)
-        cli.export_tree(asked[index].sha, dest)
+        instances[index % 2].export_tree(asked[index].sha, dest)
         return dest
 
     with ThreadPoolExecutor(max_workers=8) as pool:
