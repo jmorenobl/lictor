@@ -198,18 +198,19 @@ uv add --dev pytest pytest-bdd ruff mypy      # las herramientas que usan los co
 ### 1️⃣ Inicializa el proyecto
 
 ```bash
-# Detecta automáticamente el perfil (ej. python-uv@0.5) y crea lictor.json
+# Detecta automáticamente el perfil (ej. python-uv@0.6) y crea lictor.json
 lictor init
 ```
 
 ```text
 Configuración inicializada en 'lictor.json':
-  Perfil: python-uv@0.5
+  Perfil: python-uv@0.6
   Modelo: claude-sonnet-5-5 en cada papel (backend.model.<papel>; otro con --model)
   hints: «Python >=3.14, gestor uv, tests con pytest. El código va en src/<paquete>/.»
     Lo lee el agente en cada llamada: ajústalo a tu proyecto.
   .gitignore: añadidas .lictor/, __pycache__/, *.pyc, .venv/, .pytest_cache/, .mypy_cache/, .ruff_cache/, .coverage, .coverage.*
   Skill de Lictor para Claude Code: .claude/skills/lictor/SKILL.md
+  Skill de Lictor para Claude Code: .claude/skills/lictor-bootstrap/SKILL.md
 Siguiente paso: escribe los escenarios en features/ si aún no están (en Claude Code, la skill de Lictor te ayuda a redactarlos), haz commit y ejecuta `lictor doctor`.
 ```
 
@@ -259,7 +260,7 @@ lictor doctor
 ```
 
 ```text
-✓ Configuración válida: perfil 'python-uv@0.5'
+✓ Configuración válida: perfil 'python-uv@0.6'
 ✓ Repositorio con commits
 ✓ Árbol git limpio
 ✓ Escenarios
@@ -304,7 +305,9 @@ el ejecutable.
 
 `lictor init` instala en `.claude/skills/lictor/SKILL.md` una skill que ayuda a preparar el proyecto, a redactar los escenarios contigo y a leer los resultados. Nunca escribe tests ni código, ni lanza `lictor run`, ni hace commits: los escenarios los decides tú, y te pregunta por los casos que el contrato deja abiertos.
 
-El fichero es solo un esbozo: al cargarse, Claude Code ejecuta `lictor skill --show`, que imprime la skill de la versión instalada, así que al actualizar Lictor la skill se actualiza sola. Commitéalo para que lo tenga todo el equipo: el agente de Lictor no lo carga. Si el esbozo no es el de tu versión, `lictor doctor` lo avisa y `lictor skill` lo restaura. Si no la quieres, usa `lictor init --no-skill`.
+Instala además `lictor-bootstrap`, para empezar un proyecto o adoptar Lictor en uno que ya existe. Decide contigo por dónde se entra en él (`entry_points`), qué servicios necesitan los tests y con qué controles se vigila, escribe una base de pruebas que apruebas tú y no termina hasta que `lictor doctor` no tenga ✗. Tampoco hace commits ni lanza `lictor run`. En un repositorio que aún no tiene `lictor.json`, `lictor skill` instala las dos.
+
+Cada fichero es solo un esbozo: al cargarse, Claude Code ejecuta `lictor skill --show`, que imprime la skill de la versión instalada, así que al actualizar Lictor la skill se actualiza sola. Commitéalo para que lo tenga todo el equipo: el agente de Lictor no lo carga. Si el esbozo no es el de tu versión, `lictor doctor` lo avisa y `lictor skill` lo restaura. Si no la quieres, usa `lictor init --no-skill`.
 
 ### 4️⃣ Ejecuta el ciclo autónomo y consulta el informe
 
@@ -418,8 +421,8 @@ Si tu rama avanzó mientras corría la ejecución, el merge junta las dos: vuelv
 
 | Comando | Opciones | Descripción |
 | :--- | :--- | :--- |
-| `lictor init` | `--profile, -p <nombre>`<br/>`--model, -m <id>`<br/>`--force, -f`<br/>`--no-skill` | Inicializa `lictor.json` en el repositorio detectando el perfil del proyecto (o aplicando el indicado), actualiza `.gitignore` e instala el esbozo de la skill de Lictor para Claude Code (salvo con `--no-skill`). |
-| `lictor skill` | `--show`<br/>`--name <nombre>`<br/>`--part <parte>` | Instala o restaura el esbozo de la skill en `.claude/skills/lictor/SKILL.md`, sin tocar `lictor.json`. Con `--show` imprime la skill completa de la versión instalada, sin escribir nada; `--name` elige la skill (por omisión, `lictor`) y `--part`, una sola de sus partes, si las tiene. |
+| `lictor init` | `--profile, -p <nombre>`<br/>`--model, -m <id>`<br/>`--force, -f`<br/>`--no-skill` | Inicializa `lictor.json` en el repositorio detectando el perfil del proyecto (o aplicando el indicado), actualiza `.gitignore` e instala los esbozos de las skills de Lictor para Claude Code (salvo con `--no-skill`). |
+| `lictor skill` | `--show`<br/>`--name <nombre>`<br/>`--part <parte>` | Instala o restaura los esbozos de las skills en `.claude/skills/lictor/` y `.claude/skills/lictor-bootstrap/`, sin tocar `lictor.json`. Con `--show` imprime la skill completa de la versión instalada, sin escribir nada; `--name` elige la skill (`lictor`, por omisión, o `bootstrap`) y `--part`, una sola de sus partes, si las tiene. |
 | `lictor doctor` | `--json` | Comprueba, sin llamar al agente, lo mismo que `lictor run` al empezar: `lictor.json`, el árbol `git` (en tu checkout, lo sin confirmar es un aviso: no entra en la ejecución), identidad git, ejecutor, directorio temporal privado, que existen los programas de los controles (también los de `"stage": "check"`, que un run no busca) y de la aceptación, y que `verification.prepare` construye el entorno. Avisa (⚠) si hay controles que solo corren en `lictor check`, y si el prompt del driver, en el peor caso, pasa de la mitad del contexto del modelo. Dice con cuánto contexto empezó cada llamada del último run que lo midió, y qué puedes quitar en tu configuración. Lo informa todo, sin parar en el primer fallo; con `--json`, en un solo documento. |
 | `lictor check` | `--level, -l <niveles>`<br/>`--control, -c <id>` (repetible)<br/>`--keep-going` | Verifica como `lictor run`: los controles y la aceptación (`--control acceptance`) en un clon limpio y en el entorno de verificación. Ejecuta también los controles con `"stage": "check"`, que un run deja para aquí, y los marca «(solo en check)». Lo que está sin confirmar se verifica como el commit que resultaría de confirmarlo, fuera de la rama. Para en el primer fallo bloqueante salvo con `--keep-going`. Deja la evidencia en `.lictor/check/`. |
 | `lictor register` | `<ID>...` | Registra en verde escenarios que el código ya cumple y cuyo test ya está en HEAD (ver «Adoptar Lictor en un proyecto existente»); los IDs van repetidos o separados por comas. Ejecuta la aceptación en el entorno de verificación: registra sin preguntar lo que prueba el impostor de la interfaz, y el resto como afirmación tuya, tras explicar lo que afirmas y preguntártelo en tu terminal (sin terminal no afirma nada). Sin test, o con uno que falla o no comprueba el resultado, no registra nada. |
@@ -488,7 +491,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 ```json
 {
   "version": "0.1",
-  "profile": "python-uv@0.5",
+  "profile": "python-uv@0.6",
   "backend": {
     "model": {"driver": "claude-sonnet-5-5", "implement": "claude-sonnet-5-5", "refactor": "claude-sonnet-5-5"}
   },
@@ -500,7 +503,7 @@ El archivo `lictor.json` define el perfil del proyecto, el backend del agente, l
 
 ```json
 {
-  "profile": "python-uv@0.5",
+  "profile": "python-uv@0.6",
   "controls": [
     {"id": "unit", "timeout_s": 900},
     {"id": "types", "enabled": false},
@@ -712,7 +715,7 @@ flowchart TB
 │   │   ├── readers/            # Lectores de informes: JUnit (defusedxml), cobertura y mutación, solo hechos
 │   │   ├── spec/               # Parser oficial de Gherkin (GherkinSource)
 │   │   ├── store/              # Bitácora CloudEvents JSONL y reloj del sistema
-│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.5)
+│   │   └── config/             # Modelos Pydantic, cargador y perfiles (python-uv@0.6)
 │   ├── orchestration/          # Grafo de estados LangGraph y SqliteSaver
 │   ├── prompts/                # Plantillas de prompts del sistema (driver.md, implement.md)
 │   ├── bootstrap.py            # Raíz de composición e inyección de dependencias

@@ -47,7 +47,7 @@ FEATURE = (
 )
 
 CONFIG = {
-    "profile": "python-uv@0.5",
+    "profile": "python-uv@0.6",
     "backend": {"kind": "fake", "model": {"implement": "fake-model-1"}},
     "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
     "acceptance": {"run": "echo test {out}"},

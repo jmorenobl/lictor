@@ -30,7 +30,7 @@ ACCEPTANCE = {"run": "uv run pytest tests/bdd --junitxml {out}", "needs": ["api"
 
 
 def _project(root: Path, **fields: object) -> Path:
-    payload = {"version": "0.1", "profile": "python-uv@0.5", **fields}
+    payload = {"version": "0.1", "profile": "python-uv@0.6", **fields}
     (root / "lictor.json").write_text(json.dumps(payload), encoding="utf-8")
     return root
 

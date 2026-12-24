@@ -21,7 +21,7 @@ from lictor.adapters.config.loader import (
 from lictor.adapters.config.models import Profile, assertion_message
 from lictor.domain.errors import ConfigError, ExitCode
 
-PROFILE = "python-uv@0.5"
+PROFILE = "python-uv@0.6"
 
 
 def _project(root: Path, **fields: object) -> Path:

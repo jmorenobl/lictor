@@ -73,7 +73,7 @@ def harness_detail(harness: ProjectHarness) -> str:
     )
     return (
         "el agente corre con tu arnés (skills, subagentes, plugins, MCP y hooks); Lictor excluye "
-        f"su skill y registra lo que el arnés declara en la primera llamada; {instructions}; "
+        f"sus skills y registra lo que el arnés declara en la primera llamada; {instructions}; "
         f"{ACCOUNT_UNSEEN}; {USER_SETTINGS_UNSEEN}"
     )
 

@@ -162,7 +162,7 @@ def test_what_a_mark_asks_for(marks: set[str], expected: bool) -> None:
 
 
 def test_the_light_project_drops_only_the_controls_it_names(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.5"}
+    written: dict[str, object] = {"profile": "python-uv@0.6"}
     (tmp_path / "lictor.json").write_text(json.dumps(written), encoding="utf-8")
     whole = load_config(tmp_path)
 
@@ -177,7 +177,7 @@ def test_the_light_project_drops_only_the_controls_it_names(tmp_path: Path) -> N
 def test_a_case_that_names_either_of_the_pair_keeps_both(tmp_path: Path, named: str) -> None:
     """ADR-0008: dropping unit alone leaves coverage reading nothing, and that exits 10."""
     written: dict[str, object] = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "controls": [{"id": named, "mode": "block"}],
     }
     (tmp_path / "lictor.json").write_text(json.dumps(light_config(written)), encoding="utf-8")
@@ -191,7 +191,7 @@ def test_a_case_that_names_either_of_the_pair_keeps_both(tmp_path: Path, named: 
 @pytest.mark.parametrize("dropped", ["unit", "coverage"])
 def test_a_case_that_drops_either_of_the_pair_drops_both(tmp_path: Path, dropped: str) -> None:
     written: dict[str, object] = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "controls": [{"id": dropped, "enabled": False}],
     }
     (tmp_path / "lictor.json").write_text(json.dumps(light_config(written)), encoding="utf-8")
@@ -240,7 +240,7 @@ def test_who_keeps_the_consolidation(marks: set[str], expected: bool) -> None:
 
 
 def test_a_case_turns_the_consolidation_off_unless_it_decides_it(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.5", "refactor": {"enabled": True}}
+    written: dict[str, object] = {"profile": "python-uv@0.6", "refactor": {"enabled": True}}
     (tmp_path / "lictor.json").write_text(
         json.dumps(without_consolidation(written)), encoding="utf-8"
     )
@@ -255,7 +255,7 @@ def test_a_case_turns_the_consolidation_off_unless_it_decides_it(tmp_path: Path)
 
 
 def test_a_case_turns_the_refactor_off_unless_it_decides_it(tmp_path: Path) -> None:
-    written: dict[str, object] = {"profile": "python-uv@0.5"}
+    written: dict[str, object] = {"profile": "python-uv@0.6"}
     (tmp_path / "lictor.json").write_text(json.dumps(without_refactor(written)), encoding="utf-8")
     assert load_config(tmp_path).refactor.enabled is False
 

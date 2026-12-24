@@ -50,7 +50,7 @@ def _python_project(root: Path) -> Path:
 
 def _with_controls(tmp_path: Path, controls: list[dict[str, object]]) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.5", "controls": controls}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.6", "controls": controls}), "utf-8")
     return path
 
 
@@ -103,7 +103,7 @@ def test_a_lictor_json_of_0_2_0_is_refused_and_says_what_to_remove(tmp_path: Pat
 
     data["backend"]["model"] = {"implement": data["backend"]["model"]}
     copied.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.5"):
+    with pytest.raises(ConfigError, match=r"python-uv@0\.1 ya no existe: usa python-uv@0\.6"):
         load_config(copied)
 
 
@@ -395,7 +395,7 @@ def test_a_limit_goes_with_a_complexity_report_and_nothing_else(
 
 def _with_api(tmp_path: Path, api: object) -> Path:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.5", "api": api}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.6", "api": api}), "utf-8")
     return path
 
 
@@ -439,7 +439,7 @@ def test_a_base_of_the_api_without_an_api_control_is_refused(tmp_path: Path) -> 
     still stop a run."""
     path = tmp_path / "lictor.json"
     payload = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "api": {"base": "origin/main"},
         "controls": [{"id": "api", "enabled": False}],
     }
@@ -487,7 +487,7 @@ def test_writing_the_default_driver_keeps_the_fingerprint(tmp_path: Path) -> Non
 
 def test_lictor_json_cant_write_which_controls_write_driver(tmp_path: Path) -> None:
     path = tmp_path / "lictor.json"
-    path.write_text(json.dumps({"profile": "python-uv@0.5", "driver_written": ["x"]}), "utf-8")
+    path.write_text(json.dumps({"profile": "python-uv@0.6", "driver_written": ["x"]}), "utf-8")
 
     with pytest.raises(ConfigError, match="driver_written"):
         load_config(path)
