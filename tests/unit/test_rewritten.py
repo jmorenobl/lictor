@@ -299,3 +299,93 @@ def test_several_owners_of_the_conflict_take_the_plural() -> None:
         "de A, B, con los que el driver declaró el conflicto"
     )
     assert "  - A, B: con los que el driver declaró el conflicto" in rewrites.section_lines()
+
+
+_HAND = "7" * 40  # a commit by hand, before the base
+_MERGE = "3" * 40
+
+
+def _asked(owners: dict[str, tuple[str, ...]] | None) -> Provenance:
+    return Provenance(frozenset({_GREEN}), frozenset({_WORK}), _DRIVER_SUBJECT, _BASE, None, owners)
+
+
+def test_the_commits_before_the_base_without_a_scenario_are_named_once_in_order() -> None:
+    """E20: a commit by hand or a merge names no scenario; the driver's and the work's aren't it."""
+    origins = [
+        LineOrigin("a.py", 1, _HAND, "fix: a mano"),
+        _origin("a.py", 2, _EARLIER),
+        LineOrigin("a.py", 3, _MERGE, "Merge x"),
+        LineOrigin("b.py", 1, _HAND, "fix: a mano"),
+        _origin("b.py", 2, _OLD_DRIVER),
+        _origin("b.py", 3, _WORK),
+        _origin("b.py", 4, _GREEN),
+    ]
+
+    found = rewritten(origins, _asked({_EARLIER: ("ORG-002",)}))
+
+    assert found.owners == ("ORG-002",)
+    assert found.unowned == ((_HAND, "fix: a mano"), (_MERGE, "Merge x"))
+    assert found.record()["unowned"] == [[_HAND, "fix: a mano"], [_MERGE, "Merge x"]]
+    assert "unowned_more" not in found.record()
+    assert Rewritten.of(found.record()) == found
+    assert found.owners_text() == ", de ORG-002 y de 2 commits sin escenario"
+
+
+def test_only_where_the_owners_were_asked_a_commit_has_none() -> None:
+    """A refactor asks nobody's scenarios: it can't say that a commit names none."""
+    origins = [LineOrigin("a.py", 1, _HAND, "fix: a mano")]
+
+    unasked, asked = rewritten(origins, _asked(None)), rewritten(origins, _asked({}))
+
+    assert (unasked.owners, unasked.unowned, unasked.owners_text()) == ((), (), "")
+    assert "unowned" not in unasked.record()
+    assert asked.unowned == ((_HAND, "fix: a mano"),)
+    assert asked.owners_text() == ", de 1 commit sin escenario"
+
+
+def test_the_record_names_the_first_twenty_commits_and_counts_the_rest() -> None:
+    commits = tuple((f"{n:040d}", f"c{n}") for n in range(22))
+    prior = {"a.py": (LineSpan(1, 22),)}
+    twenty = Rewritten(prior=prior, base=_BASE, unowned=commits[:20])
+    many = Rewritten(prior=prior, base=_BASE, unowned=commits)
+
+    read = Rewritten.of(many.record())
+
+    assert "unowned_more" not in twenty.record()
+    assert (read.unowned, read.unowned_more) == (commits[:20], 2)
+    assert Rewritten.of(read.record()) == read
+    assert read.owners_text() == many.owners_text() == ", de 22 commits sin escenario"
+    assert read.unowned_text().endswith("`000000000000` «c19» y 2 más")
+
+
+def test_commits_without_a_scenario_that_cant_be_read_are_none() -> None:
+    record = Rewritten(
+        prior={"a.py": (LineSpan(1, 1),)}, base=_BASE, unowned=((_HAND, "x"),)
+    ).record()
+    broken: list[dict[str, object]] = [
+        {"unowned": "x"},
+        {"unowned": [[_HAND, "x"], [_MERGE]], "unowned_more": 2},
+        {"unowned": [[_HAND, 3]]},
+        {"unowned_more": "2"},
+    ]
+
+    for change in broken:
+        found = Rewritten.of({**record, **change})
+        assert (found.unowned, found.unowned_more) == ((), 0)
+        assert found.prior == {"a.py": (LineSpan(1, 1),)}
+
+
+def test_the_report_names_the_commits_without_a_scenario_after_the_owners() -> None:
+    found = Rewritten(
+        prior={"a.py": (LineSpan(1, 1),)},
+        base=_BASE,
+        owners=("ORG-002",),
+        unowned=((_HAND, "fix: a mano"), (_MERGE, "Merge x")),
+    )
+    rewrites = GreenRewrites()
+    rewrites.green("ORG-009", {"commit": "c" * 40, "rewritten": found.record()})
+
+    assert rewrites.section_lines()[2:] == [
+        "  - Lo escribieron por última vez: ORG-002 (de cada línea solo se sabe su último commit)",
+        "  - Y commits sin escenario: `777777777777` «fix: a mano»; `333333333333` «Merge x»",
+    ]

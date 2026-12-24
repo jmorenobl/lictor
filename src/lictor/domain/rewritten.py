@@ -26,6 +26,8 @@ from lictor.domain.line_span import LineSpan
 DRIVER_COMMIT_MESSAGE = "chore(lictor): driver de aceptación"
 
 _SHORT_SHA: Final = 12
+# The commits without a scenario a record names; the rest are counted.
+_MAX_UNOWNED: Final = 20
 
 
 @dataclass(frozen=True)
@@ -49,8 +51,9 @@ class Provenance:
     base: str  # where the run started, or where it left `api.base`
     ref: str | None = None  # `api.base`, when the base is where the work will be integrated
     # The scenarios of each commit, by its `Scenario:` trailer, or its refactor's (0.32.0): only
-    # to name who wrote the lines before the base, never to judge them.
-    owners: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # to name who wrote the lines before the base, never to judge them. None when nobody asked, as
+    # a refactor: a commit missing from a map, even an empty one, has no scenario (0.38.3).
+    owners: Mapping[str, tuple[str, ...]] | None = None
 
 
 type Spans = Mapping[str, tuple[LineSpan, ...]]
@@ -77,6 +80,11 @@ class Rewritten:
     # Why its lines couldn't be read, as git failing (M3 of the code review of 0.32.0): it only
     # tells, so the step it tells of stands, and says it couldn't.
     unread: str = ""
+    # The commits of the lines before the base that name no scenario, as `(commit, subject)` in
+    # the order found (0.38.3): by hand or a merge, Lictor can't tell which. `unowned_more` counts
+    # those a record left out.
+    unowned: tuple[tuple[str, str], ...] = ()
+    unowned_more: int = 0
 
     @property
     def empty(self) -> bool:
@@ -128,8 +136,18 @@ class Rewritten:
         return "; ".join(side for side in sides if side)
 
     def owners_text(self) -> str:
-        """Whose that code was, by the scenarios of the commits that last wrote it."""
-        return f", de {', '.join(self.owners)}" if self.owners else ""
+        """Whose that code was, by the scenarios of the commits that last wrote it, and how many
+        of those commits name none."""
+        count = len(self.unowned) + self.unowned_more
+        commits = f"de {count} {'commit' if count == 1 else 'commits'} sin escenario"
+        named = [f"de {', '.join(self.owners)}"] if self.owners else []
+        told = [*named, commits] if count else named
+        return f", {' y '.join(told)}" if told else ""
+
+    def unowned_text(self) -> str:
+        """The commits without a scenario, each with its subject, as `report.md` says them."""
+        told = "; ".join(f"`{commit[:_SHORT_SHA]}` «{subject}»" for commit, subject in self.unowned)
+        return f"{told} y {self.unowned_more} más" if self.unowned_more else told
 
     def _prior_driver_text(self) -> str:
         if self.ref is not None:
@@ -156,7 +174,16 @@ class Rewritten:
         }
         if self.owners:
             found["owners"] = list(self.owners)
+        found.update(self._unowned_record())
         return {**found, "unread": self.unread} if self.unread else found
+
+    def _unowned_record(self) -> dict[str, object]:
+        """The first commits without a scenario, and how many more there were."""
+        if not self.unowned:
+            return {}
+        kept = [list(entry) for entry in self.unowned[:_MAX_UNOWNED]]
+        more = len(self.unowned) - len(kept) + self.unowned_more
+        return {"unowned": kept, **({"unowned_more": more} if more else {})}
 
     @staticmethod
     def of(value: object) -> "Rewritten":
@@ -171,7 +198,15 @@ class Rewritten:
         if prior is None or prior_driver is None or driver is None or work is None:
             return NOTHING_REWRITTEN
         return Rewritten(
-            prior, driver, prior_driver, work, base, ref, _owners(value), _unread(value)
+            prior,
+            driver,
+            prior_driver,
+            work,
+            base,
+            ref,
+            _owners(value),
+            _unread(value),
+            *_unowned(value),
         )
 
 
@@ -179,6 +214,26 @@ def _owners(value: Mapping[str, object]) -> tuple[str, ...]:
     """The owners a record names; a record from before 0.32.0 names none."""
     owners = value.get("owners", [])
     return tuple(o for o in owners if isinstance(o, str)) if isinstance(owners, list) else ()
+
+
+def _unowned(value: Mapping[str, object]) -> tuple[tuple[tuple[str, str], ...], int]:
+    """The commits without a scenario a record names, and how many more; a record without them,
+    or with one that can't be read, has none."""
+    raw, more = value.get("unowned"), value.get("unowned_more", 0)
+    if not isinstance(raw, list):
+        return (), 0
+    found = [_commit_or_none(item) for item in raw]
+    if None in found or not isinstance(more, int):
+        return (), 0
+    return tuple(entry for entry in found if entry is not None), more
+
+
+def _commit_or_none(item: object) -> tuple[str, str] | None:
+    match item:
+        case [str(commit), str(subject)]:
+            return commit, subject
+        case _:
+            return None
 
 
 def _unread(value: Mapping[str, object]) -> str:
@@ -227,14 +282,19 @@ def rewritten(origins: Sequence[LineOrigin], provenance: Provenance) -> Rewritte
         "driver": {},
         "work": {},
     }
+    asked = provenance.owners
     owners: list[str] = []
+    unowned: dict[str, str] = {}
     for origin in origins:
         side = _side(origin, provenance)
         if side is None:
             continue
         sides[side].setdefault(origin.path, []).append(origin.line)
-        if side == "prior":
-            owners.extend(o for o in provenance.owners.get(origin.commit, ()) if o not in owners)
+        if side == "prior" and asked is not None:
+            scenarios = asked.get(origin.commit, ())
+            owners.extend(o for o in scenarios if o not in owners)
+            if not scenarios:
+                unowned.setdefault(origin.commit, origin.subject)
     return Rewritten(
         prior=_as_spans(sides["prior"]),
         driver=_as_spans(sides["driver"]),
@@ -243,6 +303,7 @@ def rewritten(origins: Sequence[LineOrigin], provenance: Provenance) -> Rewritte
         base=provenance.base,
         ref=provenance.ref,
         owners=tuple(owners),
+        unowned=tuple(unowned.items()),
     )
 
 
@@ -338,6 +399,8 @@ class GreenRewrites:
                     f"  - Lo escribieron por última vez: {', '.join(found.owners)} (de cada línea "
                     "solo se sabe su último commit)"
                 )
+            if found.unowned:
+                lines.append(f"  - Y commits sin escenario: {found.unowned_text()}")
             if named:
                 lines.append(
                     f"  - {', '.join(named)}: {_with_which(named)} el driver declaró el conflicto"
