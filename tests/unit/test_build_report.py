@@ -3377,6 +3377,7 @@ def test_report_counts_the_asserted_whose_test_calls_no_code(tmp_path: Path) -> 
     kinds = {
         "INS-003": "interface_final:fuera_del_proceso",
         "INS-005": "interface_final:pasa_con_otro_valor",
+        "INS-007": "interface_final:fuera_del_proceso",
         "INS-001": "respecified",
     }
 
@@ -3389,7 +3390,7 @@ def test_report_counts_the_asserted_whose_test_calls_no_code(tmp_path: Path) -> 
 
     line = "- **Afirmados sin que su test llame al código desde sus pasos**: "
     assert (
-        f"{line}2 (INS-003, INS-005); de ellos, con un test que sigue pasando con otros valores: "
-        "1\n"
-    ) in asserted("INS-003", "INS-005", "INS-001", "INS-003")
+        f"{line}3 (INS-003, INS-005, INS-007); de ellos, con un test que sigue pasando "
+        "con otros valores: 1\n"
+    ) in asserted("INS-003", "INS-005", "INS-007", "INS-001", "INS-003")
     assert line not in asserted("INS-001")

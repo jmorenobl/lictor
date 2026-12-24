@@ -618,9 +618,12 @@ def test_what_lictor_saw_of_what_a_person_asserts_is_kept_in_memory(tmp_path: Pa
         "fuera_del_proceso", "sin_valores", left=(Departure("when", "launch", "kubectl"),)
     )
     proofs = {"IVA-001": outside, "IVA-002": InterfaceProof("sobrevive", "cero")}
-    interface.prove.return_value = InterfaceRuns(proofs, {}, {})
 
-    interface.service_uses = [ServiceUse("instancia", probes=2)]
+    def prove(*_args: Any) -> InterfaceRuns:
+        interface.service_uses = [ServiceUse("instancia", probes=2)]
+        return InterfaceRuns(proofs, {}, {})
+
+    interface.prove.side_effect = prove
 
     probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new"})
 
