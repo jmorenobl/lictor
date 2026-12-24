@@ -903,8 +903,17 @@ def _base_path_problem(path: str, paths: PathsConfig, forbidden: Sequence[str]) 
 
     The driver's paths are usually protected too, from the implementer: the driver writes them.
     """
-    if any(path_within(path, (own,)) or path_within(own, (path,)) for own in paths.driver):
-        return f"'{path}' es de la base de pruebas y la escribe el driver: sácala de `paths.driver`"
+    for own in paths.driver:
+        if path_within(path, (own,)):
+            return (
+                f"'{path}' es de la base de pruebas y está en '{own}', que escribe el driver: "
+                "lleva la base a una carpeta propia"
+            )
+        if path_within(own, (path,)):
+            return (
+                f"'{path}' es de la base de pruebas y contiene '{own}', que escribe el driver: da "
+                f"a la base una carpeta propia, como '{PurePosixPath(own).parent / 'base'}'"
+            )
     if path_within(path, paths.protected) or forbidden_paths([path], forbidden):
         return None
     return (

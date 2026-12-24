@@ -108,18 +108,58 @@ def test_a_point_says_where_it_runs_and_only_once(tmp_path: Path, point: object)
 @pytest.mark.parametrize(
     "change",
     [
-        {"id": "CLI"},
-        {"id": "a" * 33},
+        {"id": 1},
         {"form": "libreria"},
-        {"enters": "app.main"},
-        {"enters": "app.main:"},
-        {"enters": "app.main:main()"},
+        {"enters": 1},
         {"how": "x" * 1001},
         {"otra": 1},
     ],
 )
 def test_a_point_out_of_its_shape_does_not_load(tmp_path: Path, change: dict[str, object]) -> None:
     assert _refusal(_project(tmp_path, entry_points=[{**CLI, **change}]))
+
+
+@pytest.mark.parametrize("entry", ["CLI", "a" * 33, "", "1a", "cli\n"])
+def test_an_id_out_of_its_shape_says_how_it_is_written(tmp_path: Path, entry: str) -> None:
+    refusal = _refusal(_project(tmp_path, entry_points=[{**CLI, "id": entry}]))
+
+    assert refusal.endswith(
+        f"El id '{entry}' de un punto de entrada debe empezar por minúscula y llevar solo "
+        "minúsculas, cifras, '-' y '_', hasta 32 caracteres"
+    )
+    assert "pattern" not in refusal
+
+
+@pytest.mark.parametrize(
+    ("enters", "example"),
+    [
+        ("encina_cli.main.main", ", como 'encina_cli.main:main'"),
+        ("main", ""),
+        ("app.main:", ""),
+        ("app.main:main()", ""),
+        ("app..main:main", ""),
+        ("app.main:main.", ""),
+        ("app.main:Client..get", ""),
+    ],
+)
+def test_an_enters_out_of_its_shape_says_how_it_is_written(
+    tmp_path: Path, enters: str, example: str
+) -> None:
+    refusal = _refusal(_project(tmp_path, entry_points=[{**CLI, "enters": enters}]))
+
+    assert refusal.endswith(
+        f"El punto de entrada 'cli' tiene `enters` '{enters}': se escribe módulo:nombre{example}"
+    )
+    assert "pattern" not in refusal
+
+
+def test_a_method_of_a_library_is_an_enters(tmp_path: Path) -> None:
+    point = {**CLI, "enters": "django.test.client:Client.request"}
+    config = load_config(_project(tmp_path, entry_points=[point]))
+
+    assert domain_entry_points(config)[0].enters == EntryTarget(
+        "django.test.client", "Client.request"
+    )
 
 
 @pytest.mark.parametrize("form", ["cli", "http", "worker", "ui", "mcp"])
@@ -137,6 +177,24 @@ def test_a_literal_is_kept_in_nfc_and_has_three_characters_there(tmp_path: Path)
     short = unicodedata.normalize("NFD", "ló")
     refusal = _refusal(_project(tmp_path, entry_points=[{**CLI, "named_by": [short]}]))
     assert "El literal 'ló' de 'cli' tiene menos de 3 caracteres" in refusal
+
+
+@pytest.mark.parametrize("literal", ["    ", " a ", " ab"])
+def test_the_spaces_at_its_ends_do_not_make_a_literal_long_enough(
+    tmp_path: Path, literal: str
+) -> None:
+    refusal = _refusal(_project(tmp_path, entry_points=[{**CLI, "named_by": [literal]}]))
+
+    assert (
+        f"El literal '{literal}' de 'cli' tiene menos de 3 caracteres sin contar los espacios de "
+        "los extremos" in refusal
+    )
+
+
+def test_a_literal_keeps_the_spaces_it_was_written_with(tmp_path: Path) -> None:
+    config = load_config(_project(tmp_path, entry_points=[{**CLI, "named_by": [" /v1/ "]}]))
+
+    assert domain_entry_points(config)[0].named_by == (" /v1/ ",)
 
 
 def test_a_literal_is_repeated_in_two_points_and_never_in_one(tmp_path: Path) -> None:
@@ -208,25 +266,39 @@ def test_the_control_of_the_base_runs_leaves_a_junit_and_blocks_a_run(
     assert _refusal(root) == f"La base de pruebas nombra el control '{control}', que {why}"
 
 
-@pytest.mark.parametrize("path", ["tests/otra", "src/base", "tests"])
+@pytest.mark.parametrize("path", ["tests/otra", "src/base"])
 def test_the_base_is_out_of_the_agents_reach(tmp_path: Path, path: str) -> None:
     refusal = _refusal(_with_base(tmp_path, {**BASE, "paths": ["tests/base", path]}))
 
-    assert path in refusal
-    if path != "tests":  # `tests` holds the driver's folder, which is told first
-        assert refusal == (
-            f"'{path}' es de la base de pruebas y el agente puede escribirla: añádela a "
-            "`paths.protected`"
-        )
+    assert refusal == (
+        f"'{path}' es de la base de pruebas y el agente puede escribirla: añádela a "
+        "`paths.protected`"
+    )
 
 
-@pytest.mark.parametrize("path", ["tests/acceptance", "tests/acceptance/base", "tests"])
+INSIDE = "está en 'tests/acceptance/', que escribe el driver: lleva la base a una carpeta propia"
+AROUND = (
+    "contiene 'tests/acceptance/', que escribe el driver: da a la base una carpeta propia, como "
+    "'tests/base'"
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "why"),
+    [
+        ("tests/acceptance", INSIDE),
+        ("tests/acceptance/base", INSIDE),
+        ("tests", AROUND),
+        (".", AROUND),
+    ],
+)
 def test_the_base_is_out_of_the_drivers_reach_though_the_profile_protects_it(
-    tmp_path: Path, path: str
+    tmp_path: Path, path: str, why: str
 ) -> None:
-    """The profile protects the driver's folder from the implementer; the driver writes it."""
+    """The profile protects the driver's folder from the implementer; the driver writes it. The
+    remedy is never to take it out of `paths.driver`: the project would have no driver."""
     assert _refusal(_with_base(tmp_path, {**BASE, "paths": [path]})) == (
-        f"'{path}' es de la base de pruebas y la escribe el driver: sácala de `paths.driver`"
+        f"'{path}' es de la base de pruebas y {why}"
     )
 
 
