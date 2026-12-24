@@ -2615,6 +2615,8 @@ def test_check_red_a_connection_to_a_port_lictor_gave_names_its_service(
             timeout_s: int | None = None,
             env: dict[str, str] | None = None,
         ) -> CommandOutput:
+            if json.loads((env or {}).get("LICTOR_IMPOSTOR", "{}")).get("mode") != "control":
+                return super().run(cmd, cwd, timeout_s, env)
             port = (env or {})["LICTOR_SERVICE_DB_PORT_SQL"]
             ports.append(port)
             listed = html.escape(json.dumps([["when", "connect", place.format(port=port)]]))
@@ -2640,8 +2642,8 @@ def test_check_red_a_connection_to_a_port_lictor_gave_names_its_service(
 
     assert result.to_assert == ("IVA-002",)
     [kept] = tmp_path.rglob("to_assert.txt")
-    text = kept.read_text(encoding="utf-8")
-    assert any(told.format(port=port) in text for port in ports), text
+    [port] = ports
+    assert told.format(port=port) in kept.read_text(encoding="utf-8")
 
 
 def test_check_red_an_impostor_run_that_crashed_proves_nothing(tmp_path: Path) -> None:

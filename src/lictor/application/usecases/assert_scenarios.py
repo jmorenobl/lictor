@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.batches import RedBatches
-from lictor.application.entry_check import EntryCheck, Observation, observation, observes
+from lictor.application.entry_check import EntryCheck, observation, observes
 from lictor.application.events import new_event
 from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
@@ -434,12 +434,11 @@ class AssertScenarios:
         """What the control showed of the entry points each test's scenario names; with nothing
         it can observe, only which ones it names, which the declaration alone tells."""
         points = self.acceptance.entry_points
-        watched = observes(impostor, points)
-        if self.spec_source is None or not (watched or any(not p.in_process for p in points)):
+        outside = any(not point.in_process for point in points)
+        if self.spec_source is None or not (outside or observes(impostor, points)):
             return {}
-        seen = observation(control) if watched else Observation()
         steps = self.spec_source.steps(self.project_root / "features")
-        return EntryCheck(self.interface, steps, points).judged(seen, ids)
+        return EntryCheck(self.interface, steps, points).judged(observation(control), ids)
 
     def commit_proved(
         self, probe: AssertionProbe, ids: Sequence[str], run_id: str, moment: Moment
