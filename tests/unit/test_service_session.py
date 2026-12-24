@@ -20,7 +20,7 @@ from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.errors import AbandonedError
 from lictor.domain.model import CommandOutput
 from lictor.domain.services import Consumer, Service, ServiceDown, ServiceUse
-from tests.environments import PlainEnvironment
+from tests.environments import APP, OutsideApp, PlainEnvironment
 
 API = Service("api", "serve {port.http}", "ready {port.http}", ports=("http",))
 API_RESET = Service(
@@ -419,3 +419,85 @@ def test_a_ready_that_fails_with_a_cancel_unset_waits_by_the_event(tmp_path: Pat
         gate.before("db")
 
     assert [call["cmd"] for call in runner.calls] == [["ready", "40000"], ["ready", "40000"]]
+
+
+# --- 0.39.0 (ADR-0031): what Lictor doesn't start is asked before and after, and never touched.
+
+APP_PLAN = [Consumer("unit", ("app",)), Consumer(ACCEPTANCE_ID, ("app",))]
+
+
+def test_an_external_service_is_asked_before_and_after_each_command_and_never_started(
+    tmp_path: Path,
+) -> None:
+    app = OutsideApp(FakeRunner())
+    env = PlainEnvironment(app, services=(APP,))
+
+    told = _run_plan(env, tmp_path, APP_PLAN)
+
+    assert told == [{}, None, {}, None]
+    assert app.probes == [True] * 4
+    assert env.host.calls == []
+    assert env.sessions[0].uses == (ServiceUse("app", probes=4),)
+    assert (tmp_path / "step" / "services" / "app.ready.log").is_file()
+
+
+def test_one_that_never_answered_is_told_as_such_and_starts_nothing(tmp_path: Path) -> None:
+    app = OutsideApp(FakeRunner())
+    app.up = False
+    env = PlainEnvironment(app, services=(API, APP))
+
+    with env.services(tmp_path, [Consumer("int", ("api", "app"))], tmp_path) as gate:
+        down = gate.before("int")
+
+    assert isinstance(down, ServiceDown)
+    assert (down.service, down.external, down.answered, down.after) == ("app", True, False, False)
+    assert "no terminó con 0 en 1 s" in down.reason
+    assert "rechazada" in down.reason
+    assert env.host.calls == []
+    (use,) = env.sessions[0].uses
+    assert (use.probes, use.unanswered, use.probe_ms) == (1, 1, 1000)
+
+
+def test_one_that_goes_silent_says_after_which_command(tmp_path: Path) -> None:
+    app = OutsideApp(FakeRunner(), falls=lambda cmd: cmd[0] == "unit")
+    env = PlainEnvironment(app, services=(APP,))
+
+    with env.services(tmp_path, APP_PLAN, tmp_path) as gate:
+        assert gate.before("unit") == {}
+        env.run(["unit"], tmp_path, 1)
+        after = gate.after("unit")
+        before_next = gate.before(ACCEPTANCE_ID)
+
+    assert isinstance(after, ServiceDown)
+    assert (after.answered, after.order, after.after) == (True, "unit", True)
+    assert isinstance(before_next, ServiceDown)
+    assert (before_next.answered, before_next.order, before_next.after) == (True, "unit", False)
+
+
+def test_a_silent_external_service_goes_before_one_of_lictors_that_died(tmp_path: Path) -> None:
+    app = OutsideApp(FakeRunner(), falls=lambda _cmd: True)
+    env = PlainEnvironment(app, services=(API_RESET, APP))
+    env.host.dies_first["api"] = 1
+
+    with env.services(tmp_path, [Consumer("int", ("api", "app"))], tmp_path) as gate:
+        gate.before("int")
+        env.run(["int"], tmp_path, 1)
+        down = gate.after("int")
+
+    assert isinstance(down, ServiceDown)
+    assert down.service == "app"
+    assert env.host.running == 0
+
+
+def test_an_abandoned_probe_leaves_by_abandoned(tmp_path: Path) -> None:
+    app = OutsideApp(FakeRunner())
+    env = PlainEnvironment(app, services=(APP,))
+    cancel = threading.Event()
+    cancel.set()
+
+    with (
+        pytest.raises(AbandonedError),
+        env.services(tmp_path, APP_PLAN, tmp_path, cancel=cancel) as gate,
+    ):
+        gate.before("unit")
+    assert env.cancels == [cancel]

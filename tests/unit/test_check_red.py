@@ -1,6 +1,8 @@
 import contextlib
 import html
+import itertools
 import json
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -40,6 +42,7 @@ from lictor.domain.declared_conflict import (
 )
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.errors import DriverError, EnvironmentUnavailableError
+from lictor.domain.external_service import Unanswered
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     Candidate,
@@ -53,6 +56,7 @@ from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitRepo
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
 from lictor.domain.services import Service
+from tests.environments import APP, OutsideApp
 from tests.readers import all_readers
 
 
@@ -4254,3 +4258,132 @@ def test_a_red_that_needs_no_service_records_what_it_did_without_any(tmp_path: P
 
 # What the machine took, the logs' hashes, and a commit that is each case's own double.
 _TIMED = ("duration_ms", "phases", "evidence", "commit")
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+
+
+def _outside(use_case: CheckRed, silent_after: int | None = None) -> OutsideApp:
+    """Give the use case's environment the service `app`, which the run number `silent_after`
+    of the acceptance takes down."""
+    environment = use_case.environment
+    environment.spec = replace(environment.spec, services=ServiceHosting((APP,)))
+    runs = itertools.count(1)
+    app = OutsideApp(environment.runner, lambda _cmd: next(runs) == silent_after)
+    environment.runner = app
+    return app
+
+
+def _outside_check(tmp_path: Path, **overrides: Any) -> Any:
+    fields = {"acceptance_needs": ("app",), "tree": "driver-tree", **overrides}
+    return _impostor_check(tmp_path, _caught_by_a_constant_each(), **fields)
+
+
+def test_a_driver_sealed_with_a_service_from_outside_says_so(tmp_path: Path) -> None:
+    use_case, request, event_log, spec_source, _ = _outside_check(tmp_path)
+    app = _outside(use_case)
+
+    assert use_case.execute(request).ok is True
+
+    spec_source.write_seal.assert_called_once()
+    assert app.probes == [True] * 6  # before and after the red and each constant
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert measured.data["external"] == ["app"]
+    assert measured.data["services"]["app"]["probes"] == 6
+
+
+def test_a_red_whose_service_never_answered_pauses_and_rejects_nothing(tmp_path: Path) -> None:
+    use_case, request, event_log, spec_source, runner = _outside_check(tmp_path)
+    _outside(use_case).up = False
+
+    result = use_case.execute(replace(request, unanswered=Unanswered("app", "driver-tree")))
+
+    assert (result.ok, result.failed_at) == (False, "external_service")
+    assert result.external_pause is not None
+    assert result.external_pause.remember is None
+    assert runner.paths == []
+    assert _events(event_log, "lictor.driver.rejected.v1") == []
+    spec_source.write_seal.assert_not_called()
+
+
+@pytest.mark.parametrize("run", [1, 2])
+def test_a_driver_that_leaves_it_silent_twice_pays_its_attempt(tmp_path: Path, run: int) -> None:
+    use_case, request, event_log, _, _ = _outside_check(tmp_path)
+    _outside(use_case, silent_after=run)
+    first = use_case.execute(request)
+    assert first.external_pause is not None
+    remembered = first.external_pause.remember
+    assert remembered == Unanswered("app", "driver-tree")
+    assert _events(event_log, "lictor.driver.rejected.v1") == []
+
+    (tmp_path / "2").mkdir()
+    use_case, request, event_log, _, _ = _outside_check(tmp_path / "2")
+    _outside(use_case, silent_after=run)
+    second = use_case.execute(replace(request, unanswered=remembered))
+
+    assert (second.ok, second.external_pause) == (False, None)
+    assert "dos veces con este mismo intento" in (second.last_error or "")
+    assert _rejection(event_log).data["reason"] == "servicio"
+
+
+def test_heads_driver_never_pays_for_a_silent_service(tmp_path: Path) -> None:
+    use_case, request, _, _, _ = _outside_check(tmp_path, driver_fresh=False)
+    _outside(use_case, silent_after=1)
+
+    result = use_case.execute(replace(request, unanswered=Unanswered("app", "driver-tree")))
+
+    assert result.external_pause is not None
+    assert result.external_pause.remember == Unanswered("app", "")
+
+
+class _FallsBetween(OutsideApp):
+    """Two runs at once: once the red ended, the first of them hears the service and takes it
+    down, and the other asks only then."""
+
+    def __init__(self, inner: CommandRunner) -> None:
+        super().__init__(inner)
+        self.suites = 0
+        self.asked = 0
+        self.fell = threading.Event()
+        self.lock = threading.Lock()
+
+    def run(self, cmd: Sequence[str], *args: Any, **kwargs: Any) -> CommandOutput:
+        if cmd[0] != self.READY:
+            output = super().run(cmd, *args, **kwargs)
+            with self.lock:
+                self.suites += 1
+                if self.suites > 1:
+                    self.up = False
+                    self.fell.set()
+            return output
+        with self.lock:
+            self.asked += 1
+            first = self.asked <= 3  # before and after the red, and before the first of the two
+        if not first:
+            assert self.fell.wait(10)
+        return super().run(cmd, *args, **kwargs)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_of_two_runs_at_once_the_one_that_saw_it_fall_decides(tmp_path: Path, again: bool) -> None:
+    """P3-1: one says `remember` and the other, which found it down, `pause`. With `pause` the
+    driver that takes it down would never pay."""
+    use_case, request, event_log, _, _, _ = _interface_check(
+        tmp_path, _proved_reports(), acceptance_needs=("app",)
+    )
+    use_case.interface.batches = RedBatches(3, cpus=8)
+    environment = use_case.environment
+    environment.spec = replace(environment.spec, services=ServiceHosting((APP,)))
+    app = _FallsBetween(environment.runner)
+    environment.runner = app
+    seen = Unanswered("app", "driver-tree")
+
+    result = use_case.execute(replace(request, unanswered=seen if again else None))
+
+    assert app.probes.count(True) == 3
+    assert app.suites == 2, "the others never ran"
+    if again:
+        assert _rejection(event_log).data["reason"] == "servicio"
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen

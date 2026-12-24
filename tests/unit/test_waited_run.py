@@ -16,7 +16,7 @@ from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import DUE_VARIABLE, HELD_FAILED, WaitingTest, WaitRules
 from lictor.domain.services import Service, ServiceUse
 from lictor.domain.waited_proof import SUITE_CRASHED, WaitedRequest
-from tests.environments import PlainEnvironment
+from tests.environments import APP, OutsideApp, PlainEnvironment
 from tests.readers import all_readers
 
 GIT = shutil.which("git") or "git"
@@ -329,3 +329,20 @@ def test_a_state_a_pass_changed_tells_its_uses_too(repo: Path) -> None:
 
     assert outcome.failed_at == "L0-estado"
     assert outcome.services == (ServiceUse("db", starts=1),)
+
+
+@pytest.mark.parametrize("waits", [_WAITS, None], ids=["probando", "buscando"])
+def test_a_pass_without_its_service_from_outside_proves_nothing_and_says_which(
+    repo: Path, waits: Sequence[WaitingTest] | None
+) -> None:
+    app = OutsideApp(_People())
+    app.up = False
+    environment = PlainEnvironment(app, services=(APP,))
+
+    outcome = WaitedRun(environment, all_readers(), GitCli(repo), repo).prove(
+        replace(_request(repo, waits), controls=[replace(PEOPLE, needs=("app",))])
+    )
+
+    assert outcome.failed_at == "external_service"
+    assert [down.service for down in outcome.downs] == ["app"]
+    assert [use.id for use in outcome.services] == ["app"]

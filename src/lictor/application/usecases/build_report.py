@@ -69,6 +69,7 @@ from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
 from lictor.domain.driver_verdict import RED
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Budgets, Durations
+from lictor.domain.external_service import greens_with_external
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.green_origin import GreenOrigin
 from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport, denial_lines
@@ -1072,6 +1073,26 @@ def _unattended_section(lines: Sequence[str]) -> list[str]:
     return ["", "## Afirmados sin terminal (lo permite `lictor.json`)", *lines, UNATTENDED_NOTE]
 
 
+def _external_summary(info: Mapping[str, Any]) -> list[str]:
+    """What the greens verified with a service Lictor didn't start are worth (0.39.0, ADR-0031):
+    what a green can be trusted for goes on here; nothing without one."""
+    greens, asserted = info["external_greens"], info["external_asserted"]
+    told = [name for names in (*greens.values(), *asserted.values()) for name in names]
+    if not told:
+        return []
+    services = list(dict.fromkeys(told))
+    return [
+        f"- **Servicios de fuera**: {greens_with_external(len(greens), len(asserted), services)}"
+    ]
+
+
+def _note_external(told: dict[str, list[str]], event: Event) -> None:
+    """Keep the services Lictor didn't start a scenario's registration names, if any."""
+    names = event.data.get("external")
+    if event.scenarioid and isinstance(names, list):
+        told[event.scenarioid] = [str(name) for name in names]
+
+
 def _unattended_summary(info: Mapping[str, Any]) -> list[str]:
     """How many greens were asserted without a terminal, and how many in this run (0.38.2)."""
     total, now = len(info["unattended"]), info["unattended_now"]
@@ -1774,6 +1795,10 @@ class BuildReport:
             "reopened": [],
             "reregistered": [],
             "by_hand": [],
+            # The services Lictor doesn't start this run's greens and assertions were verified
+            # with (0.39.0), by scenario.
+            "external_greens": {},
+            "external_asserted": {},
             # The greens asserted without a terminal (0.38.2), told apart from those answered at
             # a terminal; how many of them this run asserted; and the start that allowed it.
             "unattended": [],
@@ -1922,6 +1947,7 @@ class BuildReport:
 
     def _on_scenario_green(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
+        _note_external(info["external_greens"], ev)
         commit = str(ev.data.get("commit", ""))[:12]
         released = ev.data.get("quarantined")
         origin = GreenOrigin.of(ev.data.get("origin"))
@@ -1948,6 +1974,7 @@ class BuildReport:
         commit = str(ev.data.get("commit", "-"))
         if not sid:
             return
+        _note_external(info["external_asserted"], ev)
         info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
         via = ev.data.get("via")
         if sid in info["scenarios"]:
@@ -2285,6 +2312,7 @@ class BuildReport:
             *info["budgets"].summary_lines(),
             *_unattended_summary(info),
             *_proof_summary(info["proof"], info["unattended_start"]),
+            *_external_summary(info),
         ]
         lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
         lines.extend(["", "## Escenarios", *_scenario_table(info, owners, totals)])

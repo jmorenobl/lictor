@@ -2354,3 +2354,11 @@ def test_the_start_tells_what_it_was_asked_to_inherit_and_is_missing() -> None:
         "⚠ Variables heredadas: Falta A.",
         "⚠ Variables heredadas: Falta B.",
     ]
+
+
+def test_the_terminal_tells_a_pause_for_a_service_from_outside() -> None:
+    lines = _lines(
+        RunProgress(), _event("run.stopped", exit_code=40, pause="external_service", service="app")
+    )
+
+    assert lines == ["⏸ el servicio de fuera 'app' no responde"]

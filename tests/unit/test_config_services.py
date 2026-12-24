@@ -17,7 +17,7 @@ from lictor.adapters.config.loader import (
 from lictor.adapters.config.models import domain_controls, domain_services
 from lictor.domain.controls import CommandControl
 from lictor.domain.errors import ConfigError
-from lictor.domain.services import Service
+from lictor.domain.services import ExternalService, Service
 
 API = {
     "id": "api",
@@ -190,3 +190,62 @@ def test_services_and_needs_enter_the_fingerprint(tmp_path: Path) -> None:
     assert fingerprint(services=[{**API, "reset": "python scripts/other.py"}]) != base
     assert fingerprint(services=[API], acceptance=ACCEPTANCE) != base
     assert fingerprint(services=[API], controls=[{"id": "unit", "needs": ["api"]}]) != base
+
+
+# --- 0.39.0 (ADR-0031): `external` ----------------------------------------------------------
+OUTSIDE: dict[str, object] = {"id": "app", "external": True, "ready": "sh lista.sh"}
+HEARD = {"inherit": ["APP_URL"]}
+
+
+def test_a_service_from_outside_loads_with_its_variables(tmp_path: Path) -> None:
+    config = load_config(
+        _project(
+            tmp_path,
+            services=[{**OUTSIDE, "env": ["APP_URL"]}, API],
+            verification=HEARD,
+            acceptance={"needs": ["app"]},
+        )
+    )
+
+    app, api = domain_services(config)
+    assert app == ExternalService("app", "sh lista.sh", ("APP_URL",), 10)
+    assert isinstance(api, Service)
+    assert api.ready_timeout_s == 60
+
+
+def test_the_time_a_service_from_outside_gets_can_be_written(tmp_path: Path) -> None:
+    config = load_config(_project(tmp_path, services=[{**OUTSIDE, "ready_timeout_s": 45}]))
+
+    assert domain_services(config) == (ExternalService("app", "sh lista.sh", (), 45),)
+
+
+@pytest.mark.parametrize(
+    ("service", "said"),
+    [
+        ({**OUTSIDE, "start": "x"}, "`start` no correría nunca"),
+        ({**OUTSIDE, "stop": "x"}, "`stop` no tiene a quién parar"),
+        ({**OUTSIDE, "reset": "x"}, "`reset` no tiene qué dejar"),
+        ({**OUTSIDE, "stateless": True}, "`stateless` no cambia nada"),
+        ({**OUTSIDE, "detached": True}, "`detached` no dice nada sin `start`"),
+        ({**OUTSIDE, "ports": ["http"]}, "di en `env` con qué variables"),
+        ({**OUTSIDE, "stop_timeout_s": 5}, "no acota ninguna parada"),
+        ({**OUTSIDE, "reset_timeout_s": 5}, "no acota ninguna limpieza"),
+        ({"id": "app", "ready": "x"}, "le falta `start`.*declara `external: true`"),
+        ({**API, "env": ["APP_URL"]}, "`env` de 'api' solo vale con `external`"),
+        ({**OUTSIDE, "env": ["OTRA"]}, "la variable OTRA, que no está en `verification.inherit`"),
+        ({"id": "app", "external": True}, "ready"),
+    ],
+)
+def test_what_a_service_from_outside_cannot_say_stops_at_load(
+    tmp_path: Path, service: dict[str, object], said: str
+) -> None:
+    with pytest.raises(ConfigError, match=said):
+        load_config(_project(tmp_path, services=[service], verification=HEARD))
+
+
+def test_the_runs_at_once_may_share_a_service_from_outside(tmp_path: Path) -> None:
+    acceptance = {"needs": ["app"], "parallel": 2}
+
+    config = load_config(_project(tmp_path, services=[OUTSIDE], acceptance=acceptance))
+
+    assert config.acceptance.parallel == 2

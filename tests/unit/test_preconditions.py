@@ -6,7 +6,7 @@ import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,6 +21,7 @@ from lictor.application.api_baseline import ApiBaseline
 from lictor.application.batches import RedBatches
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
+from lictor.application.service_session import NO_OPENER
 from lictor.application.skill import install_skill_stubs
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases import preconditions
@@ -58,7 +59,7 @@ from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
 from lictor.domain.rules import NO_COMMITS, precondition_exit_code
-from lictor.domain.services import Consumer, Service, ServiceUse
+from lictor.domain.services import Consumer, Declared, Service, ServiceUse
 from lictor.domain.start_context import (
     NO_MEASURE_YET,
     REMEDY_TITLE,
@@ -74,7 +75,7 @@ from lictor.domain.survey import (
     SurveyReport,
     declared_reach,
 )
-from tests.environments import PlainEnvironment
+from tests.environments import APP, PlainEnvironment
 from tests.readers import all_readers
 
 HEALTHY = Health(ok=True, cli_version="2.1.0", auth_status="subscription")
@@ -119,6 +120,8 @@ class _Parts:
         self.executor = MagicMock(spec=Executor)
         self.executor.health.return_value = HEALTHY
         self.environment = MagicMock(spec=VerificationEnvironment)
+        self.environment.services.side_effect = NO_OPENER.services
+        self.environment.missing_service_env.return_value = {}
         self.environment.search_path.return_value = str(bin_dir)
         self.environment.spec = VerificationEnvSpec()
         self.use_case = CheckPreconditions(
@@ -2382,3 +2385,128 @@ def test_what_only_the_profile_inherits_has_no_check(tmp_path: Path, bin_dir: Pa
 
     assert INHERITED not in [check.name for check in report.checks]
     parts.environment.missing_inherit.assert_not_called()
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+
+
+def _outside(
+    tmp_path: Path, bin_dir: Path, *declared: Declared, needs: tuple[str, ...] = ("app",)
+) -> tuple[_Parts, PlainEnvironment, "_ReadyTool"]:
+    parts, plain = _with_services(tmp_path, bin_dir, acceptance=needs)
+    plain.runner = tool = _ReadyTool()
+    plain.declared = parts.use_case.services = declared or (_APP,)
+    return parts, plain, tool
+
+
+_APP = replace(APP, ready="herramienta ready", env=("APP_URL",))
+_OTHER = replace(_APP, id="cola", env=())
+
+
+class _ReadyTool(FakeRunner):
+    """`herramienta ready` answers while `up`; everything else passes."""
+
+    up = True
+
+    def run(self, cmd: Sequence[str], *args: Any, **kwargs: Any) -> CommandOutput:
+        super().run(cmd, *args, **kwargs)
+        return CommandOutput(1 if list(cmd)[1:] == ["ready"] and not self.up else 0, "", "")
+
+
+def _doctor(parts: _Parts, tmp_path: Path) -> PreconditionsReport:
+    return parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+
+def _services_problems(report: PreconditionsReport) -> list[tuple[str, str]]:
+    return [
+        (p.kind, p.message)
+        for check in report.checks
+        if check.name == preconditions.SERVICES
+        for p in check.problems
+    ]
+
+
+def test_doctor_only_asks_a_service_from_outside(tmp_path: Path, bin_dir: Path) -> None:
+    parts, plain, tool = _outside(tmp_path, bin_dir)
+
+    report = _doctor(parts, tmp_path)
+
+    assert _services_problems(report) == []
+    assert plain.host.calls == []
+    assert [call["cmd"] for call in tool.calls] == [["herramienta", "ready"]]
+    assert report.services == (ServiceUse("app", probes=1),)
+    assert "comprueba que responde, no qué ejecuta" in "".join(
+        _by_name(report)[preconditions.SERVICES].warnings
+    )
+
+
+def test_doctor_tells_all_that_dont_answer_and_starts_nothing(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, plain, tool = _outside(tmp_path, bin_dir, _DB, _APP, _OTHER, needs=("db", "app", "cola"))
+    tool.up = False
+
+    report = _doctor(parts, tmp_path)
+
+    problems = _services_problems(report)
+    assert [kind for kind, _ in problems] == ["environment", "environment"]
+    assert problems[0][1].startswith("El servicio de fuera 'app' no responde")
+    assert problems[1][1].startswith("El servicio de fuera 'cola' no responde")
+    assert precondition_exit_code(report.problems) == 40
+    assert plain.host.calls == []
+
+
+def test_a_variable_nobody_exported_is_told_once_and_nothing_is_asked(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, _, tool = _outside(tmp_path, bin_dir)
+    parts.environment.missing_service_env.return_value = {"app": ("APP_URL",)}
+    parts.environment.missing_inherit.return_value = {"inherit": ("APP_URL", "OTRA")}
+    parts.environment.spec = VerificationEnvSpec(asked_inherit=("APP_URL", "OTRA"))
+
+    report = _doctor(parts, tmp_path)
+
+    [(kind, message)] = _services_problems(report)
+    assert kind == "environment"
+    assert "`APP_URL`" in message
+    assert tool.calls == []
+    told = "".join(w for check in report.checks for w in check.warnings if "OTRA" in w)
+    assert told
+    assert "APP_URL" not in told
+
+
+def test_a_service_nobody_needs_is_neither_asked_nor_missed(tmp_path: Path, bin_dir: Path) -> None:
+    parts, _, tool = _outside(tmp_path, bin_dir, needs=())
+    parts.environment.missing_service_env.return_value = {"app": ("APP_URL",)}
+
+    report = _doctor(parts, tmp_path)
+
+    assert _services_problems(report) == []
+    assert tool.calls == []
+
+
+@pytest.mark.parametrize("up", [True, False])
+def test_a_control_on_head_without_its_service_is_not_the_projects(
+    tmp_path: Path, bin_dir: Path, up: bool
+) -> None:
+    """The control says it couldn't be judged, and the probe says the service doesn't answer;
+    one that answered the control isn't asked again."""
+    parts, _, tool = _outside(tmp_path, bin_dir)
+    tool.up = up
+    parts.use_case.head_controls = [replace(_blocking("lint"), needs=("app",)), _blocking("roto")]
+    parts.use_case.service_consumers = (Consumer("lint", ("app",)),)
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.run.side_effect = lambda cmd, *_: CommandOutput(int(cmd[1] == "roto"), "", "")
+
+    report = _doctor(parts, tmp_path)
+
+    head = _by_name(report)[preconditions.HEAD_CONTROLS].problems
+    asked = (tmp_path / "s" / "servicios").exists()
+    if up:
+        assert [p.kind for p in head] == ["config"]
+        assert not asked
+    else:
+        assert [p.kind for p in head] == ["config", "environment"]
+        assert "'lint' no se pudo juzgar en HEAD" in head[1].message
+        assert asked
+        assert [kind for kind, _ in _services_problems(report)] == ["environment"]

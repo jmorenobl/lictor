@@ -744,6 +744,7 @@ def bootstrap_runtime(
         acceptance_run=active_config.acceptance.run,
         acceptance_select=active_config.acceptance.agent_select,
         acceptance_needs=tuple(active_config.acceptance.needs),
+        services=domain_services(active_config),
         agent_whole=active_config.acceptance.agent_whole,
         acceptance_timeout_s=active_config.acceptance.timeout_s,
         controls=attempt_controls,

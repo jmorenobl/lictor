@@ -1,5 +1,6 @@
 import subprocess
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -368,3 +369,14 @@ def test_an_unreadable_rewritten_keeps_its_base_and_its_ref() -> None:
 
     record = event_log.append.call_args[0][0].data["rewritten"]
     assert (record["base"], record["ref"]) == ("b" * 40, "origin/main")
+
+
+def test_the_event_names_the_services_from_outside_it_was_verified_with() -> None:
+    """0.39.0 (ADR-0031): what a green can be trusted for; nothing without one."""
+    told = []
+    for external in ((), ("app",)):
+        use_case, _, event_log = _use_case()
+        use_case.execute(replace(_request(), external=external))
+        told.append(event_log.append.call_args_list[0].args[0].data.get("external"))
+
+    assert told == [None, ["app"]]

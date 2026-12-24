@@ -18,7 +18,7 @@ from lictor.domain.controls import Control, run_selection
 from lictor.domain.person_tests import WaitRules
 from lictor.domain.results import ControlEntry, Executed, verification_duration
 from lictor.domain.run_stage import RunStageVerdict, run_stage_blocked, spoiled_reason
-from lictor.domain.services import ServiceUse
+from lictor.domain.services import ServiceUse, check_unanswered
 from lictor.domain.stages import RUN
 from lictor.domain.waited_proof import waits_found
 
@@ -35,8 +35,9 @@ class VerifyRunRequest:
 class VerifyRunResult:
     """What each control did, what blocks, how long it took and where its reports are.
 
-    `unavailable` is why nothing ran: the environment changed since the last verification, so
-    no `run` control is to blame; the run ends with 40.
+    `unavailable` is why nothing ran, or why nothing it says counts: the environment changed
+    since the last verification, or a service Lictor doesn't start didn't answer (0.39.0), so no
+    `run` control is to blame; the run ends with 40.
     """
 
     entries: tuple[ControlEntry, ...] = ()
@@ -87,6 +88,9 @@ class VerifyRun:
             return VerifyRunResult(step=step)
         result = ran.result
         spoiled = spoiled_reason(tampered=bool(ran.tampered), environment=ran.environment)
+        unavailable = _unanswered(result, spoiled)
+        if unavailable is not None:
+            return VerifyRunResult(unavailable=unavailable, services=result.services)
         verdict = run_stage_blocked(
             _failed(result),
             {
@@ -110,6 +114,14 @@ class VerifyRun:
 def _failed(result: CheckProjectResult) -> dict[str, str]:
     """The blocking controls that failed, with the first line a person reads of why."""
     return {failure.id: _first_line(failure.condensed()) for failure in result.blocked}
+
+
+def _unanswered(result: CheckProjectResult, spoiled: str | None) -> str | None:
+    """Why nothing here is a control's fault, if only services Lictor doesn't start failed it
+    and nothing spoiled it. Its log stays in the step's directory: the reason goes on after this."""
+    if spoiled is not None or not result.unanswered:
+        return None
+    return check_unanswered(result.external).splitlines()[0].rstrip(".")
 
 
 def _first_line(text: str) -> str:

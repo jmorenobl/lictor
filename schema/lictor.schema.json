@@ -876,18 +876,40 @@
     },
     "ServiceConfig": {
       "additionalProperties": false,
-      "description": "Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).\n\nLictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus\npuertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la\nusan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).",
+      "description": "Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).\n\nLictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus\npuertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la\nusan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).\n\nCon `external` es un servicio de fuera (0.39.0): Lictor no lo arranca ni lo para, solo\ncomprueba con `ready` que responde, antes y después de cada orden que lo necesita.",
       "properties": {
         "id": {
           "pattern": "^[a-z][a-z0-9_]*$",
           "title": "Id",
           "type": "string"
         },
+        "external": {
+          "default": false,
+          "description": "Lo levanta la persona, y Lictor solo comprueba que responde, nunca qué ejecuta: sin start, stop, reset, stateless, detached ni ports.",
+          "title": "External",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "Con external, los nombres de las variables con las que se llega a él; cada uno tiene que estar en verification.inherit.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "array"
+        },
         "start": {
-          "description": "La orden que se queda en primer plano mientras el servicio vive. Con detached, termina con 0 y deja algo en marcha.",
-          "minLength": 1,
-          "title": "Start",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "La orden que se queda en primer plano mientras el servicio vive. Con detached, termina con 0 y deja algo en marcha. Obligatoria salvo con external.",
+          "title": "Start"
         },
         "ready": {
           "description": "La orden que sale con 0 cuando el servicio contesta; se repite, acotada.",
@@ -945,11 +967,19 @@
           "type": "array"
         },
         "ready_timeout_s": {
-          "default": 60,
-          "exclusiveMinimum": 0,
-          "maximum": 1800,
-          "title": "Ready Timeout S",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1800,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cuánto se espera a que ready salga con 0: 60 s, o 10 con external.",
+          "title": "Ready Timeout S"
         },
         "stop_timeout_s": {
           "default": 30,
@@ -968,7 +998,6 @@
       },
       "required": [
         "id",
-        "start",
         "ready"
       ],
       "title": "ServiceConfig",

@@ -47,7 +47,13 @@ from lictor.domain.hints import (
 from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.red_batches import parallel_problem
 from lictor.domain.rules import carved_out
-from lictor.domain.services import SERVICE_NAME, Service, service_problems
+from lictor.domain.services import (
+    SERVICE_NAME,
+    Declared,
+    ExternalService,
+    Service,
+    service_problems,
+)
 from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
 from lictor.domain.survey import GROUPS_PLACEHOLDER
@@ -406,22 +412,55 @@ def reader_needs_message(control_id: str, reads: str) -> str:
     )
 
 
+# Why each field of a service Lictor starts says nothing of one it only probes (0.39.0).
+_NOT_EXTERNAL: Final[Mapping[str, str]] = {
+    "start": "`start` no correría nunca: quítalo, o quita `external` si lo arranca Lictor",
+    "stop": "`stop` no tiene a quién parar",
+    "reset": "`reset` no tiene qué dejar como recién arrancado",
+    "stateless": "`stateless` no cambia nada: tampoco se rearranca entre órdenes",
+    "detached": "`detached` no dice nada sin `start`",
+    "ports": "no elige sus `ports`: di en `env` con qué variables se llega a él",
+    "stop_timeout_s": "`stop_timeout_s` no acota ninguna parada",
+    "reset_timeout_s": "`reset_timeout_s` no acota ninguna limpieza",
+}
+_READY_TIMEOUT_S: Final = 60
+_EXTERNAL_READY_TIMEOUT_S: Final = 10
+
+
 class ServiceConfig(BaseModel):
     """Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).
 
     Lictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus
     puertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la
     usan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).
+
+    Con `external` es un servicio de fuera (0.39.0): Lictor no lo arranca ni lo para, solo
+    comprueba con `ready` que responde, antes y después de cada orden que lo necesita.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: ServiceName
-    start: str = Field(
+    external: bool = Field(
+        default=False,
+        description=(
+            "Lo levanta la persona, y Lictor solo comprueba que responde, nunca qué ejecuta: sin "
+            "start, stop, reset, stateless, detached ni ports."
+        ),
+    )
+    env: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Con external, los nombres de las variables con las que se llega a él; cada uno tiene "
+            "que estar en verification.inherit."
+        ),
+    )
+    start: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "La orden que se queda en primer plano mientras el servicio vive. Con detached, "
-            "termina con 0 y deja algo en marcha."
+            "termina con 0 y deja algo en marcha. Obligatoria salvo con external."
         ),
     )
     ready: str = Field(
@@ -453,7 +492,12 @@ class ServiceConfig(BaseModel):
             "LICTOR_SERVICE_<ID>_PORT_<NOMBRE> en las que lo necesitan."
         ),
     )
-    ready_timeout_s: int = Field(default=60, gt=0, le=1800)
+    ready_timeout_s: int | None = Field(
+        default=None,
+        gt=0,
+        le=1800,
+        description="Cuánto se espera a que ready salga con 0: 60 s, o 10 con external.",
+    )
     stop_timeout_s: int = Field(default=30, gt=0, le=600)
     reset_timeout_s: int = Field(default=60, gt=0, le=1800)
 
@@ -465,21 +509,60 @@ class ServiceConfig(BaseModel):
                 split_command(command, f"{name} del servicio '{self.id}'")
         return self
 
-    def domain(self) -> Service:
+    @model_validator(mode="after")
+    def _validate_who_starts_it(self) -> Self:
+        """A service is Lictor's, with `start`, or the person's, with `external`: never guessed
+        from what is missing, and each field out of place says why."""
+        if self.external:
+            problems = [
+                f"'{self.id}' es de fuera: Lictor no lo arranca, así que {why}"
+                for name, why in _NOT_EXTERNAL.items()
+                if name in self.model_fields_set
+            ]
+        else:
+            problems = _starting_problems(self.id, self.start, self.env)
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+    def domain(self) -> Declared:
         """The service as the domain sees it."""
+        if self.external:
+            return ExternalService(
+                self.id,
+                self.ready,
+                tuple(self.env),
+                self.ready_timeout_s or _EXTERNAL_READY_TIMEOUT_S,
+            )
         return Service(
             id=self.id,
-            start=self.start,
+            start=self.start or "",
             ready=self.ready,
             stop=self.stop,
             reset=self.reset,
             stateless=self.stateless,
             detached=self.detached,
             ports=tuple(self.ports),
-            ready_timeout_s=self.ready_timeout_s,
+            ready_timeout_s=self.ready_timeout_s or _READY_TIMEOUT_S,
             stop_timeout_s=self.stop_timeout_s,
             reset_timeout_s=self.reset_timeout_s,
         )
+
+
+def _starting_problems(name: str, start: str | None, env: Sequence[str]) -> list[str]:
+    """What a service Lictor starts can't lack, nor say."""
+    problems: list[str] = []
+    if start is None:
+        problems.append(
+            f"A '{name}' le falta `start`, la orden que lo arranca; si lo levantas tú y Lictor "
+            "solo tiene que comprobar que responde, declara `external: true`"
+        )
+    if env:
+        problems.append(
+            f"`env` de '{name}' solo vale con `external`: a un servicio que arranca Lictor se "
+            "llega por sus `ports`"
+        )
+    return problems
 
 
 def _check_services(
@@ -2035,7 +2118,7 @@ def domain_controls(config: LictorConfig) -> tuple[Control, ...]:
     )
 
 
-def domain_services(config: LictorConfig) -> tuple[Service, ...]:
+def domain_services(config: LictorConfig) -> tuple[Declared, ...]:
     """The resolved services as the domain sees them, the profile's first."""
     return tuple(service.domain() for service in config.services)
 

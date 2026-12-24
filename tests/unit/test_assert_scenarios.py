@@ -31,6 +31,7 @@ from lictor.domain.driver_measures import (
     Crowded,
     crowded_from_record,
 )
+from lictor.domain.external_service import ExternalServiceDownError, Unanswered
 from lictor.domain.interface_proof import (
     HANDED,
     ONLY_FROM_A_GIVEN,
@@ -42,7 +43,7 @@ from lictor.domain.model import Candidate, CommandOutput
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
 from lictor.domain.progress import red_interference_text
 from lictor.domain.red_batches import PhaseBatch, batch_record
-from lictor.domain.services import ServiceDown
+from lictor.domain.services import ServiceDown, ServiceUse, service_not_answering
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.readers import all_readers
 
@@ -271,8 +272,10 @@ def test_a_registration_is_told_once_per_scenario_and_commit(tmp_path: Path) -> 
     [green] = [call.args[0] for call in event_log.append.call_args_list]
     event_log.events.return_value = [green]
 
-    use_case.announce_proved(Registered(told, "r1", "pause"), ["IVA-001", "IVA-003"])
-    use_case.announce_proved(Registered("otro", "r1", "pause"), ["IVA-001"])
+    use_case.announce_proved(
+        Registered(told, "r1", "pause"), ["IVA-001", "IVA-003"], AssertionProbe("x")
+    )
+    use_case.announce_proved(Registered("otro", "r1", "pause"), ["IVA-001"], AssertionProbe("x"))
 
     appended = [call.args[0] for call in event_log.append.call_args_list]
     assert [(e.scenarioid, e.data["commit"]) for e in appended] == [
@@ -481,3 +484,55 @@ def test_the_second_run_keeps_what_the_impostor_saw(
 
     assert waited.prove.called is (len(classes) > 1)
     assert list(probe.reasons) == ["IVA-001"]
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+_SILENT = ServiceDown("app", service_not_answering("app", 10, ""), external=True)
+
+
+def test_a_probe_without_its_service_from_outside_is_the_machines(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    fell = replace(_SILENT, answered=True, order="acceptance", after=True)
+    interface.run_suite.side_effect = ExternalServiceDownError([_SILENT, fell])
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert (probe.error.kind, probe.error.environment) == ("external_service", True)
+    assert "levántalo y vuelve a lanzar" in probe.error.cause
+    assert probe.error.external is not None
+    assert probe.error.external.remember == Unanswered("app", ""), "HEAD never pays"
+    assert probe.tests == {}
+
+
+def test_what_a_probe_registers_names_the_services_from_outside(tmp_path: Path) -> None:
+    use_case, _, event_log, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.prove.return_value = InterfaceRuns({"IVA-001": InterfaceProof("probado")}, {}, {})
+    run_suite = interface.run_suite.side_effect
+
+    def used(*args: Any) -> Any:
+        interface.service_uses = [ServiceUse("app", probes=2), ServiceUse("db", starts=1)]
+        return run_suite(*args)
+
+    interface.run_suite.side_effect = used
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-003": "new"})
+    kept = AssertionProbe.of(probe.record(), probe.tests)
+    use_case.commit_proved(kept, ["IVA-001"], "r1", "pause")
+    use_case.commit_asserted(kept, ["IVA-003"], ANA_AT_TERMINAL, "r1", "pause")
+
+    assert probe.external == ("app",)
+    told = [call.args[0] for call in event_log.append.call_args_list]
+    assert [(e.type.split(".")[-2], e.data["external"]) for e in told] == [
+        ("green", ["app"]),
+        ("asserted", ["app"]),
+    ]
+
+
+def test_without_one_nothing_is_told_of_it(tmp_path: Path) -> None:
+    use_case, _, event_log, _ = _use_case(tmp_path, _report(iva_001=PASSED))
+    probe = AssertionProbe("head", {})
+
+    use_case.commit_proved(probe, ["IVA-001"], "r1", "pause")
+
+    assert "external" not in probe.record()
+    assert "external" not in event_log.append.call_args.args[0].data

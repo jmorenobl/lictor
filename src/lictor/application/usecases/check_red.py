@@ -124,6 +124,13 @@ from lictor.domain.driver_verdict import (
     verdict_of,
 )
 from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    ExternalServiceDownError,
+    Unanswered,
+    settle,
+)
 from lictor.domain.failure_sign import failure_sign, same_under_every_constant
 from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
 from lictor.domain.green_origin import met_before_run
@@ -171,6 +178,7 @@ from lictor.domain.rules import (
 from lictor.domain.services import (
     ServiceDown,
     ServiceUse,
+    external_ids,
     merge_uses,
     service_down_on_driver,
     service_uses_record,
@@ -263,6 +271,8 @@ class CheckRedRequest:
     sealed: bool = True
     # The services the acceptance needs (0.38.1).
     acceptance_needs: Sequence[str] = ()
+    # What the last pause for a service Lictor doesn't start left, if it was over this driver.
+    unanswered: Unanswered | None = None
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -280,6 +290,11 @@ class CheckRedRequest:
             targets_variable=self.targets_variable,
             acceptance_needs=self.acceptance_needs,
         )
+
+    @property
+    def candidate_tree(self) -> str:
+        """The tree of the driver an agent wrote, "" when HEAD's is judged: nobody pays then."""
+        return self.tree or "" if self.driver_fresh and not self.from_head else ""
 
     @property
     def scenario_ids(self) -> list[str]:
@@ -534,6 +549,9 @@ class CheckRedResult:
     held: dict[str, str] = field(default_factory=dict)
     # How long the red's own whole run of the acceptance took, once sealed (0.38.0).
     red_ms: int | None = None
+    # The pause for a service Lictor doesn't start that didn't answer (0.39.0): nothing of the
+    # driver was judged, and no attempt of it is spent.
+    external_pause: ExternalPause | None = None
 
 
 class CheckRed:
@@ -567,6 +585,8 @@ class CheckRed:
         # The signature of each failed test in each run with the stubs at a constant (S69).
         self._constant_signs: list[Mapping[str, str]] = []
         self._control_uses: tuple[ServiceUse, ...] = ()
+        # The services Lictor doesn't start that this red check told of already (0.39.0).
+        self._external: tuple[str, ...] = ()
         # How many of the impostors' runs go at once (0.38.2): the probe at the end shares it.
         self.interface = InterfaceCheck(
             environment, vcs, self.reader, on_run=self._ran, batches=batches
@@ -595,7 +615,24 @@ class CheckRed:
         self.interface.service_uses = []
         self.interface.batch_facts = []
         self._control_uses = ()
+        self._external = ()
+        try:
+            return self._judge(request, step_dir)
+        except ExternalServiceDownError as silent:
+            return self._unanswered(request, step_dir, silent.downs)
 
+    def _unanswered(
+        self, request: CheckRedRequest, step_dir: Path, downs: Sequence[ServiceDown]
+    ) -> CheckRedResult:
+        """A service Lictor doesn't start didn't answer: a pause, or a driver attempt if the same
+        driver already left it silent once (ADR-0031)."""
+        settled = settle(downs, request.candidate_tree, request.unanswered)
+        if isinstance(settled, ExternalPause):
+            return CheckRedResult(ok=False, failed_at=EXTERNAL_SERVICE, external_pause=settled)
+        return self._reject_or_raise(request, step_dir, _Rejection("servicio", settled))
+
+    def _judge(self, request: CheckRedRequest, step_dir: Path) -> CheckRedResult:
+        """The red check itself, over the driver's commit."""
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return self._reject_or_raise(request, step_dir, _Rejection("L0-entorno", env_problem))
@@ -715,6 +752,8 @@ class CheckRed:
         )
         # Before anything it says: a pass that rejects used its services too (0.38.3).
         self._control_uses = merge_uses(self._control_uses, outcome.services)
+        if outcome.downs:
+            raise ExternalServiceDownError(outcome.downs)
         if outcome.failed_at == "L0-estado":
             return _Rejection("L0-estado", outcome.reason, second_run=True), registration
         if outcome.failed_at is not None:
@@ -890,6 +929,8 @@ class CheckRed:
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return _Rejection("L0-entorno", env_problem)
+        if result.external:
+            raise ExternalServiceDownError(tuple(result.external.values()))
         if not result.blocked:
             return None
         lines = [driver_control_problem(f.id, f.condensed()) for f in result.blocked]
@@ -1188,9 +1229,17 @@ class CheckRed:
                     "repair": self._repair(request, judgement),
                     **self._timing(),
                     **self._services(),
+                    **self._external_record(),
                 },
             )
         )
+
+    def _external_record(self) -> dict[str, object]:
+        """The services Lictor doesn't start this red check used so far (ADR-0031), whether an
+        event told their uses already or not; nothing without one."""
+        told = external_ids((*self.interface.service_uses, *self._control_uses))
+        ids = list(dict.fromkeys((*self._external, *told)))
+        return {"external": ids} if ids else {}
 
     def _services(self) -> dict[str, object]:
         """What the services of this red check did since its last event that told it, and forget
@@ -1198,6 +1247,7 @@ class CheckRed:
         the event that closes the red, and no two events count one use twice. Nothing without a
         service, so a red with none records what it always did."""
         uses = merge_uses(self.interface.service_uses, self._control_uses)
+        self._external = (*self._external, *external_ids(uses))
         self.interface.service_uses = []
         self._control_uses = ()
         return {"services": service_uses_record(uses)} if uses else {}
@@ -1868,6 +1918,7 @@ class CheckRed:
                     registered.sha,
                     collateral=True,
                     origin=origin,
+                    **self._external_record(),
                 )
             for sid in registration.already_met:
                 self._event(
@@ -1878,6 +1929,7 @@ class CheckRed:
                     collateral=True,
                     proof="interface",
                     origin=origin,
+                    **self._external_record(),
                 )
         if target is not None:
             self.vcs.advance_head(target.sha, expected=target.parent)

@@ -196,6 +196,14 @@ from lictor.domain.excluded import (
     merge_excluded,
     to_assert_left,
 )
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    ExternalPauseError,
+    Unanswered,
+    pause_subject,
+    repeated_call,
+)
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.harness import HarnessRefusal, harness_digest
@@ -336,7 +344,7 @@ from lictor.domain.run_stage import (
 )
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
-from lictor.domain.services import ServiceUse, service_uses_record
+from lictor.domain.services import Declared, ServiceUse, external_record, service_uses_record
 from lictor.domain.stages import (
     NO_RUN_CONTROLS,
     RUN_VERIFIED,
@@ -526,6 +534,11 @@ class GraphState(TypedDict, total=False):
     # How long the run's last whole run of the acceptance took, in ms (0.38.0): the sealed red's
     # or the last verification's that ended. The agent's prompt tells it; nothing decides with it.
     acceptance_ms: int | None
+    # A service Lictor doesn't start that didn't answer (0.39.0, ADR-0031): which one went silent
+    # over which candidate's tree (`Unanswered.record`), until a verification ends without a
+    # pause; and, while the run is paused for it, which one and what the last call had left.
+    external_unanswered: dict[str, str] | None
+    external_pause: dict[str, Any] | None
 
 
 class Invocation:
@@ -632,6 +645,8 @@ class GraphContext:
     acceptance_select: str | None = None
     # The services the acceptance needs (0.38.1): each verification and red run starts them.
     acceptance_needs: Sequence[str] = ()
+    # The services declared (0.39.0): the driver's prompt tells those the acceptance needs.
+    services: Sequence[Declared] = ()
     # Whether the implementer checks with the whole acceptance (`acceptance.agent_whole`, 0.38.0).
     agent_whole: bool = True
     # The branch of a linked worktree, which the person integrates, as the run starts (its end
@@ -743,7 +758,61 @@ def _measured(res: VerifyResult) -> dict[str, Any]:
     one that failed leaves nothing."""
     if not res.ok:
         return {}
-    return {"measures": measures_record(oracle_measures(res.controls)), "step": res.reports}
+    return {
+        "measures": measures_record(oracle_measures(res.controls)),
+        "step": res.reports,
+        # The services Lictor doesn't start it used: each green its commit registers says so.
+        **external_record(res.services),
+    }
+
+
+def _raise_pause[R](result: R, pause: ExternalPause | None) -> R:
+    """What a verification found, unless a service Lictor doesn't start kept it from judging:
+    then the node ends there, and nothing it writes counts against the attempt (ADR-0031)."""
+    if pause is not None:
+        raise ExternalPauseError(pause)
+    return result
+
+
+# What a pause clears of the last call and a verification still reads: a pause for a service
+# Lictor doesn't start keeps it, so the verification it repeats judges as the first would have.
+_CALL_FIELDS = ("agent_signal", "agent_status", "agent_detail", "agent_failures")
+
+
+def _external_paused(state: GraphState, node: str, pause: ExternalPause) -> dict[str, Any]:
+    """The state of a pause for a service Lictor doesn't start: the same node goes again, and
+    nothing of the attempt changes but which service went silent over it, if it answered."""
+    told: dict[str, Any] = {
+        "agent_signal": EXTERNAL_SERVICE,
+        "agent_detail": pause.text(pause_subject(node, state.get("current") or "")),
+        "resume_to": node,
+        "external_pause": {
+            "service": pause.service,
+            "call": {name: state.get(name) for name in _CALL_FIELDS},
+        },
+    }
+    if pause.remember is not None:
+        told["external_unanswered"] = pause.remember.record()
+    return told
+
+
+def _resumes_verifying(node: str, verify: "_Node") -> "_Node":
+    """A node that verifies: a service Lictor doesn't start that doesn't answer pauses it, and
+    any other end forgets the last one that went silent (ADR-0031)."""
+
+    def run(state: GraphState) -> dict[str, Any]:
+        try:
+            update = verify(state)
+        except ExternalPauseError as silent:
+            return _external_paused(state, node, silent.pause)
+        return {"external_unanswered": None, **update}
+
+    return run
+
+
+def _external_used(last_verify: Mapping[str, Any]) -> tuple[str, ...]:
+    """The services Lictor doesn't start that a commit's verification used (ADR-0031)."""
+    return tuple(last_verify.get("external") or ())
 
 
 def _refactor_verified(res: VerifyResult, baseline: Mapping[str, Measure]) -> dict[str, Any]:
@@ -1450,6 +1519,8 @@ class _GraphNodes:
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
             acceptance_select=self.ctx.acceptance_select,
+            services=self.ctx.services,
+            acceptance_needs=self.ctx.acceptance_needs,
             integrated_green_ids=[
                 sid for sid, file in _scenario_files(state).items() if file in integrated
             ],
@@ -1550,8 +1621,10 @@ class _GraphNodes:
                     waits=_waits(state),
                     person_waits=_person_waits(state),
                     sealed=bool(state.get("seal_ok")),
+                    unanswered=Unanswered.of(state.get("external_unanswered")),
                 )
             )
+            _raise_pause(res, res.external_pause)
         except DriverError as exc:
             return {**self._driver_stop(state, exc), "last_verify": {"ok": False}}
         except CandidateError as exc:
@@ -1853,7 +1926,7 @@ class _GraphNodes:
         green_ids = [sid for sid, st in status.items() if st == "green"]
         all_sids = [s["id"] for s in state.get("scenarios", [])]
 
-        res = self.ctx.verify_attempt.execute(
+        verified = self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
                 # The public API is compared with the commit the run started from (ADR-0017).
                 api_base=state.get("api_base"),
@@ -1876,8 +1949,10 @@ class _GraphNodes:
                 link=self.ctx.map_link,
                 waits=_waits(state, current_id),
                 person_waits=_person_waits(state),
+                unanswered=Unanswered.of(state.get("external_unanswered")),
             )
         )
+        res = _raise_pause(verified, verified.external_pause)
 
         verify_duration = verification_duration(res.controls, res.acceptance)
         idle = self._verified(state, current_id, "implement", state.get("attempt", 0), res)
@@ -1944,6 +2019,7 @@ class _GraphNodes:
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
                     fixed=tuple(last_verify.get("fixed") or ()),
+                    external=_external_used(last_verify),
                     # What it rewrote that was there before the run's base (0.32.0).
                     base=state.get("api_base"),
                     base_ref=self.ctx.api_base_ref,
@@ -2130,7 +2206,7 @@ class _GraphNodes:
         own: every green must stay green, and the gates judge both alike (0.36.0)."""
         status = state.get("status", {})
         all_sids = [s["id"] for s in state.get("scenarios", [])]
-        return self.ctx.verify_attempt.execute(
+        verified = self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
                 scenario_id=scenario_id,
                 run_id=state["run_id"],
@@ -2155,8 +2231,10 @@ class _GraphNodes:
                 api_base=state.get("api_base"),
                 waits=_waits(state),
                 person_waits=_person_waits(state),
+                unanswered=Unanswered.of(state.get("external_unanswered")),
             )
         )
+        return _raise_pause(verified, verified.external_pause)
 
     def verify_refactor(self, state: GraphState) -> dict[str, Any]:
         """Verify the refactor's tree with no scenario of its own: every green must stay green."""
@@ -2214,6 +2292,7 @@ class _GraphNodes:
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
                     refactor_of=state.get("refactor_of"),
+                    external=_external_used(last_verify),
                     added=Added.of(last_verify.get("added")),
                     base=state.get("api_base"),
                     base_ref=self.ctx.api_base_ref,
@@ -2409,6 +2488,7 @@ class _GraphNodes:
                     released=released_from_quarantine(
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
+                    external=_external_used(last_verify),
                     base=base,
                     base_ref=self.ctx.api_base_ref,
                     asked=asked,
@@ -2501,6 +2581,7 @@ class _GraphNodes:
                     "fixed": res.fixed.record() if res.fixed else None,
                     # What its services did (0.38.1): nothing without one, as before.
                     **({"services": service_uses_record(res.services)} if res.services else {}),
+                    **external_record(res.services),
                     # The consolidation's has no scenario: its phase says whose it is (0.36.0).
                     **({"phase": CONSOLIDATION} if sid == CONSOLIDATION else {}),
                     **_held_passed(state, res),
@@ -2566,8 +2647,11 @@ class _GraphNodes:
                 "resume_to": state.get("resume_to"),
                 "detail": state.get("agent_detail", ""),
                 "refusal": refusal,
+                "service": (state.get("external_pause") or {}).get("service"),
             }
         )
+        if reason == EXTERNAL_SERVICE:
+            return self._resumed_verification(state)
         cleared = {
             "agent_failures": 0,
             "agent_signal": None,
@@ -2582,6 +2666,15 @@ class _GraphNodes:
             decided = self.decided(state, answer)
         # Anything but a valid decision leaves the signal: `route_pause` pauses again (M5).
         return {**cleared, **decided} if decided is not None else {}
+
+    def _resumed_verification(self, state: GraphState) -> dict[str, Any]:
+        """What the last call had left, back for the verification that goes again; or its call
+        again, uncounted, if git no longer has the tree it left (ADR-0031)."""
+        call = (state.get("external_pause") or {}).get("call") or {}
+        tree = state.get("attempt_tree")
+        lost = bool(tree) and not self.ctx.vcs.has_tree(str(tree))
+        repeated = repeated_call(str(state.get("resume_to")), state) if lost else {}
+        return {**call, **repeated, "external_pause": None}
 
     def decided(self, state: GraphState, answer: object) -> dict[str, Any] | None:
         """Apply the person's decision on the sealed conflict, which `Command(resume=…)` brings.
@@ -2632,6 +2725,7 @@ class _GraphNodes:
             )
         )
         if probe.error is not None:
+            _raise_pause(probe, probe.error.external)
             code = (
                 ExitCode.ENVIRONMENT_UNAVAILABLE
                 if probe.error.environment
@@ -2689,7 +2783,7 @@ class _GraphNodes:
         if gap:
             head = self.ctx.vcs.get_head_sha()
             registered = Registered(head, state["run_id"], "pause")
-            self.ctx.assert_scenarios.announce_proved(registered, gap, probe.waited)
+            self.ctx.assert_scenarios.announce_proved(registered, gap, probe)
         if new:
             self.ctx.assert_scenarios.commit_proved(probe, new, state["run_id"], "pause")
         if not proved:
@@ -3254,7 +3348,10 @@ def _add_consolidation(
     """The consolidation at the end of the run (0.36.0): its three nodes and their edges. Its
     call and its verification run what the agent left, held off the checkpoint."""
     builder.add_node("consolidate", untrusted(nodes.consolidate))
-    builder.add_node("verify_consolidation", untrusted(nodes.verify_consolidation))
+    builder.add_node(
+        "verify_consolidation",
+        untrusted(_resumes_verifying("verify_consolidation", nodes.verify_consolidation)),
+    )
     builder.add_node("commit_consolidation", nodes.commit_consolidation)
     builder.add_conditional_edges(
         "consolidate",
@@ -3276,6 +3373,7 @@ def _add_consolidation(
             "commit_consolidation": "commit_consolidation",
             "consolidate": "consolidate",
             "verify_run": "verify_run",
+            "pause": "pause",
             END: END,
         },
     )
@@ -3324,13 +3422,15 @@ def create_graph(
     # Either may end the run, and the end surveys what it changed (H2 of 0.20.0) in the environment.
     builder.add_node("load_spec", untrusted(nodes.load_spec))
     builder.add_node("build_driver", untrusted(nodes.build_driver))
-    builder.add_node("red_check", untrusted(nodes.red_check))
+    builder.add_node("red_check", untrusted(_resumes_verifying("red_check", nodes.red_check)))
     builder.add_node("pick_next", nodes.pick_next)
     builder.add_node("implement", untrusted(nodes.implement))
-    builder.add_node("verify", untrusted(nodes.verify))
+    builder.add_node("verify", untrusted(_resumes_verifying("verify", nodes.verify)))
     builder.add_node("commit", nodes.commit)
     builder.add_node("refactor", untrusted(nodes.refactor))
-    builder.add_node("verify_refactor", untrusted(nodes.verify_refactor))
+    builder.add_node(
+        "verify_refactor", untrusted(_resumes_verifying("verify_refactor", nodes.verify_refactor))
+    )
     builder.add_node("commit_refactor", nodes.commit_refactor)
     _add_consolidation(builder, nodes, untrusted)
     # The controls of the run's end run project code, as every verification: off the checkpoint.
@@ -3338,7 +3438,10 @@ def create_graph(
     builder.add_node("quarantine", nodes.quarantine)
     builder.add_node("pause", nodes.pause)
     # It runs the whole acceptance, as the red check does: project code, held off the checkpoint.
-    builder.add_node("assert_scenarios", untrusted(nodes.assert_scenarios))
+    builder.add_node(
+        "assert_scenarios",
+        untrusted(_resumes_verifying("assert_scenarios", nodes.assert_scenarios)),
+    )
     builder.add_node("commit_assertions", nodes.commit_assertions)
     builder.add_node("report", untrusted(nodes.report))
 
@@ -3403,7 +3506,13 @@ def create_graph(
     builder.add_conditional_edges(
         "verify",
         route_verify_edge,
-        {"commit": "commit", "implement": "implement", "quarantine": "quarantine", END: END},
+        {
+            "commit": "commit",
+            "implement": "implement",
+            "quarantine": "quarantine",
+            "pause": "pause",
+            END: END,
+        },
     )
     builder.add_conditional_edges(
         "commit",
@@ -3424,7 +3533,12 @@ def create_graph(
     builder.add_conditional_edges(
         "verify_refactor",
         route_verify_refactor,
-        {"commit_refactor": "commit_refactor", "pick_next": "pick_next", END: END},
+        {
+            "commit_refactor": "commit_refactor",
+            "pick_next": "pick_next",
+            "pause": "pause",
+            END: END,
+        },
     )
     builder.add_conditional_edges(
         "commit_refactor",
@@ -3448,6 +3562,9 @@ def create_graph(
             "pause": "pause",
             "assert_scenarios": "assert_scenarios",
             "commit_assertions": "commit_assertions",
+            "verify": "verify",
+            "verify_refactor": "verify_refactor",
+            "verify_consolidation": "verify_consolidation",
         },
     )
     builder.add_edge("report", END)

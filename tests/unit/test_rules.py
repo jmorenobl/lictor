@@ -3249,3 +3249,7 @@ def test_each_key_that_asks_for_a_missing_variable_tells_its_own_line() -> None:
         "lictor.json.",
     )
     assert missing_inherit_warnings({}) == ()
+
+
+def test_a_service_from_outside_that_doesnt_answer_has_a_reason_of_its_own() -> None:
+    assert pause_reason("external_service", None) == "external_service"

@@ -130,6 +130,7 @@ from lictor.domain.errors import (
     RunInProgressError,
 )
 from lictor.domain.excluded import to_assert_left
+from lictor.domain.external_service import EXTERNAL_SERVICE
 from lictor.domain.harness import HarnessRefusal
 from lictor.domain.harness_record import harness_blocked_reason, refusal_from_record
 from lictor.domain.model import Event
@@ -190,7 +191,7 @@ from lictor.domain.run_standing import (
     standing_note,
     unlinked_note,
 )
-from lictor.domain.services import stop_forced
+from lictor.domain.services import check_unanswered, stop_forced
 from lictor.domain.stages import run_stage_failed, with_sentence
 from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
@@ -674,9 +675,10 @@ def check(
         if res.tampered:
             typer.echo(f"\nL0-entorno: {res.tampered}", err=True)
             return int(ExitCode.ENVIRONMENT_UNAVAILABLE)
-        if not res.check.ok:
-            return int(ExitCode.PRECONDITION)
-        return 0
+        if res.check.unanswered:
+            typer.echo(f"\n{check_unanswered(res.check.external)}", err=True)
+            return int(ExitCode.ENVIRONMENT_UNAVAILABLE)
+        return 0 if res.check.ok else int(ExitCode.PRECONDITION)
 
     _safe_run(_execute)
 
@@ -1088,7 +1090,9 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
         else to_assert_left(values.get("excluded", {}), values.get("status", {}))
     )
     reason = f"{reason} {unasked_note(left, ending=False)}" if left else reason
-    return _paused_stop(runtime, run_id, code, reason, detail, values)
+    silent = interrupts[0].value.get("service") if pause_reason == EXTERNAL_SERVICE else None
+    extra = {"pause": EXTERNAL_SERVICE, "service": silent} if silent else None
+    return _paused_stop(runtime, run_id, code, reason, detail, values, extra)
 
 
 def _assertion_paused(runtime: BootstrapResult, run_id: str, values: Any) -> int:
@@ -1174,6 +1178,8 @@ def _pause_explained(
     """
     if pause_reason == "harness_blocked":
         return int(ExitCode.ENVIRONMENT_UNAVAILABLE), harness_blocked_reason(refusal), ""
+    if pause_reason == EXTERNAL_SERVICE:
+        return int(ExitCode.ENVIRONMENT_UNAVAILABLE), detail, ""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
         reason = (

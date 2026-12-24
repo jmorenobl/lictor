@@ -12,6 +12,7 @@ from lictor.application.control_reports import (
     ControlEvidence,
     ControlRun,
     Judging,
+    Place,
     Readings,
     failure_reason,
     lent_note,
@@ -25,7 +26,6 @@ from lictor.application.integrity import describe_tampering
 from lictor.application.ports import (
     CommandRunner,
     ReportReaders,
-    ServiceGate,
     ServiceOpener,
     Vcs,
 )
@@ -79,7 +79,7 @@ from lictor.domain.rules import (
     plugin_skip_reason,
     render_full_error,
 )
-from lictor.domain.services import Consumer, ServiceDown, ServiceUse, service_unavailable
+from lictor.domain.services import Consumer, ServiceDown, ServiceUse
 from lictor.domain.verdicts import (
     Execution,
     Failed,
@@ -181,11 +181,21 @@ class CheckProjectResult:
     services: tuple[ServiceUse, ...] = ()
     # What ran above its budget, with the work closed or open (0.38.0).
     over_budget: tuple[OverBudget, ...] = ()
+    # The failures that say nothing of what was checked, by control: a service Lictor doesn't
+    # start didn't answer (0.39.0), so whoever reads them tells they couldn't be judged.
+    external: Mapping[str, ServiceDown] = field(default_factory=dict)
 
     @property
     def blocked(self) -> tuple[ControlFailure, ...]:
         """The failures of the controls that block."""
         return tuple(failure for failure in self.failures if failure.mode == "block")
+
+    @property
+    def unanswered(self) -> bool:
+        """Whether all that fails it is a service Lictor doesn't start that didn't answer: then
+        what was checked isn't at fault, and nothing says it is right either."""
+        failed = {failure.id for failure in self.blocked}
+        return bool(self.external) and failed <= set(self.external)
 
     @property
     def acceptance_verdict(self) -> Verdict | None:
@@ -225,9 +235,12 @@ class CheckProject:
         plan = _consumers(steps, req.acceptance if selection.acceptance else None)
         turns = CleanTurns(self.vcs, req.clone)
         with self.services.services(req.clone.tree, plan, self._evidence_dir(req)) as session:
-            done = self._execute(req, steps, selection, (session, turns))
+            place = Place(session, turns)
+            done = self._execute(req, steps, selection, place)
+        silent = {f.id: place.unjudged(f.id, req.controls) for f in done.blocked}
         done = replace(
             done,
+            external={cid: down for cid, down in silent.items() if down is not None},
             controls=turns.told(done.controls),
             acceptance=turns.told_acceptance(done.acceptance),
         )
@@ -238,9 +251,8 @@ class CheckProject:
         req: CheckProjectRequest,
         steps: Sequence[Step],
         selection: CheckSelection,
-        place: "_Place",
+        place: Place,
     ) -> CheckProjectResult:
-        turns = place[1]
         entries: list[ControlEntry] = []
         overs: list[OverBudget] = []
         readings = Readings()
@@ -250,7 +262,7 @@ class CheckProject:
 
         for step in steps:
             # Each turn starts from the commit: before its path is looked at, or a service reset.
-            turns.before()
+            place.turns.before()
             ctrl_run = take_turn(
                 step, readings, lambda run: self._control(req, run, readings, place)
             )
@@ -271,7 +283,7 @@ class CheckProject:
             and selection.acceptance
             and (first_failure is None or req.keep_going)
         ):
-            turns.before()
+            place.turns.before()
             accepted, over, failure = self._acceptance_turn(req, req.acceptance, place)
             overs.extend(over)
             if failure is not None:
@@ -312,11 +324,10 @@ class CheckProject:
         path.write_text(render_full_error(failed_at, reason, cases), encoding="utf-8")
 
     def _control(
-        self, req: CheckProjectRequest, step: RunStep, readings: Readings, place: "_Place"
+        self, req: CheckProjectRequest, step: RunStep, readings: Readings, place: Place
     ) -> ControlRun:
         """Skip a control whose path the tree lacks and HEAD never had; fail one it removed; leave
         unrun, with why, one whose service isn't there."""
-        session, turns = place
         ctrl = step.control
         tree = req.clone.tree
         if step.missing is not None:
@@ -333,7 +344,7 @@ class CheckProject:
                     f"el control {ctrl.id} ya no puede ejecutarse"
                 )
                 return not_run(step, NotExecuted(reason), readings)
-        told = served(step, session, readings)
+        told = served(step, place, readings)
         if isinstance(told, ControlRun):
             return told
 
@@ -344,15 +355,15 @@ class CheckProject:
             due = dict(req.waits.env) if req.waits is not None else {}
             env = {**due, **told} or None
             # A second run by its budget starts from the commit too.
-            turns.before()
+            place.turns.before()
             output = self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s, env=env)
-            turns.ran(ctrl.id)
+            place.turns.ran(ctrl.id)
             return output, ()
 
         evidence = partial(self._evidence, req)
         judging = Judging(self.readers, req.api_base, closed_work=req.closed_work, waits=req.waits)
         ran = run_control(step, judging, evidence, execute, readings)
-        session.after(ctrl.id)
+        place.after(ctrl.id)
         return ran
 
     def _judge_turn(
@@ -412,22 +423,22 @@ class CheckProject:
         )
 
     def _acceptance_turn(
-        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, place: "_Place"
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, place: Place
     ) -> tuple[AcceptanceRun | None, tuple[OverBudget, ...], Block | None]:
         """The acceptance, how it went against its budget, and what of it fails `check`: a case
         that failed, a report it can't trust, or two runs above its budget. A service it needs
         that isn't there leaves it unrun (0.38.1). A failure is left whole beside its log."""
-        session, turns = place
-        told = session.before(ACCEPTANCE_ID)
-        if isinstance(told, ServiceDown):
-            failure = Block(service_unavailable(ACCEPTANCE_ID, told.service, told.reason))
+        turns = place.turns
+        told = place.before(ACCEPTANCE_ID)
+        if isinstance(told, str):
+            failure = Block(told)
             self._write_error(req, ACCEPTANCE_ID, failure.reason, failure.cases)
             return None, (), failure
         accepted = self._run_acceptance(req, acceptance, (told, turns))
         verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
         # The second run against the budget uses the services of the first, before they stop.
         over = self._acceptance_budget(req, acceptance, accepted, verdict, (told, turns))
-        session.after(ACCEPTANCE_ID)
+        place.after(ACCEPTANCE_ID)
         overs = _told(over)
         if isinstance(verdict, Failed):
             reason = verdict.reason
@@ -499,8 +510,6 @@ class CheckProject:
         return AcceptanceRun(ran, trust(junit, execution, acceptance.failure_exit_codes))
 
 
-# Where the commands run: the services they need, and the clone that each starts from.
-type _Place = tuple[ServiceGate, CleanTurns]
 # What the acceptance is told by its services, and the clone it starts from.
 type _Told = tuple[Mapping[str, str], CleanTurns]
 

@@ -33,6 +33,7 @@ from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.driver_measures import Crowded, red_check_phase
 from lictor.domain.errors import AbandonedError, DriverError
+from lictor.domain.external_service import ExternalServiceDownError, unjudged
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.interface_proof import (
     ALTERED_STEPS,
@@ -292,6 +293,11 @@ class Executed:
     output: CommandOutput | None
     down: ServiceDown | None
     uses: tuple[ServiceUse, ...]
+
+    @property
+    def silenced(self) -> bool:
+        """Whether a service Lictor doesn't start kept it from telling anything."""
+        return self.down is not None and self.down.external
 
 
 @dataclass(frozen=True)
@@ -669,8 +675,9 @@ class InterfaceCheck:
         """Run the batch inside one `IntegritySnapshot`, and check the environment once it ended:
         a tampering by any of its runs, past the cut too, breaks it (question 5, C5)."""
         snapshot = IntegritySnapshot(setup.project_root / ".lictor", setup.project_root, self.vcs)
+        silent: list[Executed] = []
         tasks = [
-            functools.partial(self._task, setup, rev, index, item)
+            functools.partial(self._task, (setup, rev, silent), index, item)
             for index, item in enumerate(items)
         ]
         ordered = run_batch(tasks, workers, functools.partial(_stops_at, plan))
@@ -684,22 +691,34 @@ class InterfaceCheck:
         env_problem = self.environment.ensure(setup.run_id)
         if env_problem:
             return RunBroken("L0-entorno", env_problem)
+        self._raise_silent(silent)
         return done, ordered.discarded
+
+    def _raise_silent(self, silent: Sequence[Executed]) -> None:
+        """Runs that a service Lictor doesn't start kept from telling anything leave no verdict:
+        whoever verifies a candidate says what it costs it, over all of them (ADR-0031)."""
+        if silent:
+            for executed in silent:
+                self.service_uses.extend(executed.uses)
+            raise ExternalServiceDownError([e.down for e in silent if e.down is not None])
 
     def _task[T](
         self,
-        setup: AcceptanceSetup,
-        rev: str,
+        batch: tuple[AcceptanceSetup, str, list[Executed]],
         index: int,
         item: BatchItem[T],
         cancel: threading.Event | None,
     ) -> _Done[T]:
         """One run of a batch, in its own clone and `TMPDIR`: it keeps its log and gives back what
-        it told, and touches nothing of the use case (invariant 7)."""
+        it told, and touches nothing of the use case (invariant 7). One that a service Lictor
+        doesn't start silenced goes to the batch's list too, which outlives a cut."""
+        setup, rev, silent = batch
         with self._prepared(setup, rev, item) as (tmp, clone, env):
             cmd_args = fill_report_paths([(setup.acceptance_run, item.run_dir / "acceptance.xml")])
             command = _Command(cmd_args, item.run_dir, env, tmp)
             executed = self._execute(setup, command, clone, cancel)
+        if executed.silenced:
+            silent.append(executed)
         suite = SuiteRun(cmd_args, executed.output, [], executed.down)
         _keep_log(item.run_dir, suite)
         facts = RunFacts(item.run_dir, suite, clone, env, self._moved(tmp), executed.uses)
@@ -830,7 +849,11 @@ class InterfaceCheck:
         if alone.count:
             self.service_uses.extend(executed.uses)
             self._count_run(setup, out_file, (executed.output, alone.extra_env or {}))
-        return SuiteRun(cmd_args, executed.output, snapshot.changes, executed.down, executed.uses)
+        suite = SuiteRun(cmd_args, executed.output, snapshot.changes, executed.down, executed.uses)
+        if executed.silenced and not snapshot.changes:
+            _keep_log(out_file.parent, suite)
+            self._raise_silent([replace(executed, uses=() if alone.count else executed.uses)])
+        return suite
 
     def _execute(
         self,
@@ -853,7 +876,7 @@ class InterfaceCheck:
             else:
                 env = {**ACCEPTANCE_ENV, **(command.extra_env or {}), **own, **told}
                 output = self._run(command.args, tree, setup.acceptance_timeout_s, env, cancel)
-                down = session.after(ACCEPTANCE_ID)
+                down = _after(session, output)
         if output is not None and output.abandoned:
             raise AbandonedError("La aceptación se abandonó con su lote")
         return Executed(command.args, output, down, session.uses)
@@ -915,6 +938,16 @@ class InterfaceCheck:
         ran = {(case.classname, case.name) for case in report_cases(self.reader.read(out_file))}
         if len(ran - known) > len(targets) - len(known):
             self.crowded.append(Crowded(out_file.parent.name, len(targets), len(ran)))
+
+
+def _after(session: ServiceGate, output: CommandOutput) -> ServiceDown | None:
+    """The service that keeps a run of the acceptance from telling anything, once it ended: one
+    of Lictor's that died, or one it doesn't start that no longer answers after a run that
+    failed. After one that passed it is only counted (ADR-0031)."""
+    down = session.after(ACCEPTANCE_ID)
+    if down is None or not down.external:
+        return down
+    return unjudged(down, passed=output.returncode == 0 and not output.timed_out)
 
 
 def targets_env(setup: AcceptanceSetup, targets: Sequence[str] | None) -> dict[str, str]:
@@ -987,7 +1020,11 @@ def _ran_endings(driver: Sequence[str], run: Mapping[str, TestCaseResult] | str)
 
 
 def _stops_at[T](plan: BatchPlan[T], done: _Done[T]) -> bool:
-    """Whether a run stops its phase: never a control, which is only compared (C4)."""
+    """Whether a run stops its phase: never a control, which is only compared (C4), nor one a
+    service Lictor doesn't start silenced: the runs beside it may say it was the candidate."""
+    down = done.facts.suite.down
+    if down is not None and down.external:
+        return False
     return stops_phase(done.index, plan.expected, plan.stops(done.value))
 
 

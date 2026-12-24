@@ -25,7 +25,7 @@ from lictor.domain.red_batches import (
     with_repeats,
     workers_for,
 )
-from lictor.domain.services import Service
+from lictor.domain.services import ExternalService, Service
 
 
 def _stops(result: str) -> bool:
@@ -411,3 +411,10 @@ def test_an_own_tmpdir_past_half_a_sockets_path_is_told() -> None:
         "Apunta TMPDIR a un directorio más corto o deja acceptance.parallel en 1."
     )
     assert tmpdir_warning(SOCKET_PATH_LIMIT // 2 + 1) is not None
+
+
+def test_a_service_from_outside_has_no_port_to_pick() -> None:
+    outside, portless = ExternalService("app", "listo"), Service("db", "serve", "listo")
+
+    assert parallel_problem(2, ["app"], [outside]) is None
+    assert "db" in (parallel_problem(2, ["app", "db"], [outside, portless]) or "")

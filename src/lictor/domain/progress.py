@@ -55,6 +55,7 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
 from lictor.domain.excluded import ExclusionReason, excluded_for
+from lictor.domain.external_service import EXTERNAL_SERVICE, silent_line
 from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.harness_record import HarnessWatch
 from lictor.domain.model import Event
@@ -771,10 +772,12 @@ class RunProgress:
         return [*lines, f"⚠ {to_assert_line(self.to_assert)}"] if self.to_assert else lines
 
     def _run_stopped(self, event: Event) -> list[str]:
-        """A pause for a person says so: the driver's sealed conflict, or the assertion at the
-        end; the others say it on their exit."""
+        """A pause for a person says so: the driver's sealed conflict, the assertion at the end,
+        or a service they have to bring up; the others say it on their exit."""
         if event.data.get("pause") == AWAITING_ASSERTION:
             return [assertion_paused_line(_strings(event.data.get("waiting")))]
+        if event.data.get("pause") == EXTERNAL_SERVICE:
+            return [silent_line(event.data.get("service"))]
         if event.data.get("pause") != SEALED_CONFLICT:
             return []
         return [paused_line(event.data.get("conflict"))]

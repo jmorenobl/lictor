@@ -414,9 +414,9 @@ def _merge_profile_defaults(
         merged["paths"] = _resolve_paths(written.paths, profile.paths, profile.name)
     _protect(merged, [CONFIG_PATH])
     merged["controls"] = _resolve_controls(profile_dump["controls"], written.controls)
-    merged["services"] = _resolve_services(
-        profile_dump["services"], merged.get("services"), profile
-    )
+    # Only what the profile wrote: a default isn't something a service says (0.39.0).
+    declared = [s.model_dump(mode="json", exclude_unset=True) for s in profile.services]
+    merged["services"] = _resolve_services(declared, merged.get("services"), profile)
     _grant_generators(merged, written.generators)
     _apply_sources(merged, profile, project_root)
     merged["driver_written"] = [c.id for c in written.controls if "driver" in c.model_fields_set]
@@ -849,8 +849,24 @@ def load_config(path_or_dir: Path, profiles_dir: Path | None = None) -> LictorCo
     _reject_unrunnable_agent_runs(config, written, config_path)
     profile = load_profile(config.profile, profiles_dir)
     _reject_stale_agent_commands(config, written, profile)
+    _reject_unheard_env(config, profile)
     _reject_entries(config, profile)
     return config
+
+
+def _reject_unheard_env(config: LictorConfig, profile: Profile) -> None:
+    """Refuse a variable a service Lictor doesn't start names in `env` and no verification command
+    inherits (0.39.0): nothing would reach the service with it."""
+    heard = {*profile.verification.inherit, *config.verification.inherit}
+    problems = [
+        f"El servicio de fuera '{service.id}' nombra en `env` la variable {name}, que no está en "
+        "`verification.inherit`: ninguna orden la vería. Añádela allí."
+        for service in config.services
+        for name in service.env
+        if name not in heard
+    ]
+    if problems:
+        raise ConfigError("\n".join(problems))
 
 
 def _reject_entries(config: LictorConfig, profile: Profile) -> None:

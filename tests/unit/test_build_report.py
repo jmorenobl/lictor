@@ -3315,3 +3315,25 @@ def test_a_start_that_allows_it_is_told_beside_the_level_of_proof(tmp_path: Path
     assert told == f"- {unattended_line(_UNATTENDED_START)}"
     assert "sin terminal" not in plain
     assert report.replace(f"{told}\n", "") == plain
+
+
+def test_the_report_says_what_the_greens_with_a_service_from_outside_are_worth(
+    tmp_path: Path,
+) -> None:
+    """0.39.0 (ADR-0031): one line in the summary, over greens and assertions; none without."""
+    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "A-001", "name": "A-001"}]})
+    greens = [
+        _event("lictor.scenario.green.v1", {"commit": "c", "external": ["app"]}, "A-001"),
+        _event("lictor.scenario.green.v1", {"commit": "c"}, "A-002"),
+    ]
+    asserted = _event(
+        "lictor.scenario.asserted.v1", {"commit": "c", "external": ["app", "cola"]}, "A-003"
+    )
+
+    report = _report(tmp_path, [loaded, *greens, asserted])
+
+    assert (
+        "- **Servicios de fuera**: 1 verde y 1 afirmación se verificaron con servicios de fuera "
+        "(app, cola): Lictor comprobó que respondían, no qué ejecutan."
+    ) in report
+    assert "Servicios de fuera" not in _report(tmp_path, [loaded, greens[1]])
