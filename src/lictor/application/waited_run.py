@@ -19,10 +19,14 @@ from lictor.application.clean_turns import verification_clone
 from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
 from lictor.application.run_files import relative_to_project
-from lictor.application.usecases.check_project import CheckProject, CheckProjectRequest
+from lictor.application.usecases.check_project import (
+    CheckProject,
+    CheckProjectRequest,
+    CheckProjectResult,
+)
 from lictor.application.verification_env import EnvironmentRunner
 from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
-from lictor.domain.results import ControlEntry
+from lictor.domain.services import ServiceUse, merge_uses
 from lictor.domain.waited_proof import (
     SUITE_CRASHED,
     WaitedOutcome,
@@ -43,6 +47,7 @@ class _Rejected:
 
     failed_at: str
     reason: str
+    services: tuple[ServiceUse, ...]
 
 
 class WaitedRun:
@@ -63,19 +68,28 @@ class WaitedRun:
     def prove(self, request: WaitedRequest) -> WaitedOutcome:
         """Hold every candidate no pass with exactly the accepted ones due could prove."""
         waits = request.waits
+        uses: tuple[ServiceUse, ...] = ()
         if waits is None:
             # Nothing tells who waits: a pass with the list alone, as the verification had it.
             found = self._pass(request, request.rules, junit_blocking(request.controls), "0")
             if isinstance(found, _Rejected):
-                return WaitedOutcome(WaitedProof(()), found.failed_at, found.reason)
-            crashed = untold(found)
+                return WaitedOutcome(WaitedProof(()), found.failed_at, found.reason, found.services)
+            uses = found.services
+            crashed = untold(found.controls)
             if crashed:
                 # Fail closed: a test that waits in a control that fell wasn't seen.
-                return WaitedOutcome(WaitedProof(()), SUITE_CRASHED, untold_reason(crashed))
-            waits = all_waits(found)
-        return self._passes(request, waits)
+                return WaitedOutcome(WaitedProof(()), SUITE_CRASHED, untold_reason(crashed), uses)
+            waits = all_waits(found.controls)
+        return self._passes(request, waits, uses)
 
-    def _passes(self, request: WaitedRequest, waits: Sequence[WaitingTest]) -> WaitedOutcome:
+    def _passes(
+        self,
+        request: WaitedRequest,
+        waits: Sequence[WaitingTest],
+        uses: tuple[ServiceUse, ...],
+    ) -> WaitedOutcome:
+        """The passes, one per set of candidates still accepted; `uses` is what the services of
+        the one that found the tests did, which theirs add to."""
         candidates = waited_candidates(request.candidates, waits)
         accepted = list(candidates)
         held: dict[str, str] = {}
@@ -85,25 +99,28 @@ class WaitedRun:
             rules = request.rules.proving_with(accepted)
             controls = waited_controls(waits, accepted, request.controls)
             ran = self._pass(request, rules, controls, str(passes))
+            uses = merge_uses(uses, ran.services)
             if isinstance(ran, _Rejected):
                 proof = WaitedProof(candidates, held, rules.hash, passes)
-                return WaitedOutcome(proof, ran.failed_at, ran.reason)
-            found = held_in_run(ran, waits, accepted)
+                return WaitedOutcome(proof, ran.failed_at, ran.reason, uses)
+            found = held_in_run(ran.controls, waits, accepted)
             if not found:
                 break
             held.update(found)
             accepted = [sid for sid in accepted if sid not in found]
         evidence = self._evidence(request, str(passes)) if passes else None
         shown = relative_to_project(evidence, self.project_root) if evidence else None
-        return WaitedOutcome(WaitedProof(candidates, held, rules.hash, passes, shown))
+        proof = WaitedProof(candidates, held, rules.hash, passes, shown)
+        return WaitedOutcome(proof, services=uses)
 
     def _evidence(self, request: WaitedRequest, name: str) -> Path:
         return request.evidence_dir / name
 
     def _pass(
         self, request: WaitedRequest, rules: WaitRules, control_ids: Sequence[str], name: str
-    ) -> tuple[ControlEntry, ...] | _Rejected:
-        """One run of those controls over the commit: their results, or what rejects."""
+    ) -> CheckProjectResult | _Rejected:
+        """One run of those controls over the commit: its results, or what rejects; with what
+        their services did either way."""
         evidence = self._evidence(request, name)
         evidence.mkdir(parents=True, exist_ok=True)
         # A minimum score doesn't apply: only what the tests say decides.
@@ -126,8 +143,8 @@ class WaitedRun:
             )
         snapshot.verify_and_restore()
         if snapshot.changes:
-            return _Rejected("L0-estado", describe_tampering(snapshot.changes))
+            return _Rejected("L0-estado", describe_tampering(snapshot.changes), result.services)
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
-            return _Rejected("L0-entorno", env_problem)
-        return result.controls
+            return _Rejected("L0-entorno", env_problem, result.services)
+        return result

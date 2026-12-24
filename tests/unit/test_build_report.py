@@ -2952,7 +2952,7 @@ def test_the_report_tells_what_the_services_did_and_nothing_without_them(tmp_pat
     plain = _report(tmp_path, [_verify_event({})])
 
     assert "## Servicios" in report
-    assert "- **db**: 1 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "- **db**: 1 verificaciones; arranques por verificación 2,0 de media" in report
     assert "arranques en el rojo 3; muertes 1" in report
     assert "Servicios" not in plain
 
@@ -2968,7 +2968,33 @@ def test_the_services_of_the_runs_end_count_as_one_more_verification(tmp_path: P
     report = _report(tmp_path, [served, at_end])
     without = _report(tmp_path, [served, _event("lictor.run.verified.v1", {"controls": {}})])
 
-    assert "- **db**: 2 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "- **db**: 2 verificaciones; arranques por verificación 2,0 de media" in report
+    assert "- **db**: 1 verificaciones" in without
+
+
+@pytest.mark.parametrize("closing", ["sealed", "rejected", "checked"])
+def test_the_red_counts_what_the_event_that_closes_it_tells(tmp_path: Path, closing: str) -> None:
+    """F1a (0.38.3): the measures carry the red and its impostors, the closing event the rest;
+    with a red check that says how long it took, or without."""
+    measured = _event(
+        "lictor.driver.measured.v1", {"attempt": 1, "services": {"db": {"starts": 3}}}
+    )
+    data = {"attempt": 1, "services": {"db": {"starts": 1}}}
+
+    for timing in ({}, {"duration_ms": 1000, "phases": {}}):
+        closed = _event(f"lictor.driver.{closing}.v1", {**data, **timing})
+        assert "arranques en el rojo 4" in _report(tmp_path, [measured, closed])
+
+
+def test_the_services_of_the_start_count_as_one_more_verification(tmp_path: Path) -> None:
+    """F1b (0.38.3): the controls on HEAD and the probe start services too."""
+    started = _event("lictor.run.started.v1", {"services": {"db": {"starts": 3}}})
+    served = _verify_event({}, services={"db": {"starts": 1}})
+
+    report = _report(tmp_path, [started, served])
+    without = _report(tmp_path, [_event("lictor.run.started.v1", {}), served])
+
+    assert "- **db**: 2 verificaciones; arranques por verificación 2,0 de media" in report
     assert "- **db**: 1 verificaciones" in without
 
 
