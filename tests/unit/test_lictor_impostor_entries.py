@@ -142,6 +142,7 @@ import lictor_impostor as plugin
 import pytest
 from app import Caso, main, orden, por_dentro, por_dentro_luego
 from app.fachada import main as fachada
+from json import loads
 from marco import Cliente, Hijo
 
 
@@ -216,6 +217,8 @@ def test_siguen_siendo_lo_que_eran():
 def test_ya_cargado():
     with paso("when"):
         assert json.loads("[1]") == [1]
+    with paso("then"):
+        assert loads("[1]") == [1]
 
 
 def test_heredado():
@@ -366,7 +369,7 @@ SEEN: dict[str, tuple[list[str], int]] = {
         0,
     ),
     "test_siguen_siendo_lo_que_eran": ([], -1),
-    "test_ya_cargado": (["0:when:json"], 0),
+    "test_ya_cargado": (["0:when:json", "1:then:json"], 1),
     "test_heredado": (["1:when:hijo"], 1),
     "test_el_proyecto_la_llama": ([], 0),
     "test_una_fixture_del_paso": (_main("0:when"), 0),
@@ -490,7 +493,72 @@ def test_the_entries_arrive_with_the_tests_spread_over_processes(project: Path, 
     }
 
 
-def test_a_module_something_else_loaded_is_observed_from_the_next_test(
+LOADED_LATE = """
+import sys
+import zipfile
+from types import SimpleNamespace
+
+import lictor_impostor as plugin
+
+
+def paso():
+    plugin.pytest_bdd_before_step(SimpleNamespace(type="when"))
+
+
+def test_1_una_biblioteca_importada_en_el_paso():
+    paso()
+    from tarde import pide
+
+    assert pide() == 1
+
+
+def test_2_otro_buscador_la_carga_en_el_paso(tmp_path):
+    with zipfile.ZipFile(tmp_path / "z.zip", "w") as z:
+        z.writestr("comprimida.py", "def pide():\\n    return 2\\n")
+    sys.path.insert(0, str(tmp_path / "z.zip"))
+    paso()
+    from comprimida import pide
+
+    assert pide() == 2
+
+
+def test_3_ya_cargada_por_el_otro():
+    paso()
+    from comprimida import pide
+
+    assert pide() == 2
+"""
+
+
+def test_a_module_loaded_in_a_step_is_observed_there_or_the_test_brings_no_facts(
+    tmp_path: Path,
+) -> None:
+    """Loaded as the path does, its entry counts in that very step. Loaded by another finder, the
+    plugin can't have seen the entry: the test says nothing of it, never that there was none."""
+    files = {
+        "lib/tarde.py": "def pide():\n    return 1\n",
+        "tests/acceptance/test_tarde.py": LOADED_LATE,
+        "pyproject.toml": "[tool.pytest.ini_options]\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    entries = [{"id": m, "module": m, "name": "pide"} for m in ("tarde", "comprimida")]
+
+    cases = _observed(tmp_path, "control", "tarde", entries=entries)
+    late, unseen, next_one = (cases[name] for name in sorted(cases))
+
+    assert {case.status for case in cases.values()} == {"passed"}
+    assert late.properties[ENTERED_PROPERTY] == "0:when:tarde"
+    assert late.interface_entry_states == {"tarde": "envuelta", "comprimida": "sin_cargar"}
+    assert NEW & unseen.properties.keys() == {ENTRIES}
+    assert unseen.entry_facts() is None
+    assert unseen.interface_entry_states == {"tarde": "envuelta", "comprimida": "sin_cargar"}
+    assert next_one.properties[ENTERED_PROPERTY] == "0:when:comprimida"
+    assert next_one.interface_entry_states["comprimida"] == "envuelta"
+
+
+def test_a_module_something_else_loaded_is_observed_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     impostor = _Impostor(
@@ -505,7 +573,11 @@ def test_a_module_something_else_loaded_is_observed_from_the_next_test(
     impostor.watch_loaded()
 
     assert impostor.states == {"x": "envuelta"}
-    assert vars(module)["f"]() == 3
+    observed = vars(module)["f"]
+    assert observed() == 3
+
+    impostor.watch_loaded()  # before each test: a layer more in each would end in a RecursionError
+    assert vars(module)["f"] is observed
 
 
 def test_the_domain_reads_what_the_plugin_writes(runs: Runs) -> None:

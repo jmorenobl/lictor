@@ -439,5 +439,10 @@ the entry from `via`, which is zero when the library runs the project's code in 
 (Starlette's `TestClient`).
 
 **Known limits:** an entry from a thread that outlives its step counts for the step in progress
-then; one whose stack has no frame of the driver isn't noted; and a library's coroutine that the
-project schedules as a task without awaiting it in the same frame may count as the driver's.
+then. One from a thread whose target is the call itself (`Thread(target=client.get)`) isn't noted,
+since no frame of the driver is in its stack: a function of the driver as the target is. And a
+library's coroutine the project schedules as a task, which reaches the entry point through another
+function of that library, counts as the driver's: its stack has the loop and the step, and no frame
+of the project. That one only stops a rejection. A test during which another finder than the path's
+loads an entry point's module wasn't observed, and brings the states without facts (`sin_medir`);
+the next test is.

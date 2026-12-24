@@ -560,9 +560,16 @@ class _Impostor:
 
     def watch_loaded(self) -> None:
         """Observe those whose module something else loaded; it never imports one."""
-        for (name, _), ids in self.targets.items():
-            if self.states[ids[0]] == _NOT_LOADED and name in sys.modules:
-                self.watch(name, sys.modules[name])
+        for name in self.missed():
+            self.watch(name, sys.modules[name])
+
+    def missed(self) -> list[str]:
+        """The modules with an entry point that were loaded without `_Loader` seeing it."""
+        return [
+            name
+            for (name, _), ids in self.targets.items()
+            if self.states[ids[0]] == _NOT_LOADED and name in sys.modules
+        ]
 
     def watches(self, name: str) -> bool:
         """Whether an entry point is told by this module."""
@@ -908,7 +915,7 @@ IMPOSTOR = _from_environment()
 if IMPOSTOR is not None:
     # Before anything imports the code: a driver that imports a function keeps what it got.
     sys.meta_path.insert(0, _Finder(IMPOSTOR))
-    IMPOSTOR.watch_loaded()
+    IMPOSTOR.watch_loaded()  # for the same reason: before a test's setup would be too late
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -984,8 +991,14 @@ def pytest_runtest_makereport(
 
 
 def _entry_properties(impostor: _Impostor) -> list[tuple[str, object]]:
-    """What the test entered by, how far its steps got, and how each entry point was observed."""
+    """What the test entered by, how far its steps got, and how each entry point was observed.
+
+    A test during which a module was loaded unseen wasn't observed: an entry through it left no
+    trace, so it only says the states, and nobody takes it for a test that didn't enter.
+    """
     states = [f"{entry_id}:{state}" for entry_id, state in impostor.states.items()]
+    if impostor.missed():
+        return [(ENTRIES, ",".join(states))]
     return [
         (ENTERED, ",".join(list(impostor.entered))),
         (LAST_STEP, str(impostor.step_index)),
