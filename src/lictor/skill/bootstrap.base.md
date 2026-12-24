@@ -10,7 +10,7 @@ vaya a pedir. Si un test de la base comprueba comportamiento, ese escenario ya n
 
 1. Un test por cada punto de entrada con `enters`, que lo llame **desde el propio fichero del
    test**, con lo mínimo: sin argumentos, o una ruta que no existe y da 404.
-2. Un test por cada servicio, que lo use de verdad: escribe algo y lo lee.
+2. Un test por cada servicio, que lo use de verdad: que le pida algo y mire la respuesta.
 3. Las fixtures que después usará el driver, en un fichero que solo cambie la persona y que no
    importe código de la aplicación. Si lo importa y un escenario cambia ese código, el run para a la
    espera de una persona.

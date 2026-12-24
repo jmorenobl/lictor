@@ -33,17 +33,20 @@ solo lo nuevo. Si no pasan, o se arregla antes en un commit de la persona, o ell
 control entra más tarde. Si no hay escenarios, redacta antes con la skill `lictor` los del
 primer hito.
 
-**2. Por dónde se entra.** Pregunta quién usa el proyecto y por dónde: una CLI, HTTP, un proceso que
-consume mensajes, una interfaz web, MCP. Cada respuesta es un punto de entrada, y se declara en
-`entry_points`. Una librería no tiene ninguno. Lee `lictor skill --show --name bootstrap --part entradas`.
+**2. Por dónde se entra.** Mira el manifiesto y el código, y pregunta lo que no digan: quién usa el
+proyecto y por dónde (una CLI, HTTP, un proceso que consume mensajes, una interfaz web, MCP). Cada
+respuesta es un punto de entrada, y se declara en `entry_points`. Una librería no tiene ninguno. Si
+aún no hay código, decide aquí los puntos y su `form`; `enters` se escribe tras el paso 4, con el
+esqueleto delante. Lee `lictor skill --show --name bootstrap --part entradas`.
 
 **3. Cómo lo nombran los escenarios.** Con la misma parte: enséñale qué escenarios nombran cada punto
 y cuáles ninguno, y pregunta en cuáles importa por dónde se entra. De eso depende lo que promete
 un verde.
 
 **4. Stack y versiones.** Pregunta lo que el contexto no fije (lenguaje, framework, bibliotecas) y
-comprueba hoy cada versión. Si arriba solo hay una lista de perfiles, el lenguaje decide cuál: elígelo
-aquí con la persona, no antes, y lee entonces su parte. Todas las dependencias entran ahora: un run no puede añadirlas. Lee
+comprueba hoy cada versión. Si arriba solo hay una lista de perfiles, el lenguaje decide cuál:
+elígelo aquí con la persona, no antes, y lee entonces su parte. Todas las dependencias entran ahora:
+un run no puede añadirlas. Lee
 `lictor skill --show --name bootstrap --part stack`.
 
 **5. Lo que los tests necesitan fuera.** Por cada base de datos, cola, correo o API ajena, pregunta quién la

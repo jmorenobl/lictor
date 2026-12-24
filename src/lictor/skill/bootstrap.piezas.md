@@ -56,5 +56,6 @@ Recomienda la primera siempre que se pueda: es la única en la que dos ejecucion
 control de la base. Un servicio que nadie nombra no se arranca nunca.
 
 En la copia del agente no hay servicios ni sus variables. Si él tiene que ejecutar esos tests mientras
-trabaja, una fixture arranca uno propio cuando falta la variable. Y lo que solo corre dentro de un
-servicio no lo prueba Lictor desde la interfaz: díselo a la persona.
+trabaja, una fixture arranca uno propio cuando falta la variable. **Los tests de la base no usan esa
+fixture**: sin el servicio tienen que fallar. Y lo que solo corre dentro de un servicio no lo prueba
+Lictor desde la interfaz: díselo a la persona.

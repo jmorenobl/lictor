@@ -2,7 +2,8 @@ Para cualquier lenguaje que deje un informe JUnit: perfil `alpha`, nunca se dete
 
 - **Este perfil no observa los puntos de entrada.** `entry_points` se puede declarar y llega a quien
   escribe los tests, pero Lictor no comprueba que entren por ahí: `lictor doctor` lo avisa. No le
-  digas a la persona que un verde lo promete.
+  digas a la persona que un verde lo promete. `enters` se escribe igual (`paquete:Función`) y solo lo
+  lee quien escribe los tests: «Lo que Lictor exige», en la parte `entradas`, no se aplica aquí.
 - **La base sí se demuestra**: `lictor doctor` la corre sin cada servicio y tiene que fallar.
 - **La persona escribe lo que el perfil no sabe**, con tu ayuda: `paths`, `acceptance`, `code_paths` y
   `agent_tools`. Las recetas probadas de Go, Node y Python sin gestor, con su entorno, sus

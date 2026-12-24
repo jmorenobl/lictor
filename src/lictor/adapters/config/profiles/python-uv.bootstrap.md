@@ -11,8 +11,9 @@ Para proyectos Python gestionados con `uv` (`lictor init` lo detecta por `pyproj
 
 <!-- lictor: detalle -->
 
-**Crear el proyecto (paso 4).** `uv init --lib <nombre>` ya crea el repositorio git. Quita el
-`hello()` de muestra. En `pyproject.toml`:
+**Crear el proyecto (paso 4).** En el repositorio que ya existe, `uv init --lib --name <nombre>`:
+escribe en la raíz. Sin repositorio, `uv init --lib <nombre>` crea la carpeta y el repositorio git.
+Quita el `hello()` de muestra. En `pyproject.toml`, antes de añadir dependencias:
 
 ```toml
 [tool.uv]
@@ -55,7 +56,7 @@ una persona.
       "id": "cli",
       "form": "cli",
       "enters": "pedidos.cli:main",
-      "named_by": ["la CLI"],
+      "named_by": ["con la CLI"],
       "how": "Llama a main(argv) y lee la salida con capsys; comprueba también lo que devuelve."
     }
   ],
@@ -78,7 +79,8 @@ una persona.
       "mode": "block",
       "stage": "run",
       "needs": ["buzon"]
-    }
+    },
+    {"id": "suite", "needs": ["buzon"]}
   ],
   "base": {"control": "base", "paths": ["tests/base/"]},
   "blind_spots": {"accepted": ["tests/base/"]}
@@ -106,6 +108,8 @@ def test_el_buzon_responde() -> None:
 ```
 
 `os.environ[…]`, sin valor por defecto y sin `skipif`: sin el servicio, el test falla.
+`suite` (todos los tests juntos, solo en `lictor check`) recoge también `tests/base/`: lleva los
+mismos `needs`.
 
 **Las nueve capacidades (paso 8).** El perfil trae la 1 (`lint`, `format`), la 2 (`complexity`,
 `duplication`, que miden y no bloquean), la 3 (`types`) y la 6 (`unit`); de la 4, `structure` mide

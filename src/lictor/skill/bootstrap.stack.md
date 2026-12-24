@@ -1,7 +1,7 @@
 # Stack y versiones
 
-Un run no puede tocar el manifiesto ni el lockfile: si falta una dependencia, para con 10 y la
-nombra, con el intento ya pagado. Por eso entran todas ahora.
+Un run no puede tocar el manifiesto ni el lockfile: si falta una dependencia, para con 10,
+con el intento ya pagado. Por eso entran todas ahora.
 
 1. **Respeta lo que hay.** Una herramienta configurada que cumple se queda. Una alternativa mejor se
    apunta en el registro; no se migra sin que la persona lo pida.

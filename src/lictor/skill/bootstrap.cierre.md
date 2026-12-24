@@ -26,11 +26,10 @@ coincidencia y que la persona elija:
 Mira con la persona «Puntos de entrada», «Base de pruebas» y «Nivel de prueba», que dice cuánto vale
 un verde con este perfil.
 
-**«Contexto de partida».** Dice con cuántos tokens empezó cada llamada del último run, y cuántos, al
-menos, no eran del prompt de Lictor. Antes del primer run está sin medir (`start_context` es `null` en
-`lictor doctor --json`). Ahí van juntos la base del backend, que no se quita, las instrucciones y lo
-que la persona tenga instalado: no lo llames coste de sus skills ni prometas un ahorro. Si quiere
-saber qué pesa una pieza, la quita ella y se vuelve a medir en el run siguiente.
+**«Contexto de partida»** está sin medir antes del primer run (`start_context` es `null` en
+`lictor doctor --json`). Después dice con cuántos tokens empezó cada llamada, con la base del
+backend, las instrucciones y lo que la persona tenga instalado, todo junto. No lo llames coste de sus
+skills ni prometas un ahorro.
 
 ## El registro (paso 11)
 
