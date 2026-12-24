@@ -3370,3 +3370,39 @@ def test_without_decisions_the_report_has_no_section_for_them(tmp_path: Path) ->
     green = _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "IVA-001")
 
     assert "Decisiones del agente" not in _report(tmp_path, [_decided(1, "ok", "001"), green])
+
+
+def _entries_run(**started: object) -> list[Event]:
+    """A driver without stubs whose only test went in by the CLI, and its green."""
+    step = {"index": 0, "kind": "when", "line": 5, "entries": ["cli"], "finding": "entra"}
+    entry = {"IVA-001": {"entered": ["cli"], "steps": [{**step, "entered": ["cli"]}]}}
+    accepted = {"IVA-001": {"verdict": "accepted", "kind": "red"}}
+    sealed = {"attempt": 1, "stub_impostors": 0, "scenarios": accepted}
+    points = {"entered": {}, "below": [], "unobserved": [], "outside": []} if started else {}
+    scenarios = [{"id": "IVA-001", "name": "n", "file": "f"}]
+    return [
+        _event("lictor.run.started.v1", started),
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _event("lictor.driver.measured.v1", {"attempt": 1, "entry": entry if started else None}),
+        _event("lictor.driver.sealed.v1", {**sealed, **points}),
+        _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "IVA-001"),
+    ]
+
+
+def test_the_report_tells_where_each_scenario_goes_in(tmp_path: Path) -> None:
+    report = _report(tmp_path, _entries_run(entry_points={"points": [], "below": []}))
+
+    assert "- **IVA-001**: solo con el código que había; entra por `cli`\n" in report
+    assert "- En «Tests que prueba un solo valor»: 1 (IVA-001)\n" in report
+    assert "| IVA-001 | Cuando, línea 5 | `cli` | entra | `cli` | en el rojo |" in report
+    assert "## Verdes que no prueban la interfaz que nombran\n- *Ninguno" in report
+    assert "## Base de pruebas\n- *Sin medir" in report
+
+
+def test_a_project_without_entry_points_only_hears_of_the_unmoved_greens(tmp_path: Path) -> None:
+    report = _report(tmp_path, _entries_run())
+
+    assert "- **IVA-001**: solo con el código que había\n" in report
+    assert "## Verdes que ninguna constante movió\n" in report
+    for title in ("Por dónde entra", "Verdes que no prueban", "Base de pruebas"):
+        assert f"## {title}" not in report

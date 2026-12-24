@@ -10,6 +10,8 @@
 │   │                           # driver_verdict.py: the fresh driver judged test by test
 │   │                           # entry_points.py: which steps name one, and whether they enter
 │   │                           # entry_start.py, base_proof.py: what a start says of both
+│   │                           # entry_journal.py: what a run's events say of each scenario's entry
+│   │                           # unmoved_tests.py: accepted tests no constant moved from the red
 │   │                           # observed_memory.py: what an observation of HEAD depends on
 │   │                           # driver_repair.py: what the driver's retry repairs, and its block
 │   │                           # attempt_repair.py: what the implementer's retry repairs
@@ -25,6 +27,7 @@
 │   │   ├── anchor.py           # What the checkpoint records for a resume to compare
 │   │   ├── interface_check.py  # The interface impostor's proof, shared by red check and probe
 │   │   ├── entry_check.py      # Which entry points tests go in through, observed and judged
+│   │   ├── entry_report.py     # What report.md tells of the entries, the unmoved and the base
 │   │   ├── start_foundations.py # The entry points and the test base, checked at the start
 │   │   ├── base_proof.py       # The base's runs: observed, and without each service
 │   │   ├── observed_memory.py  # What was observed of a commit, in .lictor/observed/

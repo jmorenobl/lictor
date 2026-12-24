@@ -50,8 +50,8 @@ def sealed_lines(sealed: Mapping[str, object]) -> list[str]:
     of a seal without them."""
     if "unobserved" not in sealed:
         return []
-    outside = _names(sealed.get("outside"))
-    parts = _sealed_counts(sealed.get("entered"), _names(sealed.get("unobserved")), outside)
+    outside = names_in(sealed.get("outside"))
+    parts = _sealed_counts(sealed.get("entered"), names_in(sealed.get("unobserved")), outside)
     counted = [f"Puntos de entrada: {', '.join(parts)}."] if parts else []
     return counted + [
         f"⚠ {sid} nombra un punto de entrada fuera del proceso: su verde no probará ese paso."
@@ -81,7 +81,7 @@ def end_lines(told: Mapping[str, object]) -> list[str]:
     lines: list[str] = []
     for sid, record in (scenarios if isinstance(scenarios, Mapping) else {}).items():
         waiting = awaited.get(sid, ()) if isinstance(awaited, Mapping) else ()
-        for step in _steps(record):
+        for step in steps_in(record):
             reached += step.get("index") in waiting and step.get("finding") in _ENTERS
             lines += _end_warning(str(sid), step)
     if not reached:
@@ -97,7 +97,7 @@ def end_lines(told: Mapping[str, object]) -> list[str]:
 def _end_warning(sid: str, step: Mapping[str, object]) -> list[str]:
     line, finding = step.get("line"), step.get("finding")
     if finding == "por_debajo":
-        entries, outside = _names(step.get("entries")), _names(step.get("outside"))
+        entries, outside = names_in(step.get("entries")), names_in(step.get("outside"))
         named = " ni por ".join(f"`{entry}`" for entry in entries if entry not in outside)
         return [f"⚠ {sid} no entra por {named} en el paso de la línea {line}."]
     if finding in UNTOLD:
@@ -105,10 +105,12 @@ def _end_warning(sid: str, step: Mapping[str, object]) -> list[str]:
     return []
 
 
-def _steps(record: object) -> list[Mapping[str, object]]:
+def steps_in(record: object) -> list[Mapping[str, object]]:
+    """The steps of an outcome's record (`EntryOutcome.record`); none from anything else."""
     steps = record.get("steps") if isinstance(record, Mapping) else None
     return [step for step in steps if isinstance(step, Mapping)] if isinstance(steps, list) else []
 
 
-def _names(value: object) -> list[str]:
+def names_in(value: object) -> list[str]:
+    """The names of a list read from the journal; none from anything else."""
     return [str(name) for name in value] if isinstance(value, list) else []

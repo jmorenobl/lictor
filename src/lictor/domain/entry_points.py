@@ -217,8 +217,13 @@ def entry_outcome(
     findings = tuple(
         _step_finding(named, steps, facts, in_process) for named in named_steps(steps, points)
     )
-    outcome = min((f.finding for f in findings), key=_WORST_FIRST.index, default="sin_nombrar")
+    outcome = worst_finding(f.finding for f in findings)
     return EntryOutcome(outcome, findings, _entries(_judged(facts)))
+
+
+def worst_finding(findings: Iterable[str]) -> str:
+    """What a test keeps of its steps: the worst of them, or `sin_nombrar` without any."""
+    return min(findings, key=_WORST_FIRST.index, default="sin_nombrar")
 
 
 def names_in_process(steps: Iterable[ScenarioStep], points: Sequence[EntryPoint]) -> bool:
