@@ -14,8 +14,10 @@ comprueba lo que un run necesita antes de gastar nada, y una skill nueva lo prep
 
 ### Al actualizar desde la 0.38.3
 
-- **`python-uv@0.5` ya no existe:** escribe `python-uv@0.6` en `lictor.json`. Observa por qué punto
-  de entrada entra cada test, y si abre conexiones o lanza procesos desde sus pasos.
+- **Un run a medias de la 0.38.3 no se reanuda:** el perfil cambia de versión y, con él, la huella de
+  la configuración. Termínalo o retíralo antes de actualizar.
+- **`python-uv@0.5` ya no existe:** escribe `python-uv@0.6` en `lictor.json`. El perfil nuevo observa
+  por qué punto de entrada entra cada test, y si abre conexiones o lanza procesos desde sus pasos.
 - **`lictor.json` solo lo cambia una persona, en todos los perfiles.** Un intento que lo toca se
   rechaza en `L0-rutas`, y nombrarlo en `paths.writable` o `paths.driver` sale con 10: quítalo de ahí.
 - **Un test que abre conexiones o lanza procesos desde sus pasos, y no llama al código, ya no se
@@ -25,9 +27,8 @@ comprueba lo que un run necesita antes de gastar nada, y una skill nueva lo prep
 - `lictor skill` e `init` escriben además `.claude/skills/lictor-bootstrap/SKILL.md`. Un proyecto ya
   preparado no la necesita; si la quieres, ejecuta `lictor skill` y confirma la carpeta. Ningún
   agente de un run la carga.
-- `lictor doctor --json` da en `problems` una lista de `{"kind", "message"}`.
 - Sin `entry_points`, `base` ni un servicio `external` en `lictor.json`, el arranque y el rojo no
-  hacen nada nuevo.
+  ejecutan nada más que antes: lo único que cambia es lo de los puntos anteriores.
 
 ### Añadido
 
@@ -35,7 +36,9 @@ comprueba lo que un run necesita antes de gastar nada, y una skill nueva lo prep
   HTTP), con la llamada por la que entra un test (`enters`) y las palabras que lo nombran en un paso
   (`named_by`). Un test nuevo cuyo paso nombra un punto y no entra por él se rechaza, con el paso, la
   línea y la llamada que falta. Lo que el rojo no alcanza se observa al final del run, y solo informa.
-  Un punto de fuera del proceso (`needs`) no se puede observar: el sello y el informe lo dicen.
+  Un punto de fuera del proceso (`needs`) no se puede observar: el sello y el informe lo dicen. Solo
+  `python-uv` lo comprueba: con `generic` los puntos se declaran y llegan al driver, pero nada rechaza
+  un test que entra por debajo, y `doctor` lo avisa.
 - **El arranque prueba los cimientos** (ADR-0030): `doctor` y cada run nuevo comprueban que algún
   test de HEAD entra por cada punto en proceso, y que la base de pruebas (`base`) falla sin cada
   servicio que usa; si no, paran con 10. Lo observado se recuerda por commit; `lictor doctor --fresh`
@@ -50,6 +53,8 @@ comprueba lo que un run necesita antes de gastar nada, y una skill nueva lo prep
   calla. Sale en el informe y al acabar el run; no cambia ningún veredicto.
 - **«Contexto de partida» en `lictor doctor`:** con cuántos tokens empezó cada llamada del último run,
   cuántos, al menos, no eran del prompt de Lictor, y qué puedes quitar en tu configuración.
+- **`lictor doctor --json`** da las comprobaciones en un documento: `exit_code`, `checks` (con
+  `problems` como lista de `{"kind", "message"}`) y `start_context`, `null` si no se ha medido.
 - **El informe** dice por dónde entra cada escenario, qué verdes no prueban la interfaz que nombran,
   cuáles no movió ninguna constante y qué probó la base. `status --json` añade `entry_points`.
 - **La skill `lictor-bootstrap`**, en su primera versión: prepara un proyecto con la persona antes del
