@@ -302,7 +302,7 @@ def test_a_symlinked_member_folder_isnt_followed(tmp_path: Path) -> None:
 
 def _workspace_project(root: Path) -> Path:
     project = _project(root, WORKSPACE, {"portal": MEMBER, "cli": MEMBER})
-    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.5"}), encoding="utf-8")
+    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.6"}), encoding="utf-8")
     return project
 
 
@@ -317,7 +317,7 @@ def test_loading_a_workspace_keeps_its_roots(tmp_path: Path) -> None:
 def test_a_person_cant_write_the_roots(tmp_path: Path) -> None:
     project = _workspace_project(tmp_path)
     (project / "lictor.json").write_text(
-        json.dumps({"profile": "python-uv@0.5", "sources": {"root": "lib"}}), encoding="utf-8"
+        json.dumps({"profile": "python-uv@0.6", "sources": {"root": "lib"}}), encoding="utf-8"
     )
 
     with pytest.raises(ConfigError, match="sources"):

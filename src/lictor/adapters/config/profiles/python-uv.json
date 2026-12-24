@@ -1,7 +1,7 @@
 {
   "name": "python-uv",
-  "version": "0.5",
-  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos", "0.4": "mide los módulos muertos (vacíos o tapados por un paquete) con el control structure, corre la suite entera en lictor check con el control suite y compila el bytecode de lo que instala prepare"},
+  "version": "0.6",
+  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos", "0.4": "mide los módulos muertos (vacíos o tapados por un paquete) con el control structure, corre la suite entera en lictor check con el control suite y compila el bytecode de lo que instala prepare", "0.5": "observa por qué punto de entrada entra cada test, y si abre conexiones o lanza procesos desde sus pasos"},
   "status": "stable",
   "detect": ["pyproject.toml"],
   "paths": {
