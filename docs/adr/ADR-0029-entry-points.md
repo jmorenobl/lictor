@@ -78,7 +78,24 @@ Both are facts of the project: a profile that declares either doesn't load. They
 fingerprint, but for `base.uncovered`, which only reports read; a project that writes neither
 keeps its own.
 
+### When it is observed, and what it changes
+
+1. **In the red, a run of its own** in the control of the interface's impostor, over the new tests
+   whose steps name a point in process, before the stubs' impostors. The entry points can't be
+   read from a run that alters something, nor from the red itself, whose tests stop at the first
+   stub. It is the control of the Given values too, so an accepted driver runs as many as before.
+2. **`por_debajo` rejects** as `entry_point` (ADR-0025, amendment for 0.39.0). A green then
+   promises the interface its scenario names.
+3. **What the red didn't reach is observed at the run's end**, once over HEAD, for the greens only.
+   It informs and changes neither a green nor the exit: the driver is sealed and there is nobody
+   left to correct it in that run.
+4. **The probe reads its own control**, and calls `invalid` a new test beneath its point.
+5. **A test the interface saw no call of, but seen entering**, is for a person (`a_traves`): the
+   call belongs to a library the trace doesn't alter.
+
 ## Discarded
+- **Observing over the finished code only**: it would come after the driver is sealed and paid for.
+- **Rejecting at the run's end**: a quarantine nobody in that run could get out of.
 - **Tags such as `@entrada:cli`**: a scenario may enter by two places, and Lictor refuses every
   tag that isn't the ID.
 - **A regular expression of Lictor's over the text**, or the driver declaring where it enters with
