@@ -192,14 +192,16 @@ def test_the_last_line_names_what_stays_open_since_the_base() -> None:
     line = design_line((_FUNCTION, _CLONE), told=True, limits=[10], ref="master")
 
     assert line == (
-        "Diseño del trabajo desde master: quedan por cerrar 1 función por encima de 10 y 1 clon "
-        "(ver report.md)."
+        "Diseño del trabajo desde master: sigue abierto 1 función por encima de 10 y 1 clon "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)."
     )
     assert design_line((_CLONE,), told=True) == (
-        "Diseño del trabajo: queda por cerrar 1 clon (ver report.md)."
+        "Diseño del trabajo: sigue abierto 1 clon "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)."
     )
     assert design_line((_CLONE,), told=False) == (
-        "Diseño del trabajo: queda por cerrar 1 clon (ver report.md)."
+        "Diseño del trabajo: sigue abierto 1 clon "
+        "(en report.md, con el motivo de cada uno si el refactor lo dio)."
     )
 
 
