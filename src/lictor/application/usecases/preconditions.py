@@ -299,6 +299,8 @@ class CheckPreconditions:
     check_stage_commands: Mapping[str, str] = field(default_factory=dict)
     # The ids the profile itself declares in `check`; the rest `lictor.json` writes (0.38.2).
     profile_check_ids: Sequence[str] = ()
+    # The `check` controls that can't run at the run's end: doctor doesn't offer them `run`.
+    run_refused_ids: Sequence[str] = ()
     aside: VerificationEnvironment | None = None
     spec_source: SpecSource | None = None
     # The start contract (ADR-0015): what the acceptance needs, and how to read what is seen.
@@ -663,7 +665,9 @@ class CheckPreconditions:
         at the end of each run that leaves them to `lictor check`.
         """
         run_ids = [control.id for control in self.run_controls]
-        detail = moment_detail(self.check_stage_ids, set(self.profile_check_ids), run_ids)
+        detail = moment_detail(
+            self.check_stage_ids, set(self.profile_check_ids), run_ids, set(self.run_refused_ids)
+        )
         return PreconditionCheck("Momento de los controles", detail=detail)
 
     def _commands(
@@ -1097,12 +1101,8 @@ class CheckPreconditions:
         names = self._module_names(surveyed, req)
         contradicted = tuple(contradiction_problems(surveyed))
         if spots.skipped is not None:
-            return [
-                *checks,
-                dependencies,
-                PreconditionCheck(BLIND_SPOTS, contradicted, skipped=spots.skipped),
-                *names,
-            ], spots
+            unseen = _unseen_check(spots.skipped, contradicted)
+            return [*checks, dependencies, unseen, *names], spots
         return [*checks, dependencies, *_seen_checks(spots, contradicted), *names], spots
 
     def _module_names(
@@ -1115,6 +1115,14 @@ class CheckPreconditions:
             return []
         warning = module_names_warning(surveyed, self.module_names_advice)
         return [] if warning is None else [PreconditionCheck(MODULE_NAMES, warnings=(warning,))]
+
+
+def _unseen_check(skipped: str, contradicted: Sequence[PreconditionProblem]) -> PreconditionCheck:
+    """Blind spots not looked at: skipped or with problems, never both, since `doctor` prints a
+    skip and never its problems; a contradicted `executes` is what it has to show (0.38.2)."""
+    if contradicted:
+        return PreconditionCheck(BLIND_SPOTS, tuple(contradicted))
+    return PreconditionCheck(BLIND_SPOTS, skipped=skipped)
 
 
 def _seen_checks(

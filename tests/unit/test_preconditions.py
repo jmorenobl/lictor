@@ -30,6 +30,7 @@ from lictor.application.usecases.preconditions import (
     PreconditionsRequest,
 )
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.cli import _echo_checks
 from lictor.domain.api import ApiBase
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ControlMode, ReaderControl
@@ -418,6 +419,20 @@ def test_doctor_tells_whose_each_check_control_is_without_a_warning(
     moment = next(c for c in report.checks if c.name == "Momento de los controles")
     assert moment.detail == told
     assert moment.warnings == ()
+
+
+def test_doctor_doesnt_offer_run_to_a_check_control_that_cant_run_at_the_end(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """The API control is judged against every attempt: `"stage": "run"` would be refused."""
+    parts = _Parts(tmp_path, bin_dir, {"del control 'a'": "herramienta"}, check_stage_ids=["api"])
+    parts.use_case.run_refused_ids = ["api"]
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
+
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.detail is not None
+    assert moment.detail.endswith("si tu CI ejecuta `lictor check`.")
 
 
 def test_doctor_still_fails_on_an_empty_command_of_a_check_control(
@@ -854,17 +869,36 @@ def test_a_declaration_the_survey_contradicts_stops_the_start_with_10(
     assert precondition_exit_code(list(spots.problems)) == 10
 
 
-def test_a_contradiction_stops_even_when_the_blind_spots_are_skipped(
-    tmp_path: Path, bin_dir: Path
+def test_a_contradiction_stops_and_is_shown_even_when_the_blind_spots_are_skipped(
+    tmp_path: Path, bin_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Skipped or with problems, never both: doctor prints a skip and never its problems."""
     surveyed = replace(_declared_contract({"a": ["tests"]}), modules=())
     parts = _with_contract(tmp_path, bin_dir, surveyed)
 
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
 
     spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
-    assert spots.skipped is not None
+    assert spots.skipped is None
     assert [p.kind for p in spots.problems] == ["config"]
+    assert _echo_checks(report) == 10
+    assert (
+        f"✗ {preconditions.BLIND_SPOTS}: El análisis del perfil lee que 'a' ejecuta tests/unit"
+        in capsys.readouterr().err
+    )
+
+
+def test_without_a_contradiction_the_blind_spots_are_skipped_as_before(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    surveyed = replace(_declared_contract({}), modules=())
+    parts = _with_contract(tmp_path, bin_dir, surveyed)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert spots.skipped == "no comprobado: no hay código del proyecto en src/"
+    assert spots.problems == ()
 
 
 def test_doctor_surveys_inside_the_throwaway_before_it_is_gone(

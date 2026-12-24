@@ -144,7 +144,8 @@ la configuración de ruff (`docs/`, `scripts/`).
 en cada intento, y su código es de stubs que lanzan `NotImplementedError`. Un control de la persona
 que comprueba esas funciones tiene que tolerarlos, o llevar `"driver": false`: entonces no comprueba
 nada del commit del driver (tampoco sus datos), y los intentos lo siguen pasando. `doctor` avisa de
-los controles añadidos que corren sobre el driver, salvo los que llevan `"driver": true` escrito. Un test unitario que fija la lista exacta de
+los controles añadidos que corren sobre el driver, salvo los que llevan `"driver": true`
+escrito. Un test unitario que fija la lista exacta de
 nombres públicos de un módulo rompe el commit del driver del hito que la amplíe: fija lo que no
 debe ser público, no la lista entera.
 

@@ -42,6 +42,7 @@ from lictor.domain.controls import (
     refactor_measures,
     refactor_measures_text,
     run_selection,
+    run_stage_refused,
     runnable_fixes,
     scenario_check,
     stage_problems,
@@ -1090,3 +1091,10 @@ def test_the_whole_acceptance_turned_off_without_an_order_is_warned_of(
         else ()
     )
     assert whole_without_check("", None, tools, whole=False) == ()
+
+
+def test_only_the_api_control_cant_run_at_the_runs_end() -> None:
+    api = CommandControl(id="api", level="L4", run="api {out}", report="api")
+    unit = CommandControl(id="unit", level="L2", run="t {out}", report="junit")
+
+    assert run_stage_refused([unit, api]) == ("api",)

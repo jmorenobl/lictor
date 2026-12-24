@@ -442,3 +442,31 @@ def test_doctor_joins_the_three_moments_with_one_space() -> None:
             person_check_controls_note(["mutation"]),
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("ids", "fixed", "offer"),
+    [
+        (["mutation"], [], ' Con `"stage": "run"` correría una vez al final del run.'),
+        (["api"], ["api"], ""),
+        (
+            ["api", "audit"],
+            ["api"],
+            ' Con `"stage": "run"`, audit correría una vez al final del run.',
+        ),
+        (
+            ["api", "audit", "mutation"],
+            ["api"],
+            ' Con `"stage": "run"`, audit y mutation correrían una vez al final del run.',
+        ),
+        (["api", "audit"], ["otro"], ' Con `"stage": "run"` correrían una vez al final del run.'),
+    ],
+)
+def test_run_is_offered_only_to_the_controls_that_can_run_at_the_end(
+    ids: list[str], fixed: list[str], offer: str
+) -> None:
+    """The API control is judged against every attempt: `run` would be refused at load."""
+    note = person_check_controls_note(ids, fixed)
+
+    assert note.endswith(f"si tu CI ejecuta `lictor check`.{offer}")
+    assert moment_detail(ids, (), (), fixed) == note

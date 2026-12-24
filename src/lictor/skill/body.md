@@ -372,7 +372,7 @@ ejecutar, y el run lo salta.
      puede cambiar lo que comprueba (las dependencias, por ejemplo). Lo que el agente tiene que
      ver va en cada intento. Al proponer `check`, dile dos cosas a la persona:
      - hay que añadir `lictor check` a la CI del proyecto: si no, nadie ejecuta ese control, y
-       cada run lo recuerda al acabar;
+       cada run que guardó algún verde lo recuerda al acabar;
      - si `lictor check` falla después de un run, los escenarios siguen en verde y el arreglo es
        suyo, como una CI que falla después de fusionar.
    - **Lo que debería tardar la suite** (`budget_s`, en un control o en `acceptance`), si la

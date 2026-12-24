@@ -124,28 +124,45 @@ def integration_with_run_failed(
     )
 
 
-def person_check_controls_note(check_ids: Sequence[str]) -> str:
+def person_check_controls_note(check_ids: Sequence[str], fixed: Collection[str] = ()) -> str:
     """What `doctor` says, with ✓, of the controls `lictor.json` leaves to `lictor check`.
 
     A control reaches `check` because the profile declares it or because the person wrote
     `"stage": "check"`: there is no third way, so the decision is already written (0.38.2). The
-    sentence that matters is told where the person can act: at the end of each run.
+    sentence that matters is told where the person can act: at the end of each run. `fixed` are
+    those that can't run at the run's end (the API's, `stage_problems`): `run` isn't offered
+    for them.
     """
     if len(check_ids) == 1:
-        return (
+        told = (
             f"{spoken_list(check_ids)} solo corre en `lictor check`, como dice tu lictor.json "
             '(`"stage": "check"`): un run no lo ejecuta, y protege lo que integras si tu CI '
-            'ejecuta `lictor check`. Con `"stage": "run"` correría una vez al final del run.'
+            "ejecuta `lictor check`."
         )
-    return (
-        f"{spoken_list(check_ids)} solo corren en `lictor check`, como dice tu lictor.json "
-        '(`"stage": "check"`): un run no los ejecuta, y protegen lo que integras si tu CI '
-        'ejecuta `lictor check`. Con `"stage": "run"` correrían una vez al final del run.'
-    )
+    else:
+        told = (
+            f"{spoken_list(check_ids)} solo corren en `lictor check`, como dice tu lictor.json "
+            '(`"stage": "check"`): un run no los ejecuta, y protegen lo que integras si tu CI '
+            "ejecuta `lictor check`."
+        )
+    return f"{told}{_run_offer(check_ids, fixed)}"
+
+
+def _run_offer(check_ids: Sequence[str], fixed: Collection[str]) -> str:
+    """«Con "stage": "run" correría una vez al final del run», for those that could."""
+    movable = [cid for cid in check_ids if cid not in fixed]
+    if not movable:
+        return ""
+    verb = "correría" if len(movable) == 1 else "correrían"
+    who = "" if len(movable) == len(check_ids) else f", {spoken_list(movable)}"
+    return f' Con `"stage": "run"`{who} {verb} una vez al final del run.'
 
 
 def moment_detail(
-    check_ids: Sequence[str], profile_ids: Collection[str], run_ids: Sequence[str]
+    check_ids: Sequence[str],
+    profile_ids: Collection[str],
+    run_ids: Sequence[str],
+    fixed: Collection[str] = (),
 ) -> str:
     """What `doctor`'s «Momento de los controles» says, always with ✓ (0.38.2): the controls of
     the run's end, then the `check` ones the profile declares, then those `lictor.json` writes."""
@@ -154,7 +171,7 @@ def moment_detail(
     notes = [
         *([run_controls_note(run_ids)] if run_ids else []),
         *([profile_check_controls_note(theirs)] if theirs else []),
-        *([person_check_controls_note(yours)] if yours else []),
+        *([person_check_controls_note(yours, fixed)] if yours else []),
     ]
     return " ".join(notes)
 
