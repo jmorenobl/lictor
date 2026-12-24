@@ -244,6 +244,24 @@ def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) ->
     assert list(runtime.preconditions.profile_check_ids) == ["suite"]
 
 
+@pytest.mark.parametrize("unattended", [True, False])
+def test_doctor_hears_the_trees_key_and_reads_the_commits(tmp_path: Path, unattended: bool) -> None:
+    """`doctor` gets the tree's word, to warn that it doesn't count, and the commit reader the
+    graph gets, to say whether HEAD allows it (0.38.2)."""
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "assertion": {"unattended": unattended},
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+    runtime = bootstrap_runtime(tmp_path)
+
+    assert runtime.preconditions.unattended_in_tree is unattended
+    assert runtime.preconditions.unattended_at is runtime.unattended_at
+    assert runtime.graph_context.unattended_at is runtime.unattended_at
+
+
 def test_python_uv_resolves_to_the_proved_level(tmp_path: Path) -> None:
     (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.5"}', encoding="utf-8")
     config = load_config(tmp_path)

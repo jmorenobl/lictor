@@ -7,6 +7,7 @@ of `test_cli_conflict.py`; the repro cases prove the same end to end.
 import os
 import shutil
 import subprocess
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -533,18 +534,23 @@ def test_status_tells_each_asserted_green_with_who_and_how() -> None:
         "B": GreenRecord("b", None, "r1", ANA),
         "C": GreenRecord("c", None),
         "D": GreenRecord("d", None, "r1"),
+        "X": GreenRecord("x", None, "r1", ANA, "unattended"),
     }
     runtime = SimpleNamespace(spec_history=SimpleNamespace(records=lambda: records))
 
     asserted, people = cli._greens_of_people(cast(Any, runtime))
 
-    assert asserted == {"A", "B"}
+    assert asserted == {"A", "B", "X"}
+    # 0.38.2: only the green its trailer says was asserted without a terminal is told apart;
+    # the one answered at a terminal and the one before 0.38.1 stay out.
     assert people == cli._People(
         by_hand=("C",),
         asserted=(
             {"id": "A", "by": ANA, "via": "terminal"},
             {"id": "B", "by": ANA, "via": None},
+            {"id": "X", "by": ANA, "via": "unattended"},
         ),
+        unattended=("X",),
     )
 
 
@@ -765,3 +771,58 @@ def test_the_checkouts_head_is_read_only_from_a_linked_worktree(tmp_path: Path) 
 
     assert cli._checkout_head(worktree) == _git(checkout, "rev-parse", "HEAD")
     assert cli._checkout_head(checkout) == ""
+
+
+class _Registering:
+    """`register_scenarios` with one scenario left to assert: what it registers is recorded."""
+
+    def __init__(self) -> None:
+        self.executed: list[str] = []
+        self.plan_given = SimpleNamespace(
+            problems=(), proved=[], unproved=["U"], statements=lambda: ["U, afirmado"]
+        )
+
+    def plan(self, scenarios: list[str], run_id: str) -> Any:
+        return self.plan_given
+
+    def register_proved(self, plan: Any) -> None:
+        return None
+
+    def execute(self, plan: Any, via: str) -> str:
+        self.executed.append(via)
+        return "e" * 40
+
+
+def test_register_reads_the_key_from_heads_commit_never_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `lictor.json` git ignores, or one `git status` doesn't show, leaves a clean tree with the
+    key and HEAD without it: `--yes` is refused as in 0.38.1, and nothing is asserted (C2)."""
+    registering = _Registering()
+    read: list[str] = []
+
+    def unattended_at(rev: str) -> bool:
+        read.append(rev)
+        return False
+
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(assertion=SimpleNamespace(unattended=True)),
+        unattended_at=unattended_at,
+        vcs=SimpleNamespace(get_head_sha=lambda: HEAD),
+        register_scenarios=registering,
+        clock=SimpleNamespace(generate_run_id=lambda: "r1"),
+        graph_context=None,
+    )
+    monkeypatch.setattr(cli, "bootstrap_runtime", lambda cwd: runtime)
+    monkeypatch.setattr(cli, "create_graph", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "get_sqlite_saver", lambda path: None)
+    monkeypatch.setattr(cli, "exclusive_run", lambda *args: nullcontext())
+    monkeypatch.setattr(cli, "_resumable_run", lambda graph, path: None)
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: False)))
+
+    result = CliRunner().invoke(cli.app, ["register", "U", "--yes", "--cwd", str(tmp_path)])
+
+    assert result.exit_code == 10
+    assert f"Error: {YES_REFUSED}\n" in result.stderr
+    assert registering.executed == []
+    assert read == [HEAD]

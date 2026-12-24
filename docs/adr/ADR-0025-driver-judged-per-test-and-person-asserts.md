@@ -254,7 +254,10 @@ project allows it, and then marked».
 allows answers that nobody gives at a terminal, and the green says it was one. Nor can Lictor
 know who wrote the commit that holds the key: a commit made by an agent allows as much as a
 person's. A run can't grant it to itself, since what it commits comes after the commit it started
-from; the next run started from those commits would have it, and integrating a run's branch is
-the person's step. No text of Lictor tells anyone to write the key or to commit it. What such a
+from; the next run started from those commits would have it: after the person integrates the
+branch, or at once for a run started inside the run's own worktree (`lictor run --new` there, or
+`lictor run` there once the run has finished, starts from the previous run's HEAD, and an
+attempt that changed `lictor.json` where the profile doesn't protect it would have been
+committed). No text of Lictor tells anyone to write the key or to commit it. What such a
 green is worth is the delegation's, not Lictor's proof, and the report says so. The conflict's
 decision (`--conflict`) stays out, as in 0.38.1.
