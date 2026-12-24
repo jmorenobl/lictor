@@ -8,13 +8,19 @@ from lictor.domain.red_batches import (
     BatchRun,
     Endings,
     Ordered,
+    PhaseBatch,
     batch_order,
+    batch_record,
     control_held,
     cut_at_stop,
     ended_otherwise,
     interfered,
+    parallel_detail,
     parallel_problem,
+    stops_phase,
     suspects,
+    tmpdir_warning,
+    with_control,
     with_repeats,
     workers_for,
 )
@@ -279,3 +285,123 @@ def test_the_problem_names_every_service_without_ports() -> None:
 
     assert found is not None
     assert "necesita cache, queue, sin `ports`" in found
+
+
+# --- the control: first, and never a cut (C4) ----------------------------------------------------
+
+
+def test_the_control_goes_first_in_its_batch() -> None:
+    assert with_control("control", ["a", "b"]) == ("control", "a", "b")
+    assert with_control("control", []) == ("control",)
+
+
+@pytest.mark.parametrize(
+    ("index", "stops", "cuts"),
+    [
+        pytest.param(0, True, False, id="a-control-never-cuts"),
+        pytest.param(2, True, False, id="nor-a-second-control"),
+        pytest.param(1, True, True, id="a-run-that-stops-cuts"),
+        pytest.param(1, False, False, id="a-run-that-doesnt-stop"),
+        pytest.param(0, False, False, id="a-control-that-doesnt-stop"),
+    ],
+)
+def test_only_a_run_that_proves_stops_the_phase(index: int, stops: bool, cuts: bool) -> None:
+    assert stops_phase(index, {0, 2}, stops) is cuts
+
+
+def test_a_stop_before_the_control_would_leave_it_unread() -> None:
+    """Why the control goes first: a batch reads only up to its first stop."""
+    batch = with_control("control", ["stop-a", "b"])
+
+    assert "control" in batch_order(enumerate(batch), _stops).read
+
+
+# --- batch_record --------------------------------------------------------------------------------
+
+
+def test_without_a_batch_nothing_is_recorded() -> None:
+    assert batch_record([]) == {}
+
+
+def test_a_batch_is_recorded_by_its_phase() -> None:
+    batch = PhaseBatch("stubs", 4, control=1, repeated=2, discarded=1, wall_ms=900)
+
+    assert batch_record([batch]) == {
+        "stubs": {
+            "workers": 4,
+            "control": 1,
+            "repeated": 2,
+            "discarded": 1,
+            "wall_ms": 900,
+            "interfered": False,
+        }
+    }
+
+
+def test_two_batches_of_a_phase_add_up() -> None:
+    batches = [
+        PhaseBatch("gherkin", 3, repeated=1, wall_ms=100),
+        PhaseBatch("gherkin", 4, control=1, discarded=2, interfered=True, wall_ms=50),
+        PhaseBatch("interface", 2, service_down="db"),
+    ]
+
+    record = batch_record(batches)
+
+    assert record["gherkin"] == {
+        "workers": 4,
+        "control": 1,
+        "repeated": 1,
+        "discarded": 2,
+        "wall_ms": 150,
+        "interfered": True,
+    }
+    assert record["interface"]["service_down"] == "db"
+    assert record["interface"]["interfered"] is False
+
+
+def test_the_most_workers_of_a_phase_stay_whatever_their_order() -> None:
+    batches = [PhaseBatch("stubs", 4), PhaseBatch("stubs", 3, service_down="db")]
+
+    assert batch_record(batches)["stubs"]["workers"] == 4
+    assert batch_record(batches)["stubs"]["service_down"] == "db"
+    assert "service_down" not in batch_record(batches[:1])["stubs"]
+
+
+def test_an_interference_once_stays_in_the_phase() -> None:
+    batches = [PhaseBatch("stubs", 2, interfered=True), PhaseBatch("stubs", 2)]
+
+    assert batch_record(batches)["stubs"]["interfered"] is True
+
+
+# --- what doctor tells ---------------------------------------------------------------------------
+
+
+def test_the_detail_says_the_runs_at_once_bounded_by_the_cpus() -> None:
+    assert parallel_detail(8, 3, 0) == (
+        "acceptance.parallel 8: hasta 3 ejecuciones de los impostores a la vez "
+        "(3 CPU para este proceso)"
+    )
+    assert parallel_detail(2, 8, 0).startswith("acceptance.parallel 2: hasta 2 ejecuciones")
+    assert parallel_detail(4, 0, 0).startswith("acceptance.parallel 4: hasta 1 ejecuciones")
+
+
+def test_the_detail_counts_one_of_each_service_per_run_at_once() -> None:
+    assert parallel_detail(4, 3, 2) == (
+        "acceptance.parallel 4: hasta 3 ejecuciones de los impostores a la vez "
+        "(3 CPU para este proceso); hasta 6 servicios vivos a la vez"
+    )
+    assert "servicios" not in parallel_detail(4, 3, 0)
+
+
+def test_a_tmpdir_no_longer_than_lictors_has_no_warning() -> None:
+    assert tmpdir_warning(49, 49) is None
+    assert tmpdir_warning(20, 49) is None
+
+
+def test_a_longer_tmpdir_is_told_with_both_lengths() -> None:
+    assert tmpdir_warning(50, 49) == (
+        "El TMPDIR propio de cada ejecución de los impostores mide 50 caracteres, más que los 49 "
+        "del directorio temporal de Lictor: una ruta que un test construya en él (un socket) "
+        "puede pasar de su límite. Apunta TMPDIR a un directorio más corto o deja "
+        "acceptance.parallel en 1."
+    )

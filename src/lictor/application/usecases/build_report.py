@@ -77,6 +77,7 @@ from lictor.domain.progress import (
     cost_text,
     duration_text,
     pending_detail,
+    red_interference_text,
     red_timing_text,
     released_how,
     status_text,
@@ -294,8 +295,10 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     attempt = ev.data.get("attempt")
     which = f"{attempt_label(attempt)}, " if attempt is not None else ""
     took = ev.data.get("duration_ms")
+    interference = red_interference_text(ev.data)
+    warned = "" if interference is None else f"\n  - ⚠ {interference}."
     info["red_checks"].append(
-        (f"- {which}{outcome}: {timing}", took if isinstance(took, int) else 0)
+        (f"- {which}{outcome}: {timing}{warned}", took if isinstance(took, int) else 0)
     )
 
 

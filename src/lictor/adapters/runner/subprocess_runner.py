@@ -6,8 +6,10 @@ import selectors
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, cast
 
@@ -21,6 +23,7 @@ DRAIN_GRACE_S = 1.0
 _CHUNK = 1 << 16
 _POLL_S = 0.05
 LEFT_OPEN = "La salida quedó abierta por un proceso que sobrevivió al comando; se dejó de leer."
+ABANDONED = "Abandonada: su lote se dejó por un fallo en otra ejecución."
 
 
 def _kill_group(pid: int) -> None:
@@ -31,6 +34,15 @@ def _kill_group(pid: int) -> None:
 def _kill_if_expired(proc: subprocess.Popen[bytes], deadline: float | None, now: float) -> bool:
     """Kill the group of a command whose time is up, and say whether that happened."""
     if deadline is None or now < deadline or proc.poll() is not None:
+        return False
+    _kill_group(proc.pid)
+    proc.wait()
+    return True
+
+
+def _kill_if_abandoned(proc: subprocess.Popen[bytes], cancel: threading.Event | None) -> bool:
+    """Kill the group of a command whose batch was given up, and say whether that happened."""
+    if cancel is None or not cancel.is_set() or proc.poll() is not None:
         return False
     _kill_group(proc.pid)
     proc.wait()
@@ -54,11 +66,21 @@ def _read_ready(selector: selectors.BaseSelector, captures: dict[int, Capture]) 
             selector.unregister(key.fd)
 
 
+@dataclass(frozen=True)
+class _Ended:
+    """How the wait for a command ended, besides its own exit."""
+
+    timed_out: bool
+    abandoned: bool
+    left_open: bool
+
+
 class SubprocessRunner(InputCommandRunner):
     """Synchronous command runner executing processes directly without shell.
 
-    Every wait is bounded: the command by its timeout, and its output by a short grace once the
-    command has ended. Its whole process group is killed when it ends, however it ends.
+    Every wait is bounded: the command by its timeout, or by `cancel` once it is set, and its
+    output by a short grace once the command has ended. Its whole process group is killed when it
+    ends, however it ends: an exception that leaves the wait (Ctrl-C) kills it too.
     """
 
     def run(
@@ -68,10 +90,12 @@ class SubprocessRunner(InputCommandRunner):
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
         stdin: str | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
         """Execute a command list synchronously with process group timeout management."""
         with self._input(stdin) as source:
-            return self._run(cmd, cwd, timeout_s, env, source)
+            return self._run(cmd, cwd, (timeout_s, cancel), env, source)
 
     @staticmethod
     @contextlib.contextmanager
@@ -94,10 +118,11 @@ class SubprocessRunner(InputCommandRunner):
         self,
         cmd: Sequence[str],
         cwd: Path,
-        timeout_s: int | None,
+        bounds: tuple[int | None, threading.Event | None],
         env: Mapping[str, str] | None,
         source: int | IO[bytes],
     ) -> CommandOutput:
+        timeout_s, cancel = bounds
         start_time = time.monotonic()
         try:
             proc = subprocess.Popen(
@@ -119,30 +144,44 @@ class SubprocessRunner(InputCommandRunner):
                 errno=exc.errno,
             )
 
-        stdout, stderr, timed_out, left_open = self._collect(proc, start_time, timeout_s)
+        try:
+            collected = self._collect(proc, start_time, timeout_s, cancel)
+        except BaseException:
+            # A wait left by an exception (Ctrl-C) leaves nothing of the command unbounded (D7).
+            _kill_group(proc.pid)
+            proc.wait()
+            raise
+        stdout, stderr, ended = collected
         notes = [stderr] if stderr else []
-        if timed_out:
+        if ended.timed_out:
             notes.append(f"Sin tiempo tras {timeout_s} s")
-        if left_open:
+        if ended.abandoned:
+            notes.append(ABANDONED)
+        if ended.left_open:
             notes.append(LEFT_OPEN)
+        killed = ended.timed_out or ended.abandoned
         return CommandOutput(
-            returncode=-signal.SIGKILL if timed_out else proc.returncode,
+            returncode=-signal.SIGKILL if killed else proc.returncode,
             stdout=stdout,
             stderr="\n".join(notes),
             duration_ms=int((time.monotonic() - start_time) * 1000),
-            timed_out=timed_out,
+            timed_out=ended.timed_out,
+            abandoned=ended.abandoned,
         )
 
     @staticmethod
     def _collect(
-        proc: subprocess.Popen[bytes], start_time: float, timeout_s: int | None
-    ) -> tuple[str, str, bool, bool]:
+        proc: subprocess.Popen[bytes],
+        start_time: float,
+        timeout_s: int | None,
+        cancel: threading.Event | None,
+    ) -> tuple[str, str, _Ended]:
         out, err = cast(IO[bytes], proc.stdout), cast(IO[bytes], proc.stderr)
         out_fd, err_fd = out.fileno(), err.fileno()
         captures = {out_fd: Capture(), err_fd: Capture()}
         deadline = None if timeout_s is None else start_time + timeout_s
         ended_at: float | None = None
-        timed_out = False
+        timed_out = abandoned = False
         with selectors.DefaultSelector() as selector:
             for fd in captures:
                 selector.register(fd, selectors.EVENT_READ)
@@ -151,6 +190,7 @@ class SubprocessRunner(InputCommandRunner):
                 now = time.monotonic()
                 if ended_at is None:
                     timed_out = _kill_if_expired(proc, deadline, now)
+                    abandoned = not timed_out and _kill_if_abandoned(proc, cancel)
                     ended_at = _ended_at(proc, now)
                 if ended_at is not None and now - ended_at >= DRAIN_GRACE_S:
                     break
@@ -166,4 +206,5 @@ class SubprocessRunner(InputCommandRunner):
         out.close()
         err.close()
         proc.wait()
-        return captures[out_fd].text(), captures[err_fd].text(), timed_out, left_open
+        ended = _Ended(timed_out, abandoned, left_open)
+        return captures[out_fd].text(), captures[err_fd].text(), ended

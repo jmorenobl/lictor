@@ -22,6 +22,8 @@ from lictor.domain.progress import (
     id_ranges,
     node_text,
     person_tests_of,
+    red_interference_text,
+    red_timing_text,
     status_text,
     to_assert_line,
 )
@@ -1872,3 +1874,72 @@ def test_a_control_of_the_runs_end_skipped_or_failing_in_measure_is_no_plain_pas
 def test_without_a_budget_the_terminal_says_what_it_said() -> None:
     progress = RunProgress()
     assert _lines(progress, _verified("A-1", 1, ok=True, duration_ms=10**9)) == []
+
+
+# 0.38.2: a phase whose runs went side by side says how many at once, and an interference warns.
+_BATCHED = {
+    "duration_ms": 75_000,
+    "phases": {
+        "red": {"runs": 1, "duration_ms": 9_000},
+        "interface": {"runs": 3, "duration_ms": 30_000, "workers": 3, "repeated": 1},
+    },
+}
+
+
+def test_a_phase_side_by_side_says_how_many_went_at_once() -> None:
+    lines = _lines(RunProgress(), _finished(None, 0.03, 1000), _event("driver.sealed", **_BATCHED))
+
+    assert lines == [
+        "driver: sellado (1 llamada, 0,03 $, rojo en 1 min 15 s: aceptación 9 s; "
+        "interfaz 30 s en 3 ejecuciones, 3 a la vez, 1 repetidas solas)."
+    ]
+
+
+def test_an_interference_warns_and_names_the_service_that_didnt_start() -> None:
+    phases = {"interface": {"runs": 3, "duration_ms": 30_000, "workers": 3, "interfered": True}}
+    phases["interface"]["service_down"] = "db"
+    event = _event("driver.rejected", attempt=1, reason="sobrevive", duration_ms=1, phases=phases)
+
+    lines = RunProgress().observe(event)
+
+    assert lines[1] == (
+        "⚠ las ejecuciones de los impostores a la vez se pisaron (interfaz); el servicio 'db' no "
+        "arrancó en una de ellas: se repitieron una a una, y el resto de la invocación va en serie."
+    )
+
+
+def test_without_an_interference_nothing_warns() -> None:
+    assert red_interference_text(_BATCHED) is None
+    assert red_interference_text({"duration_ms": 1}) is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "told"),
+    [
+        ({"workers": 2}, "interfaz 1 s en 3 ejecuciones, 2 a la vez"),
+        ({"workers": 2, "repeated": 0}, "interfaz 1 s en 3 ejecuciones, 2 a la vez"),
+        ({"workers": 1, "repeated": 1}, "interfaz 1 s en 3 ejecuciones"),
+    ],
+    ids=["two-at-once", "none-repeated", "one-at-a-time"],
+)
+def test_a_phase_says_at_once_only_above_one(entry: dict[str, int], told: str) -> None:
+    data = {
+        "duration_ms": 1_000,
+        "phases": {"interface": {"runs": 3, "duration_ms": 1_000, **entry}},
+    }
+
+    assert red_timing_text(data) == f"rojo en 1 s: {told}"
+
+
+def test_an_interference_in_two_phases_names_both_and_each_service() -> None:
+    hit = {"runs": 2, "duration_ms": 1, "workers": 2, "interfered": True}
+    phases = {
+        "stubs": {**hit, "service_down": "db"},
+        "interface": {**hit, "service_down": "api"},
+    }
+
+    assert red_interference_text({"phases": phases}) == (
+        "las ejecuciones de los impostores a la vez se pisaron (stubs, interfaz); el servicio "
+        "'db' no arrancó en una de ellas; el servicio 'api' no arrancó en una de ellas: se "
+        "repitieron una a una, y el resto de la invocación va en serie"
+    )

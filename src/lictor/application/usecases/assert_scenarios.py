@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
+from lictor.application.batches import RedBatches
 from lictor.application.events import new_event
 from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
@@ -178,6 +179,8 @@ class AssertScenarios:
         readers: ReportReaders,
         audit: AuditSink,
         acceptance: AssertionAcceptance,
+        *,
+        batches: RedBatches | None = None,
     ) -> None:
         self.environment = environment
         self.vcs = vcs
@@ -185,7 +188,8 @@ class AssertScenarios:
         self.audit = audit
         self.project_root = acceptance.project_root
         self.acceptance = acceptance
-        self.interface = InterfaceCheck(environment, vcs, readers.junit)
+        # The red check's `RedBatches`: an interference it saw keeps the probe in serial (C1).
+        self.interface = InterfaceCheck(environment, vcs, readers.junit, batches=batches)
         self.waited = WaitedRun(environment, readers, vcs, acceptance.project_root)
 
     def probe(self, request: ProbeRequest) -> AssertionProbe:

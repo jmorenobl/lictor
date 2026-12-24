@@ -1,5 +1,6 @@
 """Ports (Protocols) of the application layer in hexagonal architecture."""
 
+import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -360,8 +361,14 @@ class CommandRunner(Protocol):
         cwd: Path,
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
-        """Execute a command synchronously; `env` replaces what it would inherit, if given."""
+        """Execute a command synchronously; `env` replaces what it would inherit, if given.
+
+        Once `cancel` is set the command is killed, its whole group, and its output says it was
+        `abandoned` (0.38.2): only a batch of the red check's runs passes one.
+        """
         ...
 
 
@@ -379,6 +386,8 @@ class InputCommandRunner(CommandRunner, Protocol):
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
         stdin: str | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
         """As `CommandRunner.run`; `stdin` is what the command reads, whatever its size.
 
@@ -486,8 +495,11 @@ class VerificationCommands(ServiceOpener, Protocol):
         cwd: Path,
         timeout_s: int | None,
         extra_env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
-        """Run a verification command inside the environment; `extra_env` is Lictor's own."""
+        """Run a verification command inside the environment; `extra_env` is Lictor's own, and
+        `cancel` abandons it, as `CommandRunner.run` says."""
         ...
 
 

@@ -2,6 +2,7 @@
 
 import contextlib
 import shlex
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
@@ -45,6 +46,7 @@ class PlainEnvironment:
         self.host = host or FakeServiceHost()
         self.sessions: list[ServiceSession] = []
         self.opened: list[tuple[Path, tuple[Consumer, ...], Mapping[str, str] | None]] = []
+        self.cancels: list[threading.Event | None] = []
 
     @property
     def installed_plugins(self) -> tuple[str, ...]:
@@ -59,8 +61,11 @@ class PlainEnvironment:
         cwd: Path,
         timeout_s: int | None,
         extra_env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
         # What only Lictor sets, as the variable of what is due, reaches the command (ADR-0026).
+        self.cancels.append(cancel)
         if extra_env:
             return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=dict(extra_env))
         return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s)
@@ -72,6 +77,8 @@ class PlainEnvironment:
         consumers: Sequence[Consumer],
         log_dir: Path,
         extra_env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> Iterator[ServiceGate]:
         self.opened.append((tree, tuple(consumers), extra_env))
         if not any(consumer.needs for consumer in consumers):
@@ -80,7 +87,7 @@ class PlainEnvironment:
         clock = _Clock()
         session = ServiceSession(
             self,
-            SessionPlan(self.declared, consumers, tree, log_dir, extra_env),
+            SessionPlan(self.declared, consumers, tree, log_dir, extra_env, cancel),
             sleep=clock.sleep,
             clock=clock.now,
         )
@@ -118,8 +125,14 @@ class PlainEnvironment:
         return RunningService(service, dict(ports), started, env, log, tree, 1)
 
     def service_command(
-        self, running: RunningService, command: str, timeout_s: int
+        self,
+        running: RunningService,
+        command: str,
+        timeout_s: int,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
+        self.cancels.append(cancel)
         tokens = shlex.split(fill_ports(command, running.ports))
         return self.runner.run(tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env)
 

@@ -7,6 +7,7 @@ import pytest
 
 from lictor.application import batches
 from lictor.application.batches import Task, run_batch
+from lictor.domain.errors import AbandonedError
 from lictor.domain.red_batches import Ordered
 
 _WAIT_S = 5.0
@@ -177,6 +178,22 @@ def test_the_first_exception_in_task_order_comes_out() -> None:
 
     with pytest.raises(_BoomError, match="primera"):
         run_batch([first, second], 2, _stops)
+
+
+def test_a_run_abandoned_for_another_failure_is_never_its_cause() -> None:
+    """The first task, cut by the cancel the second's failure set, leaves by `AbandonedError`:
+    what comes out is the failure that cancelled it, though it comes later in task order."""
+
+    def cut(cancel: threading.Event | None) -> str:
+        assert cancel is not None
+        assert cancel.wait(_WAIT_S)
+        raise AbandonedError("abandonada")
+
+    def boom(cancel: threading.Event | None) -> str:
+        raise _BoomError("la causa")
+
+    with pytest.raises(_BoomError, match="la causa"):
+        run_batch([cut, boom], 2, _stops)
 
 
 def test_after_an_exception_the_tasks_not_started_never_run() -> None:

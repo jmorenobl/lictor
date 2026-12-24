@@ -11,7 +11,11 @@ already running finish, since what they did to the run's state must be seen whol
 in a task or in the calling thread (Ctrl-C), keeps every task not started from starting and sets
 the event every task was given, so that the commands under way are abandoned and their process
 groups killed (D7); it is raised once every task has ended, the first in task order when a task
-raised it.
+raised it. A task that was only abandoned (`AbandonedError`) is never that cause.
+
+`RedBatches` is the only source of how many runs go at once: one per invocation, shared by the red
+check and the probe at the end. An interference it is told of turns the batches off for the rest
+of the invocation, and nothing turns them on again (D2, C1).
 """
 
 import threading
@@ -19,7 +23,39 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
-from lictor.domain.red_batches import Ordered, batch_order, cut_at_stop
+from lictor.domain.errors import AbandonedError
+from lictor.domain.red_batches import Ordered, batch_order, cut_at_stop, workers_for
+
+
+class RedBatches:
+    """What the person wrote in `acceptance.parallel`, the CPUs the process may use, and whether
+    an interference was seen in this invocation: only the main thread tells it one."""
+
+    def __init__(self, parallel: int = 1, cpus: int = 1) -> None:
+        self.parallel = parallel
+        self.cpus = cpus
+        self._interfered = False
+
+    @property
+    def interfered(self) -> bool:
+        return self._interfered
+
+    @property
+    def own_tmp(self) -> bool:
+        """Whether each run of the red's impostors gets a `TMPDIR` of its own: with `parallel`
+        above 1 as written, alone or in a batch, after an interference too (D4)."""
+        return self.parallel > 1
+
+    def workers(self, proving: int, *, control: bool) -> int:
+        """How many runs of a batch go at once: one after an interference (D1, D3, D2)."""
+        if self._interfered:
+            return 1
+        return workers_for(self.parallel, self.cpus, proving, control=control)
+
+    def interference(self) -> None:
+        """The runs stepped on each other: the rest of the invocation runs in serial."""
+        self._interfered = True
+
 
 # A task of a batch: given the event that abandons its commands (None in line, where nothing
 # runs beside it), it gives back its result.
@@ -135,6 +171,7 @@ def _collect[R](futures: dict[Future[R | _Skipped], int]) -> list[tuple[int, R]]
 def _first_failure[R](futures: dict[Future[R | _Skipped], int]) -> BaseException | None:
     """The exception of the first task, in task order, that raised one."""
     for future in sorted(futures, key=futures.__getitem__):
-        if not future.cancelled() and (failure := future.exception()) is not None:
+        failure = None if future.cancelled() else future.exception()
+        if failure is not None and not isinstance(failure, AbandonedError):
             return failure
     return None

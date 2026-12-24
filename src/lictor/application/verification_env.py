@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import shutil
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -44,6 +45,7 @@ from lictor.application.ports import (
     VerificationCommands,
 )
 from lictor.application.run_files import (
+    SHORT_TMP,
     VERIFY_ENV_DIR,
     remove_tree,
     save_output,
@@ -123,10 +125,14 @@ class EnvironmentRunner:
         cwd: Path,
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
         # Only Lictor's own variables pass, for one command (`ACCEPTANCE_VARIABLE`).
         lictor_only = {k: v for k, v in (env or {}).items() if k.startswith("LICTOR_")}
-        return self.environment.run(cmd, cwd, timeout_s, lictor_only or None)
+        if cancel is None:
+            return self.environment.run(cmd, cwd, timeout_s, lictor_only or None)
+        return self.environment.run(cmd, cwd, timeout_s, lictor_only or None, cancel=cancel)
 
 
 @dataclass(frozen=True)
@@ -220,6 +226,15 @@ class VerificationEnvironment:
         env = self.command_env(Path(HOME_DIR_PLACEHOLDER))
         return os.pathsep.join(os.get_exec_path(env))
 
+    def serial_temp_root(self) -> str | None:
+        """The temporary directory a verification command sees with no `TMPDIR` of its own: the
+        one it inherits or the profile fixes, or `/tmp`, what a program uses without one (0.38.2,
+        D6). None when it depends on each command's home: no run's could stand for another's."""
+        told = self.command_env(Path(HOME_DIR_PLACEHOLDER)).get("TMPDIR")
+        if told is None:
+            return str(SHORT_TMP)
+        return None if HOME_DIR_PLACEHOLDER in told else told
+
     def _fixed_env(self, home: Path) -> dict[str, str]:
         return {
             name: value.replace(ENV_DIR_PLACEHOLDER, str(self.env_dir)).replace(
@@ -243,15 +258,21 @@ class VerificationEnvironment:
         cwd: Path,
         timeout_s: int | None,
         extra_env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
         """Run a verification command inside this environment, with a home nobody has used.
 
         `extra_env` is for what only Lictor sets, one run at a time: the variable of the profile's
-        impostor (ADR-0011), which the profile reserves so no project can fix it.
+        impostor (ADR-0011), which the profile reserves so no project can fix it, and the
+        `TMPDIR` of a run of the red's impostors with `acceptance.parallel` (0.38.2). `cancel`
+        reaches the runner only when there is one: in serial the call is the one of before.
         """
         with scratch_dir(self.project_root, "home-") as home:
             env = {**self.command_env(home), **(extra_env or {})}
-            return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+            if cancel is None:
+                return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+            return self.runner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=env, cancel=cancel)
 
     @contextlib.contextmanager
     def services(
@@ -260,16 +281,19 @@ class VerificationEnvironment:
         consumers: Sequence[Consumer],
         log_dir: Path,
         extra_env: Mapping[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> Iterator[ServiceGate]:
         """The services of `tree` for `consumers`, all stopped when this ends, however it ends.
 
-        Without a command that needs one nothing happens: no process, no file, no event.
+        Without a command that needs one nothing happens: no process, no file, no event. With
+        `cancel` set, `ready` and `reset` are abandoned at once; `stop` always runs whole.
         """
         if not any(consumer.needs for consumer in consumers):
             yield NO_SERVICES
             return
         self._host()
-        plan = SessionPlan(self.spec.services.declared, consumers, tree, log_dir, extra_env)
+        plan = SessionPlan(self.spec.services.declared, consumers, tree, log_dir, extra_env, cancel)
         session = ServiceSession(self, plan)
         try:
             yield session
@@ -327,11 +351,20 @@ class VerificationEnvironment:
         )
 
     def service_command(
-        self, running: RunningService, command: str, timeout_s: int
+        self,
+        running: RunningService,
+        command: str,
+        timeout_s: int,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
         """One of the service's own commands, `ready` or `reset`, in its instance's environment."""
         tokens = shlex.split(fill_ports(command, running.ports))
-        return self.runner.run(tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env)
+        if cancel is None:
+            return self.runner.run(tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env)
+        return self.runner.run(
+            tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env, cancel=cancel
+        )
 
     def service_alive(self, running: RunningService) -> bool:
         return self._host().alive(running.handle)

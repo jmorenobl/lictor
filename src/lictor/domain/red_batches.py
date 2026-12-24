@@ -10,6 +10,7 @@ how a batch is read so that its verdict is the serial one, and when a batch can'
   ran after it is discarded, as serial would never have run it.
 - A phase only goes in a batch with a run inside whose end is known beforehand: its control
   (`workers_for`, D1). A batch with fewer than two runs that prove gains nothing, and runs alone.
+  The control goes first and never stops the phase (`with_control`, `stops_phase`, C4).
 - `suspects` are the runs worth running again alone: those that told nothing, those with a judged
   test that ended neither passing nor by an assertion of the driver in a Then, and a control that
   didn't end as expected. `interfered` says whether one of them ended otherwise alone: then the
@@ -21,7 +22,7 @@ Each run is told here by its endings: the class of `caught` of each test it judg
 run that told nothing.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -38,6 +39,47 @@ SUSPECT_ENDINGS: Final[frozenset[Caught]] = frozenset({"no_aserta", "otro_paso",
 _NO_RESULT: Final[Caught] = "sin_resultado"
 # A batch with fewer runs that prove than this gains nothing: they go alone, in serial.
 MIN_PROVING: Final = 2
+
+
+@dataclass(frozen=True)
+class PhaseBatch:
+    """What one batch of a phase of the red check did, besides the runs serial would have made:
+    how many went at once, the control it added, the runs repeated alone, those that ran past its
+    cut, whether the runs stepped on each other, and how long it took on the clock."""
+
+    phase: str
+    workers: int
+    control: int = 0
+    repeated: int = 0
+    discarded: int = 0
+    interfered: bool = False
+    wall_ms: int = 0
+    # The service that didn't start in a run that told nothing, if any (P1): told apart from the
+    # person's tests stepping on each other.
+    service_down: str | None = None
+
+
+def batch_record(batches: Sequence[PhaseBatch]) -> dict[str, dict[str, object]]:
+    """The batches of a red check by phase, as `driver.measured` keeps them beside each phase's
+    runs: the most workers, the sums, and whether any interfered. Nothing without a batch."""
+    phases = dict.fromkeys(batch.phase for batch in batches)
+    return {phase: _phase_entry([b for b in batches if b.phase == phase]) for phase in phases}
+
+
+def _phase_entry(mine: Sequence[PhaseBatch]) -> dict[str, object]:
+    """The batches of one phase as one: the most workers, the sums, any interference, and the
+    last service that didn't start."""
+    entry: dict[str, object] = {"workers": max(batch.workers for batch in mine)}
+    for name in _SUMMED:
+        entry[name] = sum(getattr(batch, name) for batch in mine)
+    entry["interfered"] = any(batch.interfered for batch in mine)
+    down = [batch.service_down for batch in mine if batch.service_down is not None]
+    if down:
+        entry["service_down"] = down[-1]
+    return entry
+
+
+_SUMMED = ("control", "repeated", "discarded", "wall_ms")
 
 
 @dataclass(frozen=True)
@@ -73,6 +115,18 @@ def batch_order[T](arrived: Iterable[tuple[int, T]], stops: Callable[[T], bool])
     if not stopped and len(read) < len(by_index):
         raise InternalLictorError(f"Al lote le falta la tarea {len(read)} antes de su corte")
     return Ordered(read, len(by_index) - len(read))
+
+
+def with_control[T](control: T, runs: Sequence[T]) -> tuple[T, ...]:
+    """A batch with its control first (C4): no stop of a run before it can leave it unrun, so a
+    batch is never read without its control."""
+    return (control, *runs)
+
+
+def stops_phase(index: int, controls: Collection[int], stops: bool) -> bool:
+    """Whether the run at `index` stops its phase: never a control, which is only compared. A
+    control that doesn't end as expected is an interference, not a cut (C4)."""
+    return stops and index not in controls
 
 
 def with_repeats[T](
@@ -141,6 +195,33 @@ def interfered(runs: Sequence[BatchRun], alone: Mapping[int, Endings | None]) ->
     if any(ended_otherwise(run.endings, run.expected) for run in references):
         return True
     return any(ended_otherwise(runs[index].endings, again) for index, again in alone.items())
+
+
+def parallel_detail(parallel: int, cpus: int, services: int) -> str:
+    """What `doctor` tells of `acceptance.parallel`: what the person allows, how many runs go at
+    once at most (no more than the CPUs the process may use), and the services the acceptance
+    needs alive at once, one of each per run."""
+    at_once = max(1, min(parallel, cpus))
+    text = (
+        f"acceptance.parallel {parallel}: hasta {at_once} ejecuciones de los impostores a la vez "
+        f"({cpus} CPU para este proceso)"
+    )
+    if services:
+        text += f"; hasta {services * at_once} servicios vivos a la vez"
+    return text
+
+
+def tmpdir_warning(own: int, serial: int) -> str | None:
+    """Why a run's own `TMPDIR` may change what a test does: it is longer than the one it is
+    weighed against, and a path a test builds in it (a socket) may pass its limit."""
+    if own <= serial:
+        return None
+    return (
+        f"El TMPDIR propio de cada ejecución de los impostores mide {own} caracteres, más que los "
+        f"{serial} del directorio temporal de Lictor: una ruta que un test construya en él (un "
+        "socket) puede pasar de su límite. Apunta TMPDIR a un directorio más corto o deja "
+        "acceptance.parallel en 1."
+    )
 
 
 def parallel_problem(

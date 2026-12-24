@@ -28,6 +28,7 @@ from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
 from lictor.domain.interface_proof import InterfaceProof, ProofOutcome
 from lictor.domain.model import Statement, StepCounts, StepValue, TestCaseResult
+from lictor.domain.red_batches import PhaseBatch
 from lictor.domain.stub_proof import StubOutcome, StubProof, caught
 
 DRIVER = ["tests/acceptance/"]
@@ -555,3 +556,41 @@ def test_the_reds_own_run_tells_what_the_whole_acceptance_costs() -> None:
     )
     assert last_red_ms([("stubs", 5_000)]) is None
     assert last_red_ms([]) is None
+
+
+def test_a_phase_that_ran_in_a_batch_says_what_the_batch_did() -> None:
+    """0.38.2: the runs are those serial makes; the batch's own facts go beside them."""
+    runs = [("red", 10), ("stubs", 5), ("stubs", 7)]
+    batch = PhaseBatch("stubs", 4, control=1, repeated=1, wall_ms=8)
+
+    timing = red_check_timing(runs, 100, [batch])
+
+    assert timing["phases"] == {
+        "red": {"runs": 1, "duration_ms": 10},
+        "stubs": {
+            "runs": 2,
+            "duration_ms": 12,
+            "workers": 4,
+            "control": 1,
+            "repeated": 1,
+            "discarded": 0,
+            "wall_ms": 8,
+            "interfered": False,
+        },
+    }
+
+
+def test_without_a_batch_the_timing_is_the_one_before() -> None:
+    runs = [("red", 10), ("stubs", 5)]
+
+    assert red_check_timing(runs, 50, []) == red_check_timing(runs, 50)
+    assert "workers" not in str(red_check_timing(runs, 50))
+
+
+def test_a_batch_of_a_phase_without_counted_runs_still_shows() -> None:
+    timing = red_check_timing([("red", 10)], 30, [PhaseBatch("interface", 2, interfered=True)])
+
+    phases = timing["phases"]
+    assert isinstance(phases, dict)
+    assert (phases["interface"]["runs"], phases["interface"]["duration_ms"]) == (0, 0)
+    assert phases["interface"]["interfered"] is True

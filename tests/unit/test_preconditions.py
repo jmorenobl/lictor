@@ -18,12 +18,14 @@ from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline
+from lictor.application.batches import RedBatches
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.skill import install_skill_stub
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases import preconditions
 from lictor.application.usecases.preconditions import (
+    PARALLEL_CHECK,
     CheckPreconditions,
     PreconditionCheck,
     PreconditionsReport,
@@ -1956,3 +1958,60 @@ def test_a_service_the_controls_on_head_started_isnt_started_again(
     assert checks[preconditions.SERVICES].problems == ()
     assert [call for call in plain.host.calls if call[0] == "start"] == [("start", "db")]
     assert not (tmp_path / "s" / "servicios").exists()
+
+
+# 0.38.2: `doctor` tells what `acceptance.parallel` gives on this machine.
+
+
+def _parallel(monkeypatch: pytest.MonkeyPatch, **lengths: object) -> None:
+    monkeypatch.setattr(preconditions, "own_tmp_root", lambda _root: lengths.get("root"))
+    monkeypatch.setattr(
+        preconditions, "own_tmp_lengths", lambda _root: lengths.get("lengths", (20, 20))
+    )
+
+
+def test_without_parallel_doctor_says_nothing_of_it(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(parts.use_case, red_batches=RedBatches(1, 8))
+
+    assert [check.name for check in parts.use_case.execute(RUN).checks] == NAMES
+
+
+def test_doctor_tells_the_runs_at_once_the_cpus_and_the_services_alive(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(
+        parts.use_case,
+        red_batches=RedBatches(8, 2),
+        service_consumers=(Consumer("lint"), Consumer(ACCEPTANCE_ID, ("db", "api"))),
+    )
+    _parallel(monkeypatch, root=Path("/corto/lictor-x"))
+
+    report = parts.use_case.execute(RUN)
+
+    [check] = [c for c in report.checks if c.name == PARALLEL_CHECK]
+    assert check.detail == (
+        "acceptance.parallel 8: hasta 2 ejecuciones de los impostores a la vez (2 CPU para este "
+        "proceso); hasta 4 servicios vivos a la vez; el TMPDIR de cada una, bajo /corto/lictor-x"
+    )
+    assert check.warnings == ()
+    assert report.problems == []
+
+
+def test_doctor_warns_of_an_own_tmpdir_longer_than_lictors(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(parts.use_case, red_batches=RedBatches(2, 8))
+    _parallel(monkeypatch, lengths=(61, 49))
+
+    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PARALLEL_CHECK]
+
+    assert check.detail == (
+        "acceptance.parallel 2: hasta 2 ejecuciones de los impostores a la vez (8 CPU para este "
+        "proceso)"
+    )
+    [warning] = check.warnings
+    assert "mide 61 caracteres, más que los 49" in warning
+    assert warning.endswith("deja acceptance.parallel en 1.")

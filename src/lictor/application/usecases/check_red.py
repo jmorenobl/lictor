@@ -1,5 +1,6 @@
 """CheckRed use case for verifying acceptance test driver against red rule."""
 
+import functools
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -7,15 +8,19 @@ from pathlib import Path
 from typing import Final, Literal, get_args
 
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.batches import RedBatches
 from lictor.application.events import new_event
 from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.interface_check import (
     AcceptanceSetup,
+    BatchItem,
+    BatchPlan,
     Changes,
     InterfaceCheck,
     InterfaceRuns,
     Proving,
     RunBroken,
+    RunFacts,
     SuiteRun,
     ToProve,
     inside,
@@ -134,6 +139,7 @@ from lictor.domain.interface_proof import (
 )
 from lictor.domain.model import Candidate, CommandOutput, ScenarioId, TestCaseResult
 from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
+from lictor.domain.red_batches import Endings, with_control
 from lictor.domain.reports import JUnitReport
 from lictor.domain.results import verification_duration
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
@@ -172,6 +178,7 @@ from lictor.domain.stub_proof import (
     STUB_LIMITS_NOTE,
     StubProof,
     apart_from_the_suite,
+    caught,
     stub_proof,
     stub_reason,
     stub_verdict,
@@ -185,6 +192,8 @@ INTERFACE_PROOF = "interfaz"  # the trailer's value: the impostor of the interfa
 
 # The first constant's run over the new tests alone, which the others compare with (0.29.0).
 _WITNESS_RUN = "impostor-1-solos"
+# The first constant again, the control of a batch of the rest (0.38.2, D1): never counted.
+_BATCH_CONTROL = "impostor-1-lote"
 _OWN_GATES = ("L0-estado", "L0-supresiones")  # rejections the agent reads by their gate
 
 RejectionKind = Literal[
@@ -484,12 +493,25 @@ def _set_declared_variant(clone: Path, oracle: RedOracle, variant: int) -> None:
             path.write_bytes(changed.encode("utf-8"))
 
 
-def _signs(results: Mapping[str, TestCaseResult], tree: Path, project_root: Path) -> dict[str, str]:
-    """The signature of each test that failed in a run over the clean clone `tree` (S69)."""
+def _signs(
+    results: Mapping[str, TestCaseResult],
+    tree: Path,
+    project_root: Path,
+    moved: Sequence[tuple[str, str]] = (),
+) -> dict[str, str]:
+    """The signature of each test that failed in a run over the clean clone `tree` (S69), its own
+    `TMPDIR`, if any, given back as the root a run in serial sees (D6)."""
     roots, scratch = clone_roots(tree), scratch_roots(project_root)
     return {
-        sid: sign for sid, case in results.items() if (sign := failure_sign(case, roots, scratch))
+        sid: sign
+        for sid, case in results.items()
+        if (sign := failure_sign(case, roots, scratch, moved))
     }
+
+
+# One run with the stubs at a constant: what it reported, why it told nothing, and each failed
+# test's signature; or the rejection of a stub it kept, which stops the phase.
+_ConstantRun = tuple[Mapping[str, TestCaseResult], str | None, dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -523,6 +545,8 @@ class CheckRed:
         vcs: Vcs,
         history: SpecHistory,
         audit: AuditSink,
+        *,
+        batches: RedBatches | None = None,
     ) -> None:
         self.environment = environment
         # The acceptance's JUnit, and every format for the controls of the driver's commit (G3).
@@ -542,7 +566,10 @@ class CheckRed:
         # The signature of each failed test in each run with the stubs at a constant (S69).
         self._constant_signs: list[Mapping[str, str]] = []
         self._control_uses: tuple[ServiceUse, ...] = ()
-        self.interface = InterfaceCheck(environment, vcs, self.reader, on_run=self._ran)
+        # How many of the impostors' runs go at once (0.38.2): the probe at the end shares it.
+        self.interface = InterfaceCheck(
+            environment, vcs, self.reader, on_run=self._ran, batches=batches
+        )
         # Each scenario's test as this red check's red run reported it: what a run of some tests
         # alone selects them by (0.36.0).
         self._identities: dict[str, tuple[str, str]] = {}
@@ -565,6 +592,7 @@ class CheckRed:
         self._identities = {}
         self.interface.crowded = []
         self.interface.service_uses = []
+        self.interface.batch_facts = []
         self._control_uses = ()
 
         env_problem = self.environment.ensure(request.run_id)
@@ -780,7 +808,7 @@ class CheckRed:
         targets = given_targets(control)
         groups = value_groups({sid: control[sid].given.alterable for sid in targets})
         told = {"mode": proving.impostor.control, "given": True}
-        changes = Changes((proving.impostor.modes[0],), given=True)
+        changes = Changes((proving.impostor.modes[0],), given=True, before=control)
         ran = self.interface.value_runs(proving, "dado", groups, told, changes)
         if isinstance(ran, RunBroken):
             return _broken(ran)
@@ -985,13 +1013,21 @@ class CheckRed:
         an ambiguous mapping rejects the driver.
         """
         run_dir = step_dir / f"impostor-{variant + 1}"
-        run_dir.mkdir()
-        with verification_tree(self.vcs, rev, request.project_root) as clone:
+
+        def prepare(clone: Path) -> Mapping[str, str]:
             _set_declared_variant(clone, request.oracle, variant)
-            ran = self.interface.run_suite(self._setup(request), run_dir / "acceptance.xml", clone)
-        broken = self._after_run(request, run_dir, ran)
-        if broken is not None:
-            return broken
+            return {}
+
+        # Never side by side: a variant has no control to read a batch against (D1).
+        item = BatchItem(run_dir, prepare, functools.partial(self._declared_read, request, variant))
+        ran = self.interface.run_alone(self._setup(request), rev, item)
+        return _broken(ran) if isinstance(ran, RunBroken) else ran[0]
+
+    def _declared_read(
+        self, request: CheckRedRequest, variant: int, facts: RunFacts
+    ) -> tuple[Mapping[str, TestCaseResult] | None, str | None, str, dict[str, str]] | _Rejection:
+        """What one variant's run reported, as `_declared_run` gives it."""
+        run_dir, ran, clone = facts.run_dir, facts.suite, facts.clone
         output = ran.told
         if output is None:
             # Not the stubs' form: a service the run needed wasn't there (D7).
@@ -1021,7 +1057,7 @@ class CheckRed:
             present = present_scenarios(trusted.cases, ids, request.link)
             why = mapping_failure_reason(str(exc), ids, present, sealed=False, output=raw_output)
             return None, unjudged_reason(variant, why), raw_output, {}
-        return mapped, None, raw_output, _signs(mapped, clone, request.project_root)
+        return mapped, None, raw_output, _signs(mapped, clone, request.project_root, facts.moved)
 
     def _judge_stubs(
         self,
@@ -1409,35 +1445,100 @@ class CheckRed:
         the driver is rejected. A run that kept a stub is the driver's to fix, as before. The
         first constant runs the whole acceptance, and the rest the new tests alone when a witness
         says each ends alone as in it (`_witness`); it also gives back the tests that didn't.
+        The rest may run side by side (0.38.2), with the first constant again as their control.
         """
         runs: _StubRuns = []
         problems: list[str] = []
-        targets: tuple[str, ...] | None = None
-        apart: tuple[str, ...] | None = None
-        for index, constant in enumerate(impostors.replacements, start=1):
-            ran = self._constant_run(
-                request, step_dir / f"impostor-{index}", rev, (impostors, constant), targets
-            )
-            if isinstance(ran, _Rejection):
-                return ran, runs, apart
-            results, problem, signs = ran
-            if problem is not None:
-                problems.append(f"con {constant.name}: {problem}")
-            else:
-                runs.append((constant.name, results))
-                self._constant_signs.append(signs)
-            if index == 1 and problem is None:
-                # A first run that told nothing has nothing to compare: the rest run whole.
-                witness = self._witness(request, step_dir, rev, new_pending, results)
-                if isinstance(witness, _Rejection):
-                    return witness, runs, apart
-                targets, apart = witness
+        first = impostors.replacements[0]
+        ran = self._constant_run(request, step_dir / "impostor-1", rev, (impostors, first), None)
+        if isinstance(ran, _Rejection):
+            return ran, runs, None
+        self._take_constant(first, ran, runs, problems)
+        witness = self._first_reference(request, step_dir, rev, new_pending, ran)
+        if isinstance(witness, _Rejection):
+            return witness, runs, None
+        targets, apart, reference = witness
+        rest = self._rest_of_the_constants(
+            request, step_dir, rev, (impostors, targets), (new_pending, reference)
+        )
+        if isinstance(rest, _Rejection):
+            return rest, runs, apart
+        for constant, result in zip(impostors.replacements[1:], rest, strict=False):
+            if isinstance(result, _Rejection):
+                return result, runs, apart
+            self._take_constant(constant, result, runs, problems)
         if not runs:
             reason = "Ninguna ejecución con los stubs sustituidos dio resultado: " + "; ".join(
                 problems
             )
             return _Rejection("impostor", reason), runs, apart
         return None, runs, apart
+
+    def _take_constant(
+        self, constant: StubConstant, ran: _ConstantRun, runs: _StubRuns, problems: list[str]
+    ) -> None:
+        """Note what one constant's run said, in the order serial runs them (main thread)."""
+        results, problem, signs = ran
+        if problem is not None:
+            problems.append(f"con {constant.name}: {problem}")
+        else:
+            runs.append((constant.name, results))
+            self._constant_signs.append(signs)
+
+    def _first_reference(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        rev: str,
+        new_pending: Sequence[str],
+        first: _ConstantRun,
+    ) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None, Endings | None] | _Rejection:
+        """The witness, after a first constant that told something, and what the control of a
+        batch of the rest is to end as: the witness alone over the tests the rest run alone, or
+        the first constant whole (D1). None when nothing ran alone to compare with."""
+        results, problem, _ = first
+        if problem is not None:
+            # A first run that told nothing has nothing to compare: the rest run whole.
+            return None, None, None
+        witness = self._witness(request, step_dir, rev, new_pending, results)
+        if isinstance(witness, _Rejection):
+            return witness
+        targets, apart, alone = witness
+        reference = alone if targets is not None else results
+        driver = request.oracle.driver
+        return targets, apart, {sid: caught(reference.get(sid), driver) for sid in new_pending}
+
+    def _rest_of_the_constants(
+        self,
+        request: CheckRedRequest,
+        step_dir: Path,
+        rev: str,
+        constants: tuple[Impostors, tuple[str, ...] | None],
+        judged: tuple[Sequence[str], Endings | None],
+    ) -> list[_ConstantRun | _Rejection] | _Rejection:
+        """The constants after the first, over `targets` alone or the whole acceptance: one after
+        another, or side by side behind the first constant again (`impostor-1-lote`), which ends
+        as `reference` or the runs stepped on each other (D1, C4)."""
+        (impostors, targets), (new_pending, reference) = constants, judged
+        items = [
+            self._constant_item(
+                request, step_dir / f"impostor-{index}", (impostors, constant), targets
+            )
+            for index, constant in enumerate(impostors.replacements[1:], start=2)
+        ]
+        expected: dict[int, Endings] = {}
+        if items and reference is not None:
+            first = (impostors, impostors.replacements[0])
+            control = self._constant_item(request, step_dir / _BATCH_CONTROL, first, targets)
+            items, expected = list(with_control(control, items)), {0: reference}
+        plan: BatchPlan[_ConstantRun | _Rejection] = BatchPlan(
+            endings=functools.partial(_constant_endings, new_pending, request.oracle.driver),
+            stops=_kept_a_stub,
+            expected=expected,
+            added=bool(expected),
+        )
+        ran = self.interface.batch(self._setup(request), rev, items, plan)
+        return _broken(ran) if isinstance(ran, RunBroken) else ran
 
     def _witness(
         self,
@@ -1446,20 +1547,24 @@ class CheckRed:
         rev: str,
         new_pending: Sequence[str],
         whole: Mapping[str, TestCaseResult],
-    ) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None] | _Rejection:
+    ) -> (
+        tuple[tuple[str, ...] | None, tuple[str, ...] | None, Mapping[str, TestCaseResult]]
+        | _Rejection
+    ):
         """Run the first constant again over the new tests alone, and compare each with the whole
         acceptance: the other constants run them alone only if none ended otherwise.
 
         A constant's proof has no control of its own (`stub_proof`): a test that fails alone
         only for what other tests leave would look caught. Without a variable to tell the
         plugins, or another constant to run, there is nothing to compare. It gives the tests the
-        rest run alone (None: the whole acceptance) and those that ended otherwise.
+        rest run alone (None: the whole acceptance), those that ended otherwise, and what the
+        witness reported.
         """
         impostors = request.impostors
         if impostors is None or not impostors.replacements[1:] or not new_pending:
-            return None, None
+            return None, None, {}
         if request.targets_variable is None:
-            return None, None
+            return None, None, {}
         ran = self._constant_run(
             request,
             step_dir / _WITNESS_RUN,
@@ -1471,11 +1576,11 @@ class CheckRed:
             return ran
         alone, problem, _ = ran
         if problem is not None:
-            return None, None  # the witness told nothing: the rest run whole, nothing compared
+            return None, None, {}  # the witness told nothing: the rest run whole, nothing compared
         if any(c.run == _WITNESS_RUN for c in self.interface.crowded):
-            return None, None  # it wasn't alone: nothing was compared, and the rest run whole
+            return None, None, {}  # it wasn't alone: nothing was compared, the rest run whole
         apart = apart_from_the_suite(whole, alone, new_pending, request.oracle.driver)
-        return (None if apart else tuple(new_pending)), apart
+        return (None if apart else tuple(new_pending)), apart, alone
 
     def _constant_run(
         self,
@@ -1484,32 +1589,40 @@ class CheckRed:
         rev: str,
         constant: tuple[Impostors, StubConstant],
         targets: Sequence[str] | None,
-    ) -> tuple[Mapping[str, TestCaseResult], str | None, dict[str, str]] | _Rejection:
+    ) -> _ConstantRun | _Rejection:
         """One run with the stubs at a constant, in a clean clone: over `targets` alone, or the
         whole acceptance. It gives what it reported of them, or why it tells nothing, and the
         signature of each failed test (S69)."""
+        item = self._constant_item(request, run_dir, constant, targets)
+        ran = self.interface.run_alone(self._setup(request), rev, item)
+        return _broken(ran) if isinstance(ran, RunBroken) else ran[0]
+
+    def _constant_item(
+        self,
+        request: CheckRedRequest,
+        run_dir: Path,
+        constant: tuple[Impostors, StubConstant],
+        targets: Sequence[str] | None,
+    ) -> BatchItem[_ConstantRun | _Rejection]:
         impostors, replacement = constant
-        run_dir.mkdir()
-        with verification_tree(self.vcs, rev, request.project_root) as clone:
+
+        def prepare(clone: Path) -> Mapping[str, str]:
             self.interface.impersonate(clone, request.oracle, impostors.pattern, replacement.code)
-            ran = self.interface.run_suite(
-                self._setup(request),
-                run_dir / "acceptance.xml",
-                clone,
-                targets_env(self._setup(request), targets),
-            )
-        broken = self._after_run(request, run_dir, ran)
-        if broken is not None:
-            return broken
-        output = ran.told
-        if output is None:
-            return {}, ran.untold, {}
-        ids = targets if targets is not None else request.all_scenario_ids
-        results, problem, kept = self._impostor_results(request, run_dir, output, ids)
-        if kept is not None:
-            reason = f"No se pudo construir el impostor {replacement.name!r}: {kept}"
-            return _Rejection("impostor", reason, output=format_output(output))
-        return results, problem, _signs(results, clone, request.project_root)
+            return targets_env(self._setup(request), targets)
+
+        def read(facts: RunFacts) -> _ConstantRun | _Rejection:
+            output = facts.suite.told
+            if output is None:
+                return {}, facts.suite.untold, {}
+            ids = targets if targets is not None else request.all_scenario_ids
+            results, problem, kept = self._impostor_results(request, facts.run_dir, output, ids)
+            if kept is not None:
+                reason = f"No se pudo construir el impostor {replacement.name!r}: {kept}"
+                return _Rejection("impostor", reason, output=format_output(output))
+            signs = _signs(results, facts.clone, request.project_root, facts.moved)
+            return results, problem, signs
+
+        return BatchItem(run_dir, prepare, read)
 
     def _trusted_output(
         self, request: CheckRedRequest, step_dir: Path, ran: SuiteRun
@@ -1601,7 +1714,8 @@ class CheckRed:
     def _timing(self) -> dict[str, object]:
         """How long the red check has taken so far, and each of its phases."""
         elapsed = self.clock.now() - self._started
-        return red_check_timing(self._runs, int(elapsed.total_seconds() * 1000))
+        took = int(elapsed.total_seconds() * 1000)
+        return red_check_timing(self._runs, took, self.interface.batch_facts)
 
     def _reject_judged(
         self,
@@ -2061,3 +2175,21 @@ def _without_stubs(registration: _Registration) -> None:
 def _marked(mapped: Mapping[str, TestCaseResult], pending: Sequence[str]) -> dict[str, bool]:
     """Whether each pending test's red carried the stub's mark: it reached a stub (ADR-0021)."""
     return {sid: carries_mark(mapped[sid]) for sid in pending}
+
+
+def _kept_a_stub(ran: _ConstantRun | _Rejection) -> bool:
+    """Whether a constant's run stops its phase: a stub it kept is the driver's to fix."""
+    return isinstance(ran, _Rejection)
+
+
+def _constant_endings(
+    new_pending: Sequence[str], driver: Sequence[str], ran: _ConstantRun | _Rejection
+) -> Endings | None:
+    """How each new test ended under a constant, or None for a run that told nothing. A stub it
+    kept is a fact of the code, no sign of a run stepping on another: nothing to repeat."""
+    if isinstance(ran, _Rejection):
+        return {}
+    results, problem, _ = ran
+    if problem is not None:
+        return None
+    return {sid: caught(results.get(sid), driver) for sid in new_pending}
