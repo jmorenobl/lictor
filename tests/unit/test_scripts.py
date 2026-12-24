@@ -948,6 +948,38 @@ def test_a_job_without_five_good_nights_warns_that_it_has_no_trend(
     assert "Tendencia: dentro" not in trend.summary
 
 
+def test_a_job_over_its_budget_fails_the_night_while_another_has_no_trend(
+    run_trend: RunTrend,
+) -> None:
+    trend = run_trend([{MACOS: 70, LINUX: None}, *[{MACOS: 70, LINUX: 30}] * 4])
+
+    over = (
+        f"{MACOS}: mediana de 70.0 min en sus últimas 5 noches "
+        "(70.0, 70.0, 70.0, 70.0, 70.0), presupuesto 60 min"
+    )
+    gap = f"{LINUX}: sin tendencia, 4 de 5 noches buenas en las últimas 5 programadas"
+    assert trend.code == 1
+    assert trend.out == f"::warning::{gap}\n::error::{over}\n"
+    assert trend.summary.endswith(f"\n- {over}\n- {gap}\n")
+
+
+@pytest.mark.parametrize("old", [[70] * 5, [70, 70]])
+def test_a_job_taken_out_of_the_matrix_is_no_longer_judged(
+    run_trend: RunTrend, old: list[float]
+) -> None:
+    """Neither over its budget nor without a trend; one cancelled tonight is still judged."""
+    nights: list[dict[str, float | None]] = [{MACOS: None}]
+    nights += [{MACOS: 50, LINUX: minutes} for minutes in old]
+    nights += [{MACOS: 50}] * (5 - len(old))
+
+    trend = run_trend(nights)
+
+    assert trend.code == 0
+    assert trend.out == ""
+    assert LINUX not in trend.summary
+    assert f"| {MACOS} | 5 de 5 |" in trend.summary
+
+
 def test_the_trend_s_summary_has_a_row_per_budgeted_job(run_trend: RunTrend) -> None:
     trend = run_trend([{MACOS: 50, "Dependencias y secretos": 1, "Presupuesto": 1}] * 5)
 

@@ -35,8 +35,9 @@ ran, looked for in the current night and the scheduled runs before it (ten at mo
 rerun counts by its last attempt: a cancelled job that then succeeds is a night, with the minutes
 of its rerun. A median over its budget fails the night (`TREND_FAILS`). A job with fewer than five
 nights has no trend, and that only warns: without a runner there is no measure, and without a
-measure no red. The summary shows each job's nights, and reads «Tendencia: dentro» only when every
-job has its five and is within its budget.
+measure no red. Only the current run's jobs are judged, a cancelled one included: one taken out of
+the matrix isn't. The summary shows each job's nights, and reads «Tendencia: dentro» only when
+every job has its five and is within its budget.
 
 The API fails now and then (a 502 once failed the job): the commands that ask it ask again after a
 short wait, and if it never answers they say so with a warning and check nothing. A failure of the
@@ -402,16 +403,15 @@ def _trend(repo: str, run_id: str) -> tuple[list[str], list[str]]:
     previous = _previous_runs(repo, run_id)
     if isinstance(previous, ApiFailure):
         return [previous.warning], []
-    nights: list[list[Job]] = []
-    names: set[str] = set()
+    payloads: list[dict[str, object]] = []
     for found in [run_id, *previous]:
         fetched = fetch_jobs(f"repos/{repo}/actions/runs/{found}/jobs?per_page=100")
         if isinstance(fetched, ApiFailure):
             return [fetched.warning], []
-        nights.append(ran_jobs(fetched))
-        names |= budgeted_names(fetched)
-    rows = trend_rows(nights, names)
-    gaps, over = trend_gaps(rows, len(nights)), trend_errors(rows)
+        payloads.append(fetched)
+    # This run has its whole matrix, cancelled jobs included; a job only older nights have is gone.
+    rows = trend_rows([ran_jobs(payload) for payload in payloads], budgeted_names(payloads[0]))
+    gaps, over = trend_gaps(rows, len(payloads)), trend_errors(rows)
     _append_summary(trend_summary(rows, over + gaps))
     return (gaps, over) if TREND_FAILS else (gaps + over, [])
 
