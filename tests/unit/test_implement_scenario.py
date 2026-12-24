@@ -1126,6 +1126,19 @@ def test_without_scoped_hints_the_prompt_has_only_the_common_context(tmp_path: P
     assert "Contexto del proyecto: Común.\nSi el contexto de estos escenarios choca" in prompt
 
 
+def test_the_implementer_hears_when_a_silence_is_a_conflict_and_when_it_says_what_it_chose(
+    tmp_path: Path,
+) -> None:
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
+
+    prompt = " ".join(executor.run.call_args.args[0].prompt.split())
+    assert "si dos lecturas razonables darían un Entonces distinto" in prompt
+    assert 'LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste' in prompt
+    assert "No sustituye al conflicto ni lo evita" in prompt
+    assert "cada marca va en su propia línea" in prompt
+    assert prompt.index("en `reason` qué falta decidir") < prompt.index("LICTOR: DECIDED")
+
+
 def _repair(
     tmp_path: Path, base: RepairBase, *, has_tree: bool = True, **overrides: Any
 ) -> tuple[ImplementScenarioResult, str, MagicMock, list[Event]]:

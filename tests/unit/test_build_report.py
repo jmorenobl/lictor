@@ -3315,3 +3315,36 @@ def test_a_start_that_allows_it_is_told_beside_the_level_of_proof(tmp_path: Path
     assert told == f"- {unattended_line(_UNATTENDED_START)}"
     assert "sin terminal" not in plain
     assert report.replace(f"{told}\n", "") == plain
+
+
+def _decided(attempt: int, signal: str, raw: str, what: str = "") -> Event:
+    data = {"role": "implement", "attempt": attempt, "signal": signal, "raw": raw}
+    decisions = {"decisions": [{"what": what, "where": "src/iva.py"}]} if what else {}
+    return _event("lictor.agent.finished.v1", {**data, **decisions}, "IVA-001")
+
+
+def test_the_report_tells_the_decisions_of_the_green_attempt_alone(tmp_path: Path) -> None:
+    """0.39.0: the last call before the green, also one that declared a conflict."""
+    report = _report(
+        tmp_path,
+        [
+            _decided(1, "ok", "001", "la rechazada"),
+            _decided(1, "rate_limited", "002", "la cortada"),
+            _decided(2, "spec_conflict", "003", "la buena"),
+            _event("lictor.scenario.green.v1", {"attempt": 2, "commit": "c1"}, "IVA-001"),
+        ],
+    )
+
+    section = report.split("## Decisiones del agente donde la especificación calla\n")[1]
+    assert section.split("\n## ")[0].strip().splitlines()[2:] == [
+        "- **IVA-001**:",
+        "  - la buena (`src/iva.py`)",
+    ]
+    assert "rechazada" not in report
+    assert "cortada" not in report
+
+
+def test_without_decisions_the_report_has_no_section_for_them(tmp_path: Path) -> None:
+    green = _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "IVA-001")
+
+    assert "Decisiones del agente" not in _report(tmp_path, [_decided(1, "ok", "001"), green])

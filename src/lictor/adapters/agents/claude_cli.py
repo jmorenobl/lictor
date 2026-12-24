@@ -14,6 +14,7 @@ from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
 from lictor.adapters.agents.claude_remedies import remedies
 from lictor.application.ports import InputCommandRunner
 from lictor.domain.declared_conflict import declaration_in
+from lictor.domain.declared_decisions import decisions_in
 from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.harness import AGENT_ROLE_VARIABLE, agent_role_value
 from lictor.domain.harness_paths import HarnessNames
@@ -505,6 +506,7 @@ class ClaudeCLI:
             status=status,
             conflict=conflict,
             declared_open=declared_open,
+            decided=decisions_in(result_text),
             text=result_text,
             session_id=str(session_id) if session_id is not None else None,
             duration_ms=effective_duration,
