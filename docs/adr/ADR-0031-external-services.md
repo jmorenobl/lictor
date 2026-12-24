@@ -50,7 +50,7 @@ Lictor can't know what such a service executes. It can know whether it answers.
    same tree, with what the last call had left. It isn't a rejection: it records none, spends no
    attempt and leaves nothing to repair. If git lost the tree, the call is repeated uncounted.
 7. **Outside an attempt it is 40**, "couldn't run": `doctor`, a run's start, the controls of the
-   run's end, `check` and `register`, but only when nothing else fails. With a failure of the
+   run's end and the observation of the entry points before them (ADR-0029), `check` and `register`, but only when nothing else fails. With a failure of the
    project's own the code is the one that failure had. A service of Lictor's that doesn't start is
    still the project's to fix, with 10.
 8. **The journal names it**: `external`, with its ids, in `verify.finished`, `driver.measured`,

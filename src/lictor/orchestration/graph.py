@@ -2910,7 +2910,8 @@ class _GraphNodes:
     def _observe_entries(self, state: GraphState) -> dict[str, Any]:
         """Observe the run's greens whose red left a step untold (0.39.0, ADR-0029); nothing,
         not even an event, without any. It only informs. An environment that changed before
-        anything ran ends the run with 40, as for the controls."""
+        anything ran, or a service Lictor doesn't start that didn't answer, ends the run with
+        40, as for the controls."""
         observe, untold = self.ctx.observe_entries, state.get("entries_untold") or {}
         status = state.get("status", {})
         awaited = {sid: steps for sid, steps in untold.items() if status.get(sid) == "green"}

@@ -3,7 +3,9 @@
 A step the red didn't reach (an earlier one failed) says nothing of where it goes in until the
 code exists. Once the run has nothing left to implement, the tests of its greens with such a step
 run once more, alone, in the impostor's control over HEAD. It only informs: it rejects nothing,
-marks nothing and never changes the run's exit.
+marks nothing and never changes the run's exit. What it couldn't run says nothing, and is no
+observation: an environment that had changed, or a service Lictor doesn't start that didn't answer
+(ADR-0031), ends the run with 40.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -18,12 +20,14 @@ from lictor.application.run_files import new_step_dir, relative_to_project
 from lictor.domain.driver_measures import crowded_record
 from lictor.domain.entry_points import EntryOutcome
 from lictor.domain.entry_texts import RUN_ENTRIES
-from lictor.domain.services import service_uses_record
+from lictor.domain.external_service import ExternalServiceDownError
+from lictor.domain.services import check_unanswered, service_uses_record
 
 
 @dataclass(frozen=True)
 class EntriesObserved:
-    """How long the observation took, or why it never ran: the environment had changed."""
+    """How long the observation took, or why it told nothing and is still to be made: the
+    environment had changed, or a service Lictor doesn't start didn't answer."""
 
     duration_ms: int = 0
     unavailable: str | None = None
@@ -64,7 +68,11 @@ class ObserveEntries:
         began = self.audit.clock.now()
         step = new_step_dir(self.project_root / ".lictor" / "runs" / run_id / "entries")
         check, ids = self.check(), tuple(awaited)
-        ran = check.observe_head(run_id, step, ids)
+        try:
+            ran = check.observe_head(run_id, step, ids)
+        except ExternalServiceDownError as silent:
+            # No event: `told` would take this HEAD as observed when a resume asks again.
+            return EntriesObserved(unavailable=_unanswered(silent))
         if isinstance(ran, RunBroken) and not ran.ran:
             return EntriesObserved(unavailable=ran.reason)
         took = int((self.audit.clock.now() - began).total_seconds() * 1000)
@@ -95,6 +103,13 @@ class ObserveEntries:
             **({"services": service_uses_record(uses)} if uses else {}),
         }
         self.audit.event_log.append(new_event(self.audit.clock, RUN_ENTRIES, run_id, data=data))
+
+
+def _unanswered(silent: ExternalServiceDownError) -> str:
+    """The service that kept it from telling anything, as the controls of the run's end say it:
+    its log stays in the step's directory."""
+    asked = {"la observación de los puntos de entrada": silent.downs[0]}
+    return check_unanswered(asked).splitlines()[0].rstrip(".")
 
 
 def _shown(ran: Observed | RunBroken) -> tuple[str, Mapping[str, EntryOutcome]]:

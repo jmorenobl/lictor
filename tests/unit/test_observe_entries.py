@@ -26,8 +26,10 @@ from lictor.domain.entry_points import (
     ScenarioStep,
 )
 from lictor.domain.entry_texts import RUN_ENTRIES
+from lictor.domain.external_service import ExternalServiceDownError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import Event, TestCaseResult
+from lictor.domain.services import ServiceDown
 
 CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
 REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
@@ -159,3 +161,23 @@ def test_an_environment_that_had_changed_runs_nothing_and_tells_nothing(tmp_path
     assert ran.unavailable == "cambió el entorno"
     assert told == []
     interface.observing_run.assert_not_called()
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_a_silent_service_from_outside_leaves_the_observation_to_be_made(
+    tmp_path: Path, after: bool
+) -> None:
+    check, interface = _check({})
+    reason = "el servicio de fuera 'app' no responde\nconnection refused"
+    down = ServiceDown("app", reason, external=True, answered=after, after=after)
+    interface.observing_run.side_effect = ExternalServiceDownError([down])
+    use_case, told = _observe(check, tmp_path)
+
+    ran = use_case.execute("r1", "cabeza", {"A": (0,)})
+
+    assert ran.unavailable is not None
+    assert "la observación de los puntos de entrada" in ran.unavailable
+    assert "'app' no responde" in ran.unavailable
+    assert "connection refused" not in ran.unavailable
+    assert told == []
+    assert not use_case.told("r1", "cabeza"), "a resume observes this HEAD"
