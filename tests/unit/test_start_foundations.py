@@ -17,6 +17,7 @@ from lictor.adapters.runner.fake import FakeServiceHost
 from lictor.adapters.spec.gherkin_source import GherkinSource
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.vcs.git_cli import GitCli
+from lictor.application import base_proof, start_foundations
 from lictor.application.base_proof import ProveBase
 from lictor.application.entry_check import EntryCheck, HeadAcceptance
 from lictor.application.head_run import HeadPlace, run_on_head
@@ -69,14 +70,29 @@ FEATURE = """Feature: f
     When nada
 """
 
+BASE_RUN_S = 24
+GREEN_S = 7
+
 type Outcomes = Callable[[Mapping[str, str]], Mapping[str, str] | None]
+
+
+@dataclass
+class _Time:
+    """The `time` of the modules that measure: only the doubles' runs move it, never the machine."""
+
+    now: float = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
 
 
 @dataclass
 class _Tool:
     """Runs the base: `outcomes` says each test's result from its environment (None: it leaves no
-    report). `listo` answers while the service is `up`. Observed, each test enters by `enters`."""
+    report). `listo` answers while the service is `up`. Observed, each test enters by `enters`.
+    Each run takes `BASE_RUN_S`."""
 
+    time: _Time
     outcomes: Outcomes = lambda _env: {"t": "passed"}
     enters: Mapping[str, str] = field(default_factory=dict)
     states: str = "cli:envuelta,api:sin_cargar"
@@ -94,6 +110,7 @@ class _Tool:
     ) -> CommandOutput:
         if cmd[0] == "listo":
             return CommandOutput(0 if self.up() else 1, "", "")
+        self.time.now += BASE_RUN_S
         told = dict(env or {})
         self.envs.append(told)
         found = self.outcomes(told)
@@ -145,7 +162,8 @@ class _Project:
         self.git("add", "-A")
         trailers = "\n".join(f"Scenario: {sid}" for sid in greens)
         self.git("commit", "-q", "-m", f"verde\n\n{trailers}")
-        self.tool = _Tool()
+        self.time = _Time()
+        self.tool = _Tool(self.time)
         self.entered: dict[str, str | None] = {"A-1": "0:when:cli", "A-2": "0:when:cli"}
         self.green_states = "cli:envuelta,api:sin_cargar"
         self.asked: list[tuple[str, ...]] = []
@@ -157,6 +175,7 @@ class _Project:
 
     def observing(self, _proving: Any, _where: Path, _told: Any, ids: tuple[str, ...]) -> Any:
         self.asked.append(ids)
+        self.time.now += GREEN_S * len(ids)
         if isinstance(self.ran, Exception):
             raise self.ran
         if self.ran is not None:
@@ -234,7 +253,10 @@ class _Project:
             else None,
         )
         where = HeadGround(place, "r", evidence, result, waits)
-        return foundations.execute(replace(where, **said))
+        with pytest.MonkeyPatch.context() as patch:
+            for module in (base_proof, start_foundations):
+                patch.setattr(module, "time", self.time)
+            return foundations.execute(replace(where, **said))
 
     @property
     def kept(self) -> list[Path]:
@@ -271,7 +293,7 @@ def test_greens_that_enter_pass_the_check_and_are_observed_once_per_commit(
     assert (entries.problems, entries.warnings, entries.skipped) == ((), (), None)
     assert entries.detail == (
         "`cli`: 2 escenarios lo nombran; 1 no nombra ninguno. Entonces que casan con un literal: "
-        "0. Observado ahora en 2 tests, 0 s."
+        "0. Observado ahora en 2 tests, 14 s."
     )
     assert project.asked == [("A-1", "A-2")], "the second one remembers"
     told = _named(second, ENTRIES_CHECK).detail
@@ -287,6 +309,7 @@ def test_greens_that_enter_pass_the_check_and_are_observed_once_per_commit(
     }
     assert kept["points"][0]["enters"] == "app.main:main"
     again: Any = second.record["entry_points"]
+    assert kept["duration_ms"] == 14_000
     assert (again["observed"], again["tests"], again["duration_ms"]) == ("remembered", 2, 0)
     assert "base" not in first.record
 
@@ -442,7 +465,7 @@ def test_greens_that_name_no_point_are_observed_only_when_one_wasn_t_seen(tmp_pa
     assert (entries.problems, entries.warnings) == ((), ())
     assert entries.detail is not None
     assert entries.detail.endswith(
-        "Observado ahora en 3 tests, 0 s (el verde que no nombra ninguno, porque nadie que nombre "
+        "Observado ahora en 3 tests, 21 s (el verde que no nombra ninguno, porque nadie que nombre "
         "`api` entra por él)."
     )
     assert project.asked[1:] == [("A-1", "A-2"), ("A-3",)], "remembered together after it"
@@ -567,7 +590,7 @@ def test_a_base_that_fails_without_each_service_proves_them(project: _Project) -
     [check] = found.checks
     assert (check.name, check.problems, check.warnings) == (BASE_CHECK, (), ())
     assert check.detail == (
-        "falla sin `correo` (base::t); falla sin `instancia` (base::t); 2 ejecuciones, 0 s"
+        "falla sin `correo` (base::t); falla sin `instancia` (base::t); 2 ejecuciones, 48 s"
     )
     without_mail, without_instance = project.tool.envs
     assert (PORT in without_mail, "URL" in without_mail) == (False, True)
