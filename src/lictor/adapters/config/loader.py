@@ -13,6 +13,7 @@ from lictor.adapters.config.models import (
     DEFAULT_MODEL,
     PERSON_ONLY_ACCEPTANCE,
     AcceptanceConfig,
+    AssertionConfig,
     CommandControlConfig,
     ControlChange,
     LictorConfig,
@@ -1219,6 +1220,31 @@ def _interface_impostor(oracle: ProfileOracle) -> InterfaceImpostor | None:
     return InterfaceImpostor(face.variable, face.control, tuple(face.modes), face.gherkin)
 
 
+# `lictor.json` as a commit holds it, relative to the project's root: `./` makes git read it
+# there, which may be a folder of the repository (`project_root_of`), not its root.
+CONFIG_AT_COMMIT: Final = f"./{CONFIG_FILENAME}"
+
+
+def unattended_in(text: str) -> bool:
+    """Whether a `lictor.json`, as a commit holds it, allows an assertion without a terminal
+    (0.38.2, ADR-0025).
+
+    Only its `assertion` key is read, with the model the tree's is loaded with: the rest may be
+    another version's or another profile's. Anything but a valid `true` allows nothing: not JSON,
+    no key, `false`, `"yes"`, `1`, a key too many. It fails closed."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    raw = data.get("assertion") if isinstance(data, dict) else None
+    if raw is None:
+        return False
+    try:
+        return AssertionConfig.model_validate(raw).unattended
+    except ValidationError:
+        return False
+
+
 def config_fingerprint(config: LictorConfig, defences: Defences) -> str:
     """Hash what a run depends on: the resolved values, whatever file each one came from."""
     payload = fingerprint_payload(config, defences)
@@ -1245,9 +1271,14 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # journal keeps each call's limit, so the report stays exact. Nor does the suite's budget
     # (0.38.0): it never changes what a green proves, and whoever sees it warned mid-run adjusts
     # it and resumes.
+    # `assertion` is the exception: it does change what an asserted green means (0.38.2). It
+    # stays out because it is never read from the tree a resume compares, only from the commit the
+    # run started from, which can't change under the run; inside, it would also change every
+    # project's fingerprint, with the key or without it.
     project = config.model_dump(
         mode="json",
         exclude={
+            "assertion": True,
             "backend": {"max_turns"},
             "retention": True,
             "blind_spots": True,

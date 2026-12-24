@@ -4,6 +4,9 @@ The rows of the table of idempotence, against the doubles of `test_cli_resume.py
 of `test_cli_conflict.py`; the repro cases prove the same end to end.
 """
 
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,10 +21,14 @@ from lictor.application.spec_history import GreenRecord
 from lictor.domain.assertion import (
     AGENT_NOTE,
     ASSERTION_DECIDED,
+    DELEGATED_AGENT_NOTE,
     NO_RUN_TO_ASSERT,
     NO_TERMINAL_REFUSED,
+    UNATTENDED_YES,
     YES_REFUSED,
     AssertionDecision,
+    Delegation,
+    confirmation_refusal,
     decided_record,
 )
 from lictor.domain.conflict_pause import Decision
@@ -33,7 +40,7 @@ from lictor.domain.declared_conflict import (
 )
 from lictor.domain.progress import RunProgress, StatusView, describe_status
 from tests.unit.test_cli_conflict import _conflict_snapshot, _Graph
-from tests.unit.test_cli_resume import _Runtime, _snapshot, _values, _Vcs
+from tests.unit.test_cli_resume import HEAD, _Runtime, _snapshot, _values, _Vcs
 
 ANA = "Ana <ana@example.com>"
 PROBE = {
@@ -539,3 +546,222 @@ def test_status_tells_each_asserted_green_with_who_and_how() -> None:
             {"id": "B", "by": ANA, "via": None},
         ),
     )
+
+
+# --- 0.38.2 (P7-B): without a terminal, where the commit the run started from allows it -------
+
+START = "s0000000000001"
+
+
+def _delegating(
+    *, allowing: frozenset[str] = frozenset({START}), in_tree: bool = False
+) -> _Runtime:
+    """A run started from `START`, whose `lictor.json` allows (by default) an assertion without
+    a terminal; HEAD is another commit, as after the run's own commits."""
+    runtime = _runtime()
+    runtime.allowing, runtime.in_tree = allowing, in_tree
+    return runtime
+
+
+def _started(**changes: Any) -> Any:
+    return _paused(started_at=START, **changes)
+
+
+@pytest.mark.parametrize("at_terminal", [None, True, False], ids=["none", "yes", "no"])
+def test_with_the_key_the_option_asserts_without_asking(
+    tmp_path: Path, terminal: _Terminal, at_terminal: bool | None
+) -> None:
+    """The key allows, the option asks: nobody is asked, with a terminal or without one, and the
+    record says so (mutants 2 and 6)."""
+    terminal.answer = at_terminal
+    runtime = _delegating()
+
+    code, graph = _resume(runtime, tmp_path, _started(), _assert(["B"], yes=True))
+
+    assert code == 0
+    assert terminal.asked == 0
+    [command] = graph.invoked
+    assert command.resume == {"asserted": ["B"], "declined": [], "by": ANA, "via": "unattended"}
+
+
+def test_with_the_key_and_without_the_option_nothing_is_asserted_without_a_terminal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal
+) -> None:
+    """Mutant 12: the key alone asserts nothing; the refusal names the way the commit allows."""
+    terminal.answer = None
+    runtime = _delegating()
+
+    code, graph = _resume(runtime, tmp_path, _started(), _assert(["B"]))
+
+    assert code == 10
+    assert graph.invoked == []
+    assert runtime.event_log.recorded == []
+    err = capsys.readouterr().err
+    assert (
+        f"Error: {confirmation_refusal('refused_no_terminal', Delegation('allowed', START))}" in err
+    )
+    assert UNATTENDED_YES in err
+
+
+def test_with_the_key_a_terminal_still_asks_without_the_option(
+    tmp_path: Path, terminal: _Terminal
+) -> None:
+    code, graph = _resume(_delegating(), tmp_path, _started(), _assert(["B"]))
+
+    assert code == 0
+    assert terminal.asked == 1
+    assert graph.invoked[0].resume["via"] == "terminal"
+
+
+@dataclass(frozen=True)
+class _Unallowed:
+    """A run whose start doesn't allow an assertion without a terminal, and what it names."""
+
+    allowing: frozenset[str]
+    in_tree: bool
+    started_at: str | None
+    names_the_tree: bool
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _Unallowed(frozenset(), in_tree=True, started_at=START, names_the_tree=True),
+        _Unallowed(frozenset({HEAD}), in_tree=False, started_at=START, names_the_tree=False),
+        _Unallowed(frozenset({START}), in_tree=False, started_at=None, names_the_tree=False),
+    ],
+    ids=["only-in-the-tree", "only-at-head", "no-start"],
+)
+def test_only_the_commit_the_run_started_from_allows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], terminal: _Terminal, case: _Unallowed
+) -> None:
+    """Mutant 1 (the key read from the tree), in the run's path, and mutant 7 (HEAD read instead
+    of the start): `--yes` is refused, with the reason, and nothing is written."""
+    terminal.answer = None
+    runtime = _delegating(allowing=case.allowing, in_tree=case.in_tree)
+    values = {} if case.started_at is None else {"started_at": case.started_at}
+
+    code, graph = _resume(runtime, tmp_path, _paused(**values), _assert(["B"], yes=True))
+
+    assert code == 10
+    assert graph.invoked == []
+    assert runtime.event_log.recorded == []
+    err = capsys.readouterr().err
+    assert f"Error: {YES_REFUSED}" in err
+    assert UNATTENDED_YES not in err
+    told = "pero el commit del que salió este run (`s00000000000`) no: en este run no cuenta"
+    assert (told in err) is case.names_the_tree
+
+
+def test_a_journals_decision_without_a_terminal_counts_only_where_allowed(
+    tmp_path: Path, terminal: _Terminal
+) -> None:
+    """Mutant 8: a kill left an `unattended` decision before its checkpoint. Where the start
+    allows it, it is applied again without asking; where it doesn't, it is no decision and the
+    terminal is asked."""
+    decided = decided_record(AssertionDecision(("B",), ("C",), ANA, "unattended"), "h1", ["B", "C"])
+    allowed = _delegating()
+    allowed.event_log.append(new_event(allowed.clock, ASSERTION_DECIDED, "r1", data=decided))
+
+    code, graph = _resume(allowed, tmp_path, _started(), _assert(["B"]))
+
+    assert (code, terminal.asked) == (0, 0)
+    assert graph.invoked[0].resume["via"] == "unattended"
+
+    refused = _delegating(allowing=frozenset())
+    refused.event_log.append(new_event(refused.clock, ASSERTION_DECIDED, "r1", data=decided))
+    code, graph = _resume(refused, tmp_path, _started(), _assert(["B"]))
+
+    assert (code, terminal.asked) == (0, 1)
+    assert graph.invoked[0].resume["via"] == "terminal"
+
+
+def test_the_allowed_pause_names_the_way_and_tells_the_agent_to_check_first(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = _delegating()
+
+    assert cli._paused_exit_code(runtime.as_bootstrap(), "r1", _started()) == 11
+
+    err = capsys.readouterr().err
+    assert (
+        "o quien ella delegó: `lictor.json` en `s00000000000` permite afirmar sin terminal" in err
+    )
+    assert UNATTENDED_YES in err
+    assert DELEGATED_AGENT_NOTE in err
+    assert AGENT_NOTE not in err
+
+
+def test_without_the_key_the_pause_is_0381s(capsys: pytest.CaptureFixture[str]) -> None:
+    """The same pause with a start whose `lictor.json` doesn't allow it, and with none."""
+    texts = []
+    for values in ({"started_at": START}, {}):
+        runtime = _runtime()
+        cli._paused_exit_code(runtime.as_bootstrap(), "r1", _paused(**values))
+        texts.append(capsys.readouterr().err)
+
+    assert texts[0] == texts[1]
+    assert "--yes" not in texts[0]
+    assert AGENT_NOTE in texts[0]
+
+
+LATER = "l0000000000009"
+
+
+def test_a_key_committed_in_the_checkout_after_the_start_is_named_and_doesnt_count(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    terminal: _Terminal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2: the person allows it in their checkout and commits it after the run started. It
+    doesn't count for this run, and the refusal says why, without the option."""
+    terminal.answer = None
+    monkeypatch.setattr(cli, "_checkout_head", lambda _root: LATER)
+    runtime = _delegating(allowing=frozenset({LATER}))
+
+    code, graph = _resume(runtime, tmp_path, _started(), _assert(["B"], yes=True))
+
+    assert (code, graph.invoked) == (10, [])
+    err = capsys.readouterr().err
+    sentence = (
+        "`lictor.json` en `l00000000000` permite afirmar sin terminal, pero este run no salió de "
+        "ese commit: aquí no cuenta. Responde en un terminal, o empieza otro run desde ese commit."
+    )
+    assert f"Error: {YES_REFUSED} {sentence}" in err
+    monkeypatch.setattr(cli, "_checkout_head", lambda _root: START)
+    cli._paused_exit_code(_delegating(allowing=frozenset()).as_bootstrap(), "r1", _started())
+    assert "este run no salió" not in capsys.readouterr().err, "its own start is no later commit"
+
+
+def _git(root: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Ana",
+        "GIT_AUTHOR_EMAIL": "ana@example.com",
+        "GIT_COMMITTER_NAME": "Ana",
+        "GIT_COMMITTER_EMAIL": "ana@example.com",
+    }
+    git = shutil.which("git") or "git"
+    done = subprocess.run(
+        [git, *args], cwd=root, check=True, capture_output=True, text=True, env=env
+    )
+    return done.stdout.strip()
+
+
+def test_the_checkouts_head_is_read_only_from_a_linked_worktree(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _git(checkout, "init", "-q", "-b", "main")
+    assert cli._checkout_head(checkout) == ""
+    (checkout / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(checkout, "add", "-A")
+    _git(checkout, "commit", "-q", "-m", "a")
+    worktree = tmp_path / "wt"
+    _git(checkout, "worktree", "add", "-q", "-b", "lictor/x", str(worktree))
+    (checkout / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(checkout, "add", "-A")
+    _git(checkout, "commit", "-q", "-m", "b")
+
+    assert cli._checkout_head(worktree) == _git(checkout, "rev-parse", "HEAD")
+    assert cli._checkout_head(checkout) == ""

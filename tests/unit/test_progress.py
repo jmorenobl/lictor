@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from lictor import cli
+from lictor.domain.assertion import unattended_line
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
 from lictor.domain.driver_measures import Crowded, DriverMeasures, measures_record
 from lictor.domain.line_span import LineSpan
@@ -1872,3 +1873,74 @@ def test_a_control_of_the_runs_end_skipped_or_failing_in_measure_is_no_plain_pas
 def test_without_a_budget_the_terminal_says_what_it_said() -> None:
     progress = RunProgress()
     assert _lines(progress, _verified("A-1", 1, ok=True, duration_ms=10**9)) == []
+
+
+# --- 0.38.2 (P7-B): an assertion without a terminal, told apart ------------------------------
+
+
+def test_a_green_asserted_without_a_terminal_is_told_and_counted_apart() -> None:
+    """O1 and mutant 4: the terminal's line, the kind `status` counts and its label."""
+    progress = _folded(_spec("A", "B", "C"))
+
+    lines = _lines(
+        progress,
+        _event("scenario.asserted", "B", by="Ana", via="unattended", commit="c"),
+        _event("scenario.asserted", "C", by="Ana", via="terminal", commit="d"),
+    )
+
+    assert (
+        lines[0]
+        == "B: verde, afirmado sin terminal, con la identidad Ana; Lictor no lo ha probado."
+    )
+    assert progress.asserted == ["B", "C"]
+    assert progress.unattended == ["B"]
+    view = StatusView(
+        run_id="R1",
+        next_nodes=[],
+        values={"status": {"A": "pending", "B": "green", "C": "green"}, "exit_code": 0},
+        progress=progress,
+        by_hand=frozenset(),
+        asserted=frozenset({"B", "C"}),
+        unattended=frozenset({"B"}),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+    told = describe_status(view)
+    assert (
+        "Verdes: 2 de 3 (1 afirmado, 1 afirmado sin terminal). En cuarentena: 0. Pendientes: 1."
+        in told
+    )
+    assert "  - B: verde (afirmado sin terminal)" in told
+    assert "  - C: verde (afirmado)" in told
+
+
+def test_a_start_that_allows_it_is_told_at_the_start_and_by_status() -> None:
+    """O6: one line at the run's start; the paused run's line says the way it allows."""
+    progress = RunProgress()
+
+    started = _lines(
+        progress, _event("run.started", assertion={"unattended": True, "commit": "abcdef1234567"})
+    )
+    plain = _lines(RunProgress(), _event("run.started"))
+
+    assert unattended_line("abcdef1234567") in started
+    assert [line for line in started if line not in plain] == [unattended_line("abcdef1234567")]
+    view = StatusView(
+        run_id="R1",
+        next_nodes=["pause"],
+        values={
+            "status": {"A": "green", "B": "pending"},
+            "agent_signal": "awaiting_assertion",
+            "assertion_probe": _PROBED,
+        },
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+        resumption=Resumption("goes_on", awaiting="assertion"),
+        name="f10",
+    )
+    assert (
+        "Pausada al final: Lictor no pudo probar B, y lo afirma una persona en su terminal o, como "
+        "permite `lictor.json` de `abcdef123456`, se afirma sin terminal."
+    ) in describe_status(view)

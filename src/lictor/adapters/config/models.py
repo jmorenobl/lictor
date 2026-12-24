@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictBool,
     Tag,
     ValidationInfo,
     field_validator,
@@ -643,6 +644,34 @@ class BlindSpotsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     accepted: list[str] = Field(default_factory=list)
+
+
+def assertion_message() -> str:
+    """Why a profile can't declare `assertion`: only the person allows an assertion without a
+    terminal (0.38.2, ADR-0025)."""
+    return (
+        "Un perfil no puede declarar assertion: si se puede afirmar sin terminal lo permite la "
+        "persona en el lictor.json de un commit."
+    )
+
+
+class AssertionConfig(BaseModel):
+    """Whether an assertion may be taken without a terminal (0.38.2, ADR-0025).
+
+    The only model for both readings: the tree's `lictor.json` at load and a commit's
+    (`unattended_in`), with a strict boolean, so `"yes"` or `1` neither loads nor allows.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    unattended: StrictBool = False
+
+
+ASSERTION_DESCRIPTION: Final = (
+    "Si se puede afirmar sin terminal (`unattended`): solo cuenta en el lictor.json del commit "
+    "del que sale el run, o del HEAD de `lictor register`, y esos verdes quedan marcados "
+    "«afirmados sin terminal», nunca como respondidos en un terminal."
+)
 
 
 class ApiConfig(BaseModel):
@@ -1504,6 +1533,14 @@ class Profile(BaseModel):
     def _check_regexes(cls, patterns: list[str]) -> list[str]:
         return _validate_regexes(patterns)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_assertion(cls, data: object) -> object:
+        """Only the person allows an assertion without a terminal, never a profile (0.38.2)."""
+        if isinstance(data, dict) and "assertion" in data:
+            raise ValueError(assertion_message())
+        return data
+
     @model_validator(mode="after")
     def _validate_retired_versions(self) -> Self:
         if self.version in self.retired_versions:
@@ -1682,6 +1719,8 @@ class LictorConfig(ProjectDefences):
     sources: SourcesConfig | None = None
     # The profile's services, in their order, and then the project's (0.38.1).
     services: list[ServiceConfig] = Field(default_factory=list)
+    # As written: only a commit's decides, never this one read from the tree (0.38.2).
+    assertion: AssertionConfig = Field(default_factory=AssertionConfig)
 
     @field_validator("controls")
     @classmethod
@@ -1776,6 +1815,9 @@ class LictorFile(ProjectDefences):
             "Las órdenes de larga duración (un backend, una base de datos) que necesitan algunas "
             "órdenes de verificación (needs). Se añaden a las del perfil."
         ),
+    )
+    assertion: AssertionConfig = Field(
+        default_factory=AssertionConfig, description=ASSERTION_DESCRIPTION
     )
 
     @model_validator(mode="before")

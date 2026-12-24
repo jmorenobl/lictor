@@ -80,13 +80,16 @@ from lictor.domain.assertion import (
     AWAITING_ASSERTION,
     NO_RUN_TO_ASSERT,
     AssertionDecision,
+    Delegation,
     ProbedTest,
+    Via,
     assertion_text,
     assertion_verdict,
     awaited,
     awaiting_assertion,
     confirmation,
     confirmation_refusal,
+    delegation,
     given_decision,
     last_asserted,
     unasked_note,
@@ -1041,7 +1044,39 @@ def _assertion_pause_text(runtime: BootstrapResult, values: Any) -> str:
     waiting = waiting_tests(values.get("assertion_probe"))
     report = str(root / ".lictor" / "report.md")
     unfinished = unfinished_scenarios(values.get("status", {}), values.get("excluded", {}))
-    return assertion_pause_text(waiting, name=_run_name(root), report=report, unfinished=unfinished)
+    return assertion_pause_text(
+        waiting,
+        name=_run_name(root),
+        report=report,
+        unfinished=unfinished,
+        delegation=_run_delegation(runtime, values),
+    )
+
+
+def _run_delegation(runtime: BootstrapResult, values: Any) -> Delegation:
+    """Whether the commit the run started from allows an assertion without a terminal (0.38.2).
+
+    Only that commit decides. The run's tree, and a commit the checkout's HEAD holds that the
+    run didn't start from, are only named when they say so: neither counts here."""
+    start = str(values.get("started_at") or "")
+    allows = runtime.unattended_at
+    later = _checkout_head(runtime.graph_context.project_root)
+    return delegation(
+        start,
+        at_start=bool(start) and allows(start),
+        in_tree=runtime.config.assertion.unattended,
+        later=later if later not in ("", start) and allows(later) else "",
+    )
+
+
+def _checkout_head(project_root: Path) -> str:
+    """The HEAD of the checkout a linked worktree shares its repository with; "" otherwise, or
+    in one without commits."""
+    repository = checkout_repository(project_root)
+    if not repository.is_linked_worktree():
+        return ""
+    checkout = checkout_repository(repository.main_checkout())
+    return checkout.get_head_sha() if checkout.has_commits() else ""
 
 
 def _conflict_paused(runtime: BootstrapResult, run_id: str, values: Any) -> int:
@@ -1275,7 +1310,8 @@ def _asserting(
     pause = awaited(state_snapshot.next, values)
     waiting = waiting_tests(values.get("assertion_probe")) if pause == "assertion" else []
     ids = [test.sid for test in waiting]
-    recorded = _recorded_assertion(runtime, run_id, values, pause, ids)
+    delegated = _run_delegation(runtime, values)
+    recorded = _recorded_assertion(runtime, run_id, values, pause, ids, delegated.vias())
     decision = _given_assertion(runtime, given)
     verdict = assertion_verdict(pause, ids, recorded, decision)
     if verdict in ("conflict_pause", "not_waiting", "not_yet", "differs"):
@@ -1287,7 +1323,7 @@ def _asserting(
         return None
     if recorded is not None:
         return recorded
-    return _applied_assertion(decision, waiting, given)
+    return _applied_assertion(decision, waiting, given, delegated)
 
 
 def _given_assertion(
@@ -1313,19 +1349,28 @@ def _assertion_paused_again(runtime: BootstrapResult, state_snapshot: Any) -> in
 
 
 def _applied_assertion(
-    decision: AssertionDecision | None, waiting: Sequence[ProbedTest], given: _Assertion | None
+    decision: AssertionDecision | None,
+    waiting: Sequence[ProbedTest],
+    given: _Assertion | None,
+    delegated: Delegation,
 ) -> AssertionDecision | int | None:
-    """The new assertion, answered at a terminal; none given is none to apply."""
+    """The new assertion, answered at a terminal, or without one where the run's commit allows
+    it; none given is none to apply."""
     if decision is None or given is None:
         return decision
-    return _confirmed_assertion(decision, waiting, yes=given.yes)
+    return _confirmed_assertion(decision, waiting, yes=given.yes, delegated=delegated)
 
 
 def _confirmed_assertion(
-    decision: AssertionDecision, waiting: Sequence[ProbedTest], *, yes: bool
+    decision: AssertionDecision,
+    waiting: Sequence[ProbedTest],
+    *,
+    yes: bool,
+    delegated: Delegation,
 ) -> AssertionDecision | int:
     """Show what is asserted, each test with its why, and ask at a terminal; without one, or
-    with the option that no longer asserts, 10 and nothing written (0.38.1)."""
+    with the option that no longer asserts, 10 and nothing written (0.38.1). Where the run's
+    commit allows it, the option asserts without asking (0.38.2)."""
     for test in waiting:
         if test.sid in decision.asserted:
             typer.echo(f"- Afirmas que {assertion_text(test.sid, test.test, test.kind)}.")
@@ -1334,23 +1379,28 @@ def _confirmed_assertion(
         typer.echo(f"Quedan sin afirmar: {', '.join(declined)}.")
     if not decision.asserted:
         return decision
-    if _answered_at_terminal(yes=yes):
-        return decision.answered("terminal")
+    via = _answer(yes=yes, delegated=delegated)
+    if via is not None:
+        return decision.answered(via)
     typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
     return int(ExitCode.PRECONDITION)
 
 
-def _answered_at_terminal(*, yes: bool) -> bool:
-    """Whether someone answered yes to the question at a terminal (0.38.1, ADR-0025).
+def _answer(*, yes: bool, delegated: Delegation) -> Via | None:
+    """How an assertion was answered: yes at a terminal (0.38.1, ADR-0025), or with the option
+    where the commit allows an assertion without one (0.38.2); None for no assertion.
 
-    The option that no longer asserts is refused before asking; so is an input that isn't a
-    terminal, where there is no one to ask. Each refusal says why on stderr."""
+    The option is refused before asking where the commit doesn't allow it; so is an input that
+    isn't a terminal, where there is no one to ask. Each refusal says why on stderr. With the
+    option where it is allowed, nobody is asked: the record says so."""
     answer = None if yes else _asked_at_terminal()
-    kind = confirmation(terminal=answer is not None, yes=yes)
+    kind = confirmation(terminal=answer is not None, yes=yes, unattended=delegated.allowed)
+    if kind == "unattended":
+        return "unattended"
     if kind != "ask":
-        typer.echo(f"Error: {confirmation_refusal(kind)}", err=True)
-        return False
-    return bool(answer)
+        typer.echo(f"Error: {confirmation_refusal(kind, delegated)}", err=True)
+        return None
+    return "terminal" if answer else None
 
 
 def _asked_at_terminal() -> bool | None:
@@ -1368,16 +1418,18 @@ def _recorded_assertion(
     values: Any,
     pause: Awaiting | None,
     waiting: Sequence[str],
+    vias: Sequence[Via],
 ) -> AssertionDecision | None:
     """What the person asserted: the checkpoint's, or, on a run still at the pause, the
-    journal's, which a kill before the checkpoint leaves there alone."""
+    journal's, which a kill before the checkpoint leaves there alone, if it was answered in a
+    way that counts on this run (`vias`, 0.38.2)."""
     if pause != "assertion":
         return AssertionDecision.of(values.get("assertion_decision"))
     head = str((values.get("assertion_probe") or {}).get("head", ""))
     decided = (
         e.data for e in runtime.event_log.events(run_id=run_id) if e.type == ASSERTION_DECIDED
     )
-    return last_asserted(decided, head, waiting)
+    return last_asserted(decided, head, waiting, vias)
 
 
 def _recorded_decision(
@@ -1966,14 +2018,24 @@ def register(
                     typer.echo(f"✗ {problem.message}", err=True)
                 typer.echo("No se ha registrado nada.", err=True)
                 return precondition_exit_code(plan.problems)
-            return _register_planned(runtime.register_scenarios, plan, yes=yes)
+            # Once, from HEAD before what is proved moves it (P3 of 0.38.2).
+            head = runtime.vcs.get_head_sha()
+            delegated = delegation(head, at_start=runtime.unattended_at(head))
+            return _register_planned(runtime.register_scenarios, plan, yes=yes, delegated=delegated)
 
     _safe_run(_execute)
 
 
-def _register_planned(registering: RegisterScenarios, plan: RegistrationPlan, *, yes: bool) -> int:
+def _register_planned(
+    registering: RegisterScenarios,
+    plan: RegistrationPlan,
+    *,
+    yes: bool,
+    delegated: Delegation,
+) -> int:
     """Register what the interface proved, said before asking; then what is asserted at a
-    terminal (0.38.1).
+    terminal (0.38.1), or without one where HEAD's commit allowed it before anything moved
+    (0.38.2).
 
     What is proved stays registered whatever the answer: Lictor proved it (0.33.0).
     """
@@ -1987,14 +2049,19 @@ def _register_planned(registering: RegisterScenarios, plan: RegistrationPlan, *,
         return 0
     for statement in plan.statements():
         typer.echo(f"- {statement}")
-    if not _answered_at_terminal(yes=yes):
+    via = _answer(yes=yes, delegated=delegated)
+    if via is None:
         typer.echo(f"No se ha afirmado nada: {', '.join(plan.unproved)}.", err=True)
         return int(ExitCode.PRECONDITION)
-    sha = registering.execute(plan, "terminal")
-    typer.echo(
-        f"Afirmados en {(sha or '')[:12]}: {', '.join(plan.unproved)}. El informe los mostrará "
-        "como afirmados en un terminal, con tu identidad de git."
-    )
+    sha = registering.execute(plan, via)
+    told = f"Afirmados en {(sha or '')[:12]}: {', '.join(plan.unproved)}. El informe los mostrará "
+    if via == "unattended":
+        typer.echo(
+            f"{told}como afirmados sin terminal, con tu identidad de git; lo permite "
+            f"`lictor.json` del commit `{delegated.sha[:12]}`."
+        )
+        return 0
+    typer.echo(f"{told}como afirmados en un terminal, con tu identidad de git.")
     return 0
 
 
@@ -2393,6 +2460,8 @@ class _People(NamedTuple):
 
     by_hand: tuple[str, ...] = ()
     asserted: tuple[dict[str, str | None], ...] = ()
+    # Of the asserted, those answered without a terminal (0.38.2): `status` labels them apart.
+    unattended: tuple[str, ...] = ()
 
 
 def _status_view(
@@ -2432,6 +2501,7 @@ def _status_view(
         progress=progress,
         by_hand=frozenset(people.by_hand),
         asserted=asserted,
+        unattended=frozenset(people.unattended),
         max_attempts=runtime.config.limits.max_attempts,
         max_driver_attempts=runtime.config.limits.max_driver_attempts,
         resumption=verdict,
@@ -2452,7 +2522,10 @@ def _greens_of_people(runtime: BootstrapResult) -> tuple[frozenset[str], _People
         {"id": sid, "by": record.asserted_by, "via": record.asserted_via}
         for sid, record in sorted(asserted.items())
     ]
-    return frozenset(asserted), _People(tuple(by_hand), tuple(told))
+    unattended = tuple(
+        sid for sid, record in sorted(asserted.items()) if record.asserted_via == "unattended"
+    )
+    return frozenset(asserted), _People(tuple(by_hand), tuple(told), unattended)
 
 
 def _status_payload(view: StatusView, people: _People) -> dict[str, Any]:

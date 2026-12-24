@@ -10,6 +10,7 @@ from lictor.application.usecases.build_report import (
     BuildReport,
     BuildReportRequest,
 )
+from lictor.domain.assertion import UNATTENDED_NOTE, unattended_line
 from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.driver_measures import (
@@ -2873,3 +2874,83 @@ def test_the_services_of_the_runs_end_count_as_one_more_verification(tmp_path: P
 
     assert "- **db**: 2 verificaciones; arranques por verificación 2.0 de media" in report
     assert "- **db**: 1 verificaciones" in without
+
+
+# --- 0.38.2 (P7-B): greens asserted without a terminal, apart --------------------------------
+
+_UNATTENDED_START = "abcdef1234567890"
+
+
+def test_a_green_asserted_without_a_terminal_is_told_apart_everywhere(tmp_path: Path) -> None:
+    """O1 and mutant 4: the scenarios' table, its own list (from this run and from the trailers
+    of an earlier one) and the summary; never among those answered at a terminal."""
+
+    def green(sid: str, via: str) -> dict[str, object]:
+        marks = {"commit": sid[-1] * 40, "by_lictor": True, "run": "r-0"}
+        return {
+            "id": sid,
+            "name": sid,
+            "green": {**marks, "asserted_by": "Bea <b@x>", "asserted_via": via},
+        }
+
+    scenarios = [
+        {"id": "A-001", "name": "A-001"},
+        {"id": "A-002", "name": "A-002"},
+        green("B-003", "unattended"),
+        green("B-004", "terminal"),
+    ]
+    asserted = {"commit": "a" * 40, "by": "Ana <ana@x>", "interface": "sin impostor"}
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _event("lictor.scenario.asserted.v1", {**asserted, "via": "unattended"}, "A-001"),
+        _event("lictor.scenario.asserted.v1", {**asserted, "via": "terminal"}, "A-002"),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "| A-001 | A-001 | verde (afirmado sin terminal) |" in report
+    assert "| A-002 | A-002 | verde (afirmado) |" in report
+    by_hand = _section(report, "Verdes registrados a mano")
+    apart = _section(report, "Afirmados sin terminal (lo permite `lictor.json`)")
+    assert "A-002" in by_hand
+    assert "B-004" in by_hand
+    assert "A-001" not in by_hand
+    assert "B-003" not in by_hand
+    assert (
+        "- **A-001**: afirmado sin terminal, con la identidad Ana <ana@x> en esta ejecución en "
+        f"`{'a' * 12}`; Lictor no lo ha probado: sin impostor"
+    ) in apart
+    assert (
+        "- **B-003**: afirmado sin terminal, con la identidad Bea <b@x> en un run en "
+        f"`{'3' * 12}`; Lictor no lo ha probado"
+    ) in apart
+    assert "terminal," not in apart.replace("sin terminal,", "")
+    assert UNATTENDED_NOTE in apart
+    assert (
+        "- **Afirmados sin terminal**: 2 (1 en esta ejecución): nadie respondió a la pregunta"
+    ) in report
+
+
+def test_without_greens_asserted_without_a_terminal_the_report_is_the_one_before(
+    tmp_path: Path,
+) -> None:
+    events = _asserted_run({"asserted": ["A-001"], "declined": ["A-002"]}, "A-001")
+
+    report = _report(tmp_path, events)
+
+    assert "sin terminal" not in report
+    assert "## Afirmados" not in report
+
+
+def test_a_start_that_allows_it_is_told_beside_the_level_of_proof(tmp_path: Path) -> None:
+    """O6: said whether or not any green was asserted so; a start without it says nothing."""
+    proof = {"level": "basico", "gaps": [{"code": "sin_controles"}]}
+    allowing = {"proof": proof, "assertion": {"unattended": True, "commit": _UNATTENDED_START}}
+
+    report = _report(tmp_path, [_event("lictor.run.started.v1", allowing)])
+    plain = _report(tmp_path, [_event("lictor.run.started.v1", {"proof": proof})])
+
+    _, told = report.split("- **Nivel de prueba**: ")[1].splitlines()[:2]
+    assert told == f"- {unattended_line(_UNATTENDED_START)}"
+    assert "sin terminal" not in plain
+    assert report.replace(f"{told}\n", "") == plain

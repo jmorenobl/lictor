@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,11 +13,13 @@ from lictor.adapters.config.loader import config_fingerprint, load_config, resol
 from lictor.adapters.config.models import DEFAULT_MODEL, domain_controls
 from lictor.adapters.store.clock import FixedClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
+from lictor.adapters.vcs.git_cli import GitCli
 from lictor.bootstrap import (
     _added_driver_controls,
     bootstrap_init,
     bootstrap_runtime,
     proof_defences,
+    unattended_reader,
     with_harness_roots,
 )
 from lictor.domain.controls import controls_of_stage
@@ -267,3 +272,62 @@ def test_doctor_names_only_the_blocking_controls_the_project_added_on_the_driver
     found = _added_driver_controls(config, controls_of_stage(domain_controls(config), ATTEMPT))
 
     assert found == ("arquitectura",)
+
+
+def _git(root: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Ana",
+        "GIT_AUTHOR_EMAIL": "ana@example.com",
+        "GIT_COMMITTER_NAME": "Ana",
+        "GIT_COMMITTER_EMAIL": "ana@example.com",
+    }
+    done = subprocess.run(
+        [shutil.which("git") or "git", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return done.stdout.strip()
+
+
+def _commit_config(repo: Path, project: Path, config: dict[str, object]) -> str:
+    (project / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "config")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("folder", ["", "app"])
+def test_a_commits_lictor_json_is_what_allows_never_the_tree(tmp_path: Path, folder: str) -> None:
+    """P6 and mutant 1: read from the commit, relative to the project's root, which may be a
+    folder of the repository; a commit without the file, or a revision git can't read, allows
+    nothing (mutant 11)."""
+    repo = tmp_path / "repo"
+    project = repo / folder if folder else repo
+    project.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "sin lictor.json")
+    bare = _git(repo, "rev-parse", "HEAD")
+    without = _commit_config(repo, project, {"profile": "python-uv@0.5"})
+    allowing = _commit_config(
+        repo, project, {"profile": "python-uv@0.5", "assertion": {"unattended": True}}
+    )
+    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.5"}), "utf-8")
+
+    allows = unattended_reader(GitCli(project))
+
+    assert allows(allowing) is True
+    assert allows(without) is False
+    assert allows(bare) is False
+    assert allows("0" * 40) is False
+    assert allows("HEAD") is True, "the tree says false; the commit decides"
+    (project / "lictor.json").write_text(
+        json.dumps({"profile": "python-uv@0.5", "assertion": {"unattended": True}}), "utf-8"
+    )
+    _git(repo, "reset", "-q", "--soft", without)
+    assert allows("HEAD") is False, "written and not committed allows nothing"

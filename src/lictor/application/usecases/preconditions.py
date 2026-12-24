@@ -34,6 +34,7 @@ from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases.check_project import CheckProjectRequest, CheckProjectResult
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.api import UnresolvedBase, compare_api
+from lictor.domain.assertion import UNATTENDED_CHECK, unattended_check
 from lictor.domain.blind_spots import (
     BlindSpots,
     StartRules,
@@ -343,6 +344,10 @@ class CheckPreconditions:
     generated: Generated = NO_GENERATED  # the paths a generator writes (ADR-0024)
     sources: SourcesFacts | None = None  # the code roots of a workspace (ADR-0027)
     turn_limits: TurnLimits = field(default_factory=TurnLimits)  # each role's, told by `doctor`
+    # Whether a commit's `lictor.json` allows an assertion without a terminal, and whether the
+    # tree's says so (0.38.2): `doctor` tells it only when either does.
+    unattended_at: Callable[[str], bool] | None = None
+    unattended_in_tree: bool = False
     # What HEAD holds of the person's harness, read by the backend's adapter from a reader of
     # HEAD's files (0.37.0). None: the backend has nothing to say of it.
     project_harness: Callable[[HeadReader], ProjectHarness] | None = None
@@ -507,7 +512,20 @@ class CheckPreconditions:
             checks.append(
                 PreconditionCheck(TURN_LIMITS_CHECK, detail=limits_detail(self.turn_limits))
             )
+            checks.extend(self._unattended())
         return checks
+
+    def _unattended(self) -> list[PreconditionCheck]:
+        """Whether HEAD's `lictor.json` allows an assertion without a terminal (0.38.2): ✓ when
+        it does, ⚠ when only the tree's says so; nothing when neither does."""
+        head = self.vcs.resolve_commit("HEAD")
+        at_head = head is not None and self.unattended_at is not None and self.unattended_at(head)
+        told = unattended_check(at_head=at_head, in_tree=self.unattended_in_tree)
+        if told is None:
+            return []
+        if at_head:
+            return [PreconditionCheck(UNATTENDED_CHECK, detail=told)]
+        return [PreconditionCheck(UNATTENDED_CHECK, warnings=(told,))]
 
     def _clashes(self) -> list[PreconditionCheck]:
         """What in the configuration a run would only find spending driver attempts: a check

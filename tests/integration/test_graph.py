@@ -3148,6 +3148,7 @@ def _left_to_assert(
     *,
     wrap: bool = True,
     people: str | None = None,
+    unattended_at: Callable[[str], bool] | None = None,
 ) -> tuple[Any, RunnableConfig, GraphContext, FakeExecutor]:
     """A run whose red check leaves IVA-002 to assert: IVA-001's code meets it too (0.33.0).
 
@@ -3171,6 +3172,8 @@ def _left_to_assert(
         build_report=BuildReport(context.event_log),
         assert_scenarios=cast(AssertScenarios, _Probing(context.assert_scenarios, probing or {})),
     )
+    if unattended_at is not None:
+        context = dataclasses.replace(context, unattended_at=unattended_at)
     graph = create_graph(
         context, checkpointer=get_sqlite_saver(tmp_path / ".lictor" / "checkpoints.sqlite")
     )
@@ -4693,3 +4696,74 @@ def test_what_the_acceptance_needs_starts_in_every_verification_and_red_run(
     [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
     assert measured["services"]["db"]["starts"] >= 1
     assert host.running == 0
+
+
+# --- 0.38.2 (P7-B): the graph's own check of an assertion without a terminal -----------------
+
+_UNATTENDED = {"asserted": ["IVA-002"], "declined": [], "by": _ASSERTER, "via": "unattended"}
+
+
+def _run_started(context: GraphContext) -> dict[str, Any]:
+    [started] = _assertion_events(context, "lictor.run.started.v1")
+    return dict(started.data)
+
+
+def test_the_graph_refuses_an_answer_without_a_terminal_its_start_doesnt_allow(
+    tmp_path: Path,
+) -> None:
+    """P1 and mutant 14: whatever brings it, a decision without a terminal where the commit the
+    run started from doesn't allow it is no decision; and `run.started` stays the one before
+    (mutant 15)."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    _start(graph, config, _ASSERT_RUN)
+    head = context.vcs.get_head_sha()
+
+    graph.invoke(Command(resume=_UNATTENDED), config=config, durability=DURABILITY)
+
+    assert _interrupts(graph, config) == ["awaiting_assertion"]
+    assert _assertion_events(context, "lictor.assertion.decided.v1") == []
+    assert context.vcs.get_head_sha() == head
+    assert "assertion" not in _run_started(context)
+
+
+def test_where_the_start_allows_it_the_graph_commits_it_marked(tmp_path: Path) -> None:
+    """Only the start's commit is asked; the trailer, the subject and the events say
+    `unattended`, and `run.started` says the start allows it (mutant 15)."""
+    asked: list[str] = []
+    start: list[str] = []
+
+    def allows(rev: str) -> bool:
+        asked.append(rev)
+        return rev == start[0]
+
+    graph, config, context, _ = _left_to_assert(tmp_path, unattended_at=allows)
+    start.append(context.vcs.get_head_sha())
+    _start(graph, config, _ASSERT_RUN)
+
+    final = graph.invoke(Command(resume=_UNATTENDED), config=config, durability=DURABILITY)
+
+    assert final["exit_code"] == ExitCode.OK
+    assert final["status"]["IVA-002"] == "green"
+    message = _last_message(tmp_path)
+    assert message.startswith("test(IVA-002): afirmado sin terminal\n")
+    assert "Lictor-Asserted-Via: unattended" in message
+    assert f"Lictor-Asserted-By: {_ASSERTER}" in message
+    [decided] = _assertion_events(context, "lictor.assertion.decided.v1")
+    [asserted] = _assertion_events(context, "lictor.scenario.asserted.v1")
+    assert decided.data["via"] == asserted.data["via"] == "unattended"
+    assert _run_started(context)["assertion"] == {"unattended": True, "commit": start[0]}
+    assert set(asked) == {start[0]}, "never HEAD after the run's own commits"
+
+
+def test_the_commit_of_an_assertion_checks_its_way_again(tmp_path: Path) -> None:
+    """P1: the second closure. A checkpointed decision without a terminal, where the start
+    doesn't allow it, commits nothing."""
+    graph, config, context, _ = _left_to_assert(tmp_path)
+    paused = _start(graph, config, _ASSERT_RUN)
+    head = context.vcs.get_head_sha()
+    state = cast(GraphState, {**paused, "assertion_decision": _UNATTENDED})
+
+    assert _GraphNodes(context).commit_assertions(state) == {}
+    assert context.vcs.get_head_sha() == head
+    allowing = dataclasses.replace(context, unattended_at=lambda rev: rev == paused["started_at"])
+    assert _GraphNodes(allowing).commit_assertions(state)["status"] == {"IVA-002": "green"}
