@@ -618,7 +618,7 @@ rename, the same thing.
      exit, a commit by hand at a pause), and then the last line says «Diseño: sin medir en este
      run» instead of nothing; with no control of the code and no scratch name (`refactor_need`'s
      `no_controls`), `null` too, and «Diseño: ningún control mide el código» (`run.finished` keeps
-     which in `design_gap`). With findings it adds «Diseño del trabajo: sigue abierto 1 función
+     which in `design_gap`). With findings it adds «Diseño del trabajo: sigue abierto en 1 función
      por encima de 10 y 1 clon (en report.md, con el motivo de cada uno si el refactor lo dio)». `_finish` is the only exit, so the rule goes
      there. `report.md` gains «Diseño» (open findings with reasons) and «Consolidación»
      (attempts, cost); `status` says «consolidando».

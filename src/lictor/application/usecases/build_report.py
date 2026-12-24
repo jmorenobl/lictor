@@ -30,6 +30,8 @@ from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
     RELEASED_STUBS_NOTE,
     UNCHECKED_BY_INTERFACE,
+    UNMARKED,
+    UNMARKED_WITH_CODE,
     driver_exempt_note,
     unchecked_text,
 )
@@ -1174,7 +1176,11 @@ def _red_only(data: Mapping[str, Any]) -> list[str]:
 def _unused_given_lines(info: Mapping[str, Any]) -> list[str]:
     """The Given values no code received, in the last red check that weighed them (S55)."""
     if not _ran(info).given:
-        why = ": el driver no creó stubs" if info["stub_impostors"] == 0 else ""
+        # A driver that marked none of its own constants (ADR-0021) isn't one without stubs: its
+        # profile never weighs the Givens.
+        unmarked = info["unchecked_why"] in (UNMARKED, UNMARKED_WITH_CODE)
+        no_stubs = info["stub_impostors"] == 0 and not unmarked
+        why = ": el driver no creó stubs" if no_stubs else ""
         return [
             f"- *Sin medir: ninguna comprobación del rojo cambió los valores de los Dados{why}.*"
         ]
@@ -1208,7 +1214,7 @@ _LONE_CATCH_NOTE = (
 
 
 _RED_ONLY_NOTE = (
-    "*Su Entonces falló en el rojo contra el código que había, y ningún impostor corrió porque el "
+    "*Su test falló en el rojo contra el código que había, y ningún impostor corrió porque el "
     "driver no creó stubs: los prueba un solo valor, el de ese código.*"
 )
 
@@ -1282,12 +1288,14 @@ def _unchecked_text(info: Mapping[str, Any]) -> str:
 
 
 def _none_unchecked(info: Mapping[str, Any]) -> str:
-    """Nothing unchecked, or nothing checked at all: a basic level whose impostors never ran, or
-    a driver with no stub, whose tests only their red accepted (E2)."""
+    """Nothing unchecked, or nothing checked at all: a basic level whose impostors never ran, a
+    run that sealed no driver, or one with no stub, whose tests only their red accepted (E2)."""
     proof: ProofLevel | None = info["proof"]
     ran = _ran(info).constants
     if proof is not None and proof.level == BASIC and not ran:
         return "- *Este perfil no comprueba los tests del driver: nivel básico.*"
+    if not info["driver_sealed"]:
+        return "- *Sin medir: este run no selló ningún driver.*"
     if info["red_only"] and not ran:
         count = len(info["red_only"])
         told = (
@@ -1788,6 +1796,7 @@ class BuildReport:
             "unchecked_why": "",
             # The last seal's: its attempt, the stubs its impostors replaced, and what only the
             # red proved.
+            "driver_sealed": False,
             "sealed_attempt": None,
             "stub_impostors": None,
             "red_only": [],
@@ -1983,6 +1992,7 @@ class BuildReport:
         # The lists the seal names: what it exempted, retired, and was sealed without (0.33.0).
         _note_lists(info, ev.data, ("driver_exempt", "retired", "to_assert"))
         info["driver_names"].extend(_created_lines(ev.data))
+        info["driver_sealed"] = True
         attempt = ev.data.get("attempt")
         info["sealed_attempt"] = attempt if isinstance(attempt, int) else None
         info["stub_impostors"] = ev.data.get("stub_impostors")

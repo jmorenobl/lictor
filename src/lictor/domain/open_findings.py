@@ -185,6 +185,6 @@ def design_line(design: Design, *, told: bool, limits: Sequence[int] = (), ref: 
         return ""
     since = f" del trabajo desde {ref}" if ref else " del trabajo"
     return (
-        f"Diseño{since}: sigue abierto {counted} "
+        f"Diseño{since}: sigue abierto en {counted} "
         "(en report.md, con el motivo de cada uno si el refactor lo dio)."
     )
