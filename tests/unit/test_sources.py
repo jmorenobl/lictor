@@ -609,3 +609,15 @@ def test_a_project_root_without_src_is_warned_of_whole() -> None:
     assert warnings == (
         "La raíz es un proyecto sin código en src/: no tiene raíz hasta que lo tenga.",
     )
+
+
+@pytest.mark.timeout(10)
+def test_a_cycle_of_members_ends_and_reaches_both() -> None:
+    """Each member is followed once: two members that require each other don't loop."""
+    members = (
+        Member("cli", "encina-cli", ("encina-portal",)),
+        Member("portal", "encina-portal", ("encina-cli>=1",)),
+        Member("docs", "encina-docs"),
+    )
+
+    assert unreached_members(("encina-cli",), members) == ("docs",)
