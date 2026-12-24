@@ -19,9 +19,12 @@ from lictor.domain.api import break_line, describe_api
 from lictor.domain.assertion import (
     ASSERTION_DECIDED,
     SCENARIO_ASSERTED,
+    UNATTENDED_NOTE,
     AssertionDecision,
     asserted_how,
     how_note,
+    unattended_line,
+    unattended_start,
 )
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
@@ -990,6 +993,28 @@ def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | N
     return None
 
 
+def _asserted_list(via: object) -> str:
+    """Where the report tells an asserted green: apart when nobody answered (0.38.2)."""
+    return "unattended" if via == "unattended" else "by_hand"
+
+
+def _unattended_section(lines: Sequence[str]) -> list[str]:
+    """The greens asserted without a terminal, apart from those answered at one (0.38.2); no
+    section without any, so a report without them is the one before."""
+    if not lines:
+        return []
+    return ["", "## Afirmados sin terminal (lo permite `lictor.json`)", *lines, UNATTENDED_NOTE]
+
+
+def _unattended_summary(info: Mapping[str, Any]) -> list[str]:
+    """How many greens were asserted without a terminal, and how many in this run (0.38.2)."""
+    total, now = len(info["unattended"]), info["unattended_now"]
+    if not total:
+        return []
+    within = f" ({now} en esta ejecución)" if now else ""
+    return [f"- **Afirmados sin terminal**: {total}{within}: nadie respondió a la pregunta"]
+
+
 def _asserted_within(green: Mapping[str, Any]) -> str:
     """Where a person asserted a green: with `lictor register`, at a run's pause, or, without a
     `Lictor-Run`, somewhere the commit doesn't say (N6)."""
@@ -1011,6 +1036,7 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Verdes registrados a mano",
         *([*by_hand, _BY_HAND_NOTE] if by_hand else ["- *Ningún verde registrado a mano.*"]),
+        *_unattended_section(info["unattended"]),
         "",
         "## Verdes colaterales",
         *(sorted(info["collateral"]) or ["- *Ningún verde colateral.*"]),
@@ -1402,7 +1428,8 @@ def _status_cell(scenario: Mapping[str, Any], marked: bool, left_out: str = "") 
     if scenario["already_met"]:
         status = f"{status} (ya se cumplía)"
     elif scenario.get("asserted"):
-        status = f"{status} (afirmado)"
+        unattended = scenario.get("asserted_via") == "unattended"
+        status = f"{status} (afirmado sin terminal)" if unattended else f"{status} (afirmado)"
     elif scenario["collateral"]:
         status = f"{status} (colateral)"
     return f"{status} (conflicto declarado)" if marked else status
@@ -1598,6 +1625,11 @@ class BuildReport:
             "reopened": [],
             "reregistered": [],
             "by_hand": [],
+            # The greens asserted without a terminal (0.38.2), told apart from those answered at
+            # a terminal; how many of them this run asserted; and the start that allowed it.
+            "unattended": [],
+            "unattended_now": 0,
+            "unattended_start": "",
             "collateral": [],
             "already_met": [],
             "driver_names": [],
@@ -1692,6 +1724,7 @@ class BuildReport:
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
         info["declared"] = declared_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
+        info["unattended_start"] = unattended_start(ev.data.get("assertion"))
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
         info["run_stage"].started(ev.data, _check_control_line)
@@ -1720,7 +1753,7 @@ class BuildReport:
         info["scenarios"][sid]["commit"] = commit
         line = _registered_line(sid, commit, green)
         if line:
-            info["by_hand"].append(line)
+            info[_asserted_list(green.get("asserted_via"))].append(line)
 
     def _on_scenario_green(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
@@ -1751,12 +1784,16 @@ class BuildReport:
         if not sid:
             return
         info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
-        if sid in info["scenarios"]:
-            info["scenarios"][sid].update(status="green", commit=commit, asserted=True)
-            info["conflicts"].scenario(sid, "verde")
         via = ev.data.get("via")
+        if sid in info["scenarios"]:
+            info["scenarios"][sid].update(
+                status="green", commit=commit, asserted=True, asserted_via=via
+            )
+            info["conflicts"].scenario(sid, "verde")
+        if via == "unattended":
+            info["unattended_now"] += 1
         how = asserted_how(ev.data.get("by"), via)
-        info["by_hand"].append(
+        info[_asserted_list(via)].append(
             f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}; Lictor no "
             f"lo ha probado: {ev.data.get('interface') or '-'}"
         )
@@ -2072,7 +2109,8 @@ class BuildReport:
             *info["green_rewrites"].summary_lines(),
             *_fix_summary(info["fixes"]),
             *info["budgets"].summary_lines(),
-            *_proof_summary(info["proof"]),
+            *_unattended_summary(info),
+            *_proof_summary(info["proof"], info["unattended_start"]),
         ]
         lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
         lines.extend(["", "## Escenarios", *_scenario_table(info, owners, totals)])
@@ -2232,15 +2270,18 @@ def _has_gap(info: Mapping[str, Any], code: str) -> bool:
     return proof is not None and any(gap.code == code for gap in proof.gaps)
 
 
-def _proof_summary(proof: ProofLevel | None) -> list[str]:
+def _proof_summary(proof: ProofLevel | None, unattended: str = "") -> list[str]:
     """The level of proof in the summary, and what it doesn't check right after (ADR-0020).
+    Beside it, a start whose `lictor.json` allows an assertion without a terminal (0.38.2).
 
     A run from before 0.23.0 kept no level, and none is said.
     """
+    told = [f"- {unattended_line(unattended)}"] if unattended else []
     if proof is None:
-        return []
+        return told
     return [
         f"- **Nivel de prueba**: {level_name(proof.level)}",
+        *told,
         "",
         "## Lo que este nivel no comprueba",
         *(f"- {line}" for line in unchecked_lines(proof)),

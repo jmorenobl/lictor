@@ -110,6 +110,19 @@
       "title": "ApiConfig",
       "type": "object"
     },
+    "AssertionConfig": {
+      "additionalProperties": false,
+      "description": "Whether an assertion may be taken without a terminal (0.38.2, ADR-0025).\n\nThe only model for both readings: the tree's `lictor.json` at load and a commit's\n(`unattended_in`), with a strict boolean, so `\"yes\"` or `1` neither loads nor allows.",
+      "properties": {
+        "unattended": {
+          "default": false,
+          "title": "Unattended",
+          "type": "boolean"
+        }
+      },
+      "title": "AssertionConfig",
+      "type": "object"
+    },
     "BackendConfig": {
       "additionalProperties": false,
       "description": "Configuración del backend de agente.",
@@ -1050,6 +1063,10 @@
       },
       "title": "Services",
       "type": "array"
+    },
+    "assertion": {
+      "$ref": "#/$defs/AssertionConfig",
+      "description": "Si se puede afirmar sin terminal (`unattended`): solo cuenta en el lictor.json del commit del que sale el run, o del HEAD de `lictor register`, y esos verdes quedan marcados «afirmados sin terminal», nunca como respondidos en un terminal."
     }
   },
   "required": [

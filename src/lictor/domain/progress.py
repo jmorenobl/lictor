@@ -15,6 +15,8 @@ from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
     AssertionDecision,
     asserted_how,
+    unattended_line,
+    unattended_start,
     waiting_tests,
 )
 from lictor.domain.assertion import decided_line as assertion_decided_line
@@ -401,6 +403,10 @@ class RunProgress:
     to_assert: list[str] = field(default_factory=list)
     # Those a person asserted at the end of the run (0.33.0).
     asserted: list[str] = field(default_factory=list)
+    # Of those, the ones asserted without a terminal, where the run's commit allowed it (0.38.2).
+    unattended: list[str] = field(default_factory=list)
+    # The commit the run started from when its `lictor.json` allows that, as `run.started` kept it.
+    unattended_start: str = ""
     # Those a person answered without asserting: still pending, «sin afirmar».
     declined: list[str] = field(default_factory=list)
     # How each refactor ended (ADR-0010), by scenario: applied, discarded, unchanged or skipped.
@@ -566,11 +572,13 @@ class RunProgress:
         self._api_known.update(api_start_names(event.data.get("api_start")))
         dependencies = event.data.get("dependencies")
         proof = self.proof = proof_from_record(event.data.get("proof"))
+        self.unattended_start = unattended_start(event.data.get("assertion"))
         # Without its own environment there is nothing ready: the level's gap says so (ADR-0020).
         unprepared = proof is not None and any(g.code == ENV_UNHASHED for g in proof.gaps)
         return [
             *([] if unprepared else ["Entorno de verificación listo."]),
             *_proof_lines(proof),
+            *_unattended_lines(self.unattended_start),
             *(
                 f"⚠ Dependencias de la verificación: {line}"
                 for line in (dependencies if isinstance(dependencies, list) else [])
@@ -714,6 +722,8 @@ class RunProgress:
     def _asserted(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
         self.asserted.append(sid)
+        if event.data.get("via") == "unattended":
+            self.unattended.append(sid)
         how = asserted_how(event.data.get("by"), event.data.get("via"))
         return [f"{sid}: verde, {how}; Lictor no lo ha probado."]
 
@@ -871,6 +881,8 @@ class StatusView:
     resumption: Resumption | None = None
     name: str | None = None
     asserted: frozenset[str] = frozenset()  # greens a person asserted (0.33.0)
+    # Of those, the ones asserted without a terminal (0.38.2).
+    unattended: frozenset[str] = frozenset()
 
 
 _SCENARIO_NODES: Final[frozenset[str]] = frozenset(
@@ -883,6 +895,7 @@ _KINDS: Final[tuple[tuple[str, str, str], ...]] = (
     ("already_met", "ya se cumplía", "ya se cumplían"),
     ("reregistered", "registrado de nuevo", "registrados de nuevo"),
     ("asserted", "afirmado", "afirmados"),
+    ("unattended", "afirmado sin terminal", "afirmados sin terminal"),
     ("previous", "de antes", "de antes"),
 )
 
@@ -894,6 +907,7 @@ def _green_kind(view: StatusView, sid: str) -> str:
         ("implemented", progress.implemented),
         ("collateral", progress.collateral),
         ("already_met", progress.already_met),
+        ("unattended", progress.unattended),
         ("asserted", progress.asserted),
         ("previous", progress.previous),
     ):
@@ -926,10 +940,16 @@ def _awaiting_line(view: StatusView) -> list[str]:
     the tests it waits a person's assertion on (0.33.0)."""
     if view.resumption is not None and view.resumption.awaiting == "assertion":
         waiting = waiting_tests(view.values.get("assertion_probe"))
+        ids = ", ".join(test.sid for test in waiting)
+        start = view.progress.unattended_start
+        if start:
+            return [
+                f"Pausada al final: Lictor no pudo probar {ids}, y lo afirma una persona en su "
+                f"terminal o, como permite `lictor.json` de `{start[:12]}`, se afirma sin terminal."
+            ]
         return [
-            "Pausada al final: Lictor no pudo probar "
-            f"{', '.join(test.sid for test in waiting)}, y lo afirma una persona en su terminal, "
-            "nunca el agente que orquesta."
+            f"Pausada al final: Lictor no pudo probar {ids}, y lo afirma una persona en su "
+            "terminal, nunca el agente que orquesta."
         ]
     if not awaiting_decision(view.next_nodes, view.values):
         return []
@@ -1107,6 +1127,8 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     label = _origin_label(view.progress, sid, kind)
     if sid in view.by_hand:
         label = "registrado a mano"
+    elif sid in view.unattended:
+        label = "afirmado sin terminal"
     elif sid in view.asserted:
         label = "afirmado"
     if sid == current and _step(view) in _REFACTOR_NODES:
@@ -1222,6 +1244,12 @@ def api_start_names(record: object) -> frozenset[str]:
 
 def _line(line: str | None) -> list[str]:
     return [line] if line else []
+
+
+def _unattended_lines(start: str) -> list[str]:
+    """The line that says the start's commit allows an assertion without a terminal (0.38.2);
+    none without it."""
+    return [unattended_line(start)] if start else []
 
 
 def _strings(value: object) -> list[str]:

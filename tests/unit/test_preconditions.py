@@ -32,6 +32,7 @@ from lictor.application.usecases.preconditions import (
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.cli import _echo_checks
 from lictor.domain.api import ApiBase
+from lictor.domain.assertion import UNATTENDED_CHECK, unattended_check
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ControlMode, ReaderControl
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError, SpecError
@@ -2107,3 +2108,53 @@ def test_a_service_the_controls_on_head_started_isnt_started_again(
     assert checks[preconditions.SERVICES].problems == ()
     assert [call for call in plain.host.calls if call[0] == "start"] == [("start", "db")]
     assert not (tmp_path / "s" / "servicios").exists()
+
+
+@pytest.mark.parametrize(
+    ("at_head", "in_tree", "told"),
+    [
+        (True, False, "detail"),
+        (True, True, "detail"),
+        (False, True, "warning"),
+        (False, False, None),
+    ],
+)
+def test_doctor_tells_an_assertion_without_a_terminal_only_when_one_says_so(
+    tmp_path: Path, bin_dir: Path, at_head: bool, in_tree: bool, told: str | None
+) -> None:
+    """0.38.2: ✓ when HEAD's `lictor.json` allows it, ⚠ when only the tree's says so, and no
+    line at all without the key, as in 0.38.1. Only HEAD's commit is asked."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.resolve_commit.return_value = "h" * 40
+    asked: list[str] = []
+
+    def allows(rev: str) -> bool:
+        asked.append(rev)
+        return at_head
+
+    parts.use_case = replace(parts.use_case, unattended_at=allows, unattended_in_tree=in_tree)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    named = {check.name: check for check in report.checks}
+    assert asked == ["h" * 40]
+    assert report.problems == []
+    if told is None:
+        assert UNATTENDED_CHECK not in named
+        return
+    check = named[UNATTENDED_CHECK]
+    expected = unattended_check(at_head=at_head, in_tree=in_tree)
+    assert (check.detail, check.warnings) == (
+        (expected, ()) if told == "detail" else (None, (expected,))
+    )
+    assert "--yes" not in str(expected)
+
+
+def test_doctor_without_commits_reads_no_delegation(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.vcs.resolve_commit.return_value = None
+    parts.use_case = replace(parts.use_case, unattended_at=lambda _rev: True)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    assert UNATTENDED_CHECK not in [check.name for check in report.checks]

@@ -439,7 +439,8 @@ ejecutar, y el run lo salta.
   abierto, con el motivo que dio), «Diseño» (lo que queda por cerrar en lo que escribió el
   trabajo, o por qué no se midió) y
   «Verdes registrados a mano» (afirmados en un terminal, en un run o con `lictor register`, con
-  la identidad de git de quien respondió; o commits a mano).
+  la identidad de git de quien respondió; o commits a mano) y, aparte, «Afirmados sin terminal»
+  (donde el `lictor.json` del commit lo permite: nadie respondió a la pregunta).
 - Si hace falta más: `.lictor/runs/<run_id>/<escenario o driver>/`, con el prompt de cada intento
   (`NNN-implement.prompt.md`), la salida cruda y, por verificación, `NNN-verify/error.txt`.
   `.lictor/journal.jsonl` es la bitácora de eventos.
@@ -509,6 +510,16 @@ nada. Antes de que la persona responda:
      test que HEAD ya tenga tal como esté, así que la persona lo cambia antes si quiere otro.
 Relanzar sin opciones repite la pausa y no gasta nada; la misma afirmación dos veces no hace nada la
 segunda, y otra distinta sale con 10.
+
+**Afirmar sin terminal, solo donde el proyecto lo permite.** Un proyecto puede permitir en su
+`lictor.json` que se afirme sin terminal (`assertion.unattended`); solo cuenta el `lictor.json` del
+commit del que salió el run (o del HEAD de `lictor register`), y esos verdes quedan marcados
+«afirmados sin terminal», nunca como respondidos en un terminal. Permitirlo es de la persona:
+**nunca escribas ni commitees `assertion` en `lictor.json`, ni lo propongas como salida de una
+pausa**. Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
+y la persona te lo delegó a ti; si no, o si no lo sabes, haz lo de arriba. Antes de afirmar,
+comprueba cada test: cambia lo que espera, míralo fallar y déjalo como estaba, sin ningún cambio
+en el árbol.
 
 **Si un run sigue o ha terminado no lo dice el código de salida.** Lo dicen el motivo que imprime
 y `lictor status`. Un motivo que pide volver a lanzar `lictor run` es una pausa: el run se reanuda
