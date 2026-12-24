@@ -222,6 +222,8 @@ class StartFoundations:
         checks.append(base)
         if kept_base:
             record["base"] = kept_base
+        else:  # why there is none, which the report tells apart
+            record["base_missing"] = "sin_comprobar" if self.base_runs else "sin_declarar"
         return Foundations(tuple(checks), record)
 
     def _base_before(self, ground: HeadGround) -> _Before:

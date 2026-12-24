@@ -580,7 +580,7 @@ def test_a_base_that_fails_without_each_service_proves_them(project: _Project) -
         "group": [],
     }
     assert (record["runs"], record["uncovered"]) == (2, [])
-    assert list(found.record) == ["base"]
+    assert list(found.record) == ["base"], "nothing is missing"
 
 
 def test_what_a_service_proves_is_never_remembered(project: _Project) -> None:
@@ -683,6 +683,8 @@ def test_a_base_where_every_test_waits_proves_nothing_and_excuses_no_point(
 
     base = _named(found, BASE_CHECK)
     assert (base.problems, base.warnings) == ((), (NOTHING_PASSED,))
+    assert "base" not in found.record
+    assert found.record["base_missing"] == "sin_comprobar", "declared, and nothing was proved"
     assert _named(found, ENTRIES_CHECK).problems != ()
     assert project.tool.envs == []
 
@@ -692,3 +694,4 @@ def test_entry_points_without_a_base_are_warned_of(project: _Project) -> None:
     with_services = project.check(services=[MAIL])
     assert _named(with_services, BASE_CHECK).warnings == (NO_BASE,)
     assert "base" not in with_services.record
+    assert with_services.record["base_missing"] == "sin_declarar"

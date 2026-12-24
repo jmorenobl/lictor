@@ -39,6 +39,7 @@ from lictor.domain.declared_conflict import (
     read_declaration,
     sealed_conflict_note,
 )
+from lictor.domain.model import Event
 from lictor.domain.progress import RunProgress, StatusView, describe_status
 from tests.unit.test_cli_conflict import _conflict_snapshot, _Graph
 from tests.unit.test_cli_resume import HEAD, _Runtime, _snapshot, _values, _Vcs
@@ -472,6 +473,25 @@ def test_status_json_names_each_test_waiting_and_why() -> None:
     assert "asserted_by_person" not in payload
     done = StatusView("r1", [], {"status": {}}, RunProgress(), frozenset(), 3, 2)
     assert cli._status_payload(done, cli._People())["awaiting_assertion"] is None
+
+
+def test_status_gives_the_outcome_of_each_scenarios_entry_points() -> None:
+    """ADR-0029: null in a project without entry points."""
+    progress = RunProgress()
+    view = StatusView("r1", [], {"status": {}}, progress, frozenset(), 3, 2)
+    assert cli._status_payload(view, cli._People())["entry_points"] is None
+
+    progress.observe(
+        Event(
+            id="1",
+            type="lictor.driver.checked.v1",
+            source="t",
+            time="2026-12-24T10:00:00Z",
+            data={"unobserved": ["A"], "outside": ["B"]},
+        )
+    )
+    told = cli._status_payload(view, cli._People())["entry_points"]
+    assert told == {"A": "sin_medir", "B": "fuera"}
 
 
 def test_status_names_the_person_tests_that_still_wait() -> None:

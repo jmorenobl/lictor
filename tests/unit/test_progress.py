@@ -2402,3 +2402,22 @@ def test_the_time_of_a_red_names_the_phase_that_observed_the_entry_points() -> N
 
     assert text is not None
     assert "puntos de entrada" in text
+
+
+def test_the_seal_counts_the_tests_no_constant_moved_and_status_reads_the_entries() -> None:
+    accepted = {"verdict": "accepted", "kind": "red"}
+    progress = RunProgress()
+    step = {"index": 0, "line": 5, "entries": ["cli"], "outside": [], "finding": "entra"}
+    entry = {"A": {"entered": ["cli"], "steps": [step]}}
+    sealed = {"stub_impostors": 2, "scenarios": {"A": accepted, "B": accepted}}
+    told = {"entered": {"A": ["cli"]}, "below": [], "unobserved": [], "outside": []}
+
+    assert progress.entries.outcomes() is None
+    progress.observe(_event("driver.measured", attempt=1, same_as_red=["A"], entry=entry))
+    lines = progress.observe(_event("driver.sealed", attempt=1, **sealed, **told))
+
+    assert lines[1:] == [
+        "1 test aceptado sin que ninguna constante lo moviera.",
+        "Puntos de entrada: 1 entra.",
+    ]
+    assert progress.entries.outcomes() == {"A": "entra"}
