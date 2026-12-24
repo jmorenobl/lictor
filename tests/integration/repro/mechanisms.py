@@ -65,6 +65,9 @@ MECHANISMS: dict[str, str] = {
     ),
     "oracle/person-tests": "A person's test waits for its scenario, and the second run proves it.",
     "oracle/import-mode": "The oracle holds with pytest's `importlib` import mode.",
+    "oracle/entry-point": (
+        "A test beneath the entry point its scenario names is rejected, and its repair is sealed."
+    ),
     "register/proof": "`register` proves what a person's test reads before recording it.",
     "register/preconditions": (
         "`register` is all or nothing, on a clean tree, never on anyone's behalf."
