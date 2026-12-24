@@ -701,7 +701,8 @@ flowchart TB
 ├── CHANGELOG.md                # Registro de cambios
 ├── examples/
 │   ├── demo-iva/               # Proyecto de demostración con escenarios Gherkin
-│   └── prestamos-biblioteca/   # Adoptar Lictor en un proyecto con código y escenarios que ya pasan
+│   ├── prestamos-biblioteca/   # Adoptar Lictor en un proyecto con código y escenarios que ya pasan
+│   └── puntos-de-entrada/      # Un verde promete la interfaz que nombra su escenario
 ├── src/lictor/
 │   ├── domain/                 # Dominio puro: model.py, rules.py, routing.py, errors.py
 │   ├── application/

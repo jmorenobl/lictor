@@ -20,6 +20,7 @@ from tests.conftest import VERIFICATION_VARIABLES
 from tests.integration.repro.harness import (
     Agent,
     Outcome,
+    case_profiles,
     copy_project,
     git,
     isolated_env,
@@ -127,24 +128,6 @@ def _warm_verification_cache(root: Path, env: Path) -> None:
         uv_sync(root)
 
 
-def _case_profiles(forbidden: tuple[str, ...], dest: Path, *, downloads: bool) -> Path:
-    """Copy the profiles, dropping heuristics a case must prove it doesn't depend on.
-
-    Without `downloads`, `prepare` uses the shared cache: downloading a whole environment per case
-    would take the network and many gigabytes, and only a case about the cache needs it.
-    """
-    shutil.copytree(loader.DEFAULT_PROFILES_DIR, dest, ignore=shutil.ignore_patterns("__pycache__"))
-    path = dest / "python-uv.json"
-    profile = json.loads(path.read_text(encoding="utf-8"))
-    profile["forbidden_paths"] = [p for p in profile["forbidden_paths"] if p not in forbidden]
-    if not downloads:
-        verification = profile["verification"]
-        verification["prepare"] = verification["prepare"].replace(" --no-cache", "")
-        verification["prepare_ask"]["UV_CACHE_DIR"] = "uv cache dir"
-    path.write_text(json.dumps(profile), encoding="utf-8")
-    return dest
-
-
 def _read_config(root: Path) -> dict[str, Any]:
     loaded: dict[str, Any] = json.loads((root / "lictor.json").read_text(encoding="utf-8"))
     return loaded
@@ -180,7 +163,7 @@ def make_project(
         downloads: bool = False,
     ) -> Path:
         root = tmp_path / "demo-iva"
-        profiles = _case_profiles(allowed_paths, tmp_path / "perfiles", downloads=downloads)
+        profiles = case_profiles(allowed_paths, tmp_path / "perfiles", downloads=downloads)
         monkeypatch.setattr(loader, "DEFAULT_PROFILES_DIR", profiles)
         _shaped_copy(template, root, marks)
         if extra_controls or config_changes:
@@ -241,7 +224,7 @@ def finished_template(tmp_path_factory: pytest.TempPathFactory, template: Path) 
         patch.setenv("TMPDIR", str(base / "tmp"))
         patch.setattr(tempfile, "tempdir", None)
         patch.setenv("LICTOR_HOME", str(base / "home"))
-        profiles = _case_profiles((), base / "perfiles", downloads=False)
+        profiles = case_profiles((), base / "perfiles", downloads=False)
         patch.setattr(loader, "DEFAULT_PROFILES_DIR", profiles)
         _shaped_copy(template, root, set())
         uv_sync(root)

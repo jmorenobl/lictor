@@ -1,0 +1,15 @@
+{
+  "profile": "python-uv@0.6",
+  "entry_points": [
+    {"id": "cli", "form": "cli", "enters": "compra.cli:main", "named_by": ["la orden compra"],
+      "how": "Llama a main con la lista de argumentos y lee lo que imprime con capsys."},
+    {"id": "web", "form": "http", "enters": "miniweb:Cliente.get", "named_by": ["GET /"],
+      "how": "Crea un miniweb.Cliente con crear_app() y pide la ruta con su método get."}
+  ],
+  "base": {"control": "base", "paths": ["tests/base/"]},
+  "paths": {"protected": ["tests/base/"]},
+  "controls": [{"id": "base", "level": "L2",
+    "run": "uv run pytest tests/base -q --junitxml {out}",
+    "report": "junit", "mode": "block", "stage": "attempt"}],
+  "blind_spots": {"accepted": ["tests/base/", "vendor/miniweb"]}
+}

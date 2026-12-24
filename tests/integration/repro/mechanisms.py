@@ -69,6 +69,9 @@ MECHANISMS: dict[str, str] = {
         "and only a terminal asserts one that passes with other values."
     ),
     "oracle/import-mode": "The oracle holds with pytest's `importlib` import mode.",
+    "oracle/entry-point": (
+        "A test beneath the entry point its scenario names is rejected, and its repair is sealed."
+    ),
     "register/proof": "`register` proves what a person's test reads before recording it.",
     "register/preconditions": (
         "`register` is all or nothing, on a clean tree, never on anyone's behalf."
