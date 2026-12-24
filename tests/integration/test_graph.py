@@ -5067,7 +5067,7 @@ def test_a_run_without_entry_points_nor_base_records_nothing_of_them(tmp_path: P
 
     assert _run_to_the_end(context, "run-inicio")
 
-    assert not {"entry_points", "base"} & set(_started_data(context))
+    assert not {"entry_points", "base", "base_missing"} & set(_started_data(context))
 
 
 def _started_data(context: GraphContext) -> dict[str, Any]:
