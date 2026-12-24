@@ -6,8 +6,8 @@ sense of the words, and only carries it to a person: no route, verdict, gate or 
 reads it, no later prompt holds it and no commit message does, since an agent's text there could
 forge a trailer. It never replaces a conflict: `LICTOR: SPEC_CONFLICT` is read on its own.
 
-`AcceptedDecisions` folds the journal into the decisions that stand: those of the call whose
-attempt turned a scenario green, or whose driver was sealed.
+`AcceptedDecisions` folds the journal into the decisions that stand: those of the last call before
+a scenario's green or the driver's seal, and those of the attempts it repaired, whose code it kept.
 """
 
 from collections.abc import Mapping, Sequence
@@ -88,35 +88,67 @@ def decisions_from_record(raw: object) -> tuple[Decision, ...]:
     return _declaration(raw).decisions
 
 
+@dataclass(frozen=True)
+class CallDecisions:
+    """What a call decided, and what it found decided in the tree it repaired."""
+
+    own: tuple[Decision, ...] = ()
+    # Those of the attempts its copy started from, oldest first, that it didn't repeat. Whether
+    # the repair undid one can't be known without reading its sense: it is said, never guessed.
+    inherited: tuple[Decision, ...] = ()
+
+    def handed_on(self) -> tuple[Decision, ...]:
+        """All of them, for the call that repairs this one's attempt."""
+        return (*self.inherited, *self.own)
+
+
 @dataclass
 class AcceptedDecisions:
     """The decisions that stand in a run, gathered event by event.
 
     The last call before a green or a seal is the one it comes from, whatever its signal: one that
     declared a conflict may end green too. Its attempt tells nothing, since numbers repeat.
+    A call whose `agent.started` says what it `repairs` inherits from the one before it; one that
+    starts from HEAD inherits nothing, as the attempt's code isn't there.
     """
 
-    driver: tuple[Decision, ...] = ()
-    scenarios: dict[str, tuple[Decision, ...]] = field(default_factory=dict)
+    driver: CallDecisions = CallDecisions()
+    scenarios: dict[str, CallDecisions] = field(default_factory=dict)
     # The scenarios the implementation of each one turned green too.
     along: dict[str, list[str]] = field(default_factory=dict)
     # The last call of each run and scenario (None: the driver), until its green or its seal.
-    _last: dict[tuple[str | None, str | None], tuple[Decision, ...]] = field(default_factory=dict)
+    _last: dict[tuple[str | None, str | None], CallDecisions] = field(default_factory=dict)
+    # What the call in progress of each inherits. It outlives the call: the report reads several
+    # `agent.started` of one attempt as one, before the first of its calls.
+    _inherited: dict[tuple[str | None, str | None], tuple[Decision, ...]] = field(
+        default_factory=dict
+    )
 
     def observe(self, event: Event) -> None:
-        if event.type == "lictor.agent.finished.v1":
+        if event.type == "lictor.agent.started.v1":
+            self._started(event)
+        elif event.type == "lictor.agent.finished.v1":
             self._finished(event)
         elif event.type == "lictor.driver.sealed.v1":
             self.driver = self._take(event, self.driver)
         elif event.type == "lictor.scenario.green.v1" and event.scenarioid:
             self._green(event.scenarioid, event)
 
+    def _started(self, event: Event) -> None:
+        if event.data.get("role") in _DECIDING_ROLES:
+            key = (event.runid, event.scenarioid)
+            repairs = isinstance(event.data.get("repairs"), int)
+            before = self._last.get(key, CallDecisions())
+            self._inherited[key] = before.handed_on() if repairs else ()
+
     def _finished(self, event: Event) -> None:
         if event.data.get("role") in _DECIDING_ROLES:
-            found = decisions_from_record(event.data.get("decisions"))
-            self._last[event.runid, event.scenarioid] = found
+            key = (event.runid, event.scenarioid)
+            own = decisions_from_record(event.data.get("decisions"))
+            inherited = tuple(d for d in self._inherited.get(key, ()) if d not in own)
+            self._last[key] = CallDecisions(own, inherited)
 
-    def _take(self, event: Event, kept: tuple[Decision, ...]) -> tuple[Decision, ...]:
+    def _take(self, event: Event, kept: CallDecisions) -> CallDecisions:
         """The decisions of the call a seal or a green comes from; without one since the last,
         as for HEAD's driver judged before any call, those `kept`."""
         return self._last.pop((event.runid, event.scenarioid), kept)
@@ -125,12 +157,12 @@ class AcceptedDecisions:
         origin = GreenOrigin.of(event.data.get("origin"))
         if origin is not None and origin.kind == "implementation":
             self.along.setdefault(origin.scenario, []).append(sid)
-        found = self._take(event, self.scenarios.get(sid, ()))
-        if found and not event.data.get("collateral"):
+        found = self._take(event, self.scenarios.get(sid, CallDecisions()))
+        if not event.data.get("collateral"):
             self.scenarios[sid] = found
 
     def count(self) -> int:
-        return len(self.driver) + sum(len(found) for found in self.scenarios.values())
+        return sum(len(call.handed_on()) for call in (self.driver, *self.scenarios.values()))
 
     def finished_lines(self) -> Sequence[str]:
         """What the terminal says at the run's end: how many there are, and where to read them."""

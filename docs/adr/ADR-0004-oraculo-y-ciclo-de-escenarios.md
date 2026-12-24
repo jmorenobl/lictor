@@ -259,12 +259,13 @@ oracle.
 4. *It goes to the journal and to `report.md`, never to a commit nor to another prompt.* An agent's
    text in a commit message could forge a trailer, and git is the source of the greens.
 5. *The report shows only what stands*: the decisions of the last call before the green or the
-   seal, whatever its signal: one that declared a conflict may end green too. The rest stays in the
-   journal.
+   seal, whatever its signal: one that declared a conflict may end green too. A call that
+   repaired an attempt adds that one's, told apart, since its code went on and the agent has no
+   reason to repeat them. The rest stays in the journal.
 
 **Consequences.** No defence of the oracle changes. The risk is indirect: an agent that decides
 what it should ask. So the mark is on trial, measured in the next real pass by reading each
-decision. With fewer than ten, another pass is measured first. One decision that was a person's
+decision, a call's own and the inherited counted apart. With fewer than ten, another pass is measured first. One decision that was a person's
 rewrites the text of the prompts; two, or more than one in ten, retire the mark. So does noise:
 more than half of the declared decisions not being one. If fewer than a third of the decisions
 made were declared, the text is rewritten first, and if more than one mark in ten is malformed, its

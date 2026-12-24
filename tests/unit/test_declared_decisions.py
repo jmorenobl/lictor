@@ -13,6 +13,7 @@ from lictor.domain.declared_decisions import (
     WHAT_CHARS,
     WHERE_CHARS,
     AcceptedDecisions,
+    CallDecisions,
     decisions_data,
     decisions_from_record,
     decisions_in,
@@ -195,7 +196,7 @@ def _accepted(*events: Event) -> AcceptedDecisions:
 
 
 def _whats(accepted: AcceptedDecisions, sid: str) -> list[str]:
-    return [decision.what for decision in accepted.scenarios.get(sid, ())]
+    return [decision.what for decision in accepted.scenarios.get(sid, CallDecisions()).own]
 
 
 def test_only_the_attempt_that_ended_green_stands() -> None:
@@ -220,7 +221,7 @@ def test_only_the_sealed_driver_stands() -> None:
     )
 
     assert rejected.count() == 0
-    assert [d.what for d in sealed.driver] == ["sellada", "y otra"]
+    assert [d.what for d in sealed.driver.own] == ["sellada", "y otra"]
     assert sealed.count() == 2
 
 
@@ -229,7 +230,7 @@ def test_a_seal_without_a_call_inherits_nothing_and_erases_nothing() -> None:
 
     assert _accepted(head).count() == 0
     kept = _accepted(_call(None, 1, "sellada"), _event("driver.sealed", attempt=1), head)
-    assert [d.what for d in kept.driver] == ["sellada"]
+    assert [d.what for d in kept.driver.own] == ["sellada"]
 
 
 @pytest.mark.parametrize("sid", ["A", None])
@@ -242,14 +243,14 @@ def test_a_call_with_a_conflict_that_ended_green_or_sealed_stands(sid: str | Non
     )
 
     stand = accepted.scenarios["A"] if sid else accepted.driver
-    assert stand == (Decision("del verde"),)
+    assert stand == CallDecisions((Decision("del verde"),))
     assert accepted.count() == 1
 
 
 def test_a_green_whose_call_decided_nothing_never_shows_a_failed_attempts() -> None:
     green = _event("scenario.green", "A", attempt=2)
 
-    assert _accepted(_call("A", 1, "falló"), _call("A", 2), green).scenarios == {}
+    assert _accepted(_call("A", 1, "falló"), _call("A", 2), green).count() == 0
 
 
 def test_the_last_call_counts_whatever_the_attempts_numbers_say() -> None:
@@ -261,6 +262,111 @@ def test_the_last_call_counts_whatever_the_attempts_numbers_say() -> None:
     )
 
     assert _whats(accepted, "A") == ["la última"]
+
+
+def _started(sid: str | None, attempt: int, repairs: int | None) -> Event:
+    role = "implement" if sid else "driver"
+    return _event("agent.started", sid, role=role, attempt=attempt, repairs=repairs)
+
+
+def _stands(sid: str | None, *events: Event) -> tuple[list[str], list[str]]:
+    """The own and the inherited decisions of the green, or the seal, that ends these events."""
+    end = _event("scenario.green" if sid else "driver.sealed", sid, attempt=9)
+    accepted = _accepted(*events, end)
+    found = accepted.scenarios[sid] if sid else accepted.driver
+    assert accepted.count() == len(found.own) + len(found.inherited)
+    return [d.what for d in found.own], [d.what for d in found.inherited]
+
+
+_BOTH = pytest.mark.parametrize("sid", ["A", None], ids=["implementador", "driver"])
+
+
+@_BOTH
+def test_a_repair_inherits_what_the_attempt_it_repaired_decided(sid: str | None) -> None:
+    """O3 of the review: the repair keeps that code, and needn't say it again."""
+    first = (_started(sid, 1, None), _call(sid, 1, "a", "b"))
+
+    assert _stands(sid, *first, _started(sid, 2, 1), _call(sid, 2)) == ([], ["a", "b"])
+    assert _stands(sid, *first, _started(sid, 2, 1), _call(sid, 2, "b", "c")) == (["b", "c"], ["a"])
+
+
+@_BOTH
+def test_a_chain_of_repairs_inherits_from_them_all_oldest_first(sid: str | None) -> None:
+    chain = (
+        _started(sid, 1, None),
+        _call(sid, 1, "a", "b"),
+        _started(sid, 2, 1),
+        _call(sid, 2, "a", "c"),
+        _started(sid, 3, 2),
+        _call(sid, 3, "d"),
+    )
+
+    assert _stands(sid, *chain) == (["d"], ["b", "a", "c"])
+
+
+@_BOTH
+def test_an_attempt_from_head_inherits_nothing_nor_does_the_one_that_repairs_it(
+    sid: str | None,
+) -> None:
+    from_head = (_started(sid, 1, None), _call(sid, 1, "a"), _started(sid, 2, None))
+
+    assert _stands(sid, *from_head, _call(sid, 2, "b")) == (["b"], [])
+    assert _stands(sid, *from_head, _call(sid, 2, "b"), _started(sid, 3, 2), _call(sid, 3)) == (
+        [],
+        ["b"],
+    )
+
+
+@_BOTH
+def test_a_call_made_again_without_spending_its_attempt_keeps_the_chain(sid: str | None) -> None:
+    first = (_started(sid, 1, None), _call(sid, 1, "a"))
+    cut = _call(sid, 1, signal="rate_limited")
+    start = _started(sid, 2, 1)
+
+    assert _stands(sid, *first, start, cut, start, cut, start, _call(sid, 2)) == ([], ["a"])
+    # As the report reads them: the starts of one attempt are one, where the first was.
+    assert _stands(sid, *first, start, cut, cut, _call(sid, 2)) == ([], ["a"])
+    lost = _started(sid, 2, None)
+    assert _stands(sid, *first, start, cut, lost, _call(sid, 2)) == ([], [])
+
+
+def test_a_refactor_that_starts_inherits_nothing() -> None:
+    refactor = _event("agent.started", "A", role="refactor", attempt=1, repairs=1)
+
+    assert _stands("A", _call("A", 1, "a"), refactor, _call("A", 1, "b")) == (["b"], [])
+
+
+@_BOTH
+def test_a_later_green_or_seal_whose_call_decided_nothing_leaves_none(sid: str | None) -> None:
+    end = _event("scenario.green" if sid else "driver.sealed", sid, attempt=1)
+
+    assert _stands(sid, _call(sid, 1, "a"), end, _call(sid, 2)) == ([], [])
+
+
+def test_the_report_tells_the_inherited_apart_under_the_owners_own() -> None:
+    accepted = _accepted(
+        _call("A", 1, decisions=[_entry("importe vacío, cero")]),
+        _started("A", 2, 1),
+        _call("A", 2, decisions=[_entry()]),
+        _event("scenario.green", "A", attempt=2),
+        _call("B", 1, "sola"),
+        _started("B", 2, 1),
+        _call("B", 2),
+        _event("scenario.green", "B", attempt=2),
+    )
+
+    inherited = (
+        "  - Declaradas por un intento anterior que este reparó; pueden no seguir en el código:"
+    )
+    assert decision_lines(accepted)[2:] == [
+        "- **A**:",
+        "  - redondeo al alza (`src/iva.py`)",
+        inherited,
+        "    - importe vacío, cero (`src/iva.py`)",
+        "- **B**:",
+        inherited,
+        "    - sola",
+    ]
 
 
 def test_a_green_told_twice_keeps_its_decisions() -> None:
