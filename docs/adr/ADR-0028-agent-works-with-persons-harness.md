@@ -315,3 +315,8 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
   - local files reach the copy and never a commit;
   - what the harness leaves in the copy is rejected with its remedy, and passes once ignored;
   - a hook writing state fails the attempt at `L0-estado`.
+
+## Amendment for 0.39.0 (2026-12-24): what is excluded is a list of names
+The skills Lictor keeps out of its calls (`LICTOR_SKILLS`: `lictor` and `lictor-bootstrap`) are a
+list of names, independent of the skills a version packages (`SKILLS`), so no agent of a run loads
+one of Lictor's whether or not this version brings it.
