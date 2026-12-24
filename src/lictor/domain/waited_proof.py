@@ -32,6 +32,7 @@ from lictor.domain.person_tests import (
     waiting_in,
 )
 from lictor.domain.results import CommandEntry, ControlEntry, Executed, Judged, Skipped
+from lictor.domain.services import ServiceUse
 from lictor.domain.stages import ATTEMPT
 from lictor.domain.verdicts import Failed
 
@@ -65,11 +66,14 @@ class WaitedOutcome:
 
     Without the tests that wait, a pass that finds them and can't tell who waits is
     `suite_caida`: nothing is proved, and the caller judges nothing (fail closed).
+
+    `services` is what the services of all its passes did, whatever it says (0.38.3).
     """
 
     proof: WaitedProof
     failed_at: str | None = None
     reason: str = ""
+    services: tuple[ServiceUse, ...] = ()
 
 
 def waited_candidates(candidates: Iterable[str], waits: Iterable[WaitingTest]) -> tuple[str, ...]:

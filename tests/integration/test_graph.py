@@ -90,7 +90,7 @@ from lictor.domain.progress import node_text
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
-from lictor.domain.services import Service
+from lictor.domain.services import Service, ServiceUse
 from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
@@ -701,8 +701,11 @@ def test_a_run_keeps_what_it_was_asked_to_inherit_and_is_missing(
     )
     environment = context.preconditions.environment
     assert environment is not None
-    environment.spec = dataclasses.replace(environment.spec, asked_inherit=("P0383_TOKEN",))
-    monkeypatch.setenv("P0383_TOKEN", "secreto")
+    environment.spec = dataclasses.replace(
+        environment.spec, asked_inherit=("P0383_TOKEN", "P0383_OTRA")
+    )
+    monkeypatch.setenv("P0383_TOKEN", "valor-del-token")
+    monkeypatch.setenv("P0383_OTRA", "valor-de-otra")
     if missing:
         monkeypatch.delenv("P0383_TOKEN")
 
@@ -715,6 +718,32 @@ def test_a_run_keeps_what_it_was_asked_to_inherit_and_is_missing(
     if missing:
         [line] = started.data["inherit"]
         assert "(`verification.inherit`): P0383_TOKEN." in line
+    told = json.dumps(started.data)
+    assert "valor-del-token" not in told
+    assert "valor-de-otra" not in told, "the journal never holds a value of the environment"
+
+
+def test_the_start_tells_its_services_and_what_it_misses_to_inherit_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    environment = context.preconditions.environment
+    assert environment is not None
+    environment.spec = dataclasses.replace(environment.spec, asked_inherit=("P0383_TOKEN",))
+    monkeypatch.delenv("P0383_TOKEN", raising=False)
+    checked = MagicMock(wraps=context.preconditions)
+    checked.execute.side_effect = lambda req: dataclasses.replace(
+        context.preconditions.execute(req), services=(ServiceUse("db", starts=2),)
+    )
+
+    _run_to_the_end(replace(context, preconditions=checked), "20261113-100000-0011")
+
+    events = context.event_log.events(run_id="20261113-100000-0011")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert started.data["services"] == {"db": {"starts": 2}}
+    assert len(started.data["inherit"]) == 1
 
 
 def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
@@ -4890,6 +4919,29 @@ def test_what_the_acceptance_needs_starts_in_every_verification_and_red_run(
     [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
     assert measured["services"]["db"]["starts"] >= 1
     assert host.running == 0
+
+
+def test_the_start_of_a_run_records_its_services_only_when_it_used_some(tmp_path: Path) -> None:
+    """F1b (0.38.3): what the controls on HEAD and the probe used goes in `run.started`."""
+    told = []
+    for name, uses in (("con", (ServiceUse("db", starts=2),)), ("sin", ())):
+        (tmp_path / name).mkdir()
+        executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+        context = _setup_test_environment(tmp_path / name, executor)
+        checked = MagicMock(wraps=context.preconditions)
+        checked.execute.side_effect = lambda req, c=context, u=uses: dataclasses.replace(
+            c.preconditions.execute(req), services=u
+        )
+        assert _run_to_the_end(replace(context, preconditions=checked), "run-inicio")
+        [started] = [
+            e.data
+            for e in context.event_log.events(run_id="run-inicio")
+            if e.type == "lictor.run.started.v1"
+        ]
+        told.append(started)
+
+    assert told[0]["services"] == {"db": {"starts": 2}}
+    assert "services" not in told[1]
 
 
 # --- 0.38.2 (P7-B): the graph's own check of an assertion without a terminal -----------------

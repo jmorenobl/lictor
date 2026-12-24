@@ -264,11 +264,13 @@ class SubprocessServiceHost:
         exited = instance.said("exited")
         exit_code = exited if isinstance(exited, int) else None
         if isinstance(stopped, dict):
-            status = stopped.get("stop")
+            status, left = stopped.get("stop"), stopped.get("left")
             return StopReport(
                 stop=status if status in ("ok", "failed", "timeout") else "none",
                 forced=bool(stopped.get("forced")),
                 exit_code=exit_code,
+                # None when the guard couldn't count its group: nothing known, nothing told.
+                survivors=left if isinstance(left, int) and not isinstance(left, bool) else 0,
             )
         if not instance.ended:
             # The guard didn't stop within its bound: the group dies by SIGKILL.

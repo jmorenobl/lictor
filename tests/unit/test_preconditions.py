@@ -57,7 +57,7 @@ from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
 from lictor.domain.rules import NO_COMMITS, precondition_exit_code
-from lictor.domain.services import Consumer, Service
+from lictor.domain.services import Consumer, Service, ServiceUse
 from lictor.domain.survey import (
     LaunchedProgram,
     ProjectMetadata,
@@ -2036,6 +2036,7 @@ def test_without_services_doctor_has_no_check_of_them(tmp_path: Path, bin_dir: P
 
     assert preconditions.SERVICES not in [check.name for check in report.checks]
     parts.environment.services.assert_not_called()
+    assert report.services == ()
 
 
 def test_a_service_whose_program_is_missing_cant_start(tmp_path: Path, bin_dir: Path) -> None:
@@ -2075,6 +2076,7 @@ def test_a_service_only_the_acceptance_needs_starts_once_on_head(
     assert plain.host.calls == [("start", "db"), ("alive", "db"), ("alive", "db"), ("stop", "db")]
     assert plain.host.running == 0
     assert (tmp_path / "s" / "servicios").is_dir()
+    assert report.services == (ServiceUse("db", starts=1),)
 
 
 def test_a_service_that_doesnt_start_on_head_stops_the_run_before_any_call(
@@ -2111,6 +2113,31 @@ def test_a_service_the_controls_on_head_started_isnt_started_again(
     assert checks[preconditions.SERVICES].problems == ()
     assert [call for call in plain.host.calls if call[0] == "start"] == [("start", "db")]
     assert not (tmp_path / "s" / "servicios").exists()
+    assert report.services == (ServiceUse("db", starts=1),)
+
+
+def test_the_start_tells_what_its_controls_and_its_probe_used(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """F1b (0.38.3): both open a session on HEAD, and each service's stop counts in its own."""
+    parts, plain = _with_services(tmp_path, bin_dir)
+    cola = replace(_DB, id="cola")
+    plain.declared = parts.use_case.services = (_DB, cola)
+    parts.use_case.head_controls = [replace(_blocking("lint"), needs=("db",))]
+    parts.use_case.service_consumers = (
+        Consumer("lint", ("db",)),
+        Consumer(ACCEPTANCE_ID, ("db", "cola")),
+    )
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
+    plain.host.forced.add("cola")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert report.services == (
+        ServiceUse("db", starts=1),
+        ServiceUse("cola", starts=1, forced_stops=1),
+    )
 
 
 # 0.38.2: `doctor` tells what `acceptance.parallel` gives on this machine.

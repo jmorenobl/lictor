@@ -159,16 +159,17 @@ jobs:
         with:
           version: "0.12.18"
       # Each job against its budget, without the critical path of a pull request: these run apart.
-      # It only warns, as the trend below does for now.
+      # It only warns: what fails the night is the trend below.
       - env:
           GH_TOKEN: ${{ github.token }}
           JOBS_ENDPOINT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
         run: uv run --no-project --with defusedxml python scripts/ci_budget.py apart-jobs "$JOBS_ENDPOINT"
 
   # The nightly's trend: the median of a job's last five nights against its budget
-  # (docs/internals/testing.md). It warns until `TREND_FAILS` in ci_budget.py turns on; then it
-  # fails the night. Only the scheduled night: called by release.yml the event is the tag's push
-  # and this skips, so a slow week never stops a release; one slow night means nothing.
+  # (docs/internals/testing.md). Over it, it fails the night (`TREND_FAILS` in ci_budget.py); a
+  # job without five good nights only warns. Only the scheduled night: called by release.yml the
+  # event is the tag's push and this skips, so a slow week never stops a release; one slow night
+  # means nothing.
   trend:
     name: Tendencia del presupuesto
     needs: [full, toolchains, supply-chain]

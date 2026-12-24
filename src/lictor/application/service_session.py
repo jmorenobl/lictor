@@ -151,6 +151,7 @@ class _Counts:
     forced_stops: int = 0
     failed_stops: int = 0
     guard_lost: int = 0
+    survivor_stops: int = 0
     broken: str | None = None
     tried: bool = False
 
@@ -397,6 +398,7 @@ class ServiceSession:
         counts.forced_stops += int(report.forced)
         counts.failed_stops += int(report.stop in ("failed", "timeout"))
         counts.guard_lost += int(report.guard_lost)
+        counts.survivor_stops += int(report.survivors > 0)
         return report
 
 
