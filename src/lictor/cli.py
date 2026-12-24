@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable, Collection, Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, NamedTuple, assert_never
+from typing import Annotated, Any, Literal, NamedTuple, assert_never
 from urllib.parse import unquote, urlparse
 
 import typer
@@ -83,15 +83,17 @@ from lictor.domain.assertion import (
     Delegation,
     ProbedTest,
     Via,
-    assertion_text,
     assertion_verdict,
     awaited,
     awaiting_assertion,
+    claim_text,
     confirmation,
     confirmation_refusal,
     delegation,
     given_decision,
     last_asserted,
+    terminal_only,
+    terminal_only_text,
     unasked_note,
     unfinished_scenarios,
     waiting_tests,
@@ -1382,7 +1384,7 @@ def _asserting(
     waiting = waiting_tests(values.get("assertion_probe")) if pause == "assertion" else []
     ids = [test.sid for test in waiting]
     delegated = _run_delegation(runtime, values)
-    recorded = _recorded_assertion(runtime, run_id, values, pause, ids, delegated.vias())
+    recorded = _recorded_assertion(runtime, run_id, values, pause, waiting, delegated.vias())
     decision = _given_assertion(runtime, given)
     verdict = assertion_verdict(pause, ids, recorded, decision)
     if verdict in ("conflict_pause", "not_waiting", "not_yet", "differs"):
@@ -1441,20 +1443,57 @@ def _confirmed_assertion(
 ) -> AssertionDecision | int:
     """Show what is asserted, each test with its why, and ask at a terminal; without one, or
     with the option that no longer asserts, 10 and nothing written (0.38.1). Where the run's
-    commit allows it, the option asserts without asking (0.38.2)."""
+    commit allows it, the option asserts without asking (0.38.2), but what only a terminal
+    asserts (0.39.0): that stays unasserted, and with nothing else to assert the pause goes on."""
+    left = _left_to_assert(decision, waiting, yes=yes, delegated=delegated)
+    if left is None:
+        return int(ExitCode.PRECONDITION)
+    _tell_asserted(left, waiting)
+    if not left.asserted:
+        return left
+    via = _answer(yes=yes, delegated=delegated)
+    if via is not None:
+        return left.answered(via)
+    typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
+    return int(ExitCode.PRECONDITION)
+
+
+def _left_to_assert(
+    decision: AssertionDecision,
+    waiting: Sequence[ProbedTest],
+    *,
+    yes: bool,
+    delegated: Delegation,
+) -> AssertionDecision | None:
+    """The decision without what the option can't assert, each said; None when nothing else was
+    to be asserted, and the pause goes on: an empty decision is one nobody gave."""
+    named = [test for test in waiting if test.sid in decision.asserted]
+    left, held = _without_terminal_only(decision, named, yes=yes, delegated=delegated)
+    then: Literal["closed", "paused"] = "closed" if left.asserted else "paused"
+    for sid in held:
+        typer.echo(terminal_only_text(sid, then), err=True)
+    return None if held and not left.asserted else left
+
+
+def _tell_asserted(decision: AssertionDecision, waiting: Sequence[ProbedTest]) -> None:
+    """What the decision asserts of each test, with its why, and which it leaves."""
     for test in waiting:
         if test.sid in decision.asserted:
-            typer.echo(f"- Afirmas que {assertion_text(test.sid, test.test, test.kind)}.")
+            typer.echo(f"- {claim_text('Afirmas', test)}.")
     declined = [test.sid for test in waiting if test.sid not in decision.asserted]
     if declined:
         typer.echo(f"Quedan sin afirmar: {', '.join(declined)}.")
-    if not decision.asserted:
-        return decision
-    via = _answer(yes=yes, delegated=delegated)
-    if via is not None:
-        return decision.answered(via)
-    typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
-    return int(ExitCode.PRECONDITION)
+
+
+def _without_terminal_only[T: (AssertionDecision, RegistrationPlan)](
+    asserting: T, waiting: Sequence[ProbedTest], *, yes: bool, delegated: Delegation
+) -> tuple[T, tuple[str, ...]]:
+    """What the option asserts without a terminal, and what it leaves out because only a terminal
+    asserts it (0.39.0): nothing where it is going to ask, or to refuse everything."""
+    if confirmation(terminal=False, yes=yes, unattended=delegated.allowed) != "unattended":
+        return asserting, ()
+    held = terminal_only(waiting)
+    return asserting.leaving(held), held
 
 
 def _answer(*, yes: bool, delegated: Delegation) -> Via | None:
@@ -1488,7 +1527,7 @@ def _recorded_assertion(
     run_id: str,
     values: Any,
     pause: Awaiting | None,
-    waiting: Sequence[str],
+    waiting: Sequence[ProbedTest],
     vias: Sequence[Via],
 ) -> AssertionDecision | None:
     """What the person asserted: the checkpoint's, or, on a run still at the pause, the
@@ -2116,6 +2155,20 @@ def _register_planned(
             f"Registrados en {proved[:12]}, probados por la interfaz: {', '.join(plan.proved)}. "
             "No hace falta que los afirmes."
         )
+    for note in plan.notes:
+        typer.echo(note)
+    waiting = plan.probe.having("unproved") if plan.probe else []
+    plan, held = _without_terminal_only(plan, waiting, yes=yes, delegated=delegated)
+    for sid in held:
+        typer.echo(terminal_only_text(sid, "register"), err=True)
+    left = int(ExitCode.PRECONDITION) if held else 0
+    return _register_asserted(registering, plan, yes=yes, delegated=delegated) or left
+
+
+def _register_asserted(
+    registering: RegisterScenarios, plan: RegistrationPlan, *, yes: bool, delegated: Delegation
+) -> int:
+    """Ask for what is left to assert, and register it; nothing to ask is nothing to do."""
     if not plan.unproved:
         return 0
     for statement in plan.statements():

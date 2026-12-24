@@ -356,7 +356,7 @@ def test_the_content_never_sends_the_person_to_edit_driver_hints() -> None:
 
 
 def test_installing_writes_the_stub_and_restores_an_edited_one(tmp_path: Path) -> None:
-    [path] = install_skill_stubs(tmp_path)
+    path, _ = install_skill_stubs(tmp_path)
 
     assert path == tmp_path / SKILL_FILE
     assert path.read_text(encoding="utf-8") == skill_stub(MAIN)
@@ -377,7 +377,7 @@ def test_the_installed_stub_raises_no_warning(tmp_path: Path) -> None:
 
 
 def test_a_stub_that_is_not_this_version_s_says_how_to_restore_it(tmp_path: Path) -> None:
-    [path] = install_skill_stubs(tmp_path)
+    path, _ = install_skill_stubs(tmp_path)
     path.write_text(
         skill_stub(MAIN).replace("lictor skill --show", "lictor ayuda"), encoding="utf-8"
     )
@@ -452,13 +452,15 @@ def two_skills(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(skill_module, "_packaged", lambda n: texts.get(n) or packaged(n))
 
 
-def test_only_the_skill_with_its_text_in_the_package_is_registered() -> None:
+def test_only_the_skills_with_their_text_in_the_package_are_registered() -> None:
     """A stub of a skill that isn't packaged would print nothing: only its name is kept out."""
-    assert [spec.name for spec in SKILLS] == ["lictor"]
+    assert tuple(spec.name for spec in SKILLS) == ("lictor", "lictor-bootstrap")
     assert LICTOR_SKILLS == ("lictor", "lictor-bootstrap")
     assert {spec.name for spec in SKILLS} <= set(LICTOR_SKILLS)
-    with pytest.raises(ConfigError, match=r"^No hay ninguna skill 'bootstrap'. Las hay: lictor$"):
-        skill_spec("bootstrap")
+    assert skill_spec("bootstrap") == SKILLS[1]
+    unknown = r"^No hay ninguna skill 'cobol'\. Las hay: lictor, lictor-bootstrap$"
+    with pytest.raises(ConfigError, match=unknown):
+        skill_spec("cobol")
 
 
 @pytest.mark.usefixtures("two_skills")
@@ -472,7 +474,8 @@ def test_a_skill_is_named_with_or_without_the_prefix() -> None:
 
 @pytest.mark.usefixtures("two_skills")
 def test_a_part_is_printed_by_its_name_and_an_unknown_one_lists_those_there_are() -> None:
-    assert skill_part(SECOND, "pasos") == "Los pasos.\n"
+    # A part may come cut too, so it closes as the whole skill does.
+    assert skill_part(SECOND, "pasos") == f"Los pasos.\n\n{END_LINE}\n"
     with pytest.raises(ConfigError) as unknown:
         skill_part(SECOND, "cobol")
     assert str(unknown.value) == (
@@ -488,7 +491,7 @@ def test_the_catalog_gives_a_skill_by_name_and_its_parts() -> None:
     catalog = PackagedProfiles()
 
     assert catalog.skill_text("otra") == "Lo de otra.\n"
-    assert catalog.skill_text("otra", "pasos") == "Los pasos.\n"
+    assert catalog.skill_text("otra", "pasos") == f"Los pasos.\n\n{END_LINE}\n"
     assert catalog.skill_text("lictor") == skill_body(MAIN)
     with pytest.raises(ConfigError, match="no tiene la parte"):
         catalog.skill_text("otra", "cobol")
@@ -501,7 +504,8 @@ def test_a_skill_without_a_part_by_profile_looks_for_none_and_says_its_own_order
     assert profile_part(_project(declared="perfil-a"), catalog, SECOND) is None
     assert (catalog.read, catalog.detections) == ([], 0)
     text = render_skill("9", SECOND, skill_body(SECOND), None)
-    assert "`lictor skill --show --name otra`" in text
+    assert "`lictor skill --show --name otra` y sigue lo que imprima" in text
+    assert "--profile" not in text
     assert text.endswith(f"\n\nLo de otra.\n\n{END_LINE}\n")
 
 
@@ -535,7 +539,7 @@ def test_every_registered_skill_gets_its_stub_and_its_own_warning(tmp_path: Path
 @pytest.mark.usefixtures("two_skills")
 def test_show_prints_the_named_skill_or_one_part_of_it_alone(tmp_path: Path) -> None:
     assert "\n\nLo de otra.\n\n" in skill_content(tmp_path, "otra")
-    assert skill_content(tmp_path, "otra", "pasos") == "Los pasos.\n"
+    assert skill_content(tmp_path, "otra", "pasos") == f"Los pasos.\n\n{END_LINE}\n"
     # Neither a part nor a skill with nothing by profile takes a profile, and it isn't ignored.
     for part in (None, "pasos"):
         with pytest.raises(ConfigError, match="--profile solo vale con una skill entera"):

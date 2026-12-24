@@ -113,6 +113,10 @@ class CandidateError(PreconditionError):
     """El commit verificado ya no puede convertirse en verde (código 10)."""
 
 
+class UnattendedAssertionError(PreconditionError):
+    """An assertion without a terminal of a test only asserted at one (exit 10, 0.39.0)."""
+
+
 class RunInProgressError(PreconditionError):
     """Otra ejecución de Lictor tiene el proyecto (código 10)."""
 

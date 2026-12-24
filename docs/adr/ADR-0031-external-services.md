@@ -1,9 +1,9 @@
 # ADR-0031: External services are probed, never started; what Lictor can't see from a step goes to a person
 
 ## Status
-Accepted (2026-12-24), for 0.39.0, after Fable review in two rounds. It goes in by packages: this
-one decides the service Lictor doesn't start. What a step reaches outside the process, and why a
-person asserts it, completes it when its package closes.
+Accepted (2026-12-24), for 0.39.0, after Fable review in two rounds. It went in by packages:
+points 1 to 8 decide the service Lictor doesn't start, and 9 to 13 what a step reaches outside the
+test's process, and why a person asserts it.
 
 ## Context
 A service of `lictor.json` was always Lictor's (0.38.1): started in each clone, on ports of its
@@ -13,6 +13,11 @@ did nothing and slept, so that Lictor would accept a server of theirs, and every
 counted as a failure of the attempt that was being verified.
 
 Lictor can't know what such a service executes. It can know whether it answers.
+
+The impostor of the interface (ADR-0011) sees only the test's process. A test that reaches the
+product over HTTP or by a subprocess calls none of the project's code from its steps, and until now
+that was `no_llama`: a rejection the driver could only fix by giving up the service, in a scenario
+that may be about it.
 
 ## Decision
 1. **A service says who starts it.** `external: true` is a service of the person's: with `ready`,
@@ -59,8 +64,56 @@ Lictor can't know what such a service executes. It can know whether it answers.
 8. **The journal names it**: `external`, with its ids, in `verify.finished`, `driver.measured`,
    `scenario.green` and `scenario.asserted`. There is no trailer: `acceptance.needs` and
    `services` are in the `lictor.json` of the same commit, which already says it.
+9. **The signal is what the step's own thread opens or launches.** In the control run, and only
+   there, the impostor's plugin listens to the interpreter's audit events for a connection and for
+   a process, and notes the step, which of the two and the destination: a host and port, a socket's
+   path, or the program's name, never an argument, which may be a secret. Another thread's go
+   apart: they are told and decide nothing. A fixture's don't count, as its calls don't.
+   **It doesn't say that the destination is the product**, and no text says so.
+10. **A test that calls nothing from its When or Then, and opens a connection or launches a process
+    from one, is not the driver's to fix.** The scenario's values, which the Gherkin's impostor changes (ADR-0016), only
+    describe it:
+
+    | With other values | Result |
+    |:--|:--|
+    | a value the scenario gives is never read | `ignora_el_valor`, the driver's to fix, as before |
+    | the same run didn't end twice alike | `fuera_del_proceso`, and the note says it |
+    | one fails by an assertion of a Then | `fuera_del_proceso`, naming the values that do it |
+    | none does, and one goes on passing | `pasa_con_otro_valor` |
+    | none does, and none goes on passing | `fuera_del_proceso`, saying that nothing tells what it compares |
+
+    A test that also calls the code from a step is judged by the interface, as before. One that
+    only another thread, a Given or a fixture took outside is still `no_llama`.
+11. **A person asserts it, and it is never proved.** The green is an assertion (ADR-0025), with no
+    `Lictor-Proof`. The note says what Lictor saw and what it didn't: that what the test compares
+    comes from the code of this commit.
+12. **`pasa_con_otro_valor` is asserted only at a terminal**, whatever the project delegates: an
+    input, a negation and a test that compares nothing look the same from here, and only reading it
+    tells them apart (ADR-0025, amendment for 0.39.0).
+13. **A surviving value doesn't reject.** Outside the process there is no trace of which value is an
+    input, so of seven tests measured, a veto rejected good ones. `a_traves` and `sin_alterar`,
+    which have the same blind spot, keep their result, and their notes name the values too.
+
+**What stops being proved, said here because it is a loss:**
+
+- A test that could have been proved in process, and that the agent wrote with a subprocess, was
+  rejected and ended as a proved green. Now it ends as an assertion. No fact tells it from a
+  deployment. The note says that a test calling the code from the step would be proved without
+  asking, and `report.md` counts the assertions of this kind.
+- A test that compares nothing, whose scenario gives no value to change and whose When or Then
+  opens any connection, was rejected as `no_llama`. Now a person reads «nada dice qué compara» and
+  asserts it or not; where the commit delegates, the option may assert it. With a value to change,
+  the same test is `ignora_el_valor` (rejected) or `pasa_con_otro_valor` (a terminal).
+- "A person" may be the option without a terminal where the commit delegates it. Not for
+  `pasa_con_otro_valor`.
+
+None makes a proved green.
 
 ## Discarded
+- **`no_llama` with `acceptance.needs` as the signal**: needing a service isn't using it from a step.
+- **The declared entry point as the only signal**: a project without one would go on being rejected.
+- **Rejecting a test that passes with other values**: it vetoes inputs and negations, measured.
+- **The impostor inside the service**: it would be another process's code, in any language.
 - **A `start` that does nothing**: the fall of a server nobody of Lictor's started would go on
   being the attempt's failure, and it would be told as started.
 - **Always pausing**: an attempt that takes the service down every time would never be told so.
@@ -74,6 +127,17 @@ Lictor can't know what such a service executes. It can know whether it answers.
   asks for the version deployed is the person's way to see it.
 - A `ready` that runs project code can be broken by the attempt itself. It looks like an outage:
   the first time pauses, and only the second one, with the same tree, spends the attempt.
+- A service that falls twice in a row for a cause of its own, over the same tree, costs the attempt;
+  the first fall never does. Lictor can't tell it from an attempt that takes the service down.
 - A candidate whose last command passes and leaves the service down is green, and the next
   verification pauses with nobody to blame.
 - With `acceptance.parallel` above 1 the runs share it: `doctor` says so.
+
+- The signal is Python's. A connection a C library opens by itself (a database driver) and a process
+  of `multiprocessing` aren't heard: those tests are still `no_llama`, which is the safe side.
+- A process of the system counts: `platform.processor()` launches `uname`. The note names it, and
+  the person sees that it isn't the product.
+- A server in a thread of the same process counts by the test's own connection. That is why no text
+  says «another process».
+- A new scenario that only enters by an external service can't turn green in a run: no attempt
+  changes what is deployed. `doctor` says so.

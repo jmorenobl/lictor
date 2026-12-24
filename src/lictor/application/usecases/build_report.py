@@ -28,6 +28,7 @@ from lictor.domain.assertion import (
     how_note,
     unattended_line,
     unattended_start,
+    uncalled_note,
 )
 from lictor.domain.attempt_repair import RepairsTold
 from lictor.domain.basic_stub_proof import (
@@ -1106,6 +1107,14 @@ def _unattended_summary(info: Mapping[str, Any]) -> list[str]:
     return [f"- **Afirmados sin terminal**: {total}{within}: nadie respondió a la pregunta"]
 
 
+def _uncalled_summary(info: Mapping[str, Any]) -> list[str]:
+    """The greens this run asserted whose test calls no code from its steps (0.39.0, O9)."""
+    told = uncalled_note(info["asserted_kinds"])
+    if told is None:
+        return []
+    return [f"- **Afirmados sin que su test llame al código desde sus pasos**: {told}"]
+
+
 def _asserted_within(green: Mapping[str, Any]) -> str:
     """Where a person asserted a green: with `lictor register`, at a run's pause, or, without a
     `Lictor-Run`, somewhere the commit doesn't say (N6)."""
@@ -1807,6 +1816,8 @@ class BuildReport:
             # a terminal; how many of them this run asserted; and the start that allowed it.
             "unattended": [],
             "unattended_now": 0,
+            # Why Lictor couldn't prove each green this run asserted, by scenario (0.39.0).
+            "asserted_kinds": {},
             "unattended_start": "",
             "collateral": [],
             "already_met": [],
@@ -1985,6 +1996,7 @@ class BuildReport:
         if not sid:
             return
         _note_external(info["external_asserted"], ev)
+        info["asserted_kinds"][sid] = str(ev.data.get("kind", ""))
         info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
         via = ev.data.get("via")
         if sid in info["scenarios"]:
@@ -2321,6 +2333,7 @@ class BuildReport:
             *_fix_summary(info["fixes"]),
             *info["budgets"].summary_lines(),
             *_unattended_summary(info),
+            *_uncalled_summary(info),
             *_proof_summary(info["proof"], info["unattended_start"]),
             *_external_summary(info),
         ]

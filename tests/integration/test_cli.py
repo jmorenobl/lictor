@@ -59,7 +59,7 @@ def test_cli_status_and_report(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     lictor_json = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"implement": "fake-model-1"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "echo test {out}"},
@@ -204,7 +204,7 @@ def test_cli_init_summarizes_what_it_wrote_and_says_the_next_step(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     out = result.output
-    assert "Perfil: python-uv@0.5" in out
+    assert "Perfil: python-uv@0.6" in out
     assert "Modelo: claude-sonnet-5-5" in out
     assert "Python >=3.14" in out
     assert ".gitignore: añadidas __pycache__/" in out
@@ -279,6 +279,18 @@ def test_cli_skill_show_from_a_subdirectory_speaks_of_the_project(tmp_path: Path
     assert "Aún no hay `lictor.json`: este es el perfil que `lictor init` detecta" in result.output
 
 
+def test_cli_skill_show_prints_the_bootstrap_skill_and_one_of_its_parts(tmp_path: Path) -> None:
+    show = ["skill", "--show", "--name", "bootstrap", "--cwd", str(tmp_path)]
+    whole = runner.invoke(app, show)
+    part = runner.invoke(app, [*show, "--part", "entradas"])
+
+    assert whole.exit_code == part.exit_code == 0
+    assert "`lictor skill --show --name bootstrap --part entradas`" in whole.output
+    assert "`lictor skill --show --name bootstrap --profile <nombre>`" in whole.output
+    assert part.output.startswith("# Puntos de entrada")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_cli_skill_show_by_name_prints_what_it_prints_without_one(tmp_path: Path) -> None:
     default = runner.invoke(app, ["skill", "--show", "--cwd", str(tmp_path)])
     named = runner.invoke(app, ["skill", "--show", "--name", "lictor", "--cwd", str(tmp_path)])
@@ -296,7 +308,7 @@ def test_cli_skill_show_by_name_prints_what_it_prints_without_one(tmp_path: Path
         (["skill", "--profile", "python-uv"], "--profile solo vale con --show"),
         (["skill", "--name", "lictor"], "--name solo vale con --show"),
         (["skill", "--part", "pasos"], "--part solo vale con --show"),
-        (["skill", "--show", "--name", "bootstrap"], "No hay ninguna skill 'bootstrap'"),
+        (["skill", "--show", "--name", "cobol"], "No hay ninguna skill 'cobol'"),
         (["skill", "--show", "--part", "pasos"], "no tiene la parte 'pasos'. Tiene: ninguna"),
     ],
 )

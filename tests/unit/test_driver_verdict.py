@@ -92,6 +92,8 @@ def test_the_final_results_are_those_the_spec_names() -> None:
         "provocada",
         "solo_el_valor",
         "ilegible",
+        "fuera_del_proceso",
+        "pasa_con_otro_valor",
     } == FINAL_INTERFACE_RESULTS
 
 

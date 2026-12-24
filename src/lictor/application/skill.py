@@ -39,6 +39,7 @@ class SkillSpec:
     parts: tuple[str, ...] = ()
     # A profile's part of this skill is `<profile>.<suffix>.md`; None if it has none.
     profile_suffix: str | None = None
+    title: str = "Skill de Lictor"
 
     @property
     def show_command(self) -> str:
@@ -52,6 +53,14 @@ class SkillSpec:
 # the one `lictor skill --show` prints without `--name`.
 SKILLS: Final[tuple[SkillSpec, ...]] = (
     SkillSpec("lictor", "stub.md", "body.md", (), profile_suffix="skill"),
+    SkillSpec(
+        "lictor-bootstrap",
+        "bootstrap.stub.md",
+        "bootstrap.md",
+        ("entradas", "stack", "piezas", "base", "controles", "cierre"),
+        profile_suffix="bootstrap",
+        title="Skill de Lictor para los cimientos de un proyecto",
+    ),
 )
 
 
@@ -87,12 +96,17 @@ def skill_body(spec: SkillSpec) -> str:
 
 
 def skill_part(spec: SkillSpec, part: str) -> str:
-    """One of the skill's references, by its name."""
+    """One of the skill's references, by its name, closed as the whole skill is.
+
+    An agent asks for it with a command, whose output may be cut: it ends with `END_LINE` too, and
+    `test_skill_bootstrap.py` keeps each part under the size that is shown whole.
+    """
     if part not in spec.parts:
         there_are = ", ".join(spec.parts) or "ninguna"
         msg = f"La skill '{spec.name}' no tiene la parte '{part}'. Tiene: {there_are}"
         raise ConfigError(msg)
-    return _packaged(f"{Path(spec.body).stem}.{part}.md")
+    text = _packaged(f"{Path(spec.body).stem}.{part}.md").strip()
+    return f"{text}\n\n{END_LINE}\n"
 
 
 @dataclass(frozen=True)
@@ -239,13 +253,13 @@ def render_skill(version: str, spec: SkillSpec, body: str, profile: ProfilePart 
             msg = f"El cuerpo de la skill necesita una línea {PROFILE_SLOT}"
             raise ConfigError(msg)
         body = body.replace(PROFILE_SLOT, profile.essentials)
+    same = ", con el mismo `--profile` si lo llevaba," if spec.profile_suffix else ""
     parts = [
-        f"# Skill de Lictor (Lictor {version})",
+        f"# {spec.title} (Lictor {version})",
         (
             f"Lo que imprime Lictor termina con la línea «{END_LINE}». Si no la ves, está "
             "recortado (pasa al compactar la conversación): vuelve a ejecutar "
-            f"`{spec.show_command}`, con el mismo `--profile` si lo llevaba, y sigue "
-            "lo que imprima."
+            f"`{spec.show_command}`{same} y sigue lo que imprima."
         ),
         body.strip(),
         *([profile.detail] if profile and profile.detail else []),

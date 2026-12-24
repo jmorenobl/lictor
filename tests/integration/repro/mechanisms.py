@@ -64,6 +64,10 @@ MECHANISMS: dict[str, str] = {
         "A green that leaves `features/` is retired, and its driver says so."
     ),
     "oracle/person-tests": "A person's test waits for its scenario, and the second run proves it.",
+    "oracle/out-of-process": (
+        "A met scenario whose test only opens connections or launches processes goes to a person, "
+        "and only a terminal asserts one that passes with other values."
+    ),
     "oracle/import-mode": "The oracle holds with pytest's `importlib` import mode.",
     "oracle/entry-point": (
         "A test beneath the entry point its scenario names is rejected, and its repair is sealed."

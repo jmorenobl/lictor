@@ -8,6 +8,7 @@
 ├── src/lictor/
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
 │   │                           # driver_verdict.py: the fresh driver judged test by test
+│   │                           # departures.py: what a test's steps opened or launched
 │   │                           # entry_points.py: which steps name one, and whether they enter
 │   │                           # entry_start.py, base_proof.py: what a start says of both
 │   │                           # entry_journal.py: what a run's events say of each scenario's entry

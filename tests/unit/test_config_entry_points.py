@@ -41,7 +41,7 @@ BASE = {"control": "base", "paths": ["tests/base"]}
 
 
 def _project(root: Path, **fields: object) -> Path:
-    payload = {"profile": "python-uv@0.5", **fields}
+    payload = {"profile": "python-uv@0.6", **fields}
     (root / "lictor.json").write_text(json.dumps(payload), encoding="utf-8")
     return root
 
@@ -309,7 +309,7 @@ def test_a_path_under_a_protected_or_a_forbidden_one_is_the_persons(
     assert load_config(_with_base(tmp_path, {**BASE, "paths": [path]})).base is not None
 
 
-@pytest.mark.parametrize("profile", ["python-uv@0.5", "generic@0.2"])
+@pytest.mark.parametrize("profile", ["python-uv@0.6", "generic@0.2"])
 def test_the_base_is_protected_beside_lictor_json(tmp_path: Path, profile: str) -> None:
     """Both rules hold at once: the engine protects `lictor.json` and the person, the base."""
     paths = {"writable": ["app/"], "driver": ["accept/"], "protected": ["tests/base"]}
