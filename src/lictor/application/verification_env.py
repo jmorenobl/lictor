@@ -64,11 +64,16 @@ from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorErro
 from lictor.domain.model import CommandOutput
 from lictor.domain.services import (
     Consumer,
+    Declared,
+    ExternalService,
     NotStarted,
     Service,
     StopReport,
+    external,
     fill_ports,
+    needed_ids,
     service_env,
+    started,
 )
 
 ENV_DIR_PLACEHOLDER = "{env_dir}"
@@ -83,7 +88,7 @@ _MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 class ServiceHosting:
     """The services declared, and the host that keeps an instance alive between commands."""
 
-    declared: tuple[Service, ...] = ()
+    declared: tuple[Declared, ...] = ()
     host: ServiceHost | None = field(default=None, compare=False, repr=False)
 
 
@@ -238,6 +243,15 @@ class VerificationEnvironment:
         }
         return {key: names for key, names in missing.items() if names}
 
+    def missing_service_env(self) -> dict[str, tuple[str, ...]]:
+        """The variables that say how to reach each service Lictor doesn't start and that nobody
+        exported, by the service's id (0.39.0): their names, never a value."""
+        missing = {
+            service.id: tuple(name for name in service.env if name not in os.environ)
+            for service in external(self.spec.services.declared)
+        }
+        return {name: names for name, names in missing.items() if names}
+
     def search_path(self) -> str:
         """Return where a verification command looks for its program, as `Popen` reads it."""
         env = self.command_env(Path(HOME_DIR_PLACEHOLDER))
@@ -309,7 +323,8 @@ class VerificationEnvironment:
         if not any(consumer.needs for consumer in consumers):
             yield NO_SERVICES
             return
-        self._host()
+        if needed_ids(consumers, started(self.spec.services.declared)):
+            self._host()  # without one, what follows would fail halfway
         plan = SessionPlan(self.spec.services.declared, consumers, tree, log_dir, extra_env, cancel)
         session = ServiceSession(self, plan)
         try:
@@ -382,6 +397,19 @@ class VerificationEnvironment:
         return self.runner.run(
             tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env, cancel=cancel
         )
+
+    def probe_command(
+        self,
+        service: ExternalService,
+        tree: Path,
+        extra_env: Mapping[str, str] | None,
+        timeout_s: int,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> CommandOutput:
+        """Ask a service Lictor doesn't start whether it answers, as any verification command
+        runs: from the clone, with a home of its own, and no guard nor ports (0.39.0)."""
+        return self.run(shlex.split(service.ready), tree, timeout_s, extra_env, cancel=cancel)
 
     def service_alive(self, running: RunningService) -> bool:
         return self._host().alive(running.handle)

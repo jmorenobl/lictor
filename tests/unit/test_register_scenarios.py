@@ -220,3 +220,15 @@ def test_a_test_the_impostor_objects_to_is_told_with_what_it_saw() -> None:
         PreconditionProblem("config", "lo que vio, en a.py:3"),
         PreconditionProblem("config", "IVA-003: su test no pasa en HEAD (failure), `t3`"),
     )
+
+
+def test_a_silent_service_from_outside_is_the_machines_problem() -> None:
+    """0.39.0: `register` ends with 40, and registers nothing."""
+    error = ProbeError("external_service", "el servicio de fuera 'app' no responde", True)
+    use_case, _, _, asserting = _use_case(error=error)
+
+    plan = use_case.plan(["IVA-001"], "r")
+
+    assert precondition_exit_code(plan.problems) == 40
+    assert "'app' no responde" in plan.problems[0].message
+    asserting.commit_asserted.assert_not_called()

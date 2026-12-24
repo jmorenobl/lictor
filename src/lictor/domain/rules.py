@@ -1432,6 +1432,7 @@ PauseReason = Literal[
     "sealed_conflict",
     "awaiting_assertion",
     "harness_blocked",
+    "external_service",
 ]
 
 
@@ -1442,6 +1443,7 @@ _SIGNAL_PAUSES: Final[Mapping[str | None, PauseReason]] = {
     "rate_limited": "rate_limited",
     "blocked": "branch_blocked",
     "budget": "budget",
+    "external_service": "external_service",
 }
 
 
@@ -1452,9 +1454,10 @@ def pause_reason(
 
     `sealed_conflict` is the red check's: the driver was sealed with a conflict a person decides
     (0.32.0). `awaiting_assertion` is the end's: tests Lictor couldn't prove, which a person
-    asserts (0.33.0). `harness_blocked` is a fact of the last call, given by its caller and never
-    read from any text: a hook of the person's harness rewrote a command Lictor grants into one
-    the backend denied, in the main loop or in a subagent alike (`harness_blocks`, 0.37.0). It
+    asserts (0.33.0). `external_service` is a verification's: a service Lictor doesn't start
+    didn't answer (0.39.0). `harness_blocked` is a fact of the last call, given by its caller and
+    never read from any text: a hook of the person's harness rewrote a command Lictor grants into
+    one the backend denied, in the main loop or in a subagent alike (`harness_blocks`, 0.37.0). It
     only explains a call the backend couldn't do, so a pause of its own signal keeps its reason.
     """
     named = _SIGNAL_PAUSES.get(signal)

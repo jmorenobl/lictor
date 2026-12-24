@@ -3,14 +3,15 @@
 A step the red didn't reach (an earlier one failed) says nothing of where it goes in until the
 code exists. Once the run has nothing left to implement, the tests of its greens with such a step
 run once more, alone, in the impostor's control over HEAD. It only informs: it rejects nothing,
-marks nothing and never changes the run's exit.
+marks nothing and never changes the run's exit. An observation that a service Lictor doesn't start
+kept untold is a `problem` of its event, and the run goes on (ADR-0031).
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from lictor.application.entry_check import EntryCheck, Observed
+from lictor.application.entry_check import EntryCheck, Observation, Observed
 from lictor.application.events import new_event
 from lictor.application.interface_check import InterfaceCheck, RunBroken
 from lictor.application.ports import AuditSink
@@ -18,6 +19,7 @@ from lictor.application.run_files import new_step_dir, relative_to_project
 from lictor.domain.driver_measures import crowded_record
 from lictor.domain.entry_points import EntryOutcome
 from lictor.domain.entry_texts import RUN_ENTRIES
+from lictor.domain.external_service import ExternalServiceDownError
 from lictor.domain.services import service_uses_record
 
 
@@ -64,7 +66,11 @@ class ObserveEntries:
         began = self.audit.clock.now()
         step = new_step_dir(self.project_root / ".lictor" / "runs" / run_id / "entries")
         check, ids = self.check(), tuple(awaited)
-        ran = check.observe_head(run_id, step, ids)
+        try:
+            ran = check.observe_head(run_id, step, ids)
+        except ExternalServiceDownError as silent:
+            # It only informs: told as an observation that gave nothing, with why.
+            ran = Observed({}, Observation(), untold=silent.downs[0].reason.partition("\n")[0])
         if isinstance(ran, RunBroken) and not ran.ran:
             return EntriesObserved(unavailable=ran.reason)
         took = int((self.audit.clock.now() - began).total_seconds() * 1000)

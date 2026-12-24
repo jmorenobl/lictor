@@ -5,6 +5,7 @@ from typing import Any, Final
 
 from lictor.domain.consolidation import is_stop
 from lictor.domain.excluded import to_assert_left
+from lictor.domain.external_service import EXTERNAL_SERVICE
 from lictor.domain.idle import stops_idle
 from lictor.domain.rules import keeps_attempt
 
@@ -70,8 +71,9 @@ def route_red_check(state: Mapping[str, Any], max_attempts: int | None = None) -
     if state.get("exit_code") is not None:
         return END
 
-    # A blocked branch, or a seal with a conflict a person decides (0.32.0), pauses.
-    if state.get("agent_signal") in ("blocked", "sealed_conflict"):
+    # A blocked branch, a seal with a conflict a person decides (0.32.0), or a service Lictor
+    # doesn't start that didn't answer (0.39.0), pauses.
+    if state.get("agent_signal") in ("blocked", "sealed_conflict", EXTERNAL_SERVICE):
         return "pause"
 
     last_verify = state.get("last_verify")
@@ -102,6 +104,8 @@ def route_verify(state: Mapping[str, Any], max_attempts: int | None = None) -> s
     """Route after verify node; verify itself may end the run (a path only a person may change)."""
     if state.get("exit_code") is not None:
         return END
+    if state.get("agent_signal") == EXTERNAL_SERVICE:
+        return "pause"
     last_verify = state.get("last_verify")
     if _is_verify_ok(last_verify):
         return "commit"
@@ -162,6 +166,8 @@ def route_verify_refactor(state: Mapping[str, Any]) -> str:
     """Route after verify_refactor: one that passes is committed, one that fails is dropped."""
     if state.get("exit_code") is not None:
         return END
+    if state.get("agent_signal") == EXTERNAL_SERVICE:
+        return "pause"
     return "commit_refactor" if _is_verify_ok(state.get("last_verify")) else "pick_next"
 
 
@@ -218,6 +224,8 @@ def route_verify_consolidation(state: Mapping[str, Any]) -> str:
     and the next attempt, if any, starts from HEAD."""
     if state.get("exit_code") is not None:
         return END
+    if state.get("agent_signal") == EXTERNAL_SERVICE:
+        return "pause"
     if is_stop(state.get("consolidation_outcome")):
         return route_after_scenarios(state)
     return "commit_consolidation" if _is_verify_ok(state.get("last_verify")) else "consolidate"
@@ -252,7 +260,7 @@ def route_assert_scenarios(state: Mapping[str, Any]) -> str:
     pause; a branch that can't advance waits for the user; with nothing to ask, the run ends."""
     if state.get("exit_code") is not None:
         return END
-    if state.get("agent_signal") in ("awaiting_assertion", "blocked"):
+    if state.get("agent_signal") in ("awaiting_assertion", "blocked", EXTERNAL_SERVICE):
         return "pause"
     return "report"
 

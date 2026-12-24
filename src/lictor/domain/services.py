@@ -10,6 +10,10 @@ What decides is pure and lives here: `before_actions` and `after_actions` say wh
 each command, and `service_actions` folds them over a whole plan, which is what the table tests
 hold. Running the actions is the application's (`ServiceSession`); keeping the process alive,
 and ending it when Lictor dies, the adapter's.
+
+A project may also declare a service Lictor doesn't start (`ExternalService`, 0.39.0, ADR-0031):
+it is only probed, before anything starts and after the command. What its silence costs, and
+whom, is `domain/external_service.py`.
 """
 
 import re
@@ -66,6 +70,38 @@ class Service:
 
 
 @dataclass(frozen=True)
+class ExternalService:
+    """A service Lictor doesn't start, only probes (0.39.0): it answers or it doesn't.
+
+    Nothing of it runs the commit that is verified, and Lictor can't tell what it runs. `env`
+    are the names of the variables that say how it is reached, never their values.
+    """
+
+    id: str
+    ready: str
+    env: tuple[str, ...] = ()
+    ready_timeout_s: int = 10
+
+    @property
+    def commands(self) -> tuple[tuple[str, str], ...]:
+        """Its only command, by field name."""
+        return (("ready", self.ready),)
+
+
+type Declared = Service | ExternalService
+
+
+def started(declared: Sequence[Declared]) -> tuple[Service, ...]:
+    """The services Lictor starts, in their order."""
+    return tuple(service for service in declared if isinstance(service, Service))
+
+
+def external(declared: Sequence[Declared]) -> tuple[ExternalService, ...]:
+    """The services Lictor only probes, in their order."""
+    return tuple(service for service in declared if isinstance(service, ExternalService))
+
+
+@dataclass(frozen=True)
 class Consumer:
     """A verification command and the services it needs: a control, the acceptance, a probe."""
 
@@ -93,12 +129,14 @@ def service_env(service: Service, ports: Mapping[str, int]) -> dict[str, str]:
     return {port_variable(service.id, name): str(ports[name]) for name in service.ports}
 
 
-def needed(consumer: Consumer, services: Sequence[Service]) -> tuple[Service, ...]:
+def needed[S: (Service, ExternalService, Declared)](
+    consumer: Consumer, services: Sequence[S]
+) -> tuple[S, ...]:
     """The services a command needs, in the order `services` declares them."""
     return tuple(service for service in services if service.id in consumer.needs)
 
 
-def needed_ids(consumers: Sequence[Consumer], services: Sequence[Service]) -> tuple[str, ...]:
+def needed_ids(consumers: Sequence[Consumer], services: Sequence[Declared]) -> tuple[str, ...]:
     """The services some command needs, in the order `services` declares them."""
     wanted = {name for consumer in consumers for name in consumer.needs}
     return tuple(service.id for service in services if service.id in wanted)
@@ -164,18 +202,26 @@ class Run:
     consumer: str
 
 
-type Action = Start | Reset | Stop
+@dataclass(frozen=True)
+class Probe:
+    """Ask a service Lictor doesn't start whether it answers: never start it."""
+
+    service: str
+
+
+type Action = Start | Reset | Stop | Probe
 
 
 def before_actions(
-    consumer: Consumer, states: Mapping[str, ServiceState], services: Sequence[Service]
-) -> tuple[Start | Reset, ...]:
-    """What to do before a command: start what is down, reset what another command used.
+    consumer: Consumer, states: Mapping[str, ServiceState], services: Sequence[Declared]
+) -> tuple[Start | Reset | Probe, ...]:
+    """What to do before a command: probe what Lictor doesn't start, then start what is down and
+    reset what another command used. Probing goes first: while one doesn't answer nothing starts.
 
     A broken service gets nothing: the command is told it isn't there.
     """
-    actions: list[Start | Reset] = []
-    for service in needed(consumer, services):
+    actions: list[Start | Reset | Probe] = [*_probes(consumer, services)]
+    for service in needed(consumer, started(services)):
         state = states.get(service.id, DOWN)
         if isinstance(state, Down):
             actions.append(Start(service.id))
@@ -184,45 +230,48 @@ def before_actions(
     return tuple(actions)
 
 
+def _probes(consumer: Consumer, services: Sequence[Declared]) -> tuple[Probe, ...]:
+    return tuple(Probe(service.id) for service in needed(consumer, external(services)))
+
+
 def after_actions(
     index: int,
     consumers: Sequence[Consumer],
     states: Mapping[str, ServiceState],
-    services: Sequence[Service],
-) -> tuple[Stop, ...]:
-    """What to stop after the command at `index`: a service started again for each command,
-    and one no later command of the plan needs."""
+    services: Sequence[Declared],
+) -> tuple[Stop | Probe, ...]:
+    """What to do after the command at `index`: probe again what Lictor doesn't start, then stop
+    a service started again for each command, and one no later command of the plan needs."""
     later = {name for consumer in consumers[index + 1 :] for name in consumer.needs}
-    return tuple(
+    stops = tuple(
         Stop(service.id)
-        for service in needed(consumers[index], services)
+        for service in needed(consumers[index], started(services))
         if isinstance(states.get(service.id, DOWN), Up)
         and (service.sharing == "restart" or service.id not in later)
     )
+    return (*_probes(consumers[index], services), *stops)
 
 
 def service_actions(
-    consumers: Sequence[Consumer], services: Sequence[Service]
+    consumers: Sequence[Consumer], services: Sequence[Declared]
 ) -> tuple[Action | Run, ...]:
     """The whole plan of a verification where every service starts: what runs, and around it
     what starts, resets and stops. The session takes the same steps one command at a time."""
     states: dict[str, ServiceState] = {}
     plan: list[Action | Run] = []
-    started: list[str] = []
+    running: list[str] = []
     for index, consumer in enumerate(consumers):
-        for action in before_actions(consumer, states, services):
-            plan.append(action)
-            states[action.service] = Up()
-            if isinstance(action, Start):
-                started.append(action.service)
-        plan.append(Run(consumer.id))
-        for service in needed(consumer, services):
+        before = before_actions(consumer, states, services)
+        plan.extend((*before, Run(consumer.id)))
+        running.extend(action.service for action in before if isinstance(action, Start))
+        for service in needed(consumer, started(services)):
             states[service.id] = Up(used=True)
-        for stop in after_actions(index, consumers, states, services):
-            plan.append(stop)
+        after = after_actions(index, consumers, states, services)
+        plan.extend(after)
+        for stop in (action for action in after if isinstance(action, Stop)):
             states[stop.service] = DOWN
-            started.remove(stop.service)
-    plan.extend(Stop(name) for name in reversed(started))
+            running.remove(stop.service)
+    plan.extend(Stop(name) for name in reversed(running))
     return tuple(plan)
 
 
@@ -237,10 +286,19 @@ def unprobed(started_or_broken: Collection[str], wanted: Sequence[str]) -> tuple
 
 @dataclass(frozen=True)
 class ServiceDown:
-    """A service a command needs didn't start, or died while the command ran."""
+    """A service a command needs didn't start, or died while the command ran; or, `external`, one
+    Lictor doesn't start and that doesn't answer (0.39.0).
+
+    Of an external one, `answered` says it did before some command of this session, `order` which
+    was the last, and `after` that it was found silent after that command, not before the next.
+    """
 
     service: str
     reason: str
+    external: bool = False
+    answered: bool = False
+    order: str = ""
+    after: bool = False
 
 
 @dataclass(frozen=True)
@@ -277,12 +335,16 @@ class ServiceUse:
     failed_stops: int = 0
     guard_lost: int = 0
     survivor_stops: int = 0  # stops whose last SIGKILL found some of the group alive (0.38.3)
+    probes: int = 0  # how many times one Lictor doesn't start was probed (0.39.0)
+    probe_ms: int = 0
+    unanswered: int = 0  # the probes it didn't answer
     broken: str | None = None
 
     @property
     def troubled(self) -> bool:
-        """Whether a person should hear of it: a forced stop, a lost guard or a death."""
-        return bool(self.forced_stops or self.guard_lost or self.died)
+        """Whether a person should hear of it: a forced stop, a lost guard, a death or a probe
+        that got no answer."""
+        return any(getattr(self, name) for name, _ in _ALARMS)
 
 
 _COUNTS: Final = tuple(f.name for f in fields(ServiceUse) if f.name not in ("id", "broken"))
@@ -317,6 +379,17 @@ def uses_from_record(record: object) -> tuple[ServiceUse, ...]:
     return tuple(found)
 
 
+def external_ids(uses: Sequence[ServiceUse]) -> tuple[str, ...]:
+    """The services Lictor didn't start that these uses probed: only those are ever probed."""
+    return tuple(use.id for use in uses if use.probes)
+
+
+def external_record(uses: Sequence[ServiceUse]) -> dict[str, object]:
+    """What an event keeps of them: their ids, or nothing without one."""
+    found = external_ids(uses)
+    return {"external": list(found)} if found else {}
+
+
 def merge_uses(a: Sequence[ServiceUse], b: Sequence[ServiceUse]) -> tuple[ServiceUse, ...]:
     """The uses of two sessions added up, service by service, in the order first seen; the
     last broken reason stays."""
@@ -335,7 +408,8 @@ def services_report(
     verifications: Sequence[Sequence[ServiceUse]], red: Sequence[ServiceUse]
 ) -> list[str]:
     """The report's lines of each service: its starts and resets per verification, what a start
-    took, its starts in the red, and what went wrong. Nothing without a service."""
+    took, its starts in the red, and what went wrong; of one Lictor doesn't start, its probes.
+    Nothing without a service."""
     red_uses = {use.id: use for use in merge_uses(red, ())}
     names = list(dict.fromkeys([u.id for uses in verifications for u in uses] + list(red_uses)))
     lines: list[str] = []
@@ -351,10 +425,10 @@ def services_report(
 def _per_verification(per: Sequence[ServiceUse]) -> list[str]:
     if not per:
         return []
-    parts = [
-        f"{len(per)} verificaciones",
-        f"arranques por verificación {_mean_max([u.starts for u in per])}",
-    ]
+    parts = [f"{len(per)} verificaciones"]
+    if external_ids(per):
+        return parts
+    parts.append(f"arranques por verificación {_mean_max([u.starts for u in per])}")
     if any(u.resets for u in per):
         parts.append(f"limpiezas por verificación {_mean_max([u.resets for u in per])}")
     return parts
@@ -362,9 +436,12 @@ def _per_verification(per: Sequence[ServiceUse]) -> list[str]:
 
 def _whole_parts(whole: ServiceUse, in_red: ServiceUse | None) -> list[str]:
     parts: list[str] = []
-    if whole.starts:
+    if whole.probes:
+        mean = _decimal(whole.probe_ms / whole.probes / 1000)
+        parts.append(f"de fuera, sondeos {whole.probes}, {mean} s de media")
+    elif whole.starts:
         parts.append(f"arranque medio {_decimal(whole.start_ms / whole.starts / 1000)} s")
-    if in_red is not None:
+    if in_red is not None and not whole.probes:
         parts.append(f"arranques en el rojo {in_red.starts}")
     parts.extend(
         f"{label} {getattr(whole, field)}" for field, label in _TROUBLES if getattr(whole, field)
@@ -379,6 +456,7 @@ _TROUBLES: Final = (
     ("failed_stops", "paradas que fallaron"),
     ("guard_lost", "guardianes perdidos"),
     ("survivor_stops", "paradas con procesos vivos al final"),
+    ("unanswered", "sondeos sin respuesta"),
 )
 
 
@@ -392,8 +470,8 @@ def _mean_max(values: Sequence[int]) -> str:
 
 
 def service_troubles(uses: Sequence[ServiceUse]) -> list[str]:
-    """What a person should hear at once of a verification's services: a death, a forced stop
-    or a lost guard, one line per service."""
+    """What a person should hear at once of a verification's services: a death, a forced stop,
+    a lost guard or a probe without an answer, one line per service."""
     return [
         f"El servicio '{use.id}': "
         + ", ".join(f"{label} {getattr(use, f)}" for f, label in _ALARMS if getattr(use, f))
@@ -406,6 +484,7 @@ _ALARMS: Final = (
     ("died", "muertes"),
     ("forced_stops", "paradas forzadas"),
     ("guard_lost", "guardianes perdidos"),
+    ("unanswered", "sondeos sin respuesta"),
 )
 
 
@@ -413,7 +492,7 @@ _ALARMS: Final = (
 
 
 def service_problems(
-    services: Sequence[Service],
+    services: Sequence[Declared],
     controls: Sequence[Control],
     acceptance_commands: Sequence[str],
     acceptance_needs: Sequence[str],
@@ -433,7 +512,7 @@ def service_problems(
 
 
 def _undeclared(
-    services: Sequence[Service], consumers: Sequence[tuple[str, Sequence[str]]]
+    services: Sequence[Declared], consumers: Sequence[tuple[str, Sequence[str]]]
 ) -> list[str]:
     known = {service.id for service in services}
     return [
@@ -462,15 +541,22 @@ def _control_problems(control: CommandControl) -> list[str]:
     return problems
 
 
-def _declaration_problems(services: Sequence[Service]) -> list[str]:
+def _declaration_problems(services: Sequence[Declared]) -> list[str]:
     problems: list[str] = []
     seen: set[str] = set()
     for service in services:
         if service.id in seen:
             problems.append(f"'{service.id}' está dos veces en services")
         seen.add(service.id)
-        problems.extend(_service_problems(service))
+        if isinstance(service, Service):
+            problems.extend(_service_problems(service))
+        problems.extend(_command_problems(service, service_ports(service)))
     return problems
+
+
+def service_ports(service: Declared) -> tuple[str, ...]:
+    """The ports Lictor chooses for it: none for one it doesn't start."""
+    return service.ports if isinstance(service, Service) else ()
 
 
 def _service_problems(service: Service) -> list[str]:
@@ -485,8 +571,14 @@ def _service_problems(service: Service) -> list[str]:
         )
     if service.detached and service.stop is None:
         problems.append(f"'{service.id}' es detached: sin stop nada lo pararía")
+    return problems
+
+
+def _command_problems(service: Declared, ports: Collection[str]) -> list[str]:
+    """What the service's own commands name that nothing gives them."""
+    problems: list[str] = []
     for name, command in service.commands:
-        unknown = sorted(port_names(command) - set(service.ports))
+        unknown = sorted(port_names(command) - set(ports))
         problems.extend(
             f"'{service.id}' usa {{port.{port}}} en {name} y ports no lo declara"
             for port in unknown
@@ -509,7 +601,7 @@ def unported(services: Sequence[Service], needs: Collection[str]) -> tuple[str, 
     return tuple(s.id for s in services if s.id in needs and not s.ports)
 
 
-def service_programs(services: Sequence[Service]) -> dict[str, str]:
+def service_programs(services: Sequence[Declared]) -> dict[str, str]:
     """Each order of each service, by a label that completes «el comando …»: `doctor` looks for
     the first word of each where the commands look for theirs."""
     return {
@@ -519,15 +611,54 @@ def service_programs(services: Sequence[Service]) -> dict[str, str]:
     }
 
 
+def services_summary(declared: Sequence[Declared], needs: Collection[str]) -> list[str]:
+    """One line per service of `needs` for the driver's prompt: who starts it, and the names of
+    the variables that say how it is reached, never a value."""
+    lines: list[str] = []
+    for service in needed(Consumer(ACCEPTANCE_ID, tuple(needs)), declared):
+        if isinstance(service, Service):
+            who = "lo arranca Lictor"
+            names = tuple(port_variable(service.id, port) for port in service.ports)
+        else:
+            who, names = "de fuera: Lictor no lo arranca, solo comprueba que responde", service.env
+        variables = ", ".join(f"`{name}`" for name in names)
+        reached = f"variables: {variables}" if variables else "sin variables"
+        lines.append(f"`{service.id}` ({who}); {reached}")
+    return lines
+
+
+def services_block(declared: Sequence[Declared], needs: Collection[str]) -> str:
+    """What the driver's prompt says of the services the acceptance needs (0.39.0); nothing
+    without one. They are there when Lictor runs it, and the driver only reaches them."""
+    lines = services_summary(declared, needs)
+    if not lines:
+        return ""
+    head = (
+        "Servicios que necesita la aceptación: responden mientras Lictor la ejecuta. Se llega a "
+        "ellos por estas variables de entorno, que el driver lee sin copiar su valor; el driver "
+        "no los arranca ni los para."
+    )
+    return "\n".join([head, *(f"- {line}" for line in lines)]) + "\n\n"
+
+
 def service_warnings(
-    services: Sequence[Service], consumers: Sequence[Consumer], *, interface_impostor: bool
+    services: Sequence[Declared],
+    consumers: Sequence[Consumer],
+    *,
+    interface_impostor: bool,
+    parallel: int = 1,
 ) -> list[str]:
     """What `doctor` warns of the services, stopping nothing: what would collide, leak, never
-    start or cost a start per command, and what the interface's impostor can't reach (D8)."""
+    start or cost a start per command, what a service Lictor doesn't start can't give (0.39.0),
+    and what the interface's impostor can't reach (D8)."""
     warnings: list[str] = []
     for service in services:
         users = [c.id for c in consumers if service.id in c.needs]
-        warnings.extend(_service_warnings(service, users))
+        warnings.extend(
+            _service_warnings(service, users)
+            if isinstance(service, Service)
+            else _external_warnings(service, users, parallel)
+        )
     acceptance = next((c for c in consumers if c.id == ACCEPTANCE_ID), None)
     if interface_impostor and acceptance is not None and acceptance.needs:
         warnings.append(
@@ -559,6 +690,35 @@ def _service_warnings(service: Service, users: Sequence[str]) -> list[str]:
     return warnings
 
 
+def _external_warnings(service: ExternalService, users: Sequence[str], parallel: int) -> list[str]:
+    """What a service Lictor only probes can't give: Lictor can't tell a dependency from the
+    deployed product, so it says what each would mean."""
+    name = f"'{service.id}'"
+    if not users:
+        return [f"El servicio de fuera {name} no lo necesita ninguna orden: no se sondea nunca."]
+    warnings: list[str] = []
+    if ACCEPTANCE_ID in users:
+        warnings.append(
+            f"`acceptance.needs` nombra el servicio de fuera {name}, que Lictor no arranca: "
+            "comprueba que responde, no qué ejecuta. Si es una dependencia del código, los "
+            "verdes siguen siendo del commit. Si es el producto desplegado, un escenario nuevo "
+            "cuyo test solo entre por él no puede ponerse en verde: irá a cuarentena o, si ya se "
+            "cumple allí, a tu afirmación de lo desplegado. Para que un escenario nuevo pueda "
+            "ponerse en verde, lo que ejecuta el commit tiene que arrancarlo Lictor: un servicio "
+            "con `start` que lo despliegue desde el clon."
+        )
+        if parallel > 1:
+            warnings.append(
+                f"`acceptance.parallel` es {parallel}: las ejecuciones del rojo comparten {name}: "
+                "Lictor no puede darle una a cada una."
+            )
+    if not service.env:
+        warnings.append(
+            f"{name} no nombra ninguna variable en `env`: nada dice cómo se llega a él."
+        )
+    return warnings
+
+
 # The texts, in Spanish, for the agent and the person.
 
 
@@ -577,6 +737,46 @@ def service_not_ready(service: str, seconds: int, tail: str) -> str:
         f"El servicio '{service}' no estuvo listo en {seconds} s: su ready nunca terminó con 0.",
         tail,
     )
+
+
+def service_not_answering(service: str, seconds: int, tail: str) -> str:
+    """A service Lictor doesn't start whose `ready` never ended with 0 within its bound: a clause
+    that a sentence can go on from, then its log."""
+    return _with_tail(
+        f"el servicio de fuera '{service}' no responde (`ready` no terminó con 0 en {seconds} s)",
+        tail,
+    )
+
+
+def missing_env(service: str, names: Sequence[str]) -> str:
+    """What only the person has: the variables that say how to reach it aren't exported."""
+    told = ", ".join(f"`{name}`" for name in names)
+    return (
+        f"Falta en el entorno {told}, con lo que se llega al servicio de fuera '{service}': "
+        "expórtalo antes de lanzar."
+    )
+
+
+def raise_it(reason: str) -> str:
+    """What to do about a service Lictor doesn't start that didn't answer, where there is no run
+    to resume: `reason` is `service_not_answering`'s."""
+    head, _, tail = reason.partition("\n")
+    told = f"{head}. Lictor no lo arranca: levántalo y vuelve a lanzar."
+    return f"{told}\n{tail}" if tail else told
+
+
+def unjudged_on_head(control_id: str, down: ServiceDown) -> str:
+    """A control of HEAD that told nothing: the service is told whole by its own check."""
+    head = down.reason.partition("\n")[0]
+    return f"El control '{control_id}' no se pudo juzgar en HEAD: {head}."
+
+
+def check_unanswered(external: Mapping[str, ServiceDown]) -> str:
+    """What a check of the project says when nothing but these services failed it, by the order
+    each one kept from being judged."""
+    orders = ", ".join(external)
+    down = next(iter(external.values()))
+    return f"No se pudo juzgar {orders}: {raise_it(down.reason)}"
 
 
 def service_start_failed(service: str, reason: str, tail: str) -> str:

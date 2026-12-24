@@ -2375,6 +2375,14 @@ def test_the_start_tells_what_it_was_asked_to_inherit_and_is_missing() -> None:
     ]
 
 
+def test_the_terminal_tells_a_pause_for_a_service_from_outside() -> None:
+    lines = _lines(
+        RunProgress(), _event("run.stopped", exit_code=40, pause="external_service", service="app")
+    )
+
+    assert lines == ["⏸ el servicio de fuera 'app' no responde"]
+
+
 def test_the_seal_and_the_run_s_end_tell_of_the_entry_points() -> None:
     sealed = {"entered": {"A": ["cli"]}, "below": [], "unobserved": ["B"], "outside": []}
     step = {"index": 1, "line": 20, "entries": ["cli"], "outside": [], "finding": "por_debajo"}

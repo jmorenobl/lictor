@@ -17,8 +17,10 @@ from lictor.application.usecases.observe_entries import ObserveEntries
 from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep
 from lictor.domain.entry_texts import RUN_ENTRIES
 from lictor.domain.errors import ExitCode
+from lictor.domain.external_service import ExternalServiceDownError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import Event, JournalDamage, TestCaseResult
+from lictor.domain.services import ServiceDown
 from lictor.orchestration.graph import DURABILITY, GraphContext, create_graph, get_sqlite_saver
 from tests.integration.test_graph import (
     DRIVER_TEST_CODE,
@@ -122,6 +124,24 @@ def test_an_environment_that_changed_before_it_ends_the_run_with_40(tmp_path: Pa
     assert _events(tmp_path, RUN_ENTRIES) == []
     interface.observing_run.assert_not_called()
     assert runner.end_calls == []
+
+
+def test_a_silent_service_from_outside_stops_neither_the_run_nor_its_last_controls(
+    tmp_path: Path,
+) -> None:
+    """It only informs: a green's test that takes it down each time would never let it end."""
+    context, runner, interface = _observing(tmp_path, {"IVA-001": [0]})
+    down = ServiceDown("app", "el servicio 'app' no responde", external=True)
+    interface.observing_run.side_effect = ExternalServiceDownError([down])
+
+    final = _run(context, "20261224-100000-0007")
+
+    assert final["exit_code"] == 0, final["exit_reason"]
+    assert final["entries_observed"] == _git(tmp_path, "rev-parse", "HEAD")
+    [observed] = _events(tmp_path, RUN_ENTRIES)
+    assert observed["problem"] == "el servicio 'app' no responde"
+    assert observed["still_unobserved"] == ["IVA-001"]
+    assert len(runner.end_calls) == 1
 
 
 def test_a_quarantined_scenario_with_a_step_untold_is_not_observed(tmp_path: Path) -> None:

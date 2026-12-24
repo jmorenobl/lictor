@@ -45,7 +45,7 @@ Reglas:
 
 {puntos_de_entrada}Instrucciones del perfil: {driver_hints}
 
-{precedencia}Contexto del proyecto: {hints}
+{servicios}{precedencia}Contexto del proyecto: {hints}
 {contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de
 estos escenarios.
 Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el

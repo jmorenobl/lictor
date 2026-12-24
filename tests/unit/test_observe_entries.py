@@ -26,8 +26,10 @@ from lictor.domain.entry_points import (
     ScenarioStep,
 )
 from lictor.domain.entry_texts import RUN_ENTRIES
+from lictor.domain.external_service import ExternalServiceDownError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import Event, TestCaseResult
+from lictor.domain.services import ServiceDown, ServiceUse
 
 CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
 REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
@@ -159,3 +161,23 @@ def test_an_environment_that_had_changed_runs_nothing_and_tells_nothing(tmp_path
     assert ran.unavailable == "cambió el entorno"
     assert told == []
     interface.observing_run.assert_not_called()
+
+
+def test_one_kept_untold_by_a_service_from_outside_is_a_problem_and_no_stop(
+    tmp_path: Path,
+) -> None:
+    check, interface = _check({})
+    reason = "el servicio de fuera 'app' no responde\nconnection refused"
+    down = ServiceDown("app", reason, external=True)
+    interface.service_uses = [ServiceUse("app", probes=1, unanswered=1)]
+    interface.observing_run.side_effect = ExternalServiceDownError([down])
+    use_case, told = _observe(check, tmp_path)
+
+    assert use_case.execute("r1", "cabeza", {"A": (0,), "B": (1,)}) == EntriesObserved(1500)
+
+    [event] = told
+    assert event.data["problem"] == "el servicio de fuera 'app' no responde"
+    assert (event.data["scenarios"], event.data["below"]) == ({}, [])
+    assert event.data["still_unobserved"] == ["A", "B"]
+    assert event.data["services"] == {"app": {"probes": 1, "unanswered": 1}}
+    assert use_case.told("r1", "cabeza")

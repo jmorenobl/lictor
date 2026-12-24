@@ -8,15 +8,19 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from lictor.application.interface_check import RunBroken
 from lictor.application.usecases.check_red import CheckRed, CheckRedRequest
+from lictor.application.verification_env import ServiceHosting
+from lictor.domain.driver_measures import ENTRY_RUN
 from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep
+from lictor.domain.external_service import Unanswered
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import CommandOutput
+from tests.environments import APP, OutsideApp
 from tests.unit.test_check_red import (
     _GIVEN_SHOWN,
     _case_xml,
@@ -503,3 +507,33 @@ def test_a_sealed_driver_is_not_judged_again_and_its_steps_wait_for_the_run_s_en
     assert checked.data["entered"] == {"IVA-001": []}
     assert checked.data["unobserved"] == ["IVA-001"]
     assert checked.data["below"] == []
+
+
+@pytest.mark.parametrize("falls", [False, True])
+def test_a_service_from_outside_silent_in_the_observation_pauses_and_rejects_nothing(
+    tmp_path: Path, falls: bool
+) -> None:
+    """It isn't an observation without a result, which rejects as `impostor` (ADR-0031)."""
+    use_case, request, event_log, spec_source, runner = _check(
+        tmp_path, _reports(), acceptance_needs=("app",), tree="driver-tree"
+    )
+    environment = use_case.environment
+    environment.spec = replace(environment.spec, services=ServiceHosting((APP,)))
+    app = OutsideApp(runner, lambda _cmd: falls and _runs(runner)[-1] == ENTRY_RUN)
+    environment.runner = app
+    real = use_case.interface.observing_run
+
+    def observing(*args: Any) -> Any:
+        app.up = falls  # without a fall of its own, it went down before the observation
+        return real(*args)
+
+    with patch.object(use_case.interface, "observing_run", observing):
+        result = use_case.execute(request)
+
+    assert (result.ok, result.failed_at) == (False, "external_service")
+    assert result.external_pause is not None
+    # The red's first run heard it, so it is remembered whichever session finds it silent.
+    assert result.external_pause.remember == Unanswered("app", "driver-tree")
+    assert (_runs(runner)[-1] == ENTRY_RUN) is falls
+    assert _events(event_log, "lictor.driver.rejected.v1") == []
+    spec_source.write_seal.assert_not_called()

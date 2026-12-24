@@ -26,7 +26,7 @@ from lictor.domain.results import Executed, Judged, Read, from_failed_run
 from lictor.domain.services import Service
 from lictor.domain.stages import CHECK
 from tests.clones import NO_EXPORT, ExportingVcs, a_clone
-from tests.environments import PlainEnvironment
+from tests.environments import APP, OutsideApp, PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
 
@@ -1119,3 +1119,58 @@ def test_the_clone_comes_back_before_the_acceptances_service_is_reset(tmp_path: 
 
     assert [call["cmd"][0] for call in runner.calls] == ["listo", "api", "limpia", "acc"]
     assert runner.found["limpia"] == [""]
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+_INT = CommandControl(id="int", level="L2", run="api-check", report="exit-code", needs=("app",))
+_ALONE = CommandControl(id="lint", level="L1", run="lint", report="exit-code")
+
+
+def _outside(
+    tmp_path: Path, *failing: str, up: bool = True, falls: str = ""
+) -> tuple[CheckProjectResult, OutsideApp]:
+    runner = FakeRunner()
+    for command in failing:
+        runner.set_response(command, CommandOutput(returncode=1, stdout="mal", stderr=""))
+    app = OutsideApp(runner, lambda cmd: cmd[0] == falls)
+    app.up = up
+    environment = PlainEnvironment(app, services=(APP,))
+    result = CheckProject(app, all_readers(), environment, vcs=NO_EXPORT).execute(
+        CheckProjectRequest(
+            project_root=tmp_path,
+            controls=[_ALONE, _INT],
+            installed_plugins=(),
+            clone=a_clone(tmp_path),
+            keep_going=True,
+        )
+    )
+    return result, app
+
+
+def test_a_check_that_only_a_silent_service_fails_was_not_judged(tmp_path: Path) -> None:
+    result, _ = _outside(tmp_path, up=False)
+
+    assert (result.ok, result.unanswered) == (False, True)
+    assert list(result.external) == ["int"]
+
+
+def test_a_check_with_a_failure_of_its_own_is_the_projects(tmp_path: Path) -> None:
+    result, _ = _outside(tmp_path, "lint", up=False)
+
+    assert (result.ok, result.unanswered) == (False, False)
+    assert list(result.external) == ["int"]
+
+
+def test_a_control_that_fails_and_leaves_it_silent_was_not_judged(tmp_path: Path) -> None:
+    result, _ = _outside(tmp_path, "api-check", falls="api-check")
+
+    assert result.unanswered is True
+    assert result.external["int"].answered is True
+
+
+def test_a_control_that_passes_and_leaves_it_silent_passes(tmp_path: Path) -> None:
+    result, app = _outside(tmp_path, falls="api-check")
+
+    assert (result.ok, result.unanswered, dict(result.external)) == (True, False, {})
+    assert app.probes[0] is True
+    assert result.services[0].unanswered == 1

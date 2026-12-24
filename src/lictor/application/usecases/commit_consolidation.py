@@ -42,6 +42,8 @@ class CommitConsolidationRequest:
     collateral: Sequence[str] = ()
     # The collaterals that were in quarantine, with the reason they went there (S70).
     released: Mapping[str, str] = field(default_factory=dict)
+    # The services Lictor doesn't start its verification used (ADR-0031): told with each green.
+    external: Sequence[str] = ()
     # The run's base, and `api.base` if it names it: what came after it is the work's.
     base: str | None = None
     base_ref: str | None = None

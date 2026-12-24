@@ -3,7 +3,7 @@
 import hashlib
 import json
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from lictor.domain.complexity import OverLimit
 from lictor.domain.consolidation import RefactorTarget, green_target, run_target
 from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.errors import AmbiguousMappingError, InternalLictorError
+from lictor.domain.external_service import Unanswered
 from lictor.domain.failure_sign import failure_sign
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
@@ -52,7 +53,7 @@ from lictor.domain.results import NotExecuted, VerifyResult
 from lictor.domain.rules import ACCEPTANCE_ENV, map_test_cases_to_scenarios
 from lictor.domain.services import Service, ServiceUse, StopReport
 from lictor.domain.waited_proof import WaitedOutcome
-from tests.environments import PlainEnvironment
+from tests.environments import APP, OutsideApp, PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
 
@@ -3195,3 +3196,172 @@ def test_a_fix_that_changes_the_state_keeps_what_the_first_verification_used(
 
     assert result.failed_at == "L0-estado"
     assert result.services == (ServiceUse("api", starts=1),)
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+
+_NEEDS_APP = CommandControl("int", "L2", "int-check", "exit-code", needs=("app",))
+_FAILS = CommandOutput(returncode=1, stdout="mal", stderr="")
+
+
+def _with_app(
+    tmp_path: Path, *controls: CommandControl, falls: Callable[[Sequence[str]], bool] | None = None
+) -> tuple[VerifyAttempt, VerifyAttemptRequest, OutsideApp, ReportingRunner]:
+    verifier, req, environment, runner = _with_service(tmp_path, *controls)
+    app = OutsideApp(runner, falls)
+    environment.runner = app
+    environment.declared = (APP,)
+    return verifier, replace(req, acceptance_needs=("app",)), app, runner
+
+
+def test_a_service_from_outside_that_answers_lets_the_attempt_pass(tmp_path: Path) -> None:
+    verifier, req, app, _ = _with_app(tmp_path, _NEEDS_APP)
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert result.external_pause is None
+    assert app.probes == [True] * 4
+    assert result.services == (ServiceUse("app", probes=4),)
+
+
+def test_one_that_never_answered_pauses_and_blames_nobody(tmp_path: Path) -> None:
+    verifier, req, app, runner = _with_app(tmp_path, _NEEDS_APP)
+    app.up = False
+
+    result = verifier.execute(replace(req, unanswered=Unanswered("app", "agent-tree")))
+
+    assert (result.ok, result.failed_at) == (False, "external_service")
+    assert result.external_pause is not None
+    assert result.external_pause.remember is None
+    assert all(call["cmd"][0] != "int-check" for call in runner.calls)
+
+
+@pytest.mark.parametrize("order", ["int-check", "pytest"])
+def test_a_command_that_fails_and_leaves_it_silent_is_remembered_then_paid(
+    tmp_path: Path, order: str
+) -> None:
+    verifier, req, app, runner = _with_app(tmp_path, _NEEDS_APP, falls=lambda c: c[0] == order)
+    runner.set_response("int-check", _FAILS if order == "int-check" else _OK)
+    if order == "pytest":
+        runner.set_report("pytest", _FAILS, _PASSED_XML)
+
+    first = verifier.execute(req)
+    app.up = True
+    assert first.external_pause is not None
+    remembered = first.external_pause.remember
+    second = verifier.execute(replace(req, unanswered=remembered))
+
+    assert remembered == Unanswered("app", "agent-tree")
+    assert (second.ok, second.failed_at, second.external_pause) == (False, "acceptance", None)
+    assert "dos veces con este mismo intento" in (second.condensed_error or "")
+
+
+def test_another_tree_starts_the_count_again(tmp_path: Path) -> None:
+    verifier, req, _, runner = _with_app(tmp_path, falls=lambda c: c[0] == "pytest")
+    runner.set_report("pytest", _FAILS, _PASSED_XML)
+
+    result = verifier.execute(replace(req, unanswered=Unanswered("app", "otro")))
+
+    assert result.external_pause is not None
+
+
+def test_a_control_that_passes_and_leaves_it_silent_stops_at_the_next(tmp_path: Path) -> None:
+    verifier, req, _, _ = _with_app(tmp_path, _NEEDS_APP, falls=lambda c: c[0] == "int-check")
+
+    result = verifier.execute(req)
+
+    assert result.external_pause is not None
+    assert result.external_pause.down.order == "int"
+    assert result.external_pause.down.after is False
+    assert result.external_pause.remember == Unanswered("app", "agent-tree")
+
+
+def test_an_acceptance_that_passes_and_leaves_it_silent_is_green_and_counted(
+    tmp_path: Path,
+) -> None:
+    verifier, req, _, _ = _with_app(tmp_path, falls=lambda c: c[0] == "pytest")
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert result.services[0].unanswered == 1
+
+
+def test_a_failure_with_the_service_answering_is_the_attempts(tmp_path: Path) -> None:
+    verifier, req, _, runner = _with_app(tmp_path, _NEEDS_APP)
+    runner.set_response("int-check", _FAILS)
+
+    result = verifier.execute(req)
+
+    assert (result.failed_at, result.external_pause) == ("int", None)
+
+
+def test_a_control_that_only_measures_pauses_nothing(tmp_path: Path) -> None:
+    measured = replace(_NEEDS_APP, mode="measure")
+    verifier, req, app, _ = _with_app(tmp_path, measured)
+    app.up = False
+
+    result = verifier.execute(replace(req, acceptance_needs=()))
+
+    assert (result.ok, result.external_pause) == (True, None)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_one_that_answered_the_first_pass_is_the_attempts_in_the_second(
+    tmp_path: Path, again: bool
+) -> None:
+    """The acceptance passes and takes it down, and the second run, a session of its own, is the
+    first to ask. Told as one that never answered, the attempt would never pay (O3 of P3)."""
+    people = CommandControl("people", "L2", "people {out}", "junit", needs=("app",))
+    verifier, req, app, runner = _with_app(tmp_path, people, falls=lambda c: c[0] == "pytest")
+    skipped = '<skipped type="pytest.skip" message="lictor: espera a IVA-002"/>'
+    case = f'<testcase classname="tests.people" name="test_b">{skipped}</testcase>'
+    # One report for both: a report's path under `tmp_path` says «pytest» too.
+    runner.set_report("pytest", _OK, _BOTH_GREEN.replace("</testsuite>", f"{case}</testsuite>"))
+    seen = Unanswered("app", "agent-tree")
+
+    result = verifier.execute(
+        replace(
+            req,
+            all_scenario_ids=("IVA-001", "IVA-002"),
+            collateral_candidates=("IVA-002",),
+            waits=_WAITS,
+            person_waits=_WAITING,
+            unanswered=seen if again else None,
+        )
+    )
+
+    assert app.probes[:4] == [True, True, True, False]
+    assert not any(app.probes[4:]), "the second run found it down"
+    assert len(app.probes) > 4
+    assert result.ok is False
+    if again:
+        assert (result.failed_at, result.external_pause) == ("acceptance", None)
+        assert "dos veces con este mismo intento" in (result.condensed_error or "")
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_one_that_answered_before_lictors_fix_is_the_attempts_after_it(
+    tmp_path: Path, again: bool
+) -> None:
+    """The verification of the fixed tree is another session of the same attempt's."""
+    runner = _Formatter()
+    runner.set_response("int-check", _OK)
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_NEEDS_APP, _FORMAT))
+    app = OutsideApp(runner, lambda c: c[0] == "int-check")
+    verifier.environment = PlainEnvironment(app, services=(APP,))
+    seen = Unanswered("app", req.tree or "")
+
+    result = verifier.execute(replace(req, unanswered=seen if again else None))
+
+    assert app.probes[:2] == [True, False]
+    assert result.fixed is not None
+    if again:
+        assert (result.failed_at, result.external_pause) == ("acceptance", None)
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen

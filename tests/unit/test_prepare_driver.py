@@ -44,6 +44,7 @@ from lictor.domain.model import (
 )
 from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.rules import STATE_CHANGED_OUTSIDE_COPY
+from lictor.domain.services import ExternalService, Service
 
 
 def _changed(path: str) -> TreeChange:
@@ -1183,3 +1184,25 @@ def test_the_driver_never_gets_lictors_delete_command(tmp_path: Path) -> None:
     assert "lictor_remove" not in task.prompt
     assert "Para borrar un fichero" not in task.prompt
     assert "Lictor te concede en Bash las órdenes que empiezan por: `make`." in task.prompt
+
+
+def test_the_prompt_says_how_the_services_of_the_acceptance_are_reached(tmp_path: Path) -> None:
+    """0.39.0: their variables and who starts them; one the acceptance doesn't need, nothing."""
+    services = (
+        ExternalService("app", "listo", ("APP_URL",)),
+        Service("db", "serve", "listo", ports=("sql",)),
+        Service("otro", "serve", "listo"),
+    )
+    _, executor, _ = _execute_driver(
+        tmp_path, AgentResult(status="ok"), services=services, acceptance_needs=("app", "db")
+    )
+    told = _prompt(executor)
+    _, silent, _ = _execute_driver(tmp_path, AgentResult(status="ok"), services=services)
+
+    assert (
+        "- `app` (de fuera: Lictor no lo arranca, solo comprueba que responde); variables: "
+        "`APP_URL`\n- `db` (lo arranca Lictor); variables: `LICTOR_SERVICE_DB_PORT_SQL`\n\n"
+    ) in told
+    assert "`otro`" not in told
+    assert "Servicios que necesita la aceptación" not in _prompt(silent)
+    assert "{servicios}" not in _prompt(silent)

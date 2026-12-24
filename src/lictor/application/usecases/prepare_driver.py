@@ -68,6 +68,7 @@ from lictor.domain.rules import (
     path_within,
     retired_rule,
 )
+from lictor.domain.services import Declared, services_block
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,9 @@ class PrepareDriverRequest:
     # The acceptance as the run has it: the journal counts the agent's whole runs of it.
     acceptance_run: str = ""
     acceptance_select: str | None = None  # what narrows it, which no whole run carries
+    # The services declared and those the acceptance needs: the prompt says how to reach them.
+    services: Sequence[Declared] = ()
+    acceptance_needs: Sequence[str] = ()
     # What the call starts from after a rejection: the attempt's tree, or HEAD and why (0.33.0).
     base: RepairBase = FROM_HEAD
     # The run's rejections, the last the one it follows: what the last judged one accepted and
@@ -441,6 +445,7 @@ class PrepareDriver:
             "{bloque_de_reparacion}": repair,
             # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
+            "{servicios}": services_block(request.services, request.acceptance_needs),
             **guidance_placeholders(
                 request.guidance,
                 request.pending_files,

@@ -44,7 +44,8 @@ def run_stage_pending(
 
 def run_stage_unavailable(changed: str) -> str:
     """Why the controls of the run's end didn't run: the environment changed since the last
-    verification, before any of them did (exit 40). No control is to blame."""
+    verification, before any of them did, or a service Lictor doesn't start didn't answer (exit
+    40). No control is to blame."""
     return (
         f"Los controles del final del run no se ejecutaron: {changed}. Ninguno tiene la culpa, "
         "y el trabajo está en su rama."

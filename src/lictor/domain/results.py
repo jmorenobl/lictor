@@ -18,6 +18,7 @@ from typing import Final, Literal, assert_never
 from lictor.domain.api import break_record, breaks_from_record
 from lictor.domain.complexity import over_limit
 from lictor.domain.controls import CommandControl, ControlMode, ReaderControl
+from lictor.domain.external_service import EXTERNAL_SERVICE, ExternalPause
 from lictor.domain.model import Candidate, Score, TestCaseResult
 from lictor.domain.person_tests import (
     PersonTests,
@@ -259,9 +260,12 @@ class AcceptanceRun:
     judgement: Unjudged | Crashed | Reported
 
 
-# What judged no attempt: an environment that couldn't be built, or an acceptance that didn't end.
+# What judged no attempt: an environment that couldn't be built, an acceptance that didn't end, or
+# a service Lictor doesn't start that didn't answer.
 # A conflict the agent declares is judged by its attempt (F54, S37), so neither decides it.
-UNJUDGED_FAILURES: Final[frozenset[str]] = frozenset({"L0-entorno", "suite_caida"})
+UNJUDGED_FAILURES: Final[frozenset[str]] = frozenset(
+    {"L0-entorno", "suite_caida", EXTERNAL_SERVICE}
+)
 
 
 def judges_conflict(failed_at: str | None) -> bool:
@@ -364,6 +368,9 @@ class VerifyResult:
     waited: WaitedProof | None = None
     # What each service its commands needed did in this verification (0.38.1); empty without.
     services: tuple[ServiceUse, ...] = ()
+    # The pause for a service Lictor doesn't start that didn't answer (0.39.0): nothing was
+    # judged, so nothing of this result counts against the attempt.
+    external_pause: ExternalPause | None = None
 
     @property
     def judged(self) -> bool:

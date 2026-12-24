@@ -826,3 +826,21 @@ def test_register_reads_the_key_from_heads_commit_never_the_tree(
     assert f"Error: {YES_REFUSED}\n" in result.stderr
     assert registering.executed == []
     assert read == [HEAD]
+
+
+def test_the_pause_for_a_service_from_outside_exits_40_and_names_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """0.39.0 (ADR-0031): the text is the pause's own, and the journal keeps which service."""
+    runtime = _runtime()
+    detail = "Ejecución detenida: el servicio de fuera 'app' no responde."
+    pause = SimpleNamespace(
+        value={"reason": "external_service", "detail": detail, "service": "app"}
+    )
+    snapshot = _snapshot(_values(agent_signal="external_service"), "pause", interrupts=[pause])
+
+    assert cli._paused_exit_code(runtime.as_bootstrap(), "r1", snapshot) == 40
+
+    [stop] = runtime.stops()
+    assert (stop["pause"], stop["service"], stop["exit_code"]) == ("external_service", "app", 40)
+    assert detail in capsys.readouterr().err

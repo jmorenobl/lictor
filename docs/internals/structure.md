@@ -17,6 +17,7 @@
 │   │                           # assertion.py: what a person asserts, and the pause's rules
 │   │                           # declared_decisions.py: what an agent decided by itself
 │   │                           # services.py: services, when each starts, resets and stops
+│   │                           # external_service.py: who pays when one Lictor doesn't start is silent
 │   ├── application/
 │   │   ├── ports.py            # Protocols (Executor, EventLog, Clock, Vcs, Runner, etc.)
 │   │   ├── anchor.py           # What the checkpoint records for a resume to compare
