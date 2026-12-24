@@ -43,9 +43,9 @@ Reglas:
   devuelve el código no comprueba el escenario.
 {regla_verdes}{reabiertos}
 
-Instrucciones del perfil: {driver_hints}
+{puntos_de_entrada}Instrucciones del perfil: {driver_hints}
 
-{precedencia}Contexto del proyecto: {hints}
+{servicios}{precedencia}Contexto del proyecto: {hints}
 {contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de
 estos escenarios.
 Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el
@@ -71,5 +71,17 @@ tu driver igualmente: si se puede sellar, se sella y el conflicto sale en el inf
 un escenario pendiente que sigue sin pasar, la ejecución espera la decisión de una persona; si no se
 puede sellar, la ejecución se detiene con tu conflicto para que lo vea una persona. Una línea que no nombra ningún
 escenario pendiente, regla ni ruta del driver no detiene nada.
+Cuando la especificación calla en algo, es un conflicto si la decisión cambia lo que el escenario
+promete: si dos lecturas razonables darían un Entonces distinto, o lo que elijas lo verá un usuario
+u otro sistema y cambiarlo después rompe datos o una interfaz. Decláralo como los demás, con el
+escenario pendiente en `scenarios` y en `reason` qué falta decidir. Lo demás (un nombre interno, en
+qué fichero va un paso, cómo preparas un Dado que el Gherkin no precisa) lo eliges tú, lo escribes y
+lo dices en la línea de abajo. Si el escenario no nombra por dónde se entra y lo eliges tú, va
+siempre en esa línea: es lo que su verde va a prometer. Para decirlo, termina tu respuesta con una
+línea
+LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste, en una frase>", "where": "<fichero>"}]}
+No sustituye al conflicto ni lo evita: Lictor no la lee para decidir nada, solo se la enseña a una
+persona. Si no decidiste nada, no la escribas.
+Si además declaras un conflicto, cada marca va en su propia línea.
 
 {bloque_de_reparacion}

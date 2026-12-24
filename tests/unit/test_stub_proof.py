@@ -2,6 +2,7 @@
 
 import pytest
 
+from lictor.domain.departures import Departure
 from lictor.domain.interface_proof import InterfaceProof, ProofOutcome
 from lictor.domain.model import TestCaseResult
 from lictor.domain.rules import StubConstant
@@ -164,6 +165,9 @@ def test_an_unclassified_failure_is_named_as_such() -> None:
         ("a_la_interfaz", "no_llama", "rechazado"),
         # A command that passes without the stubs: never accepted unchecked.
         ("a_la_interfaz", "a_traves", "rechazado"),
+        # One that opens connections or launches processes passes with a no-op too: still rejected.
+        ("a_la_interfaz", "fuera_del_proceso", "rechazado"),
+        ("a_la_interfaz", "pasa_con_otro_valor", "rechazado"),
         ("a_la_interfaz", "no_concluyente", "rechazado"),
         ("a_la_interfaz", None, "rechazado"),  # a profile without an impostor of the interface
         ("fuera_del_entonces", None, "rechazado"),
@@ -236,6 +240,12 @@ def test_what_went_to_the_interface_is_told_as_the_interface_says_it() -> None:
         InterfaceProof("no_llama", "entrega", ("anyio._core",)),
         InterfaceProof("a_traves", libraries=("typer.testing",)),
         InterfaceProof("solo_el_valor", "tests/acceptance/test_iva.py:9"),
+        InterfaceProof(
+            "fuera_del_proceso",
+            "sin_valores",
+            left=(Departure("when", "connect", "127.0.0.1:80"),),
+        ),
+        InterfaceProof("pasa_con_otro_valor"),
     ],
 )
 def test_what_checks_nothing_of_the_code_that_exists_is_told_as_such(

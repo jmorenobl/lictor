@@ -21,6 +21,7 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.assertion import decided_line as assertion_decided_line
 from lictor.domain.assertion import paused_line as assertion_paused_line
+from lictor.domain.attempt_repair import RepairsTold
 from lictor.domain.basic_stub_proof import seal_warning
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.conflict_pause import (
@@ -45,6 +46,7 @@ from lictor.domain.declared_conflict import (
     finished_line,
     sealed_line,
 )
+from lictor.domain.declared_decisions import AcceptedDecisions
 from lictor.domain.driver_measures import (
     PROBE_BATCHES,
     PROBE_CROWDED,
@@ -53,7 +55,10 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, HEAD_DRIVER, attempt_name
+from lictor.domain.entry_journal import EntryJournal
+from lictor.domain.entry_texts import RUN_ENTRIES, end_lines, sealed_lines
 from lictor.domain.excluded import ExclusionReason, excluded_for
+from lictor.domain.external_service import EXTERNAL_SERVICE, silent_line
 from lictor.domain.green_origin import BEFORE_RUN, BEFORE_RUN_MANY, GreenOrigin
 from lictor.domain.harness_record import HarnessWatch
 from lictor.domain.model import Event
@@ -87,6 +92,8 @@ from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
 from lictor.domain.services import service_troubles, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.start_context import StartCall, run_end_lines
+from lictor.domain.unmoved_tests import UnmovedTests
 from lictor.domain.verdicts import budget_seconds, over_budget
 
 DRIVER_OWNER: Final[str] = "driver"
@@ -164,6 +171,7 @@ def cost_text(usd: float, decimals: int = 2) -> str:
 
 _RED_PHASE_TEXT = {
     "red": "aceptación",
+    "entry": "puntos de entrada",
     "stubs": "stubs",
     "interface": "interfaz",
     "gherkin": "Gherkin",
@@ -467,8 +475,18 @@ class RunProgress:
     _api_known: set[str] = field(default_factory=set)
     # What the person's harness declared and refused, told as it comes (0.37.0).
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
+    # What each call's context held at its start, told at the run's end (0.39.0).
+    _starts: list[StartCall] = field(default_factory=list)
+    # Which attempts repair the one before, and the gate that rejected it (0.39.0).
+    _repairs: RepairsTold = field(default_factory=RepairsTold)
     # The controls already told above their suite budget: once each per run (0.38.0).
     _over_budget: set[str] = field(default_factory=set)
+    # What the agents decided where the specification is silent, counted at the end (0.39.0).
+    _decisions: AcceptedDecisions = field(default_factory=AcceptedDecisions)
+    # Where each scenario goes in (ADR-0029), for `status --json`, and the tests no constant of
+    # the stubs moved from their red (0.39.0).
+    entries: EntryJournal = field(default_factory=EntryJournal)
+    _unmoved: UnmovedTests = field(default_factory=UnmovedTests)
 
     def _all_spend(self) -> list[Spend]:
         return [*self._spend.values(), *self._refactor_spend.values()]
@@ -510,6 +528,9 @@ class RunProgress:
 
     def observe(self, event: Event) -> list[str]:
         """Take one event and return the lines it tells, if any."""
+        self._decisions.observe(event)
+        self.entries.observe(event)
+        self._unmoved.observe(event)
         collateral = event.type == "lictor.scenario.green.v1" and bool(event.data.get("collateral"))
         told = [] if collateral else self.flush()
         handler = self._handlers().get(event.type)
@@ -545,6 +566,7 @@ class RunProgress:
             "lictor.scenario.quarantined.v1": self._quarantined,
             REFACTORED: self._refactored,
             CONSOLIDATED: self._consolidated,
+            RUN_ENTRIES: self._run_entries,
             RUN_VERIFIED: self._run_verified,
             "lictor.run.finished.v1": self._run_finished,
             "lictor.run.stopped.v1": self._run_stopped,
@@ -584,7 +606,9 @@ class RunProgress:
             attempt = f"{attempt} de {event.data['max_attempts']}"
         if event.scenarioid is None:
             return [f"driver: escribiendo el driver, {attempt}…"]
-        return [f"{event.scenarioid}: implementando, {attempt}…"]
+        self._repairs.started(event.scenarioid, event.data)
+        repairs = self._repairs.note(event.scenarioid, event.data)
+        return [f"{event.scenarioid}: implementando, {attempt}{repairs}…"]
 
     def _agent_finished(self, event: Event) -> list[str]:
         spend = self._owner(event)
@@ -593,6 +617,7 @@ class RunProgress:
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
         self.by_model.add(event.data)
+        self._starts.extend(filter(None, [StartCall.of(event.data)]))
         owner = _owner_name(event)
         lines = self._harness.observe(owner, event.data)
         if event.data.get("signal") == "error":
@@ -637,6 +662,7 @@ class RunProgress:
         controls = recorded_controls(event.data.get("controls"))
         acceptance = acceptance_from_record(event.data.get("acceptance"))
         self._owner(event).verify_ms += recorded_duration(controls, acceptance)
+        self._repairs.verified(event.scenarioid, event.data)
         over = self._over_budget_lines(controls, acceptance)
         return [*over, *self._verify_outcome(event, controls)]
 
@@ -657,6 +683,12 @@ class RunProgress:
                 f"de {ran.budget_s} s. El run sigue; con el trabajo cerrado, lictor check fallaría."
             )
         return lines
+
+    @staticmethod
+    def _run_entries(event: Event) -> list[str]:
+        """What the run's end observed of the entry points the red didn't reach (0.39.0)."""
+        troubles = service_troubles(uses_from_record(event.data.get("services")))
+        return [*(f"⚠ {line}" for line in troubles), *end_lines(event.data)]
 
     def _run_verified(self, event: Event) -> list[str]:
         """The check at the run's end (0.38.0): what its services did that a person should hear
@@ -751,6 +783,7 @@ class RunProgress:
         if warning is not None:
             self.unchecked = len(ids)
             lines.append(f"⚠ {warning}")
+        lines += [*self._unmoved.sealed_lines(), *sealed_lines(event.data)]
         conflict = sealed_line(event.data.get("conflict"))
         return [*lines, conflict] if conflict else lines
 
@@ -761,10 +794,12 @@ class RunProgress:
         return [*lines, f"⚠ {to_assert_line(self.to_assert)}"] if self.to_assert else lines
 
     def _run_stopped(self, event: Event) -> list[str]:
-        """A pause for a person says so: the driver's sealed conflict, or the assertion at the
-        end; the others say it on their exit."""
+        """A pause for a person says so: the driver's sealed conflict, the assertion at the end,
+        or a service they have to bring up; the others say it on their exit."""
         if event.data.get("pause") == AWAITING_ASSERTION:
             return [assertion_paused_line(_strings(event.data.get("waiting")))]
+        if event.data.get("pause") == EXTERNAL_SERVICE:
+            return [silent_line(event.data.get("service"))]
         if event.data.get("pause") != SEALED_CONFLICT:
             return []
         return [paused_line(event.data.get("conflict"))]
@@ -888,8 +923,10 @@ class RunProgress:
         kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
         detail = pending_detail(waiting, self.declined)
         return [
+            *run_end_lines(self._starts),
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
-            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
+            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}.",
+            *self._decisions.finished_lines(),
         ]
 
 

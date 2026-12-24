@@ -10,6 +10,7 @@ from typing import Final, Literal, get_args
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.batches import RedBatches
 from lictor.application.clean_turns import verification_clone
+from lictor.application.entry_check import EntryCheck, Observation, observes
 from lictor.application.events import new_event
 from lictor.application.integrity import IntegritySnapshot, describe_tampering
 from lictor.application.interface_check import (
@@ -84,6 +85,7 @@ from lictor.domain.declared_stubs import (
 )
 from lictor.domain.driver_head import HEAD_GREENS_BROKEN
 from lictor.domain.driver_measures import (
+    ENTRY_RUN,
     DeclaredMeasure,
     DriverMeasures,
     interface_measures,
@@ -103,6 +105,7 @@ from lictor.domain.driver_rejections import (
 from lictor.domain.driver_repair import repair_measure
 from lictor.domain.driver_verdict import (
     BASIC_IMPOSTOR,
+    ENTRY_POINT,
     INTERFACE_FIXABLE,
     KEPT_STUB,
     NO_INTERFACE_IMPOSTOR,
@@ -123,7 +126,17 @@ from lictor.domain.driver_verdict import (
     to_assert_text,
     verdict_of,
 )
+from lictor.domain.entry_points import EntryOutcome, EntryPoint, entries_record
+from lictor.domain.entry_texts import entry_text
 from lictor.domain.errors import AmbiguousMappingError, DriverError, DriverExhaustedError
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    ExternalServiceDownError,
+    Unanswered,
+    answering,
+    settle,
+)
 from lictor.domain.failure_sign import failure_sign, same_under_every_constant
 from lictor.domain.given_effect import GivenFacts, given_facts, given_targets
 from lictor.domain.green_origin import met_before_run
@@ -134,6 +147,7 @@ from lictor.domain.head_controls import (
 from lictor.domain.interface_proof import (
     InterfaceImpostor,
     InterfaceProof,
+    naming,
     person_notes,
     unproved_reason,
     without_impostor_reason,
@@ -171,6 +185,7 @@ from lictor.domain.rules import (
 from lictor.domain.services import (
     ServiceDown,
     ServiceUse,
+    external_ids,
     merge_uses,
     service_down_on_driver,
     service_uses_record,
@@ -263,6 +278,11 @@ class CheckRedRequest:
     sealed: bool = True
     # The services the acceptance needs (0.38.1).
     acceptance_needs: Sequence[str] = ()
+    # What the last pause for a service Lictor doesn't start left, if it was over this driver.
+    unanswered: Unanswered | None = None
+    # The project's entry points: a fresh driver's steps enter through the one they name
+    # (0.39.0, ADR-0029).
+    entry_points: Sequence[EntryPoint] = ()
 
     @property
     def setup(self) -> AcceptanceSetup:
@@ -280,6 +300,11 @@ class CheckRedRequest:
             targets_variable=self.targets_variable,
             acceptance_needs=self.acceptance_needs,
         )
+
+    @property
+    def candidate_tree(self) -> str:
+        """The tree of the driver an agent wrote, "" when HEAD's is judged: nobody pays then."""
+        return self.tree or "" if self.driver_fresh and not self.from_head else ""
 
     @property
     def scenario_ids(self) -> list[str]:
@@ -347,7 +372,8 @@ class _Judging:
     """
 
     kinds: list[tuple[str, str]] = field(default_factory=list)
-    details: dict[str, str] = field(default_factory=dict)  # the facts of each test's problem
+    # Each test's problems, with their facts: every one the agent can fix goes in one rejection.
+    causes: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     cases: list[TestCaseResult] = field(default_factory=list)  # what the red rule showed failing
     notes: list[str] = field(default_factory=list)  # told after the tests, for the next attempt
     outputs: list[str] = field(default_factory=list)  # of the runs that told nothing, for `runs/`
@@ -357,10 +383,22 @@ class _Judging:
         self, sid: str, kind: str, detail: str = "", case: TestCaseResult | None = None
     ) -> None:
         self.kinds.append((sid, kind))
-        if detail and verdict_of(kind) in ("to_fix", "to_assert"):
-            self.details.setdefault(sid, detail)
+        found = self.causes.setdefault(sid, [])
+        if verdict_of(kind) in ("to_fix", "to_assert") and (kind, detail) not in found:
+            found.append((kind, detail))
         if case is not None:
             self.cases.append(case)
+
+    def overrule(self, sid: str, kind: str, detail: str) -> None:
+        """A problem the agent can fix in a test a person was to decide: it takes the place of
+        that decision, since nobody is asked about a test that is to be written again."""
+        self.kinds = [(s, k) for s, k in self.kinds if s != sid or verdict_of(k) != "to_assert"]
+        self.causes[sid] = [c for c in self.causes.get(sid, []) if verdict_of(c[0]) == "to_fix"]
+        self.add(sid, kind, detail)
+
+    def to_fix(self, sid: str) -> bool:
+        """Whether something found of it so far is the agent's to fix."""
+        return any(s == sid and verdict_of(kind) == "to_fix" for s, kind in self.kinds)
 
     def judgement(self, whole: "_Rejection | None" = None) -> DriverJudgement:
         problems = [WholeProblem(whole.kind, whole.reason)] if whole is not None else []
@@ -393,6 +431,15 @@ class _Registration:
     # The second run of the blocking controls before registering (ADR-0026): what it held stays
     # pending, out of the names above.
     waited: WaitedProof | None = None
+    # The reopened scenarios whose tests nothing registers yet: pending, or passing with a fresh
+    # driver. Their entry points are observed as a new one's (ADR-0029).
+    reentered: tuple[str, ...] = ()
+    # What each test in play showed of the entry points; None with nothing to observe.
+    entries: Mapping[str, EntryOutcome] | None = None
+    # Whether anything can observe them: what isn't observed waits for the run's end only then.
+    entries_awaited: bool = True
+    # The cases of that observation, which is the Given values' control too.
+    entry_control: Mapping[str, TestCaseResult] | None = None
     # What each phase said of each test, shared by every copy `replace` makes.
     judging: _Judging = field(default_factory=_Judging)
 
@@ -534,6 +581,12 @@ class CheckRedResult:
     held: dict[str, str] = field(default_factory=dict)
     # How long the red's own whole run of the acceptance took, once sealed (0.38.0).
     red_ms: int | None = None
+    # The pause for a service Lictor doesn't start that didn't answer (0.39.0): nothing of the
+    # driver was judged, and no attempt of it is spent.
+    external_pause: ExternalPause | None = None
+    # The steps that name an entry point and weren't observed, by scenario and index: the end of
+    # the run observes those of its greens (0.39.0).
+    entries_untold: dict[str, list[int]] = field(default_factory=dict)
 
 
 class CheckRed:
@@ -567,6 +620,9 @@ class CheckRed:
         # The signature of each failed test in each run with the stubs at a constant (S69).
         self._constant_signs: list[Mapping[str, str]] = []
         self._control_uses: tuple[ServiceUse, ...] = ()
+        # The services Lictor doesn't start that this red check told of already (0.39.0).
+        self._external: tuple[str, ...] = ()
+        self._heard: tuple[str, ...] = ()  # those of them that answered some probe
         # How many of the impostors' runs go at once (0.38.2): the probe at the end shares it.
         self.interface = InterfaceCheck(
             environment, vcs, self.reader, on_run=self._ran, batches=batches
@@ -595,7 +651,27 @@ class CheckRed:
         self.interface.service_uses = []
         self.interface.batch_facts = []
         self._control_uses = ()
+        self._external = ()
+        self._heard = ()
+        try:
+            return self._judge(request, step_dir)
+        except ExternalServiceDownError as silent:
+            return self._unanswered(request, step_dir, silent.downs)
 
+    def _unanswered(
+        self, request: CheckRedRequest, step_dir: Path, downs: Sequence[ServiceDown]
+    ) -> CheckRedResult:
+        """A service Lictor doesn't start didn't answer: a pause, or a driver attempt if the same
+        driver already left it silent once (ADR-0031)."""
+        used = merge_uses(self.interface.service_uses, self._control_uses)
+        heard = (*self._heard, *answering(used))
+        settled = settle(downs, request.candidate_tree, request.unanswered, heard)
+        if isinstance(settled, ExternalPause):
+            return CheckRedResult(ok=False, failed_at=EXTERNAL_SERVICE, external_pause=settled)
+        return self._reject_or_raise(request, step_dir, _Rejection("servicio", settled))
+
+    def _judge(self, request: CheckRedRequest, step_dir: Path) -> CheckRedResult:
+        """The red check itself, over the driver's commit."""
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return self._reject_or_raise(request, step_dir, _Rejection("L0-entorno", env_problem))
@@ -625,7 +701,7 @@ class CheckRed:
             status = _without_to_assert(result.scenario_status, [*judgement.to_assert, *held])
             if not request.driver_fresh:
                 checked = replace(result, scenario_status=status)
-                self._checked(request, step_dir, checked, judgement.to_assert, registration.waited)
+                self._checked(request, step_dir, checked, judgement.to_assert, registration)
         return replace(
             result,
             scenario_status=status,
@@ -633,6 +709,7 @@ class CheckRed:
             to_assert=judgement.to_assert,
             held=held,
             red_ms=last_red_ms(self._runs),
+            entries_untold=_untold(registration),
         )
 
     def _before_the_seal(
@@ -675,6 +752,8 @@ class CheckRed:
         if env_problem:
             rejection = _Rejection("L0-entorno", env_problem)
         if rejection is None:
+            rejection, registration = self._entries(request, step_dir, rev, registration)
+        if rejection is None:
             rejection, registration = self._stub_impostors(
                 request, step_dir, rev, tree, registration
             )
@@ -690,6 +769,41 @@ class CheckRed:
         if rejection is not None:
             return self._reject_judged(request, step_dir, registration, rejection)
         return registration
+
+    def _entries(
+        self, request: CheckRedRequest, step_dir: Path, rev: str, registration: _Registration
+    ) -> tuple[_Rejection | None, _Registration]:
+        """Observe the entry points a fresh driver's tests go in through, and reject the ones
+        that go in beneath the one their step names (ADR-0029).
+
+        Before the stubs' impostors, so all the agent can fix goes in one rejection; its run is
+        the Given values' control too. A sealed driver isn't judged again: what its pending
+        tests name is left for the run's end to observe. Collaterals inherit. With no point in
+        process, or a profile that can't observe, nothing runs, and which tests name a point
+        outside is said all the same: the declaration alone tells it.
+        """
+        if not request.entry_points:
+            return None, registration
+        face = request.interface_impostor
+        ids = (*registration.new_pending, *registration.unproven, *registration.reentered)
+        steps = self.spec_source.steps(request.project_root / "features")
+        check = EntryCheck(self.interface, steps, request.entry_points)
+        if face is None or not observes(face, request.entry_points):
+            blind = replace(registration, entries_awaited=False)
+            return None, _with_entries(blind, check.judged(Observation(), ids), None)
+        if not (request.driver_fresh and ids):
+            return None, replace(registration, entries=check.judged(Observation(), ids))
+        first = request.impostors.replacements[0] if request.impostors else None
+        judged = ToProve(ids, stubs_at=first, wrap_stubs=True)
+        proving = Proving(self._setup(request), request.scenario_ids, step_dir, rev, face, judged)
+        ran = check.observe(proving, step_dir / ENTRY_RUN, ids)
+        if isinstance(ran, RunBroken):
+            return _broken(ran), registration
+        if ran.untold:
+            reason = f"La observación de los puntos de entrada no dio resultado: {ran.untold}"
+            return _Rejection("impostor", reason), registration
+        _judge_entries(registration.judging, ran.outcomes, request.entry_points)
+        return None, _with_entries(registration, ran.outcomes, ran.control)
 
     def _waited(
         self, request: CheckRedRequest, step_dir: Path, rev: str, registration: _Registration
@@ -715,6 +829,8 @@ class CheckRed:
         )
         # Before anything it says: a pass that rejects used its services too (0.38.3).
         self._control_uses = merge_uses(self._control_uses, outcome.services)
+        if outcome.downs:
+            raise ExternalServiceDownError(outcome.downs)
         if outcome.failed_at == "L0-estado":
             return _Rejection("L0-estado", outcome.reason, second_run=True), registration
         if outcome.failed_at is not None:
@@ -778,23 +894,27 @@ class CheckRed:
         """Measure what each Given value reaches, once the stubs accept every test (S55)."""
         if stub_rejected or registration.measures is None:
             return None, registration
-        given = self._given_effects(request, step_dir, rev, registration.new_pending)
+        given = self._given_effects(request, step_dir, rev, registration)
         if isinstance(given, _Rejection):
             return given, registration
         measures = replace(registration.measures, given=given)
         return None, replace(registration, measures=measures)
 
     def _given_effects(
-        self, request: CheckRedRequest, step_dir: Path, rev: str, ids: Sequence[str]
+        self, request: CheckRedRequest, step_dir: Path, rev: str, registration: _Registration
     ) -> dict[str, GivenFacts] | _Rejection | None:
         """Change each value a Given receives, alone, over the stubs at a no-op and with the
         interface tracing every call of the driver's, the stubs' among them (S55): a second
-        control tells what changes by itself. None without an impostor of the Gherkin."""
+        control tells what changes by itself. The first is the run that observed the entry
+        points, if one did. None without an impostor of the Gherkin."""
         face = request.interface_impostor
         if face is None or face.gherkin is None or request.impostors is None:
             return None
+        ids = registration.new_pending
         judged = ToProve(ids, stubs_at=request.impostors.replacements[0], wrap_stubs=True)
         proving = Proving(self._setup(request), request.scenario_ids, step_dir, rev, face, judged)
+        if registration.entry_control is not None:
+            return self._weigh_givens(proving, _cases_of(registration.entry_control, ids))
         told = {"mode": face.control, "given": True}
         control = self.interface.gherkin_run(
             proving, proving.evidence("dado", face.control), told, ids
@@ -890,6 +1010,8 @@ class CheckRed:
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return _Rejection("L0-entorno", env_problem)
+        if result.external:
+            raise ExternalServiceDownError(tuple(result.external.values()))
         if not result.blocked:
             return None
         lines = [driver_control_problem(f.id, f.condensed()) for f in result.blocked]
@@ -1146,13 +1268,15 @@ class CheckRed:
         ran = self._prove_interface(request, step_dir, rev, impostor, ToProve(list(unproven)))
         if isinstance(ran, _Rejection):
             return ran, registration
+        proofs = naming(ran.proofs, registration.entries or {}, request.entry_points)
         measures = registration.measures
         if measures is not None:
             found = interface_measures(
                 ran.proofs, ran.control, ran.modes, ran.unweighed, ran.gherkin
             )
             measures = replace(measures, interface=found)
-        proved = _judge_proofs(judging, unproven, ran.proofs, request.oracle.writable)
+        external = external_ids(self.interface.service_uses)
+        proved = _judge_proofs(judging, unproven, proofs, request.oracle.writable, external)
         return None, replace(registration, measures=measures, already_met=proved)
 
     def _measured(
@@ -1188,9 +1312,17 @@ class CheckRed:
                     "repair": self._repair(request, judgement),
                     **self._timing(),
                     **self._services(),
+                    **self._external_record(),
                 },
             )
         )
+
+    def _external_record(self) -> dict[str, object]:
+        """The services Lictor doesn't start this red check used so far (ADR-0031), whether an
+        event told their uses already or not; nothing without one."""
+        told = external_ids((*self.interface.service_uses, *self._control_uses))
+        ids = list(dict.fromkeys((*self._external, *told)))
+        return {"external": ids} if ids else {}
 
     def _services(self) -> dict[str, object]:
         """What the services of this red check did since its last event that told it, and forget
@@ -1198,6 +1330,8 @@ class CheckRed:
         the event that closes the red, and no two events count one use twice. Nothing without a
         service, so a red with none records what it always did."""
         uses = merge_uses(self.interface.service_uses, self._control_uses)
+        self._external = (*self._external, *external_ids(uses))
+        self._heard = (*self._heard, *answering(uses))
         self.interface.service_uses = []
         self._control_uses = ()
         return {"services": service_uses_record(uses)} if uses else {}
@@ -1236,10 +1370,11 @@ class CheckRed:
         step_dir: Path,
         result: CheckRedResult,
         to_assert: Sequence[str],
-        waited: WaitedProof | None,
+        registration: _Registration,
     ) -> None:
         """Record a sealed driver that passed, so its evidence is in the journal like any other,
         with the tests it was sealed without that pass, which a person decides (0.33.0)."""
+        waited = registration.waited
         self.event_log.append(
             new_event(
                 self.clock,
@@ -1250,6 +1385,7 @@ class CheckRed:
                     "scenario_status": dict(result.scenario_status),
                     "to_assert": list(to_assert),
                     "waited": waited.record() if waited else None,
+                    **_entries_told(registration),
                     "evidence": step_evidence(step_dir, request.project_root),
                     **self._timing(),
                     **self._services(),
@@ -1382,6 +1518,7 @@ class CheckRed:
             pending_names={sid: mapped[sid].name for sid in new_pending},
             pending_marked=_marked(mapped, new_pending),
             unproven={sid: mapped[sid] for sid in verdict.unproven},
+            reentered=_reentered(verdict, classes),
             red_cases=tuple(cases),
             red_output=raw_output,
             red_signs=red_signs,
@@ -1679,7 +1816,13 @@ class CheckRed:
     ) -> InterfaceRuns | _Rejection:
         """The impostor of the interface over `judged`, each run mapping every scenario."""
         proving = Proving(
-            self._setup(request), request.scenario_ids, step_dir, rev, impostor, judged
+            self._setup(request),
+            request.scenario_ids,
+            step_dir,
+            rev,
+            impostor,
+            judged,
+            request.entry_points,
         )
         ran = self.interface.prove(proving)
         if isinstance(ran, RunBroken):
@@ -1868,6 +2011,7 @@ class CheckRed:
                     registered.sha,
                     collateral=True,
                     origin=origin,
+                    **self._external_record(),
                 )
             for sid in registration.already_met:
                 self._event(
@@ -1878,6 +2022,7 @@ class CheckRed:
                     collateral=True,
                     proof="interface",
                     origin=origin,
+                    **self._external_record(),
                 )
         if target is not None:
             self.vcs.advance_head(target.sha, expected=target.parent)
@@ -1941,6 +2086,7 @@ class CheckRed:
                 "scenarios": judgement.record(),
                 "to_assert": list(judgement.to_assert),
                 **told_path,
+                **_entries_told(registration),
                 **self._driver_origin(request, candidate, commit_sha, step_dir),
                 **(
                     {"conflict": conflict_record(request.conflict)}
@@ -2009,6 +2155,48 @@ class CheckRed:
         return created_names(parent, driver)
 
 
+def _reentered(verdict: RedVerdict, classes: Mapping[str, ScenarioClass]) -> tuple[str, ...]:
+    """The reopened scenarios nothing registers yet, in the order they were judged."""
+    pending = (sid for sid in verdict.pending if classes[sid] == "reopened")
+    return (*pending, *verdict.respecified)
+
+
+def _judge_entries(
+    judging: _Judging, outcomes: Mapping[str, EntryOutcome], points: Sequence[EntryPoint]
+) -> None:
+    """Reject each test that goes in beneath the point its step names, whatever a person was
+    to decide of it."""
+    for sid, outcome in outcomes.items():
+        if outcome.below:
+            judging.overrule(sid, ENTRY_POINT, entry_text(outcome, points))
+
+
+def _with_entries(
+    registration: _Registration,
+    outcomes: Mapping[str, EntryOutcome],
+    control: Mapping[str, TestCaseResult] | None,
+) -> _Registration:
+    """The registration with what the observation of the entry points gave, measured too; no
+    `control` when nothing ran."""
+    measures = registration.measures
+    if measures is not None:
+        measures = replace(measures, entry=outcomes)
+    return replace(registration, measures=measures, entries=outcomes, entry_control=control)
+
+
+def _entries_told(registration: _Registration) -> dict[str, object]:
+    """What the event that closes the red says of the entry points; nothing without any."""
+    if registration.entries is None:
+        return {}
+    return entries_record(registration.entries, awaited=registration.entries_awaited)
+
+
+def _untold(registration: _Registration) -> dict[str, list[int]]:
+    """The steps the run's end still has to observe, by scenario."""
+    entries = (registration.entries or {}) if registration.entries_awaited else {}
+    return {sid: list(outcome.untold) for sid, outcome in entries.items() if outcome.untold}
+
+
 def _verdict_rejection(verdict: RedVerdict) -> _Rejection | None:
     """Say why the verdict rejects a sealed driver: any problem stops it, as before."""
     if not verdict.ok:
@@ -2060,7 +2248,7 @@ def _write_to_assert(
     without, and why Lictor couldn't prove it; the event's field that points to it."""
     if not judgement.to_assert:
         return {}
-    told = to_assert_text(judgement, judging.details)
+    told = to_assert_text(judgement, judging.causes)
     path = step_dir / "to_assert.txt"
     write_text(path, _joined_parts(told, "\n".join(judging.person)))
     return {"to_assert_path": relative_to_project(path, request.project_root)}
@@ -2093,9 +2281,10 @@ def _judge_proofs(
     unproven: Mapping[str, TestCaseResult],
     proofs: Mapping[str, InterfaceProof],
     writable: Sequence[str],
+    external: Sequence[str],
 ) -> tuple[str, ...]:
     """Judge each new test that passes by what the impostor of the interface told of it; give
-    back those it proved."""
+    back those it proved. A person reads which services of the acceptance are `external`."""
     for sid, case in unproven.items():
         proof = proofs[sid]
         if proof.proved:
@@ -2103,8 +2292,9 @@ def _judge_proofs(
             continue
         kind = INTERFACE_FIXABLE if proof.fixable else interface_final(proof.outcome)
         judging.add(sid, kind, unproved_reason(sid, case.name, proof, writable))
-    final = {sid: p for sid, p in proofs.items() if not (p.proved or p.fixable)}
-    judging.person.extend(person_notes(final))
+    asked = [sid for sid in unproven if not judging.to_fix(sid)]  # one to rewrite asks nobody
+    final = {sid: proofs[sid] for sid in asked if not proofs[sid].proved}
+    judging.person.extend(person_notes(final, external))
     return tuple(sid for sid in unproven if proofs[sid].proved)
 
 
@@ -2127,8 +2317,8 @@ def _judged_rejection(
     before = accepted_before(request.earlier_rejections)
     notes = "\n".join(judging.notes)
     room = reason_room(_gate(kind), cases, request.error_max_chars) - len(notes) - 2
-    told = judgement_text(judgement, judging.details, before, max(room, 0))
-    full = judgement_text(judgement, judging.details, before, sys.maxsize)
+    told = judgement_text(judgement, judging.causes, before, max(room, 0))
+    full = judgement_text(judgement, judging.causes, before, sys.maxsize)
     output = "\n".join(part for part in (whole.output, *judging.outputs) if part)
     return _Rejection(
         kind,

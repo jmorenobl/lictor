@@ -13,7 +13,7 @@ import pytest
 
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.application.interface_check import InterfaceRuns, RunBroken, SuiteRun
-from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
+from lictor.application.ports import AuditSink, Clock, EventLog, SpecSource, Vcs
 from lictor.application.usecases.assert_scenarios import (
     AssertionAcceptance,
     AssertionProbe,
@@ -25,24 +25,29 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.assertion import Asserter, ProbedTest
+from lictor.domain.departures import Departure
 from lictor.domain.driver_measures import (
     PROBE_BATCHES,
     PROBE_CROWDED,
     Crowded,
     crowded_from_record,
 )
+from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep
+from lictor.domain.errors import UnattendedAssertionError
+from lictor.domain.external_service import ExternalServiceDownError, Unanswered
 from lictor.domain.interface_proof import (
     HANDED,
     ONLY_FROM_A_GIVEN,
     InterfaceImpostor,
     InterfaceProof,
+    out_of_process_note,
     unproved_reason,
 )
-from lictor.domain.model import Candidate, CommandOutput
+from lictor.domain.model import Candidate, CommandOutput, TestCaseResult
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
 from lictor.domain.progress import red_interference_text
 from lictor.domain.red_batches import PhaseBatch, batch_record
-from lictor.domain.services import ServiceDown
+from lictor.domain.services import ServiceDown, ServiceUse, service_not_answering
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.readers import all_readers
 
@@ -271,8 +276,10 @@ def test_a_registration_is_told_once_per_scenario_and_commit(tmp_path: Path) -> 
     [green] = [call.args[0] for call in event_log.append.call_args_list]
     event_log.events.return_value = [green]
 
-    use_case.announce_proved(Registered(told, "r1", "pause"), ["IVA-001", "IVA-003"])
-    use_case.announce_proved(Registered("otro", "r1", "pause"), ["IVA-001"])
+    use_case.announce_proved(
+        Registered(told, "r1", "pause"), ["IVA-001", "IVA-003"], AssertionProbe("x")
+    )
+    use_case.announce_proved(Registered("otro", "r1", "pause"), ["IVA-001"], AssertionProbe("x"))
 
     appended = [call.args[0] for call in event_log.append.call_args_list]
     assert [(e.scenarioid, e.data["commit"]) for e in appended] == [
@@ -481,3 +488,186 @@ def test_the_second_run_keeps_what_the_impostor_saw(
 
     assert waited.prove.called is (len(classes) > 1)
     assert list(probe.reasons) == ["IVA-001"]
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+_SILENT = ServiceDown("app", service_not_answering("app", 10, ""), external=True)
+
+
+def test_a_probe_without_its_service_from_outside_is_the_machines(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    fell = replace(_SILENT, answered=True, order="acceptance", after=True)
+    interface.run_suite.side_effect = ExternalServiceDownError([_SILENT, fell])
+
+    probe = _probe(use_case, **{"IVA-001": "new"})
+
+    assert probe.error is not None
+    assert (probe.error.kind, probe.error.environment) == ("external_service", True)
+    assert "levántalo y vuelve a lanzar" in probe.error.cause
+    assert probe.error.external is not None
+    assert probe.error.external.remember == Unanswered("app", ""), "HEAD never pays"
+    assert probe.tests == {}
+
+
+def test_what_a_probe_registers_names_the_services_from_outside(tmp_path: Path) -> None:
+    use_case, _, event_log, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.prove.return_value = InterfaceRuns({"IVA-001": InterfaceProof("probado")}, {}, {})
+    run_suite = interface.run_suite.side_effect
+
+    def used(*args: Any) -> Any:
+        interface.service_uses = [ServiceUse("app", probes=2), ServiceUse("db", starts=1)]
+        return run_suite(*args)
+
+    interface.run_suite.side_effect = used
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-003": "new"})
+    kept = AssertionProbe.of(probe.record(), probe.tests)
+    use_case.commit_proved(kept, ["IVA-001"], "r1", "pause")
+    use_case.commit_asserted(kept, ["IVA-003"], ANA_AT_TERMINAL, "r1", "pause")
+
+    assert probe.external == ("app",)
+    told = [call.args[0] for call in event_log.append.call_args_list]
+    assert [(e.type.split(".")[-2], e.data["external"]) for e in told] == [
+        ("green", ["app"]),
+        ("asserted", ["app"]),
+    ]
+
+
+def test_without_one_nothing_is_told_of_it(tmp_path: Path) -> None:
+    use_case, _, event_log, _ = _use_case(tmp_path, _report(iva_001=PASSED))
+    probe = AssertionProbe("head", {})
+
+    use_case.commit_proved(probe, ["IVA-001"], "r1", "pause")
+
+    assert "external" not in probe.record()
+    assert "external" not in event_log.append.call_args.args[0].data
+
+
+_CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+
+
+@pytest.mark.parametrize(
+    ("points", "observed", "outcomes"),
+    [
+        ((_CLI,), True, {"IVA-001": "invalid", "IVA-002": "proved", "IVA-003": "unproved"}),
+        ((_CLI,), False, {"IVA-001": "proved", "IVA-002": "proved", "IVA-003": "unproved"}),
+        ((), True, {"IVA-001": "proved", "IVA-002": "proved", "IVA-003": "unproved"}),
+    ],
+    ids=["beneath", "a profile that can't observe", "no points"],
+)
+def test_the_probe_s_control_says_which_new_tests_go_in_beneath_their_point(
+    tmp_path: Path, points: tuple[EntryPoint, ...], observed: bool, outcomes: dict[str, str]
+) -> None:
+    """0.39.0 (ADR-0029): with no run of its own, and never of a reopened one."""
+    report = _report(iva_001=PASSED, iva_002=PASSED, iva_003=PASSED)
+    use_case, _, _, interface = _use_case(tmp_path, report)
+    face = InterfaceImpostor("V", "control", ("cero",), entries=observed)
+    use_case.acceptance = replace(use_case.acceptance, interface_impostor=face, entry_points=points)
+    use_case.spec_source = MagicMock(spec=SpecSource)
+    use_case.spec_source.steps.return_value = {
+        sid: (ScenarioStep(0, "when", 7, "entra con la CLI"),) for sid in IDS
+    }
+    seen = {
+        sid: TestCaseResult(
+            "t",
+            properties={
+                "lictor.interface.entered": entered,
+                "lictor.interface.last_step": "0",
+                "lictor.interface.entries": "cli:envuelta",
+            },
+        )
+        for sid, entered in (("IVA-001", ""), ("IVA-002", "0:when:cli"))
+    }
+    proofs = {sid: InterfaceProof("probado") for sid in seen}
+    interface.prove.return_value = InterfaceRuns(proofs, seen, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new", "IVA-003": "reopened"})
+
+    assert {sid: test.outcome for sid, test in probe.tests.items()} == outcomes
+    proving = interface.prove.call_args.args[0]
+    assert list(proving.ids) == ["IVA-001", "IVA-002"], "its selection is what it was"
+    assert tuple(proving.entries) == points
+    assert probe.reasons == {}, "the reason of an entry is in its kind"
+    if "invalid" in outcomes.values():
+        assert probe.tests["IVA-001"].kind == "entry_point:cli:7"
+    else:
+        use_case.spec_source.steps.assert_not_called()
+
+
+_REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
+
+
+@pytest.mark.parametrize("points", [(_REMOTE,), (_CLI, _REMOTE)], ids=["alone", "beside-one"])
+def test_an_assertion_names_the_point_outside_its_scenario_names(
+    tmp_path: Path, points: tuple[EntryPoint, ...]
+) -> None:
+    """P4b: in what is asked, the event and the commit; with nothing to observe too."""
+    use_case, vcs, event_log, interface = _use_case(
+        tmp_path, _report(iva_001=PASSED, iva_002=PASSED)
+    )
+    face = InterfaceImpostor("V", "control", ("cero",), entries=True)
+    use_case.acceptance = replace(use_case.acceptance, interface_impostor=face, entry_points=points)
+    use_case.spec_source = MagicMock(spec=SpecSource)
+    use_case.spec_source.steps.return_value = {
+        "IVA-001": (ScenarioStep(0, "when", 7, "entra en la instalación"),),
+        "IVA-002": (ScenarioStep(0, "when", 9, "entra"),),
+    }
+    left = InterfaceProof(
+        "fuera_del_proceso", "sin_valores", left=(Departure("when", "launch", "kubectl"),)
+    )
+    seen = {sid: TestCaseResult("t") for sid in ("IVA-001", "IVA-002")}
+    interface.prove.return_value = InterfaceRuns(dict.fromkeys(seen, left), seen, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new"})
+
+    assert {sid: test.by for sid, test in probe.tests.items()} == {
+        "IVA-001": ("instalacion",),
+        "IVA-002": (),
+    }
+    assert "Su escenario nombra `instalacion`, que corre" in probe.notes[0]
+    assert "Su escenario nombra" not in probe.notes[1]
+    use_case.commit_asserted(probe, ["IVA-001", "IVA-002"], ANA_AT_TERMINAL, "r1", "pause")
+    told = {
+        event.scenarioid: event.data.get("entry_point")
+        for call in event_log.append.call_args_list
+        if (event := call.args[0]).type == "lictor.scenario.asserted.v1"
+    }
+    assert told == {"IVA-001": ["instalacion"], "IVA-002": None}
+    assert "afirmado por `instalacion`" in str(vcs.commit_tree.call_args)
+
+
+def test_no_commit_says_nobody_answered_for_what_only_a_terminal_asserts(tmp_path: Path) -> None:
+    """The third closure (0.39.0): whoever signs refuses it, whatever let it get there."""
+    use_case, vcs, event_log, _ = _use_case(tmp_path, "")
+    tests = {
+        "IVA-001": ProbedTest("IVA-001", "unproved", "respecified", "t1"),
+        "IVA-002": ProbedTest("IVA-002", "unproved", "interface_final:pasa_con_otro_valor", "t2"),
+    }
+    probe = AssertionProbe("head", tests)
+    unattended = replace(ANA_AT_TERMINAL, via="unattended")
+
+    with pytest.raises(UnattendedAssertionError, match="IVA-002 no se afirma sin terminal"):
+        use_case.commit_asserted(probe, ["IVA-001", "IVA-002"], unattended, "r1", "pause")
+
+    vcs.commit_tree.assert_not_called()
+    event_log.append.assert_not_called()
+    assert use_case.commit_asserted(probe, ["IVA-001"], unattended, "r1", "pause") == "nuevo"
+    assert use_case.commit_asserted(probe, ["IVA-002"], ANA_AT_TERMINAL, "r1", "pause") == "nuevo"
+
+
+def test_what_lictor_saw_of_what_a_person_asserts_is_kept_in_memory(tmp_path: Path) -> None:
+    use_case, _, _, interface = _use_case(tmp_path, _report(iva_001=PASSED, iva_002=PASSED))
+    outside = InterfaceProof(
+        "fuera_del_proceso", "sin_valores", left=(Departure("when", "launch", "kubectl"),)
+    )
+    proofs = {"IVA-001": outside, "IVA-002": InterfaceProof("sobrevive", "cero")}
+
+    def prove(*_args: Any) -> InterfaceRuns:
+        interface.service_uses = [ServiceUse("instancia", probes=2)]
+        return InterfaceRuns(proofs, {}, {})
+
+    interface.prove.side_effect = prove
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new"})
+
+    assert probe.notes == (out_of_process_note("IVA-001", outside, ("instancia",)),)
+    assert probe.record() == replace(probe, notes=()).record()

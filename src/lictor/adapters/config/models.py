@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal, Self
+from unicodedata import normalize
 
 from pydantic import (
     AfterValidator,
@@ -21,6 +22,7 @@ from pydantic import (
 from pydantic.config import JsonDict
 
 from lictor.domain.api import reference_name_problem
+from lictor.domain.base_proof import Base, Uncovered
 from lictor.domain.consolidation import DEFAULT_ATTEMPTS as DEFAULT_CONSOLIDATION_ATTEMPTS
 from lictor.domain.controls import (
     COMPLEXITY_REPORTS,
@@ -32,6 +34,7 @@ from lictor.domain.controls import (
     reader_problems,
     stage_problems,
 )
+from lictor.domain.entry_points import ENTERS, ENTRY_ID, EntryPoint, EntryTarget
 from lictor.domain.generated import generated_problem
 from lictor.domain.hints import (
     MAX_HINTS_CHARS,
@@ -44,7 +47,13 @@ from lictor.domain.hints import (
 from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
 from lictor.domain.red_batches import parallel_problem
 from lictor.domain.rules import carved_out
-from lictor.domain.services import SERVICE_NAME, Service, service_problems
+from lictor.domain.services import (
+    SERVICE_NAME,
+    Declared,
+    ExternalService,
+    Service,
+    service_problems,
+)
 from lictor.domain.sources import Root, Sources
 from lictor.domain.stages import ATTEMPT, Stage
 from lictor.domain.survey import GROUPS_PLACEHOLDER
@@ -403,22 +412,55 @@ def reader_needs_message(control_id: str, reads: str) -> str:
     )
 
 
+# Why each field of a service Lictor starts says nothing of one it only probes (0.39.0).
+_NOT_EXTERNAL: Final[Mapping[str, str]] = {
+    "start": "`start` no correría nunca: quítalo, o quita `external` si lo arranca Lictor",
+    "stop": "`stop` no tiene a quién parar",
+    "reset": "`reset` no tiene qué dejar como recién arrancado",
+    "stateless": "`stateless` no cambia nada: tampoco se rearranca entre órdenes",
+    "detached": "`detached` no dice nada sin `start`",
+    "ports": "no elige sus `ports`: di en `env` con qué variables se llega a él",
+    "stop_timeout_s": "`stop_timeout_s` no acota ninguna parada",
+    "reset_timeout_s": "`reset_timeout_s` no acota ninguna limpieza",
+}
+_READY_TIMEOUT_S: Final = 60
+_EXTERNAL_READY_TIMEOUT_S: Final = 10
+
+
 class ServiceConfig(BaseModel):
     """Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).
 
     Lictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus
     puertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la
     usan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).
+
+    Con `external` es un servicio de fuera (0.39.0): Lictor no lo arranca ni lo para, solo
+    comprueba con `ready` que responde, antes y después de cada orden que lo necesita.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: ServiceName
-    start: str = Field(
+    external: bool = Field(
+        default=False,
+        description=(
+            "Lo levanta la persona, y Lictor solo comprueba que responde, nunca qué ejecuta: sin "
+            "start, stop, reset, stateless, detached ni ports."
+        ),
+    )
+    env: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Con external, los nombres de las variables con las que se llega a él; cada uno tiene "
+            "que estar en verification.inherit."
+        ),
+    )
+    start: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "La orden que se queda en primer plano mientras el servicio vive. Con detached, "
-            "termina con 0 y deja algo en marcha."
+            "termina con 0 y deja algo en marcha. Obligatoria salvo con external."
         ),
     )
     ready: str = Field(
@@ -450,7 +492,12 @@ class ServiceConfig(BaseModel):
             "LICTOR_SERVICE_<ID>_PORT_<NOMBRE> en las que lo necesitan."
         ),
     )
-    ready_timeout_s: int = Field(default=60, gt=0, le=1800)
+    ready_timeout_s: int | None = Field(
+        default=None,
+        gt=0,
+        le=1800,
+        description="Cuánto se espera a que ready salga con 0: 60 s, o 10 con external.",
+    )
     stop_timeout_s: int = Field(default=30, gt=0, le=600)
     reset_timeout_s: int = Field(default=60, gt=0, le=1800)
 
@@ -462,21 +509,60 @@ class ServiceConfig(BaseModel):
                 split_command(command, f"{name} del servicio '{self.id}'")
         return self
 
-    def domain(self) -> Service:
+    @model_validator(mode="after")
+    def _validate_who_starts_it(self) -> Self:
+        """A service is Lictor's, with `start`, or the person's, with `external`: never guessed
+        from what is missing, and each field out of place says why."""
+        if self.external:
+            problems = [
+                f"'{self.id}' es de fuera: Lictor no lo arranca, así que {why}"
+                for name, why in _NOT_EXTERNAL.items()
+                if name in self.model_fields_set
+            ]
+        else:
+            problems = _starting_problems(self.id, self.start, self.env)
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+    def domain(self) -> Declared:
         """The service as the domain sees it."""
+        if self.external:
+            return ExternalService(
+                self.id,
+                self.ready,
+                tuple(self.env),
+                self.ready_timeout_s or _EXTERNAL_READY_TIMEOUT_S,
+            )
         return Service(
             id=self.id,
-            start=self.start,
+            start=self.start or "",
             ready=self.ready,
             stop=self.stop,
             reset=self.reset,
             stateless=self.stateless,
             detached=self.detached,
             ports=tuple(self.ports),
-            ready_timeout_s=self.ready_timeout_s,
+            ready_timeout_s=self.ready_timeout_s or _READY_TIMEOUT_S,
             stop_timeout_s=self.stop_timeout_s,
             reset_timeout_s=self.reset_timeout_s,
         )
+
+
+def _starting_problems(name: str, start: str | None, env: Sequence[str]) -> list[str]:
+    """What a service Lictor starts can't lack, nor say."""
+    problems: list[str] = []
+    if start is None:
+        problems.append(
+            f"A '{name}' le falta `start`, la orden que lo arranca; si lo levantas tú y Lictor "
+            "solo tiene que comprobar que responde, declara `external: true`"
+        )
+    if env:
+        problems.append(
+            f"`env` de '{name}' solo vale con `external`: a un servicio que arranca Lictor se "
+            "llega por sus `ports`"
+        )
+    return problems
 
 
 def _check_services(
@@ -498,6 +584,169 @@ def _check_services(
         problems.extend([shared] if shared else [])
     if problems:
         raise ValueError("\n".join(problems))
+
+
+ENTRY_POINTS_DESCRIPTION: Final = (
+    "Por dónde entran las pruebas en el proyecto: con qué llamada, si corre en el proceso de la "
+    "aceptación (enters), o qué servicios lo llevan, si corre fuera (needs). Un paso Cuando que "
+    "nombra uno en proceso (named_by) entra por él, y un Entonces entra o comprueba lo que "
+    "devolvió un paso anterior que entró."
+)
+BASE_DESCRIPTION: Final = (
+    "La base de pruebas: tests de la persona, sin escenario, que recorren la fontanería del "
+    "proyecto. control es el control que los ejecuta, paths dónde están (fuera de lo que escribe "
+    "el agente) y uncovered lo que no cubren, con su motivo."
+)
+_MIN_LITERAL: Final = 3
+
+
+def person_only_entries_message() -> str:
+    """Why a profile can't declare `entry_points` nor `base`: they are facts of the project."""
+    return "Los puntos de entrada y la base de pruebas los declara el proyecto, no el perfil"
+
+
+def entry_id_message(written: str) -> str:
+    """Why an entry point can't have that id, instead of pydantic's pattern."""
+    return (
+        f"El id '{written}' de un punto de entrada debe empezar por minúscula y llevar solo "
+        "minúsculas, cifras, '-' y '_', hasta 32 caracteres"
+    )
+
+
+def enters_message(owner: str, written: str) -> str:
+    """Why an `enters` isn't one, with what was meant when only its colon is missing."""
+    module, _, name = written.rpartition(".")
+    meant = f"{module}:{name}"
+    example = f", como '{meant}'" if ENTERS.fullmatch(meant) else ""
+    return (
+        f"El punto de entrada '{owner}' tiene `enters` '{written}': se escribe módulo:nombre"
+        f"{example}"
+    )
+
+
+class EntryPointConfig(BaseModel):
+    """Un punto de entrada del proyecto (0.39.0): cómo se entra en él y cómo lo nombra un paso."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(pattern=f"^{ENTRY_ID.pattern}$")
+    form: Literal["cli", "http", "worker", "ui", "mcp"]
+    enters: str | None = Field(
+        default=None,
+        pattern=f"^{ENTERS.pattern}$",
+        description=(
+            "La función o el método (módulo:nombre) cuya llamada desde un paso es entrar, del "
+            "proyecto o de una biblioteca. Con él, el punto corre en el proceso de la aceptación."
+        ),
+    )
+    needs: list[str] = Field(
+        default_factory=list,
+        description="Sin enters: los servicios (ids de services) que lo llevan fuera del proceso.",
+    )
+    named_by: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Los literales con los que un Cuando o un Entonces lo nombra: tal cual, con "
+            "mayúsculas, y de 3 caracteres o más sin contar los espacios de los extremos."
+        ),
+    )
+    how: str = Field(
+        default="", max_length=1000, description="Cómo se prueba por él, para el driver."
+    )
+
+    # Before the patterns, which stay for the schema: their error would say only the pattern, and
+    # bury the other messages of the file under pydantic's text.
+    @field_validator("id", mode="before")
+    @classmethod
+    def _explain_id(cls, value: object) -> object:
+        if isinstance(value, str) and not ENTRY_ID.fullmatch(value):
+            raise ValueError(entry_id_message(value))
+        return value
+
+    @field_validator("enters", mode="before")
+    @classmethod
+    def _explain_enters(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, str) and not ENTERS.fullmatch(value):
+            raise ValueError(enters_message(info.data.get("id", ""), value))
+        return value
+
+    @field_validator("named_by")
+    @classmethod
+    def _check_literals(cls, literals: list[str], info: ValidationInfo) -> list[str]:
+        """Measured without the spaces at its ends, since `" a "` is in almost any step, and kept
+        as written."""
+        owner = info.data.get("id", "")
+        kept: list[str] = []
+        for literal in (normalize("NFC", written) for written in literals):
+            if len(literal.strip()) < _MIN_LITERAL:
+                msg = (
+                    f"El literal '{literal}' de '{owner}' tiene menos de {_MIN_LITERAL} caracteres "
+                    "sin contar los espacios de los extremos"
+                )
+                raise ValueError(msg)
+            if literal in kept:
+                raise ValueError(f"El literal '{literal}' de '{owner}' está repetido")
+            kept.append(literal)
+        return kept
+
+    @model_validator(mode="after")
+    def _validate_where_it_runs(self) -> Self:
+        if (self.enters is None) == (not self.needs):
+            msg = (
+                f"El punto de entrada '{self.id}' necesita `enters` (corre en el proceso de la "
+                "aceptación) o `needs` (lo lleva un servicio), y solo uno"
+            )
+            raise ValueError(msg)
+        return self
+
+    def domain(self) -> EntryPoint:
+        """The entry point as the domain sees it."""
+        module, _, name = (self.enters or "").partition(":")
+        return EntryPoint(
+            id=self.id,
+            form=self.form,
+            enters=EntryTarget(module, name) if self.enters is not None else None,
+            needs=tuple(self.needs),
+            named_by=tuple(self.named_by),
+            how=self.how,
+        )
+
+
+class UncoveredPiece(BaseModel):
+    """Un servicio o un punto de entrada que la base de pruebas no cubre, y por qué."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    piece: str
+    why: str = Field(min_length=1)
+
+
+class BaseConfig(BaseModel):
+    """La base de pruebas de la persona: qué control la ejecuta y dónde está (0.39.0)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    control: str
+    paths: list[str] = Field(min_length=1)
+    uncovered: list[UncoveredPiece] = Field(default_factory=list)
+
+    @field_validator("paths")
+    @classmethod
+    def _check_paths(cls, paths: list[str]) -> list[str]:
+        """Compared by their parts, a `..` would leave the folder it seems to be in."""
+        for path in paths:
+            if not path.strip() or ".." in PurePosixPath(path).parts or path.startswith("/"):
+                msg = f"base.paths debe tener rutas relativas dentro del proyecto: '{path}'"
+                raise ValueError(msg)
+        return paths
+
+    def domain(self) -> Base:
+        """The base as the domain sees it."""
+        return Base(
+            control=self.control,
+            paths=tuple(self.paths),
+            uncovered=tuple(Uncovered(left.piece, left.why) for left in self.uncovered),
+        )
 
 
 BUDGET_DESCRIPTION = (
@@ -816,6 +1065,8 @@ class InterfaceImpostorConfig(BaseModel):
     # Each mode names a directory of evidence: `interfaz-<modo>`.
     control: str = Field(pattern=_MODE_NAME)
     modes: list[Annotated[str, Field(pattern=_MODE_NAME)]] = Field(min_length=1)
+    # Whether its plugin observes the entry points a project declares (ADR-0029).
+    entries: bool = False
 
     @model_validator(mode="after")
     def _validate_distinct_modes(self) -> Self:
@@ -1613,6 +1864,14 @@ class Profile(BaseModel):
             raise ValueError(assertion_message())
         return data
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_entries(cls, data: object) -> object:
+        """Only the project knows where it is entered and what its test base is (0.39.0)."""
+        if isinstance(data, dict) and ("entry_points" in data or "base" in data):
+            raise ValueError(person_only_entries_message())
+        return data
+
     @model_validator(mode="after")
     def _validate_retired_versions(self) -> Self:
         if self.version in self.retired_versions:
@@ -1805,6 +2064,8 @@ class LictorConfig(ProjectDefences):
     services: list[ServiceConfig] = Field(default_factory=list)
     # As written: only a commit's decides, never this one read from the tree (0.38.2).
     assertion: AssertionConfig = Field(default_factory=AssertionConfig)
+    entry_points: list[EntryPointConfig] = Field(default_factory=list)
+    base: BaseConfig | None = None
     # Resolved at load, never written: the controls whose `driver` lictor.json writes, `true` or
     # `false`. Written, it is the person's decision, and `doctor` tells it with ✓ (0.38.2).
     driver_written: list[str] = Field(default_factory=list)
@@ -1857,7 +2118,7 @@ def domain_controls(config: LictorConfig) -> tuple[Control, ...]:
     )
 
 
-def domain_services(config: LictorConfig) -> tuple[Service, ...]:
+def domain_services(config: LictorConfig) -> tuple[Declared, ...]:
     """The resolved services as the domain sees them, the profile's first."""
     return tuple(service.domain() for service in config.services)
 
@@ -1906,6 +2167,10 @@ class LictorFile(ProjectDefences):
     assertion: AssertionConfig = Field(
         default_factory=AssertionConfig, description=ASSERTION_DESCRIPTION
     )
+    entry_points: list[EntryPointConfig] = Field(
+        default_factory=list, description=ENTRY_POINTS_DESCRIPTION
+    )
+    base: BaseConfig | None = Field(default=None, description=BASE_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -1924,3 +2189,12 @@ class LictorFile(ProjectDefences):
                 raise ValueError(msg)
             seen.add(change.id)
         return controls
+
+    @field_validator("entry_points")
+    @classmethod
+    def _check_unique_points(cls, points: list[EntryPointConfig]) -> list[EntryPointConfig]:
+        ids = [point.id for point in points]
+        repeated = next((name for name in ids if ids.count(name) > 1), None)
+        if repeated is not None:
+            raise ValueError(f"El punto de entrada '{repeated}' está escrito dos veces")
+        return points

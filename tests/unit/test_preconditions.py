@@ -6,7 +6,7 @@ import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,7 +21,14 @@ from lictor.application.api_baseline import ApiBaseline
 from lictor.application.batches import RedBatches
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
-from lictor.application.skill import install_skill_stub
+from lictor.application.service_session import NO_OPENER
+from lictor.application.skill import install_skill_stubs
+from lictor.application.start_foundations import (
+    FoundationCheck,
+    Foundations,
+    HeadGround,
+    StartFoundations,
+)
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases import preconditions
 from lictor.application.usecases.preconditions import (
@@ -43,6 +50,7 @@ from lictor.domain.harness_paths import HARNESS_PATHS_CHECK, in_reach_warning, u
 from lictor.domain.hints import ScopedHint, guidance_texts
 from lictor.domain.model import (
     CommandOutput,
+    HarnessDeclaration,
     Health,
     PreconditionProblem,
     Scenario,
@@ -57,7 +65,14 @@ from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
 from lictor.domain.rules import NO_COMMITS, precondition_exit_code
-from lictor.domain.services import Consumer, Service, ServiceUse
+from lictor.domain.services import Consumer, Declared, Service, ServiceUse
+from lictor.domain.start_context import (
+    NO_MEASURE_YET,
+    REMEDY_TITLE,
+    START_CONTEXT_CHECK,
+    StartCall,
+    StartContext,
+)
 from lictor.domain.survey import (
     LaunchedProgram,
     ProjectMetadata,
@@ -66,7 +81,7 @@ from lictor.domain.survey import (
     SurveyReport,
     declared_reach,
 )
-from tests.environments import PlainEnvironment
+from tests.environments import APP, PlainEnvironment
 from tests.readers import all_readers
 
 HEALTHY = Health(ok=True, cli_version="2.1.0", auth_status="subscription")
@@ -111,6 +126,8 @@ class _Parts:
         self.executor = MagicMock(spec=Executor)
         self.executor.health.return_value = HEALTHY
         self.environment = MagicMock(spec=VerificationEnvironment)
+        self.environment.services.side_effect = NO_OPENER.services
+        self.environment.missing_service_env.return_value = {}
         self.environment.search_path.return_value = str(bin_dir)
         self.environment.spec = VerificationEnvSpec()
         self.use_case = CheckPreconditions(
@@ -600,7 +617,8 @@ def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     parts = _parts(tmp_path, bin_dir)
-    install_skill_stub(tmp_path).write_text("---\nname: lictor\n---\nviejo\n", encoding="utf-8")
+    stub, _ = install_skill_stubs(tmp_path)
+    stub.write_text("---\nname: lictor\n---\nviejo\n", encoding="utf-8")
 
     assert "Skill de Lictor" not in [check.name for check in parts.use_case.execute(RUN).checks]
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", skill=True))
@@ -1676,6 +1694,58 @@ def test_without_commits_nothing_of_the_harness_is_read(tmp_path: Path, bin_dir:
     parts.vcs.read_file.assert_not_called()
 
 
+# What the last run's calls started with (0.39.0, D2)
+
+_ADVICE = PreconditionsRequest(run_id="r1", config_advice=True)
+
+
+def test_doctor_tells_the_last_measure_with_the_backends_remedies(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    harness = HarnessDeclaration(skills=("demo",))
+    measured = StartContext("r0", (StartCall(39_000, 9_000),), harness=harness)
+    parts.use_case.last_start = lambda: measured
+    parts.executor.harness_remedies.return_value = ("quita la skill",)
+
+    report = parts.use_case.execute(_ADVICE)
+
+    check = _by_name(report)[START_CONTEXT_CHECK]
+    assert check.detail is not None
+    assert check.detail.startswith("en el run `r0`, 1 llamada medida: empezó con")
+    assert check.detail.endswith(f"\n  {REMEDY_TITLE}\n  - quita la skill")
+    assert (check.warnings, check.problems) == ((), ())
+    assert report.start_context is measured
+    parts.executor.harness_remedies.assert_called_once_with(harness)
+
+
+def test_doctor_says_when_no_run_left_a_measure_and_a_run_doesnt_look(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    looked: list[int] = []
+    parts.use_case.last_start = lambda: looked.append(1)
+
+    report = parts.use_case.execute(_ADVICE)
+
+    assert _by_name(report)[START_CONTEXT_CHECK].detail == NO_MEASURE_YET
+    assert report.start_context is None
+    parts.executor.harness_remedies.assert_not_called()
+    assert START_CONTEXT_CHECK not in _by_name(parts.use_case.execute(RUN))
+    assert looked == [1]
+
+
+def test_a_measure_without_a_declaration_gives_no_remedy(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.last_start = lambda: StartContext("r0", (StartCall(39_000, 9_000),))
+
+    detail = _by_name(parts.use_case.execute(_ADVICE))[START_CONTEXT_CHECK].detail
+
+    assert detail is not None
+    assert REMEDY_TITLE not in detail
+    parts.executor.harness_remedies.assert_not_called()
+
+
 # The harness's paths, which only a person changes, and the local files (0.37.0, P3)
 
 
@@ -2321,3 +2391,227 @@ def test_what_only_the_profile_inherits_has_no_check(tmp_path: Path, bin_dir: Pa
 
     assert INHERITED not in [check.name for check in report.checks]
     parts.environment.missing_inherit.assert_not_called()
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+
+
+def _outside(
+    tmp_path: Path, bin_dir: Path, *declared: Declared, needs: tuple[str, ...] = ("app",)
+) -> tuple[_Parts, PlainEnvironment, "_ReadyTool"]:
+    parts, plain = _with_services(tmp_path, bin_dir, acceptance=needs)
+    plain.runner = tool = _ReadyTool()
+    plain.declared = parts.use_case.services = declared or (_APP,)
+    return parts, plain, tool
+
+
+_APP = replace(APP, ready="herramienta ready", env=("APP_URL",))
+_OTHER = replace(_APP, id="cola", env=())
+
+
+class _ReadyTool(FakeRunner):
+    """`herramienta ready` answers while `up`; everything else passes."""
+
+    up = True
+
+    def run(self, cmd: Sequence[str], *args: Any, **kwargs: Any) -> CommandOutput:
+        super().run(cmd, *args, **kwargs)
+        return CommandOutput(1 if list(cmd)[1:] == ["ready"] and not self.up else 0, "", "")
+
+
+def _doctor(parts: _Parts, tmp_path: Path) -> PreconditionsReport:
+    return parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+
+def _services_problems(report: PreconditionsReport) -> list[tuple[str, str]]:
+    return [
+        (p.kind, p.message)
+        for check in report.checks
+        if check.name == preconditions.SERVICES
+        for p in check.problems
+    ]
+
+
+def test_doctor_only_asks_a_service_from_outside(tmp_path: Path, bin_dir: Path) -> None:
+    parts, plain, tool = _outside(tmp_path, bin_dir)
+
+    report = _doctor(parts, tmp_path)
+
+    assert _services_problems(report) == []
+    assert plain.host.calls == []
+    assert [call["cmd"] for call in tool.calls] == [["herramienta", "ready"]]
+    assert report.services == (ServiceUse("app", probes=1),)
+    assert "comprueba que responde, no qué ejecuta" in "".join(
+        _by_name(report)[preconditions.SERVICES].warnings
+    )
+
+
+def test_doctor_tells_all_that_dont_answer_and_starts_nothing(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, plain, tool = _outside(tmp_path, bin_dir, _DB, _APP, _OTHER, needs=("db", "app", "cola"))
+    tool.up = False
+
+    report = _doctor(parts, tmp_path)
+
+    problems = _services_problems(report)
+    assert [kind for kind, _ in problems] == ["environment", "environment"]
+    assert problems[0][1].startswith("El servicio de fuera 'app' no responde")
+    assert problems[1][1].startswith("El servicio de fuera 'cola' no responde")
+    assert plain.host.calls == []
+
+
+def test_a_variable_nobody_exported_is_told_once_and_nothing_is_asked(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts, _, tool = _outside(tmp_path, bin_dir)
+    parts.environment.missing_service_env.return_value = {"app": ("APP_URL",)}
+    parts.environment.missing_inherit.return_value = {"verification.inherit": ("APP_URL", "OTRA")}
+    parts.environment.spec = VerificationEnvSpec(asked_inherit=("APP_URL", "OTRA"))
+
+    report = _doctor(parts, tmp_path)
+
+    [(kind, message)] = _services_problems(report)
+    assert kind == "environment"
+    assert "`APP_URL`" in message
+    assert tool.calls == []
+    told = "".join(w for check in report.checks for w in check.warnings if "OTRA" in w)
+    assert told
+    assert "APP_URL" not in told
+
+
+def test_a_service_nobody_needs_is_neither_asked_nor_missed(tmp_path: Path, bin_dir: Path) -> None:
+    parts, _, tool = _outside(tmp_path, bin_dir, needs=())
+    parts.environment.missing_service_env.return_value = {"app": ("APP_URL",)}
+
+    report = _doctor(parts, tmp_path)
+
+    assert _services_problems(report) == []
+    assert tool.calls == []
+
+
+@pytest.mark.parametrize("up", [True, False])
+def test_a_control_on_head_without_its_service_is_not_the_projects(
+    tmp_path: Path, bin_dir: Path, up: bool
+) -> None:
+    """The control says it couldn't be judged, and the probe says the service doesn't answer;
+    one that answered the control isn't asked again."""
+    parts, _, tool = _outside(tmp_path, bin_dir)
+    tool.up = up
+    parts.use_case.head_controls = [replace(_blocking("lint"), needs=("app",)), _blocking("roto")]
+    parts.use_case.service_consumers = (Consumer("lint", ("app",)),)
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.run.side_effect = lambda cmd, *_: CommandOutput(int(cmd[1] == "roto"), "", "")
+
+    report = _doctor(parts, tmp_path)
+
+    head = _by_name(report)[preconditions.HEAD_CONTROLS].problems
+    asked = (tmp_path / "s" / "servicios").exists()
+    if up:
+        assert [p.kind for p in head] == ["config"]
+        assert not asked
+    else:
+        assert [p.kind for p in head] == ["config", "environment"]
+        assert "'lint' no se pudo juzgar en HEAD" in head[1].message
+        assert asked
+        assert [kind for kind, _ in _services_problems(report)] == ["environment"]
+
+
+# --- 0.39.0 (ADR-0030): what the scenarios stand on ------------------------------------------
+
+
+def _founded(
+    tmp_path: Path, bin_dir: Path, codes: dict[str, int], **request: Any
+) -> tuple[PreconditionsReport, HeadGround | None]:
+    """A start with entry points and a base, and what their checks were asked."""
+    parts, _ = _with_head_controls(tmp_path, bin_dir, codes)
+    parts.use_case.needs_plugins = {}
+    parts.use_case.survey = None
+    founded = MagicMock(spec=StartFoundations)
+    founded.names = ("Puntos de entrada", "Base de pruebas")
+    problem = PreconditionProblem("config", "nadie entra")
+    check = FoundationCheck("Puntos de entrada", (problem,), ("ojo",), "3", None)
+    founded.execute.return_value = Foundations((check,), {"entry_points": {"points": []}})
+    parts.use_case.foundations = founded
+    asked = PreconditionsRequest(**{"run_id": "r1", "survey_dir": tmp_path / "s", **request})
+    report = parts.use_case.execute(asked)
+    calls = founded.execute.call_args_list
+    return report, calls[0].args[0] if calls else None
+
+
+def test_the_foundations_are_checked_after_the_controls_on_head(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    report, ground = _founded(tmp_path, bin_dir, {"lint": 0})
+
+    names = [check.name for check in report.checks]
+    assert names.index("Puntos de entrada") == names.index(preconditions.HEAD_CONTROLS) + 1
+    assert _by_name(report)["Puntos de entrada"] == PreconditionCheck(
+        "Puntos de entrada",
+        (PreconditionProblem("config", "nadie entra"),),
+        warnings=("ojo",),
+        detail="3",
+    )
+    assert report.foundations == {"entry_points": {"points": []}}
+    assert ground is not None
+    assert (ground.env_id, ground.survey_dir, ground.stop, ground.fresh) == (
+        "r1",
+        tmp_path / "s",
+        None,
+        False,
+    )
+    assert ground.result is not None
+    assert [entry.control.id for entry in ground.result.controls] == ["lint"]
+
+
+def test_a_run_that_is_going_to_stop_is_told_to_observe_nothing(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    _, stopped = _founded(tmp_path, bin_dir, {"lint": 1})
+    assert stopped is not None
+    assert stopped.stop == "no comprobado: antes hay que resolver lo anterior"
+
+
+def test_doctor_still_checks_them_when_the_project_s_own_controls_fail(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def built(self: CheckPreconditions, env: Any, req: Any, *_: Any, **__: Any) -> Any:
+        return self._built(env, req)
+
+    monkeypatch.setattr(CheckPreconditions, "_environment", built)
+
+    _, ground = _founded(tmp_path, bin_dir, {"lint": 1}, environment="kept", fresh=True)
+
+    assert ground is not None
+    assert (ground.stop, ground.fresh) == (None, True)
+
+
+def test_doctor_checks_none_of_them_when_what_failed_is_the_machine_s(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that doesn't answer says nothing of the points nor of the base."""
+    silent = PreconditionProblem("environment", "no responde")
+    probed = PreconditionCheck(preconditions.SERVICES, (silent,))
+    monkeypatch.setattr(CheckPreconditions, "_probe_services", lambda *_: (probed, ()))
+    monkeypatch.setattr(
+        CheckPreconditions, "_environment", lambda self, env, req, *_, **__: self._built(env, req)
+    )
+
+    _, ground = _founded(tmp_path, bin_dir, {"lint": 0}, environment="kept")
+
+    assert ground is not None
+    assert ground.stop == "no comprobado: antes hay que resolver lo anterior"
+
+
+def test_the_foundations_are_told_unchecked_when_nothing_is_built(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    report, ground = _founded(
+        tmp_path, bin_dir, {"lint": 0}, environment="none", skip_reason="no comprobado: x"
+    )
+
+    assert ground is None
+    checks = _by_name(report)
+    assert checks["Puntos de entrada"].skipped == "no comprobado: x"
+    assert checks["Base de pruebas"].skipped == "no comprobado: x"
+    assert report.foundations == {}

@@ -21,7 +21,11 @@ los tests y el código.**
 
 ## 1. Preparar el proyecto
 
-Sigue la parte del perfil, arriba. Vale para cualquier perfil:
+Si el proyecto aún no tiene manifiesto, si nadie ha decidido por dónde se entra en él o si sus tests
+necesitan un servicio que `lictor.json` no declara, empieza por la skill `lictor-bootstrap` (en
+Claude Code, /lictor-bootstrap; si no está, `lictor skill --show --name bootstrap`): deja la base
+puesta y comprobada, y vuelve aquí. Si no, sigue la parte del perfil, arriba. Vale para cualquier
+perfil:
 
 - Lo que el agente no puede tocar se decide antes del run: las dependencias, el manifiesto y el
   lockfile del proyecto, la pipeline. Esas rutas solo las cambia una persona; si un escenario solo
@@ -219,7 +223,7 @@ ejecutar, y el run lo salta.
 ## 3. Configurar
 
 1. `lictor init`, si no está hecho: escribe `lictor.json`, añade `.lictor/` al `.gitignore` e
-   instala el esbozo de esta skill en `.claude/skills/lictor/`. Imprime lo que decidió: el perfil,
+   instala los esbozos de esta skill y de `lictor-bootstrap` en `.claude/skills/`. Imprime lo que decidió: el perfil,
    el modelo, el `hints` que escribió y lo que añadió al `.gitignore`. Revisa con la persona:
    - `backend.model`: el modelo de cada papel (`driver`, `implement`, `refactor`), el mismo
      para los tres al iniciar; basta con escribir los papeles que cambian. `backend.effort`, si
@@ -315,20 +319,30 @@ ejecutar, y el run lo salta.
      preguntando en su respuesta, que Lictor no lee, y cada pregunta gasta un intento: Lictor ya le
      dice cómo parar, declarando el conflicto con su marca y lo que falta decidir en `reason`.
    - **El arnés del agente.** El agente de `run` trabaja con las skills, subagentes, plugins,
-     MCP, hooks e instrucciones de la persona, como los tenga; Lictor solo deja fuera su propia
-     skill. Dile que las reglas `allow` que quiera para el agente van en sus ajustes de usuario
+     MCP, hooks e instrucciones de la persona, como los tenga; Lictor solo deja fuera sus propias
+     skills. Dile que las reglas `allow` que quiera para el agente van en sus ajustes de usuario
      (`~/.claude/settings.json`): las de `.claude/settings.json` del proyecto y las de
      `.claude/settings.local.json` no se aplican en un run, porque la CLI las ignora en una
      carpeta que la persona no ha aprobado y el agente trabaja en una copia nueva cada vez; sus
      `deny`, `ask` y hooks sí se aplican. Una herramienta de un servidor MCP solo corre si una
      regla `allow` de sus ajustes de usuario la nombra. `lictor doctor` dice en «Arnés del
      agente» y «Rutas del arnés» lo que llega y avisa de las reglas `allow` que no se aplicarán.
+     En «Contexto de partida» dice con cuántos tokens empezó cada llamada del último run que lo
+     midió, y cuántos, al menos, no eran del prompt de Lictor. No es el coste del arnés: ahí van
+     también la base del backend, que no se quita, y las instrucciones; no le prometas un ahorro.
+     Debajo dice qué puede quitar en su configuración: enséñaselo y que decida, no lo cambies tú.
+     `lictor doctor --json` da lo mismo como dato (`start_context`; `null` es «sin medir»).
      Lo que el arnés deja en la copia sin que el agente lo pida (la memoria de un subagente con
      `memory: project` en `.claude/agent-memory/`, la caché de una herramienta) entra en el
      intento, y `L0-rutas` lo rechaza; si se repite, el run para con 10: que la persona lo ignore
      en el `.gitignore` del proyecto. Si un hook suyo reescribe órdenes, que las deje como están
      cuando la variable `LICTOR_AGENT_ROLE` está definida: si reescribe una orden que Lictor
      concede y la CLI la deniega, el run para con 40 sin gastar el intento.
+   - **Puntos de entrada, servicios y base de pruebas** (`entry_points`, `services`, `base`). Con un
+     punto declarado, el test de un escenario que lo nombra tiene que entrar por él. Al redactar,
+     usa los literales de su `named_by` donde importe por dónde se entra. `lictor doctor` dice en
+     «Puntos de entrada» qué nombra cada uno y en «Base de pruebas» si falla sin cada servicio. Cómo
+     se declaran: `lictor skill --show --name bootstrap --part entradas`, y `piezas` y `base`.
    - **La rama a la que se integra** (`api.base`). Pregunta adónde va el trabajo (`origin/main`, de
      ordinario) y escríbelo: `"api": {"base": "origin/main"}`. Cada run compara la API pública con
      el punto en que el trabajo salió de esa rama, no con su propio arranque, así que la segunda
@@ -392,8 +406,9 @@ ejecutar, y el run lo salta.
      que no lo está. Un servicio que necesita la aceptación debe declarar `ports`.
      `lictor doctor` dice cuántas van a la vez en «Impostores a la vez».
 2. Pide a la persona que haga el commit: el run parte del último commit, y lo que no esté
-   confirmado no entra. Conviene commitear también `.claude/skills/lictor/`: el esbozo lo comparte
-   el equipo y el agente de Lictor no lo carga.
+   confirmado no entra. Conviene commitear también `.claude/skills/lictor/` y
+   `.claude/skills/lictor-bootstrap/`: los esbozos los comparte el equipo y el agente de Lictor no
+   los carga.
 3. `lictor doctor` comprueba la configuración, el repositorio, la identidad git, el ejecutor, los
    comandos, el entorno de verificación y los escenarios. Antes del commit marca con ✗ el
    repositorio y el árbol, y no construye el entorno, pero los escenarios sí los valida.
@@ -446,12 +461,16 @@ ejecutar, y el run lo salta.
   queda también en `.lictor/runs/<run_id>/report.md`, para compararlos. Las secciones que más
   dicen son «Verificaciones» (qué puerta paró cada intento), «Intentos fallidos por nivel»,
   «Cuarentenas», «Drivers rechazados», «Denegaciones» (órdenes que el agente intentó y no podía),
+  «Contexto de partida» (con qué empezó cada llamada además del prompt de Lictor),
   «Verdes colaterales», «Refactors» (cómo acabó cada uno, dónde falló el descartado y qué dejó
   abierto, con el motivo que dio), «Diseño» (lo que sigue abierto en lo que escribió el
   trabajo, o por qué no se midió) y
   «Verdes registrados a mano» (afirmados en un terminal, en un run o con `lictor register`, con
   la identidad de git de quien respondió; o commits a mano) y, aparte, «Afirmados sin terminal»
-  (donde el `lictor.json` del commit lo permite: nadie respondió a la pregunta).
+  (donde el `lictor.json` del commit lo permite: nadie respondió a la pregunta). Si está
+  «Decisiones del agente donde la especificación calla», léela con la persona: es lo que el agente
+  eligió por su cuenta en un verde o en el driver sellado, y Lictor no lo juzga; lo que valga pasa
+  a la especificación o a los documentos del proyecto, y lo que no, se corrige.
 - Si hace falta más: `.lictor/runs/<run_id>/<escenario o driver>/`, con el prompt de cada intento
   (`NNN-implement.prompt.md`), la salida cruda y, por verificación, `NNN-verify/error.txt`.
   `.lictor/journal.jsonl` es la bitácora de eventos.
@@ -527,7 +546,8 @@ segunda, y otra distinta sale con 10.
 commit del que salió el run (o del HEAD de `lictor register`), y esos verdes quedan marcados
 «afirmados sin terminal», nunca como respondidos en un terminal. Permitirlo es de la persona:
 **nunca escribas ni commitees `assertion` en `lictor.json`, ni lo propongas como salida de una
-pausa**. Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
+pausa**. Dentro de un run, Lictor rechaza cualquier cambio de un intento a `lictor.json`.
+Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
 y la persona te lo delegó a ti; si no, o si no lo sabes, haz lo de arriba. Antes de afirmar,
 comprueba cada test: cambia lo que espera, míralo fallar y déjalo como estaba, sin ningún cambio
 en el árbol.

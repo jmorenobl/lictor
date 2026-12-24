@@ -64,7 +64,14 @@ MECHANISMS: dict[str, str] = {
         "A green that leaves `features/` is retired, and its driver says so."
     ),
     "oracle/person-tests": "A person's test waits for its scenario, and the second run proves it.",
+    "oracle/out-of-process": (
+        "A met scenario whose test only opens connections or launches processes goes to a person, "
+        "and only a terminal asserts one that passes with other values."
+    ),
     "oracle/import-mode": "The oracle holds with pytest's `importlib` import mode.",
+    "oracle/entry-point": (
+        "A test beneath the entry point its scenario names is rejected, and its repair is sealed."
+    ),
     "register/proof": "`register` proves what a person's test reads before recording it.",
     "register/preconditions": (
         "`register` is all or nothing, on a clean tree, never on anyone's behalf."
@@ -161,7 +168,12 @@ MECHANISMS: dict[str, str] = {
     "isolation/copy-without-git-or-state": (
         "The agent and the driver work in a copy without git or state."
     ),
-    "isolation/attempt-from-head": "Every implement attempt starts from HEAD in a new copy.",
+    "isolation/attempt-from-head": (
+        "An implement attempt starts from HEAD in a new copy after any gate that ran its tree."
+    ),
+    "isolation/implement-repair": (
+        "After L0-supresiones or L0-rutas the implementer's retry repairs a copy of its attempt."
+    ),
     "isolation/result-enters-whole": "The agent's result enters exactly as it left it.",
     "isolation/copy-contents-checked": (
         "A nested repository or a gitignore in the copy can't smuggle files."
@@ -225,6 +237,10 @@ MECHANISMS: dict[str, str] = {
     ),
     "verification-env/project-metadata": (
         "Unit sees the project's version and entry points without installing it."
+    ),
+    "verification-env/external-service": (
+        "A service the person brings up is asked before and after each command that needs it, "
+        "before Lictor's own start, and never started nor stopped; down, the run stops with 40."
     ),
     "verification-env/uv-workspace": (
         "A uv workspace runs to green with every root in every control."

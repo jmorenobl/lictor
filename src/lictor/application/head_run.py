@@ -54,7 +54,8 @@ def run_on_head(
         built = request(clone)
         if built is None:
             return None
-        runner = EnvironmentRunner(place.environment)
+        environment, withheld = place.environment, built.withheld_env
+        runner = EnvironmentRunner(environment.withholding(withheld) if withheld else environment)
         # The environment opens the services those commands need, inside the snapshot (0.38.1).
         result = CheckProject(runner, place.readers, place.environment, vcs=place.vcs).execute(
             built

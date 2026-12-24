@@ -9,9 +9,12 @@ from lictor.domain.services import (
     PROBE_ID,
     Broken,
     Consumer,
+    ExternalService,
+    Probe,
     Reset,
     Run,
     Service,
+    ServiceDown,
     ServiceState,
     ServiceUse,
     Start,
@@ -19,20 +22,27 @@ from lictor.domain.services import (
     Up,
     after_actions,
     before_actions,
+    check_unanswered,
     consumers_of,
+    external,
+    external_ids,
+    external_record,
     fill_ports,
     head_service_failed,
     log_tail,
     merge_uses,
+    missing_env,
     needed,
     needed_ids,
     port_names,
     port_variable,
+    raise_it,
     reset_failed,
     service_actions,
     service_died,
     service_down_on_driver,
     service_env,
+    service_not_answering,
     service_not_ready,
     service_problems,
     service_programs,
@@ -42,9 +52,13 @@ from lictor.domain.services import (
     service_untold,
     service_uses_record,
     service_warnings,
+    services_by_port,
     services_report,
+    services_summary,
     start_ended,
+    started,
     stop_forced,
+    unjudged_on_head,
     unported,
     unprobed,
     uses_from_record,
@@ -211,6 +225,20 @@ def test_ports_go_in_a_service_command_and_in_variables() -> None:
     assert port_variable("api", "http") == "LICTOR_SERVICE_API_PORT_HTTP"
     assert service_env(API, {"http": 9000}) == {"LICTOR_SERVICE_API_PORT_HTTP": "9000"}
     assert service_env(API_RESET, {}) == {}
+
+
+def test_each_port_lictor_gave_says_whose_it_is() -> None:
+    """One Lictor doesn't start has none of its own, whatever its variable says."""
+    api = Service("api", "s", "r", ports=("http", "admin"))
+    declared = [api, Service("cola", "s", "r", ports=("tcp",)), ExternalService("fuera", "r")]
+    env = {
+        "LICTOR_SERVICE_API_PORT_HTTP": "9000",
+        "LICTOR_SERVICE_API_PORT_ADMIN": "9001",
+        "LICTOR_SERVICE_FUERA_PORT_HTTP": "9002",
+        "OTRA": "9003",
+    }
+
+    assert services_by_port(declared, env) == {9000: "api", 9001: "api"}
 
 
 def test_how_two_commands_share_a_service() -> None:
@@ -541,3 +569,129 @@ def test_a_stop_that_left_processes_alive_is_counted_for_the_report_alone() -> N
     assert line.endswith("; paradas con procesos vivos al final 2")
     assert not use.troubled
     assert service_troubles([use]) == []
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start is only probed --------------------------
+
+APP = ExternalService("app", "sh lista.sh", ("APP_URL",))
+
+
+def test_an_external_service_is_probed_first_and_after_and_never_started() -> None:
+    plan = service_actions([_c("int", "api", "app"), _c("lint"), _c("e2e", "app")], [API, APP])
+
+    assert plan == (
+        *(Probe("app"), Start("api"), Run("int"), Probe("app"), Stop("api")),
+        Run("lint"),
+        *(Probe("app"), Run("e2e"), Probe("app")),
+    )
+
+
+def test_what_is_declared_is_told_apart_by_who_starts_it() -> None:
+    assert started([API, APP, DB]) == (API, DB)
+    assert external([API, APP, DB]) == (APP,)
+    assert needed(_c("x", "app", "api"), [API, APP]) == (API, APP)
+    assert needed_ids([_c("x", "app")], [API, APP]) == ("app",)
+    assert service_programs([API, APP]) == {
+        "start del servicio 'api'": "python api.py {port.http}",
+        "ready del servicio 'api'": "python ready.py {port.http}",
+        "ready del servicio 'app'": "sh lista.sh",
+    }
+
+
+def test_an_external_service_is_declared_once_and_without_ports_of_lictor() -> None:
+    twice = service_problems([APP, APP], [], [], ("app",))
+    ported = service_problems([ExternalService("app", "r {port.http}")], [], [], ())
+
+    assert any("'app' está dos veces" in problem for problem in twice)
+    assert any("{port.http} en ready" in problem for problem in ported)
+    assert service_problems([APP], [], [], ("app",)) == []
+
+
+def test_the_journal_names_only_the_services_that_were_probed() -> None:
+    uses = [ServiceUse("api", starts=1), ServiceUse("app", probes=2, probe_ms=30, unanswered=1)]
+
+    assert external_ids(uses) == ("app",)
+    assert external_record(uses) == {"external": ["app"]}
+    assert external_record(uses[:1]) == {}
+    assert uses_from_record(service_uses_record(uses)) == tuple(uses)
+    assert merge_uses(uses, uses)[1] == ServiceUse("app", probes=4, probe_ms=60, unanswered=2)
+
+
+def test_a_probe_without_answer_is_told_at_once_and_in_the_report() -> None:
+    use = ServiceUse("app", probes=4, probe_ms=2000, unanswered=1)
+
+    assert use.troubled
+    assert not ServiceUse("app", probes=4).troubled
+    assert service_troubles([use]) == ["El servicio 'app': sondeos sin respuesta 1"]
+    assert services_report([[use], [use]], [use]) == [
+        "- **app**: 2 verificaciones; de fuera, sondeos 12, 0,5 s de media; sondeos sin respuesta 3"
+    ]
+
+
+def test_the_acceptances_external_service_warns_of_what_its_greens_are_worth() -> None:
+    warnings = service_warnings([APP], [_c(ACCEPTANCE_ID, "app")], interface_impostor=False)
+    parallel = service_warnings(
+        [APP], [_c(ACCEPTANCE_ID, "app")], interface_impostor=False, parallel=2
+    )
+
+    assert warnings == [
+        "`acceptance.needs` nombra el servicio de fuera 'app', que Lictor no arranca: comprueba "
+        "que responde, no qué ejecuta. Si es una dependencia del código, los verdes siguen siendo "
+        "del commit. Si es el producto desplegado, un escenario nuevo cuyo test solo entre por él "
+        "no puede ponerse en verde: irá a cuarentena o, si ya se cumple allí, a tu afirmación de "
+        "lo desplegado. Para que un escenario nuevo pueda ponerse en verde, lo que ejecuta el "
+        "commit tiene que arrancarlo Lictor: un servicio con `start` que lo despliegue desde el "
+        "clon."
+    ]
+    assert parallel == [
+        *warnings,
+        "`acceptance.parallel` es 2: las ejecuciones del rojo comparten 'app': Lictor no puede "
+        "darle una a cada una.",
+    ]
+
+
+def test_an_external_service_says_how_it_is_reached_and_who_needs_it() -> None:
+    bare = ExternalService("app", "r")
+
+    assert service_warnings([bare], [_c("int", "app")], interface_impostor=False, parallel=4) == [
+        "'app' no nombra ninguna variable en `env`: nada dice cómo se llega a él."
+    ]
+    assert service_warnings([bare], [_c("int")], interface_impostor=False) == [
+        "El servicio de fuera 'app' no lo necesita ninguna orden: no se sondea nunca."
+    ]
+    assert service_warnings([APP], [_c("int", "app")], interface_impostor=False) == []
+
+
+def test_the_summary_names_variables_and_never_a_value() -> None:
+    assert services_summary([API, DB, APP], ["app", "api", "db"]) == [
+        "`api` (lo arranca Lictor); variables: `LICTOR_SERVICE_API_PORT_HTTP`",
+        "`db` (lo arranca Lictor); sin variables",
+        "`app` (de fuera: Lictor no lo arranca, solo comprueba que responde); variables: `APP_URL`",
+    ]
+    assert services_summary([API, APP], []) == []
+
+
+def test_the_texts_of_a_service_that_does_not_answer() -> None:
+    reason = service_not_answering("app", 10, "rechazada")
+    down = ServiceDown("app", reason, external=True)
+
+    assert reason == (
+        "el servicio de fuera 'app' no responde (`ready` no terminó con 0 en 10 s)\n"
+        "Final de su log:\nrechazada"
+    )
+    assert raise_it(reason) == (
+        "el servicio de fuera 'app' no responde (`ready` no terminó con 0 en 10 s). Lictor no lo "
+        "arranca: levántalo y vuelve a lanzar.\nFinal de su log:\nrechazada"
+    )
+    assert "\n" not in raise_it(service_not_answering("app", 10, ""))
+    assert missing_env("app", ["A", "B"]) == (
+        "Falta en el entorno `A`, `B`, con lo que se llega al servicio de fuera 'app': expórtalo "
+        "antes de lanzar."
+    )
+    assert unjudged_on_head("unit", down) == (
+        "El control 'unit' no se pudo juzgar en HEAD: el servicio de fuera 'app' no responde "
+        "(`ready` no terminó con 0 en 10 s)."
+    )
+    assert check_unanswered({"unit": down, ACCEPTANCE_ID: down}) == (
+        f"No se pudo juzgar unit, {ACCEPTANCE_ID}: {raise_it(reason)}"
+    )

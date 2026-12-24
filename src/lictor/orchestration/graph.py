@@ -2,7 +2,7 @@
 
 import sqlite3
 import subprocess
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -65,7 +65,12 @@ from lictor.application.usecases.implement_scenario import (
     ImplementScenario,
     ImplementScenarioRequest,
 )
-from lictor.application.usecases.preconditions import CheckPreconditions, PreconditionsRequest
+from lictor.application.usecases.observe_entries import ObserveEntries
+from lictor.application.usecases.preconditions import (
+    CheckPreconditions,
+    PreconditionsReport,
+    PreconditionsRequest,
+)
 from lictor.application.usecases.prepare_driver import (
     PrepareDriver,
     PrepareDriverRequest,
@@ -103,8 +108,16 @@ from lictor.domain.assertion import (
     moved_reason,
     probe_error_reason,
     stop_reason,
+    terminal_only,
     unasked_note,
     waiting_tests,
+)
+from lictor.domain.attempt_repair import (
+    IMPLEMENT_BASE,
+    base_after_verify,
+    implement_base,
+    implement_record,
+    with_status,
 )
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
@@ -163,11 +176,13 @@ from lictor.domain.driver_rejections import (
 from lictor.domain.driver_repair import (
     FROM_HEAD,
     IDS_MAX_CHARS,
+    RepairBase,
     base_after_call,
     base_after_red,
     base_from_record,
 )
 from lictor.domain.driver_verdict import RESPECIFIED
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.errors import (
     CandidateError,
     DriverError,
@@ -183,6 +198,14 @@ from lictor.domain.excluded import (
     excluded_for,
     merge_excluded,
     to_assert_left,
+)
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    ExternalPauseError,
+    Unanswered,
+    pause_subject,
+    repeated_call,
 )
 from lictor.domain.failure_sign import always_as_red
 from lictor.domain.generated import NO_GENERATED, Generated
@@ -296,6 +319,7 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    RejectedAttempt,
     ScenarioClass,
     broken_guarded,
     collateral_candidates,
@@ -323,7 +347,7 @@ from lictor.domain.run_stage import (
 )
 from lictor.domain.run_standing import Checkpoint
 from lictor.domain.scratch import ScratchArea
-from lictor.domain.services import ServiceUse, service_uses_record
+from lictor.domain.services import Declared, ServiceUse, external_record, service_uses_record
 from lictor.domain.stages import (
     NO_RUN_CONTROLS,
     RUN_VERIFIED,
@@ -400,6 +424,14 @@ class GraphState(TypedDict, total=False):
     driver_discarded: list[str]
     # What the driver's last call started from (None: HEAD), for the red check to measure.
     driver_from: str | None
+    # What the implementer's next attempt repairs (0.39.0), as the driver's: written by every
+    # verification that fails, None after any gate but `KEPT_GATES`, and gone with the scenario.
+    implement_base_tree: str | None
+    implement_head_reason: str | None
+    implement_base_discarded: list[str]
+    # Whether that attempt was cut, and the tree of the HEAD it was made over.
+    implement_base_cut: bool
+    implement_base_head: str | None
     current: str | None
     attempt: int
     attempt_slot: int
@@ -502,9 +534,18 @@ class GraphState(TypedDict, total=False):
     # blocked and why, and where its reports are. No reducer: only `verify_run` writes it, and
     # writing it again after a cut writes the same.
     run_stage: dict[str, Any] | None
+    # The steps that name an entry point and the red didn't tell of, by scenario, and the HEAD
+    # over which the run's end observed them (0.39.0): never twice over the same one.
+    entries_untold: dict[str, list[int]]
+    entries_observed: str | None
     # How long the run's last whole run of the acceptance took, in ms (0.38.0): the sealed red's
     # or the last verification's that ended. The agent's prompt tells it; nothing decides with it.
     acceptance_ms: int | None
+    # A service Lictor doesn't start that didn't answer (0.39.0, ADR-0031): which one went silent
+    # over which candidate's tree (`Unanswered.record`), until a verification ends without a
+    # pause; and, while the run is paused for it, which one and what the last call had left.
+    external_unanswered: dict[str, str] | None
+    external_pause: dict[str, Any] | None
 
 
 class Invocation:
@@ -611,6 +652,8 @@ class GraphContext:
     acceptance_select: str | None = None
     # The services the acceptance needs (0.38.1): each verification and red run starts them.
     acceptance_needs: Sequence[str] = ()
+    # The services declared (0.39.0): the driver's prompt tells those the acceptance needs.
+    services: Sequence[Declared] = ()
     # Whether the implementer checks with the whole acceptance (`acceptance.agent_whole`, 0.38.0).
     agent_whole: bool = True
     # The branch of a linked worktree, which the person integrates, as the run starts (its end
@@ -666,6 +709,10 @@ class GraphContext:
     # Whether the `lictor.json` of a commit allows an assertion without a terminal (0.38.2): read
     # from the commit the run started from, never from the tree.
     unattended_at: Callable[[str], bool] = allows_nothing
+    # The project's entry points, and what observes at the run's end the steps no red reached
+    # (0.39.0, ADR-0029); None with none in process, or a profile that can't observe them.
+    entry_points: Sequence[EntryPoint] = ()
+    observe_entries: ObserveEntries | None = None
 
     @property
     def refactor(self) -> bool:
@@ -722,7 +769,61 @@ def _measured(res: VerifyResult) -> dict[str, Any]:
     one that failed leaves nothing."""
     if not res.ok:
         return {}
-    return {"measures": measures_record(oracle_measures(res.controls)), "step": res.reports}
+    return {
+        "measures": measures_record(oracle_measures(res.controls)),
+        "step": res.reports,
+        # The services Lictor doesn't start it used: each green its commit registers says so.
+        **external_record(res.services),
+    }
+
+
+def _raise_pause[R](result: R, pause: ExternalPause | None) -> R:
+    """What a verification found, unless a service Lictor doesn't start kept it from judging:
+    then the node ends there, and nothing it writes counts against the attempt (ADR-0031)."""
+    if pause is not None:
+        raise ExternalPauseError(pause)
+    return result
+
+
+# What a pause clears of the last call and a verification still reads: a pause for a service
+# Lictor doesn't start keeps it, so the verification it repeats judges as the first would have.
+_CALL_FIELDS = ("agent_signal", "agent_status", "agent_detail", "agent_failures")
+
+
+def _external_paused(state: GraphState, node: str, pause: ExternalPause) -> dict[str, Any]:
+    """The state of a pause for a service Lictor doesn't start: the same node goes again, and
+    nothing of the attempt changes but which service went silent over it, if it answered."""
+    told: dict[str, Any] = {
+        "agent_signal": EXTERNAL_SERVICE,
+        "agent_detail": pause.text(pause_subject(node, state.get("current") or "")),
+        "resume_to": node,
+        "external_pause": {
+            "service": pause.service,
+            "call": {name: state.get(name) for name in _CALL_FIELDS},
+        },
+    }
+    if pause.remember is not None:
+        told["external_unanswered"] = pause.remember.record()
+    return told
+
+
+def _resumes_verifying(node: str, verify: "_Node") -> "_Node":
+    """A node that verifies: a service Lictor doesn't start that doesn't answer pauses it, and
+    any other end forgets the last one that went silent (ADR-0031)."""
+
+    def run(state: GraphState) -> dict[str, Any]:
+        try:
+            update = verify(state)
+        except ExternalPauseError as silent:
+            return _external_paused(state, node, silent.pause)
+        return {"external_unanswered": None, **update}
+
+    return run
+
+
+def _external_used(last_verify: Mapping[str, Any]) -> tuple[str, ...]:
+    """The services Lictor doesn't start that a commit's verification used (ADR-0031)."""
+    return tuple(last_verify.get("external") or ())
 
 
 def _refactor_verified(res: VerifyResult, baseline: Mapping[str, Measure]) -> dict[str, Any]:
@@ -828,6 +929,10 @@ def _baseline(state: GraphState) -> dict[str, Measure]:
 # Each step is on disk before the next one starts. With the default, a background thread writes the
 # checkpoint while the agent runs: a kill loses it, and `IntegritySnapshot` sees it as tampering.
 DURABILITY: Literal["sync"] = "sync"
+
+# How long a command waits to close its checkpoint. Every write holds the lock for milliseconds;
+# one nobody will release (an interrupt between taking it and its node) must not hang the exit.
+CLOSE_WAIT_S = 5.0
 
 _SUSPICIOUS_DRIVER = (
     "Posible driver defectuoso, no seguro: en cada intento el test de {sid} falló con un error "
@@ -1146,13 +1251,7 @@ class _GraphNodes:
                 "dependencies": list(report.dependency_warnings),
                 **_inherit_record(report.inherit_warnings),
                 "driver_prompt": list(report.prompt_warnings),
-                # What the driver's prompt measured at its worst, against the default context
-                # (0.38.2): only when it was measured.
-                **(
-                    {"driver_prompt_measure": report.prompt_measure.record()}
-                    if report.prompt_measure is not None
-                    else {}
-                ),
+                **_start_measures(report),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
@@ -1427,6 +1526,8 @@ class _GraphNodes:
             scoped_hints=self.ctx.scoped_hints,
             pending_files=_pending_files(state),
             interface_impostor=self.ctx.interface_impostor is not None,
+            entry_points=self.ctx.entry_points,
+            entries_observed=self.ctx.observe_entries is not None,
             declared_impostors=self.ctx.declared_impostors,
             green_ids=green_ids,
             reopened_ids=state.get("reopened", []),
@@ -1435,6 +1536,8 @@ class _GraphNodes:
             integrated_files=integrated,
             acceptance_run=self.ctx.acceptance_run,
             acceptance_select=self.ctx.acceptance_select,
+            services=self.ctx.services,
+            acceptance_needs=self.ctx.acceptance_needs,
             integrated_green_ids=[
                 sid for sid, file in _scenario_files(state).items() if file in integrated
             ],
@@ -1465,7 +1568,7 @@ class _GraphNodes:
         rejected: dict[str, Any] = {
             "driver_from": res.base.tree,
             "driver_discarded": list(res.reverted_files),
-            **_lost_base(state, res),
+            **_lost_base(state, res.base),
         }
         if res.agent_signal == "rejected":
             rejected.update(base_after_call(res.failed_at).record())
@@ -1535,8 +1638,11 @@ class _GraphNodes:
                     waits=_waits(state),
                     person_waits=_person_waits(state),
                     sealed=bool(state.get("seal_ok")),
+                    unanswered=Unanswered.of(state.get("external_unanswered")),
+                    entry_points=self.ctx.entry_points,
                 )
             )
+            _raise_pause(res, res.external_pause)
         except DriverError as exc:
             return {**self._driver_stop(state, exc), "last_verify": {"ok": False}}
         except CandidateError as exc:
@@ -1552,6 +1658,7 @@ class _GraphNodes:
                 "status": res.scenario_status,
                 "red_signs": res.red_signs,
                 "person_held": res.held,
+                "entries_untold": res.entries_untold,
                 # The whole acceptance on the driver: the first scenario's prompt tells it.
                 **_took_record(res.red_ms),
                 "last_error": None,
@@ -1680,6 +1787,8 @@ class _GraphNodes:
                     "last_agent_status": None,
                     "refactor_of": None,
                     "refactor_outcome": None,
+                    # What another scenario's attempt left is never this one's to repair.
+                    **implement_record(FROM_HEAD),
                 }
         return {"current": None}
 
@@ -1721,6 +1830,7 @@ class _GraphNodes:
                     scenario=scenario,
                     attempt=state.get("attempt", 0),
                     **self._agent_call(state, "implement", check),
+                    entry_points=self.ctx.entry_points,
                     green_ids=green_ids,
                     guarded_ids=_guarded(state),
                     check_commands=self._agent_commands(check).checks,
@@ -1744,6 +1854,7 @@ class _GraphNodes:
                     agent_files=self.ctx.agent_files,
                     due=attempt_due(green_ids, current_id),
                     person_tests=waits_for(_person_waits(state), current_id),
+                    base=implement_base(state),
                 )
             )
         except SealTamperedError as exc:
@@ -1754,6 +1865,7 @@ class _GraphNodes:
             rejected = self._reject_attempt(state, res.attempt, res.failed_at, res.error)
 
         return {
+            **_lost_base(state, res.base, IMPLEMENT_BASE),
             **rejected,
             **_harness_update(res.agent_result, res.blocked),
             "attempt_tree": res.tree,
@@ -1802,7 +1914,28 @@ class _GraphNodes:
             "failures": [*state.get("failures", []), None],
             "attempt_signs": [*state.get("attempt_signs", []), None],
             "rejected_paths": [*state.get("rejected_paths", []), None],
+            **implement_record(FROM_HEAD),  # tampered or unreadable: nothing to repair
         }
+
+    def _left_to_repair(self, state: GraphState, res: VerifyResult) -> RepairBase:
+        """What a verified attempt leaves for the next one (0.39.0): its tree after a gate that
+        ran nothing of it, really without the paths `L0-rutas` discarded, so that only an agent
+        that makes the change again insists on it."""
+        tree = state.get("attempt_tree")
+        # With a fix of the profile's (S71) the gates judged another tree, the fixed one, after the
+        # attempt's own had run.
+        if res.ok or tree is None or res.fixed is not None:
+            return FROM_HEAD
+        if res.reverted_files:
+            tree = self.ctx.vcs.tree_without(tree, res.reverted_files)
+        base = base_after_verify(
+            res.failed_at,
+            tree,
+            self.ctx.vcs.get_tree("HEAD"),
+            res.reverted_files,
+            started_from=state.get("implement_base_tree"),
+        )
+        return with_status(base, state.get("agent_status"))
 
     def verify(self, state: GraphState) -> dict[str, Any]:
         current_id = state.get("current")
@@ -1813,7 +1946,7 @@ class _GraphNodes:
         green_ids = [sid for sid, st in status.items() if st == "green"]
         all_sids = [s["id"] for s in state.get("scenarios", [])]
 
-        res = self.ctx.verify_attempt.execute(
+        verified = self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
                 # The public API is compared with the commit the run started from (ADR-0017).
                 api_base=state.get("api_base"),
@@ -1836,8 +1969,10 @@ class _GraphNodes:
                 link=self.ctx.map_link,
                 waits=_waits(state, current_id),
                 person_waits=_person_waits(state),
+                unanswered=Unanswered.of(state.get("external_unanswered")),
             )
         )
+        res = _raise_pause(verified, verified.external_pause)
 
         verify_duration = verification_duration(res.controls, res.acceptance)
         idle = self._verified(state, current_id, "implement", state.get("attempt", 0), res)
@@ -1850,7 +1985,11 @@ class _GraphNodes:
             state.get("ambiguous_scenarios", []), res.ambiguous, mapped=bool(res.scenario_results)
         )
         reason = person_stop_reason(
-            current_id, needed, ambiguous, res.ambiguous, self._harness_routes()
+            current_id,
+            needed,
+            ambiguous,
+            res.ambiguous,
+            RejectedAttempt(self._harness_routes(), state.get("attempt_tree")),
         )
         stop = self._finish(state, int(ExitCode.PRECONDITION), reason) if reason else {}
         return {
@@ -1870,6 +2009,7 @@ class _GraphNodes:
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
+            **implement_record(self._left_to_repair(state, res)),
             "idle_attempts": idle,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
@@ -1899,6 +2039,7 @@ class _GraphNodes:
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
                     fixed=tuple(last_verify.get("fixed") or ()),
+                    external=_external_used(last_verify),
                     # What it rewrote that was there before the run's base (0.32.0).
                     base=state.get("api_base"),
                     base_ref=self.ctx.api_base_ref,
@@ -1944,6 +2085,7 @@ class _GraphNodes:
                     attempt_slot=self._green_slot(state),
                     refactor_of=refactor_of,
                     **self._refactor_call(state),
+                    entry_points=self.ctx.entry_points,
                     code_paths=self.ctx.code_paths,
                     baseline=_baseline(state),
                     harness_named=self._harness_named(),
@@ -2085,7 +2227,7 @@ class _GraphNodes:
         own: every green must stay green, and the gates judge both alike (0.36.0)."""
         status = state.get("status", {})
         all_sids = [s["id"] for s in state.get("scenarios", [])]
-        return self.ctx.verify_attempt.execute(
+        verified = self.ctx.verify_attempt.execute(
             VerifyAttemptRequest(
                 scenario_id=scenario_id,
                 run_id=state["run_id"],
@@ -2110,8 +2252,10 @@ class _GraphNodes:
                 api_base=state.get("api_base"),
                 waits=_waits(state),
                 person_waits=_person_waits(state),
+                unanswered=Unanswered.of(state.get("external_unanswered")),
             )
         )
+        return _raise_pause(verified, verified.external_pause)
 
     def verify_refactor(self, state: GraphState) -> dict[str, Any]:
         """Verify the refactor's tree with no scenario of its own: every green must stay green."""
@@ -2169,6 +2313,7 @@ class _GraphNodes:
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
                     refactor_of=state.get("refactor_of"),
+                    external=_external_used(last_verify),
                     added=Added.of(last_verify.get("added")),
                     base=state.get("api_base"),
                     base_ref=self.ctx.api_base_ref,
@@ -2364,6 +2509,7 @@ class _GraphNodes:
                     released=released_from_quarantine(
                         collateral, state.get("status", {}), state.get("reasons", {})
                     ),
+                    external=_external_used(last_verify),
                     base=base,
                     base_ref=self.ctx.api_base_ref,
                     asked=asked,
@@ -2456,6 +2602,7 @@ class _GraphNodes:
                     "fixed": res.fixed.record() if res.fixed else None,
                     # What its services did (0.38.1): nothing without one, as before.
                     **({"services": service_uses_record(res.services)} if res.services else {}),
+                    **external_record(res.services),
                     # The consolidation's has no scenario: its phase says whose it is (0.36.0).
                     **({"phase": CONSOLIDATION} if sid == CONSOLIDATION else {}),
                     **_held_passed(state, res),
@@ -2521,8 +2668,11 @@ class _GraphNodes:
                 "resume_to": state.get("resume_to"),
                 "detail": state.get("agent_detail", ""),
                 "refusal": refusal,
+                "service": (state.get("external_pause") or {}).get("service"),
             }
         )
+        if reason == EXTERNAL_SERVICE:
+            return self._resumed_verification(state)
         cleared = {
             "agent_failures": 0,
             "agent_signal": None,
@@ -2537,6 +2687,15 @@ class _GraphNodes:
             decided = self.decided(state, answer)
         # Anything but a valid decision leaves the signal: `route_pause` pauses again (M5).
         return {**cleared, **decided} if decided is not None else {}
+
+    def _resumed_verification(self, state: GraphState) -> dict[str, Any]:
+        """What the last call had left, back for the verification that goes again; or its call
+        again, uncounted, if git no longer has the tree it left (ADR-0031)."""
+        call = (state.get("external_pause") or {}).get("call") or {}
+        tree = state.get("attempt_tree")
+        lost = bool(tree) and not self.ctx.vcs.has_tree(str(tree))
+        repeated = repeated_call(str(state.get("resume_to")), state) if lost else {}
+        return {**call, **repeated, "external_pause": None}
 
     def decided(self, state: GraphState, answer: object) -> dict[str, Any] | None:
         """Apply the person's decision on the sealed conflict, which `Command(resume=…)` brings.
@@ -2587,6 +2746,7 @@ class _GraphNodes:
             )
         )
         if probe.error is not None:
+            _raise_pause(probe, probe.error.external)
             code = (
                 ExitCode.ENVIRONMENT_UNAVAILABLE
                 if probe.error.environment
@@ -2644,7 +2804,7 @@ class _GraphNodes:
         if gap:
             head = self.ctx.vcs.get_head_sha()
             registered = Registered(head, state["run_id"], "pause")
-            self.ctx.assert_scenarios.announce_proved(registered, gap, probe.waited)
+            self.ctx.assert_scenarios.announce_proved(registered, gap, probe)
         if new:
             self.ctx.assert_scenarios.commit_proved(probe, new, state["run_id"], "pause")
         if not proved:
@@ -2683,7 +2843,7 @@ class _GraphNodes:
         the same decision again, read from there.
         """
         probe = state.get("assertion_probe") or {}
-        waiting = [test.sid for test in waiting_tests(probe)]
+        waiting = waiting_tests(probe)
         given = AssertionDecision.of(answer)
         vias = self._delegation(state).vias()
         decision = given.against(waiting, vias) if given is not None else None
@@ -2694,7 +2854,9 @@ class _GraphNodes:
                 self.ctx.clock,
                 ASSERTION_DECIDED,
                 state["run_id"],
-                data=decided_record(decision, str(probe.get("head", "")), waiting),
+                data=decided_record(
+                    decision, str(probe.get("head", "")), [test.sid for test in waiting]
+                ),
             )
         )
         return {"assertion_decision": decision.record()}
@@ -2708,14 +2870,15 @@ class _GraphNodes:
         nobody judged: 10.
         """
         decision = AssertionDecision.of(state.get("assertion_decision"))
-        vias = self._delegation(state).vias()
-        asserter = decision.asserter(vias) if decision is not None else None
+        raw = state.get("assertion_probe") or {}
+        waiting = waiting_tests(raw)
+        vias, held = self._delegation(state).vias(), terminal_only(waiting)
+        asserter = decision.asserter(vias, held) if decision is not None else None
         if decision is None or asserter is None:
             return {}
         asserted = list(decision.asserted)
         greens = {"status": dict.fromkeys(asserted, "green"), "agent_signal": None}
-        raw = state.get("assertion_probe") or {}
-        probe = AssertionProbe.of(raw, {test.sid: test for test in waiting_tests(raw)})
+        probe = AssertionProbe.of(raw, {test.sid: test for test in waiting})
         run_id = state["run_id"]
         if self._asserted_at_head(state, asserted):
             registered = Registered(self.ctx.vcs.get_head_sha(), run_id, "pause")
@@ -2743,6 +2906,34 @@ class _GraphNodes:
         return all(sid in already and already[sid].asserted_by for sid in asserted)
 
     def verify_run(self, state: GraphState) -> dict[str, Any]:
+        """Observe what the red couldn't tell of the entry points, then run the controls of the
+        run's end: each once over the run's HEAD."""
+        observed = self._observe_entries(state)
+        if observed.get("exit_code") is not None:
+            return observed
+        checked = self._run_stage(state)
+        totals = reduce_totals(observed.get("totals"), checked.get("totals"))
+        return {**observed, **checked, **({"totals": totals} if totals else {})}
+
+    def _observe_entries(self, state: GraphState) -> dict[str, Any]:
+        """Observe the run's greens whose red left a step untold (0.39.0, ADR-0029); nothing,
+        not even an event, without any. It only informs. An environment that changed before
+        anything ran ends the run with 40, as for the controls."""
+        observe, untold = self.ctx.observe_entries, state.get("entries_untold") or {}
+        status = state.get("status", {})
+        awaited = {sid: steps for sid, steps in untold.items() if status.get(sid) == "green"}
+        if observe is None or not awaited:
+            return {}
+        run_id, head = state["run_id"], self.ctx.vcs.get_head_sha()
+        if state.get("entries_observed") == head or observe.told(run_id, head):
+            return {"entries_observed": head}
+        ran = observe.execute(run_id, head, awaited)
+        if ran.unavailable is not None:
+            code = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
+            return self._finish(state, code, run_stage_unavailable(ran.unavailable))
+        return {"entries_observed": head, "totals": _verify_totals(ran.duration_ms)}
+
+    def _run_stage(self, state: GraphState) -> dict[str, Any]:
         """Run the controls of the run's end once over its HEAD (0.38.0, ADR-0007).
 
         Only when the run changed the tree the start contract judged and that tree isn't verified
@@ -2985,12 +3176,12 @@ def _scenario_of(state: GraphState, sid: str) -> Scenario | None:
     )
 
 
-def _lost_base(state: GraphState, res: PrepareDriverResult) -> dict[str, Any]:
+def _lost_base(state: GraphState, used: RepairBase, prefix: str = "driver") -> dict[str, Any]:
     """The base the state drops when the call had to start from HEAD: git no longer has the
     attempt's tree, or HEAD is that tree. A call that spends no attempt keeps it otherwise."""
-    if state.get("driver_base_tree") is None or res.base.tree is not None:
+    if state.get(f"{prefix}_base_tree") is None or used.tree is not None:
         return {}
-    return res.base.record()
+    return used.record(prefix)
 
 
 def _agent_totals(result: AgentResult) -> dict[str, Any]:
@@ -3058,6 +3249,31 @@ def get_sqlite_saver(db_path: Path) -> SqliteSaver:
     saver = SqliteSaver(_connect(db_path))
     saver.setup()
     return saver
+
+
+@contextmanager
+def writing_checkpoints(db_path: Path) -> Iterator[SqliteSaver]:
+    """The saver a command writes with, closed before the command lets go of the project.
+
+    Closing the last connection folds the WAL into the main file and deletes `-wal`. The graph and
+    its saver refer to each other, so a connection nobody closes stays open until the collector
+    finds them, whenever that is: inside a later `IntegritySnapshot` of the same process it read as
+    tampering. `saver.conn` is read at the end because `_reconnected` replaces it, and under the
+    saver's lock, so a write in progress ends first.
+
+    The wait is bounded: a Ctrl-C between taking the lock and its node leaves it held for good, and
+    waiting for it here would hang the exit the person asked for. Without the lock nothing is
+    closed, and the connection stays open until the process ends, as before 0.39.0.
+    """
+    saver = get_sqlite_saver(db_path)
+    try:
+        yield saver
+    finally:
+        if saver.lock.acquire(timeout=CLOSE_WAIT_S):
+            try:
+                saver.conn.close()
+            finally:
+                saver.lock.release()
 
 
 def _database_file(conn: sqlite3.Connection) -> Path | None:
@@ -3201,6 +3417,12 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     return ctx.prepare_driver.prompt(_GraphNodes(ctx).driver_request(state))
 
 
+def _after_verifying(*nodes: str) -> dict[Hashable, str]:
+    """Where a verification goes: to one of `nodes`, to the end of the run, or to the pause for
+    a service Lictor doesn't start (ADR-0031)."""
+    return {**{node: node for node in nodes}, "pause": "pause", END: END}
+
+
 def _add_consolidation(
     builder: StateGraph[Any, Any, Any, Any],
     nodes: _GraphNodes,
@@ -3209,7 +3431,10 @@ def _add_consolidation(
     """The consolidation at the end of the run (0.36.0): its three nodes and their edges. Its
     call and its verification run what the agent left, held off the checkpoint."""
     builder.add_node("consolidate", untrusted(nodes.consolidate))
-    builder.add_node("verify_consolidation", untrusted(nodes.verify_consolidation))
+    builder.add_node(
+        "verify_consolidation",
+        untrusted(_resumes_verifying("verify_consolidation", nodes.verify_consolidation)),
+    )
     builder.add_node("commit_consolidation", nodes.commit_consolidation)
     builder.add_conditional_edges(
         "consolidate",
@@ -3227,12 +3452,7 @@ def _add_consolidation(
     builder.add_conditional_edges(
         "verify_consolidation",
         route_verify_consolidation,
-        {
-            "commit_consolidation": "commit_consolidation",
-            "consolidate": "consolidate",
-            "verify_run": "verify_run",
-            END: END,
-        },
+        _after_verifying("commit_consolidation", "consolidate", "verify_run"),
     )
     builder.add_conditional_edges(
         "commit_consolidation",
@@ -3279,13 +3499,15 @@ def create_graph(
     # Either may end the run, and the end surveys what it changed (H2 of 0.20.0) in the environment.
     builder.add_node("load_spec", untrusted(nodes.load_spec))
     builder.add_node("build_driver", untrusted(nodes.build_driver))
-    builder.add_node("red_check", untrusted(nodes.red_check))
+    builder.add_node("red_check", untrusted(_resumes_verifying("red_check", nodes.red_check)))
     builder.add_node("pick_next", nodes.pick_next)
     builder.add_node("implement", untrusted(nodes.implement))
-    builder.add_node("verify", untrusted(nodes.verify))
+    builder.add_node("verify", untrusted(_resumes_verifying("verify", nodes.verify)))
     builder.add_node("commit", nodes.commit)
     builder.add_node("refactor", untrusted(nodes.refactor))
-    builder.add_node("verify_refactor", untrusted(nodes.verify_refactor))
+    builder.add_node(
+        "verify_refactor", untrusted(_resumes_verifying("verify_refactor", nodes.verify_refactor))
+    )
     builder.add_node("commit_refactor", nodes.commit_refactor)
     _add_consolidation(builder, nodes, untrusted)
     # The controls of the run's end run project code, as every verification: off the checkpoint.
@@ -3293,7 +3515,10 @@ def create_graph(
     builder.add_node("quarantine", nodes.quarantine)
     builder.add_node("pause", nodes.pause)
     # It runs the whole acceptance, as the red check does: project code, held off the checkpoint.
-    builder.add_node("assert_scenarios", untrusted(nodes.assert_scenarios))
+    builder.add_node(
+        "assert_scenarios",
+        untrusted(_resumes_verifying("assert_scenarios", nodes.assert_scenarios)),
+    )
     builder.add_node("commit_assertions", nodes.commit_assertions)
     builder.add_node("report", untrusted(nodes.report))
 
@@ -3358,7 +3583,7 @@ def create_graph(
     builder.add_conditional_edges(
         "verify",
         route_verify_edge,
-        {"commit": "commit", "implement": "implement", "quarantine": "quarantine", END: END},
+        _after_verifying("commit", "implement", "quarantine"),
     )
     builder.add_conditional_edges(
         "commit",
@@ -3379,7 +3604,7 @@ def create_graph(
     builder.add_conditional_edges(
         "verify_refactor",
         route_verify_refactor,
-        {"commit_refactor": "commit_refactor", "pick_next": "pick_next", END: END},
+        _after_verifying("commit_refactor", "pick_next"),
     )
     builder.add_conditional_edges(
         "commit_refactor",
@@ -3403,11 +3628,27 @@ def create_graph(
             "pause": "pause",
             "assert_scenarios": "assert_scenarios",
             "commit_assertions": "commit_assertions",
+            "verify": "verify",
+            "verify_refactor": "verify_refactor",
+            "verify_consolidation": "verify_consolidation",
         },
     )
     builder.add_edge("report", END)
 
     return builder.compile(checkpointer=checkpointer)
+
+
+def _start_measures(report: PreconditionsReport) -> dict[str, object]:
+    """What the start measured, each only when it was: the driver's prompt at its worst against
+    the default context (0.38.2), and the project's instructions, which each call's context holds
+    and HEAD's of another day aren't this run's (0.39.0)."""
+    measures: dict[str, object] = {}
+    if report.prompt_measure is not None:
+        measures["driver_prompt_measure"] = report.prompt_measure.record()
+    if report.instruction_bytes is not None:
+        measures["instruction_bytes"] = report.instruction_bytes
+    # The entry points and the test base, each only when it is declared (0.39.0).
+    return {**measures, **report.foundations}
 
 
 def _inherit_record(warnings: Sequence[str]) -> dict[str, object]:

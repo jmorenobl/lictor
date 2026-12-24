@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
+from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.consolidate_run import ConsolidateRun, ConsolidateRunRequest
 from lictor.domain.complexity import OverLimit
 from lictor.domain.consolidation import consolidation_scope
@@ -99,8 +100,8 @@ def test_the_call_is_the_refactors_role_with_its_turns_and_evidence_of_its_own(
 
     task = _task(executor)
     assert task.role == "refactor"
-    # 0.37.0: the harness is told it is the consolidation, and Lictor's skill stays out.
-    assert (task.phase, task.excluded_skills) == ("consolidation", ("lictor",))
+    # 0.37.0: the harness is told it is the consolidation, and Lictor's skills stay out.
+    assert (task.phase, task.excluded_skills) == ("consolidation", LICTOR_SKILLS)
     assert task.max_turns == 7
     assert task.raw_path == tmp_path / ".lictor" / "runs" / "run" / "consolidation" / "001.json"
     assert any("lictor_remove.py" in rule for rule in task.allowed_tools)

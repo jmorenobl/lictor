@@ -1,17 +1,23 @@
 """The rule that judges what the impostor of the interface reported (ADR-0011, with B)."""
 
+import json
 from dataclasses import replace
 from typing import Literal
 
 import pytest
 
+from lictor.domain.departures import Departure, ValuesSeen
+from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep, entry_outcome
+from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.interface_proof import (
     ALTERED_STEPS,
     InterfaceProof,
     interface_proof,
     interface_proofs,
     libraries_text,
+    naming,
     only_the_value_note,
+    out_of_process_note,
     person_notes,
     provoked_in,
     provoked_note,
@@ -19,9 +25,11 @@ from lictor.domain.interface_proof import (
     unalterable_note,
     unproved_reason,
     unreadable,
+    weighed_proof,
+    weighs_the_gherkin,
     without_impostor_reason,
 )
-from lictor.domain.model import TestCaseResult
+from lictor.domain.model import StepValue, TestCaseResult
 
 DRIVER = ("tests/acceptance/",)
 OWN = "tests/acceptance/test_calc.py"
@@ -633,3 +641,415 @@ def test_only_what_proved_the_value_or_provoked_a_raise_is_unreadable(
     assert unreadable({"A-001": InterfaceProof("probado"), "B-001": InterfaceProof(outcome)}) is (
         unread
     )
+
+
+ENTERS = {"cli": "typer.testing:CliRunner.invoke", "api": "encina.api:request"}
+
+
+def _entering(entered: str, **calls: dict[str, int]) -> TestCaseResult:
+    case = _case(**{"calls": {}, **calls})
+    return replace(case, properties={**case.properties, "lictor.interface.entered": entered})
+
+
+@pytest.mark.parametrize("entered", ["0:when:cli", "1:then:cli,0:given:api"])
+def test_a_test_that_entered_where_the_trace_saw_no_call_goes_to_the_person(entered: str) -> None:
+    """0.39.0: it does what its scenario names, and no retry would show more (ADR-0029)."""
+    proof = interface_proof(_entering(entered), _modes(PASSED, PASSED), DRIVER, ENTERS)
+
+    assert proof == InterfaceProof("a_traves", libraries=("typer.testing:CliRunner.invoke",))
+    assert proof.fixable is False
+    assert proof.proved is False
+
+
+@pytest.mark.parametrize("entered", ["", "0:given:cli", "-1::cli", "0:when:otro"])
+def test_a_test_that_neither_calls_nor_enters_is_still_the_agent_s(entered: str) -> None:
+    """An entry of a Given, of no step or of no declared point fulfils nothing."""
+    proof = interface_proof(_entering(entered), _modes(PASSED, PASSED), DRIVER, ENTERS)
+
+    assert proof == InterfaceProof("no_llama")
+
+
+def test_an_entry_never_hides_what_the_test_handed_or_called_itself() -> None:
+    handed = _entering("0:when:cli")
+    handed = replace(handed, properties={**handed.properties, "lictor.interface.handed.when": "1"})
+    called = _entering("0:when:cli", calls={"then": 1})
+
+    assert interface_proof(handed, _modes(PASSED, PASSED), DRIVER, ENTERS).detail == "entrega"
+    survives = interface_proof(called, _modes(PASSED, PASSED), DRIVER, ENTERS)
+    assert survives.outcome == "sobrevive"
+
+
+def test_every_scenario_is_judged_with_the_entries_its_control_observed() -> None:
+    control = {"A": _entering("0:when:api"), "B": _entering("")}
+
+    proofs = interface_proofs(["A", "B"], control, {"mas": control}, DRIVER, ENTERS)
+
+    assert proofs == {
+        "A": InterfaceProof("a_traves", libraries=("encina.api:request",)),
+        "B": InterfaceProof("no_llama"),
+    }
+
+
+# --- a test that opens connections or launches processes (0.39.0, ADR-0031) -------------------
+
+WEB = Departure("when", "connect", "127.0.0.1:41233")
+KUBECTL = Departure("then", "launch", "kubectl")
+BEAT = Departure("when", "connect", "127.0.0.1:5432")
+
+
+def _left(
+    *own: Departure, other: tuple[Departure, ...] = (), **more: str | dict[str, int]
+) -> TestCaseResult:
+    """A test that calls nothing, unless told, and opens or launches these."""
+    calls = more.pop("calls", {})
+    assert isinstance(calls, dict)
+    case = _case(calls=calls, altered={})
+    listed = {
+        f"lictor.interface.{name}": json.dumps([[d.step, d.how, d.to] for d in found])
+        for name, found in (("left", own), ("left_other", other))
+    }
+    extra = {name.replace("__", "."): str(value) for name, value in more.items()}
+    return replace(case, properties={**case.properties, **listed, **extra})
+
+
+def _outcome(case: TestCaseResult, entries: dict[str, str] | None = None) -> InterfaceProof:
+    return interface_proof(case, _modes(ASSERTED, ASSERTED), DRIVER, entries or {})
+
+
+@pytest.mark.parametrize(
+    ("case", "outcome", "detail"),
+    [
+        (_left(WEB), "fuera_del_proceso", "sin_valores"),
+        (_left(KUBECTL), "fuera_del_proceso", "sin_valores"),
+        (_left(WEB, calls={"given": 1}), "fuera_del_proceso", "sin_valores"),
+        (_left(WEB, calls={"when": 1}), "probado", ""),  # it calls: as today
+        (_left(), "no_llama", ""),
+        (_left(replace(WEB, step="given")), "no_llama", ""),
+        (_left(replace(WEB, step="given"), calls={"given": 1}), "no_llama", "dado"),
+        (_left(other=(BEAT,)), "no_llama", ""),  # another thread's never decides
+        (_left(WEB, lictor__interface__via="1", lictor__interface__via__when="1"), "a_traves", ""),
+        (
+            _left(WEB, lictor__interface__handed="1", lictor__interface__handed__then="1"),
+            "no_llama",
+            "entrega",
+        ),
+        (_left(WEB, lictor__interface__entered="0:when:cli"), "a_traves", ""),
+    ],
+    ids=[
+        "when-connects",
+        "then-launches",
+        "calls-only-from-a-given",
+        "calls-from-the-when",
+        "nothing",
+        "only-a-given-connects",
+        "a-given-connects-and-calls",
+        "another-thread",
+        "through-a-library",
+        "handed",
+        "entered-by-its-entry-point",
+    ],
+)
+def test_what_a_test_that_calls_nothing_from_its_steps_is(
+    case: TestCaseResult, outcome: str, detail: str
+) -> None:
+    proof = _outcome(case, {"cli": "app.main"})
+
+    assert (proof.outcome, proof.detail) == (outcome, detail)
+
+
+def test_what_it_opened_goes_with_the_result_and_no_retry_changes_it() -> None:
+    given = replace(WEB, step="given")
+    proof = _outcome(_left(given, WEB, KUBECTL, other=(given, BEAT)))
+
+    assert (proof.left, proof.left_other) == ((WEB, KUBECTL), (BEAT,))
+    assert not proof.fixable
+    assert not proof.proved
+    assert _outcome(_left(other=(given, BEAT))).left_other == (BEAT,)
+    assert unproved_reason("INS-003", "test_ins", proof, ["src/"]) == (
+        "El test test_ins del escenario INS-003 pasa con un driver nuevo. Este test no lo cambies: "
+        "Lictor no puede comprobarlo, y lo decidirá una persona."
+    )
+
+
+def test_what_another_thread_opened_is_told_to_the_agent_and_counts_as_no_call() -> None:
+    told = unproved_reason("INS-003", "test_ins", _outcome(_left(other=(BEAT,))), ["src/"])
+    alone = unproved_reason("INS-003", "test_ins", _outcome(_left()), ["src/"])
+
+    assert told == (
+        f"{alone} Mientras corría el paso, otro hilo abrió conexiones o lanzó procesos (se conectó "
+        "a 127.0.0.1:5432): no cuentan como llamada."
+    )
+
+
+def test_a_service_lictor_started_is_named_in_both_lists() -> None:
+    served = replace(_left(WEB, other=(BEAT,)), services={41233: "api", 5432: "db"})
+    proof = _outcome(served)
+
+    assert proof.left == (replace(WEB, service="api"),)
+    assert proof.left_other == (replace(BEAT, service="db"),)
+
+
+# --- and the entry point its scenario names (0.39.0, ADR-0029 and ADR-0031) -------------------
+
+INSTALLED = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
+QUEUE = EntryPoint("cola", "http", None, ("cola",), ("por la cola",), "")
+CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+
+
+def _named(proof: InterfaceProof, *texts: str) -> InterfaceProof:
+    steps = [ScenarioStep(i, "when", 4 + i, text) for i, text in enumerate(texts)]
+    points = (CLI, INSTALLED, QUEUE)
+    return naming({"INS-003": proof}, {"INS-003": entry_outcome(steps, None, points)}, points)[
+        "INS-003"
+    ]
+
+
+def test_a_proof_gets_the_points_outside_its_scenario_names_and_keeps_its_result() -> None:
+    proof = _outcome(_left(WEB))
+
+    assert _named(proof, "crea en la instalación") == replace(proof, named=(INSTALLED,))
+    both = _named(proof, "lee por la cola", "crea en la instalación con la CLI", "por la cola")
+    assert both.named == (INSTALLED, QUEUE)
+    assert _named(proof, "crea con la CLI") == proof
+    assert _named(proof, "crea") == proof
+    assert naming({"INS-003": proof}, {}, (INSTALLED,)) == {"INS-003": proof}
+
+
+CALLS_NOTHING = (
+    "El test test_ins del escenario INS-003 pasa con un driver nuevo, pero su escenario nombra "
+    "`instalacion`, que corre fuera del proceso, y desde el Cuando y el Entonces tu test no llama "
+    "al código, no se conecta a nada ni lanza nada: entra por ahí desde el paso y comprueba con "
+    "assert lo que obtienes, con el valor que da su escenario."
+)
+BESIDE = (
+    " Mientras corría el paso, otro hilo abrió conexiones o lanzó procesos (se conectó a "
+    "127.0.0.1:5432): no cuentan como llamada."
+)
+
+
+@pytest.mark.parametrize(
+    ("case", "told"),
+    [
+        (_left(), CALLS_NOTHING),
+        (_left(calls={"given": 1}), CALLS_NOTHING),
+        (_left(other=(BEAT,)), CALLS_NOTHING + BESIDE),
+    ],
+    ids=["nothing", "only-from-a-given", "another-thread"],
+)
+def test_one_that_names_a_point_outside_and_opens_nothing_is_told_to_enter_by_it(
+    case: TestCaseResult, told: str
+) -> None:
+    """Calling the code would never be how to enter what runs outside."""
+    proof = _named(_outcome(case), "crea en la instalación")
+
+    assert proof.fixable
+    assert unproved_reason("INS-003", "test_ins", proof, ["src/"]) == told
+
+
+@pytest.mark.parametrize(
+    "proof",
+    [
+        InterfaceProof("no_llama", "entrega", libraries=("typer",)),
+        InterfaceProof("sobrevive", "mas"),
+        InterfaceProof("fuera_del_proceso", "sin_valores", left=(WEB,)),
+    ],
+    ids=["handed", "survives", "left"],
+)
+def test_the_point_changes_no_other_reason(proof: InterfaceProof) -> None:
+    named = _named(proof, "crea en la instalación")
+
+    assert named.named == (INSTALLED,)
+    reasons = [unproved_reason("INS-003", "t", found, ["src/"]) for found in (named, proof)]
+    assert reasons[0] == reasons[1]
+
+
+def test_the_person_reads_which_point_outside_the_scenario_names() -> None:
+    proof = _named(_outcome(_left(WEB)), "crea en la instalación")
+    several = replace(proof, named=(INSTALLED, QUEUE))
+    plain = replace(proof, named=())
+
+    before = out_of_process_note("INS-003", plain, ())
+    head, seen = "desde sus pasos. ", "Lo que sí vio:"
+    assert head + seen in before
+    assert out_of_process_note("INS-003", proof, ()) == before.replace(
+        seen, f"Su escenario nombra `instalacion`, que corre fuera del proceso. {seen}"
+    )
+    assert (
+        "Su escenario nombra `instalacion` y `cola`, que corren fuera del proceso."
+    ) in out_of_process_note("INS-003", several, ())
+
+
+NAMED = {0: "121", 1: "estudio-jorge"}
+
+
+@pytest.mark.parametrize(
+    ("facts", "outcome", "detail"),
+    [
+        (GherkinFacts(1, read=(0,)), "fuera_del_proceso", "cazado"),
+        (GherkinFacts(1, survived=(0,)), "pasa_con_otro_valor", ""),
+        (GherkinFacts(1, survived=(0,), shown=NAMED), "pasa_con_otro_valor", ""),
+        (GherkinFacts(2, read=(0,), survived=(1,)), "fuera_del_proceso", "cazado"),
+        (GherkinFacts(1, survived=(0,), unreceived=1), "pasa_con_otro_valor", ""),
+        (GherkinFacts(2, read=(1,), errors=(0,)), "fuera_del_proceso", "cazado"),
+        (GherkinFacts(0), "fuera_del_proceso", "sin_valores"),
+        (GherkinFacts(1, errors=(0,)), "fuera_del_proceso", "sin_valores"),
+        (GherkinFacts(2, survived=(0,), errors=(1,)), "pasa_con_otro_valor", ""),
+        (GherkinFacts(2, read=(0,), unsettled=(1,)), "fuera_del_proceso", "inestable"),
+        (GherkinFacts(2, survived=(0,), unsettled=(1,)), "fuera_del_proceso", "inestable"),
+        (
+            GherkinFacts(1, unread=(StepValue("son 121", "total", "121"),), survived=(0,)),
+            "ignora_el_valor",
+            "el Entonces «son 121» recibe «121» del escenario",
+        ),
+        (None, "fuera_del_proceso", "sin_valores"),
+    ],
+    ids=[
+        "IVA-001-compares",
+        "IVA-002-empty",
+        "IVA-003-an-input",
+        "IVA-004-both",
+        "IVA-005-a-negation",
+        "IVA-006-one-only-errs",
+        "IVA-007-no-values",
+        "only-errors",
+        "survives-and-errs",
+        "read-beside-an-unsettled",
+        "survived-beside-an-unsettled",
+        "a-value-never-read",
+        "no-impostor-of-the-gherkin",
+    ],
+)
+def test_the_scenarios_values_describe_a_test_that_leaves_and_never_refuse_it(
+    facts: GherkinFacts | None, outcome: str, detail: str
+) -> None:
+    """The seven measured in the review (§2.2): five good tests and an empty one, none refused."""
+    case = _left(WEB, other=(BEAT,))
+    proof = weighed_proof(_outcome(case), facts, case)
+
+    assert (proof.outcome, proof.detail) == (outcome, detail)
+    assert proof.fixable is (outcome == "ignora_el_valor")
+    if outcome != "ignora_el_valor":
+        assert (proof.left, proof.left_other) == ((WEB,), (BEAT,))
+
+
+def test_the_gherkin_weighs_it_and_only_what_it_weighed() -> None:
+    assert weighs_the_gherkin(InterfaceProof("fuera_del_proceso"))
+    assert not weighs_the_gherkin(InterfaceProof("pasa_con_otro_valor"))
+
+
+@pytest.mark.parametrize("outcome", ["a_traves", "sin_alterar"])
+def test_a_neighbour_keeps_its_result_and_names_what_it_passes_without(outcome: str) -> None:
+    """Text, not a veto: a call through a library leaves no trace, so an input survives too."""
+    proof = InterfaceProof(outcome, libraries=("typer",))  # type: ignore[arg-type]
+    facts = GherkinFacts(2, read=(0,), survived=(1,), shown=NAMED)
+
+    weighed = weighed_proof(proof, facts, _case())
+
+    assert weighed == replace(proof, values=ValuesSeen(survived=("estudio-jorge",)))
+    [note] = person_notes({"INS-002": weighed})
+    [before] = person_notes({"INS-002": proof})
+    assert note == (
+        f"{before} En INS-002, con otro valor en lugar de «estudio-jorge» sigue pasando: Lictor no "
+        "distingue una entrada o una negación de un valor que no se compara."
+    )
+    assert weighed_proof(proof, GherkinFacts(1, errors=(0,)), _case()) == proof
+
+
+HEAD = (
+    "Lictor no pudo comprobar INS-003: desde el Cuando y el Entonces su test abre conexiones o "
+    "lanza procesos (se conectó a 127.0.0.1:41233; lanzó `kubectl`) y no llama al código desde "
+    "sus pasos. Lo que sí vio: "
+)
+TAIL = (
+    " Lo que no vio: que lo que compara venga del código de este commit. Si este escenario puede "
+    "comprobarse llamando al código desde el paso, un test así lo prueba Lictor sin preguntarte."
+)
+SURVIVES = (
+    "Con otro valor en lugar de «estudio-jorge» sigue pasando: Lictor no distingue una entrada o "
+    "una negación de un valor que no se compara."
+)
+
+
+@pytest.mark.parametrize(
+    ("facts", "seen"),
+    [
+        (
+            GherkinFacts(1, read=(0,), shown=NAMED),
+            "pasa, y con otro valor en lugar de «121» falla por una aserción de su Entonces.",
+        ),
+        (
+            GherkinFacts(2, read=(0,), survived=(1,), shown=NAMED),
+            "pasa, y con otro valor en lugar de «121» falla por una aserción de su Entonces. "
+            f"{SURVIVES}",
+        ),
+        (
+            GherkinFacts(2, read=(0,), errors=(1,), shown=NAMED),
+            "pasa, y con otro valor en lugar de «121» falla por una aserción de su Entonces. Con "
+            "otro valor en lugar de «estudio-jorge» no sigue pasando, y tampoco lo caza una "
+            "aserción de su Entonces: falla de otro modo, o esa ejecución no dijo nada.",
+        ),
+        (GherkinFacts(2, survived=(1,), shown=NAMED), f"pasa. {SURVIVES} Léelo."),
+        (
+            GherkinFacts(1, read=(0,)),
+            "pasa, y con otro valor en lugar de alguno de los de su escenario falla por una "
+            "aserción de su Entonces.",
+        ),
+        (
+            GherkinFacts(0),
+            "pasa. El escenario no da ningún valor que Lictor pueda cambiar, o con otro valor su "
+            "test ni sigue pasando ni lo caza una aserción de su Entonces: nada dice qué compara. "
+            "Léelo.",
+        ),
+        (
+            GherkinFacts(2, survived=(0,), errors=(1,), shown=NAMED),
+            "pasa. Con otro valor en lugar de «121» sigue pasando: Lictor no distingue una entrada "
+            "o una negación de un valor que no se compara. Con otro valor en lugar de "
+            "«estudio-jorge» no sigue pasando, y tampoco lo caza una aserción de su Entonces: "
+            "falla de otro modo, o esa ejecución no dijo nada. Léelo.",
+        ),
+        (
+            GherkinFacts(1, read=(0,), unsettled=(1,), shown=NAMED),
+            "pasa, pero, sin cambiar nada, su test no acabó igual dos veces: lo que dijeron sus "
+            "ejecuciones no cuenta. Léelo.",
+        ),
+    ],
+    ids=[
+        "caught",
+        "one-survives",
+        "one-errs",
+        "all-survive",
+        "unnamed",
+        "no-values",
+        "one-survives-and-one-errs",
+        "unsettled",
+    ],
+)
+def test_the_person_reads_what_lictor_saw_and_what_it_didnt(facts: GherkinFacts, seen: str) -> None:
+    proof = weighed_proof(_outcome(_left(WEB, KUBECTL)), facts, None)
+
+    assert person_notes({"INS-003": proof}) == [f"{HEAD}{seen}{TAIL}"]
+
+
+def test_the_note_tells_another_thread_and_the_services_from_outside() -> None:
+    proof = _outcome(_left(WEB, KUBECTL, other=(BEAT,)))
+    unseen = " Lo que no vio: que lo que compara venga del código de este commit. "
+
+    note = out_of_process_note("INS-003", proof, ("instancia",))
+    assert (
+        f" Mientras corría el paso, otro hilo se conectó a 127.0.0.1:5432.{unseen}La aceptación "
+        "usa el servicio de fuera 'instancia', que Lictor no arranca. Si este escenario"
+    ) in note
+    [several] = person_notes({"INS-003": proof}, ("instancia", "buzon"))
+    assert (
+        "La aceptación usa los servicios de fuera 'instancia', 'buzon', que Lictor no arranca."
+    ) in several
+
+
+def test_each_test_that_leaves_has_a_note_of_its_own() -> None:
+    empty = weighed_proof(_outcome(_left(WEB)), GherkinFacts(1, survived=(0,)), None)
+    good = weighed_proof(_outcome(_left(WEB)), GherkinFacts(1, read=(0,)), None)
+
+    notes = person_notes({"B-001": empty, "A-001": good, "C-001": InterfaceProof("provocada")})
+
+    assert [note.split(":")[0].split()[-1] for note in notes[:2]] == ["A-001", "B-001"]
+    assert len(notes) == 3

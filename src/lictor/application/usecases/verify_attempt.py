@@ -17,6 +17,7 @@ from lictor.application.control_reports import (
     ControlEvidence,
     ControlRun,
     Judging,
+    Place,
     Readings,
     failure_reason,
     not_run,
@@ -29,7 +30,7 @@ from lictor.application.integrity import (
     IntegritySnapshot,
     describe_tampering,
 )
-from lictor.application.ports import ReportReaders, ServiceGate, Vcs, VerificationCommands
+from lictor.application.ports import ReportReaders, Vcs, VerificationCommands
 from lictor.application.refactor_scope import target_scope
 from lictor.application.run_files import (
     attempt_prefix,
@@ -65,6 +66,13 @@ from lictor.domain.errors import (
     DriverError,
     InternalLictorError,
     SpecError,
+)
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    Unanswered,
+    answering,
+    settle,
 )
 from lictor.domain.failure_sign import reached_sign
 from lictor.domain.generated import changed_generated
@@ -121,6 +129,7 @@ from lictor.domain.rules import (
     MapLink,
     acceptance_failure,
     also_ambiguous,
+    always_a_persons,
     ambiguous_with_sealed_driver,
     carved_out,
     collateral_greens,
@@ -145,7 +154,6 @@ from lictor.domain.services import (
     ServiceDown,
     ServiceUse,
     merge_uses,
-    service_unavailable,
 )
 from lictor.domain.verdicts import (
     Crashed,
@@ -156,9 +164,6 @@ from lictor.domain.verdicts import (
 from lictor.domain.waited_proof import WaitedRequest, waits_found
 
 RoleKind = Literal["implement", "driver", "refactor"]
-# The session of the clone, and why each control's service died while it ran, if one did.
-# The services of the clone, why each one died while a command ran, and the clone's turns.
-type _Services = tuple[ServiceGate, dict[str, str], CleanTurns]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -212,7 +217,13 @@ class VerifyAttemptRequest:
     # What the run's state says waits for a scenario, by the earlier verifications (ADR-0026):
     # this one's controls tell theirs again, and its collaterals some test waits for run again.
     person_waits: Sequence[WaitingTest] = ()
+    # What the last pause for a service Lictor doesn't start left, if it was over this attempt.
+    unanswered: Unanswered | None = None
     fixed: FixRecord | None = None  # set by VerifyAttempt for the tree its one fix left (S71)
+    attempt_tree: str = ""  # `tree` as it came, filled in by VerifyAttempt.execute
+    # The services Lictor doesn't start that answered an earlier session of this verification,
+    # filled in by VerifyAttempt too (0.39.0): only they can have been taken down by it.
+    heard: tuple[str, ...] = ()
     step_dir: Path | None = None  # filled in by VerifyAttempt.execute
     tree_dir: Path | None = None  # filled in by VerifyAttempt.execute
 
@@ -328,7 +339,7 @@ class VerifyAttempt:
         prefix = attempt_prefix(self.project_root, req.run_id, scenario, req.attempt)
         step = self._target(req).step if req.role == "refactor" else "verify"
         step_dir = new_step_dir(prefix.with_name(f"{prefix.name}-{step}"))
-        req = replace(req, step_dir=step_dir)
+        req = replace(req, step_dir=step_dir, attempt_tree=req.tree or "")
         result = self._verify(req, scenario)
         evidence = step_evidence(step_dir, self.project_root)
         return replace(result, evidence=evidence, reports=result.reports or evidence["path"])
@@ -358,7 +369,8 @@ class VerifyAttempt:
             return replace(self._fail(req, changed), services=result.services)
         collateral = collateral_greens(result.scenario_results, req.collateral_candidates, scenario)
         waits = merged_waits(req.person_waits, waits_found(result.controls))
-        proved, waited_uses = self._prove_waited(req, candidate, collateral, waits)
+        after = replace(req, heard=(*req.heard, *answering(result.services)))
+        proved, waited_uses = self._prove_waited(after, candidate, collateral, waits)
         # The second run's services are this verification's too, also when it rejects (0.38.3).
         result = replace(result, services=merge_uses(result.services, waited_uses))
         if isinstance(proved, VerifyResult):
@@ -399,7 +411,8 @@ class VerifyAttempt:
             # Each command starts from the commit (0.38.2): the base is taken before any service.
             turns = CleanTurns(self.vcs, clone)
             with self.environment.services(clone.tree, plan, self._step_dir(req)) as session:
-                result = self._run_commands(replace(req, tree_dir=clone.tree), session, turns)
+                place = Place(session, turns)
+                result = self._run_commands(replace(req, tree_dir=clone.tree), place)
         result = replace(
             result,
             controls=turns.told(result.controls),
@@ -408,7 +421,8 @@ class VerifyAttempt:
         if session.uses:
             result = replace(result, services=session.uses)
         if guard is None or guard.verify_and_restore():
-            return result
+            down = place.unjudged(result.failed_at, req.controls)
+            return result if down is None else self._unanswered(req, result, (down,))
         tampering = _Failure(
             "L0-estado",
             describe_tampering(guard.changes),
@@ -416,6 +430,22 @@ class VerifyAttempt:
             acceptance=result.acceptance,
         )
         return replace(self._fail(req, tampering), services=result.services)
+
+    def _unanswered(
+        self, req: VerifyAttemptRequest, result: VerifyResult, downs: Sequence[ServiceDown]
+    ) -> VerifyResult:
+        """What a verification tells when a service Lictor doesn't start kept a command from
+        being judged (0.39.0): a pause nobody pays, or the attempt's failure if it was already
+        paused for leaving that service silent."""
+        settled = settle(downs, req.attempt_tree, req.unanswered, req.heard)
+        found = _Failure(
+            EXTERNAL_SERVICE if isinstance(settled, ExternalPause) else ACCEPTANCE_ID,
+            downs[0].reason if isinstance(settled, ExternalPause) else settled,
+            controls=result.controls,
+            acceptance=result.acceptance,
+        )
+        pause = settled if isinstance(settled, ExternalPause) else None
+        return replace(self._fail(req, found), services=result.services, external_pause=pause)
 
     def _consumers(self, req: VerifyAttemptRequest) -> list[Consumer]:
         """The commands of the verification in their order, each with the services it needs."""
@@ -451,6 +481,9 @@ class VerifyAttempt:
                 waits=waits,
             )
         )
+        if outcome.downs:
+            silent = self._unanswered(req, VerifyResult(ok=False), outcome.downs)
+            return silent, outcome.services
         if outcome.failed_at is not None:
             failed = self._fail(req, _Failure(outcome.failed_at, outcome.reason))
             return failed, outcome.services
@@ -492,7 +525,8 @@ class VerifyAttempt:
         record = self._judge_fix(req, candidate, applied, record, fix_dir)
         if record.discarded is not None:
             return _with_fix(failed, record)
-        fixed = self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+        again = replace(req, tree=applied, heard=answering(failed.services))
+        fixed = self._verify_fixed(again, scenario, record, step_dir)
         # The first verification's services ran too, though the fixed one decides (0.38.3).
         return replace(fixed, services=merge_uses(failed.services, fixed.services))
 
@@ -647,22 +681,17 @@ class VerifyAttempt:
             },
         )
 
-    def _run_commands(
-        self, req: VerifyAttemptRequest, session: ServiceGate, turns: CleanTurns
-    ) -> VerifyResult:
+    def _run_commands(self, req: VerifyAttemptRequest, place: Place) -> VerifyResult:
         """Run the controls of a run, which are all the `attempt` ones, then the acceptance,
         each from the commit (0.38.2)."""
         entries: list[ControlEntry] = []
         readings = Readings()
         installed = self.environment.installed_plugins
-        died: dict[str, str] = {}
         for step in verification_steps(req.controls, req.controls, installed):
             # Before its path is looked at, or a service reset.
-            turns.before()
+            place.turns.before()
             ctrl_run = take_turn(
-                step,
-                readings,
-                lambda run: self._run_present_control(run, req, readings, (session, died, turns)),
+                step, readings, lambda run: self._run_present_control(run, req, readings, place)
             )
             entries.append(ctrl_run.entry)
             ctrl = step.control
@@ -675,7 +704,7 @@ class VerifyAttempt:
                 case Block(reason=reason, cases=cases):
                     failure = _Failure(
                         ctrl.id,
-                        _noted(failure_reason(step, ctrl_run.entry, reason), died.get(ctrl.id)),
+                        _noted(failure_reason(step, ctrl_run.entry, reason), place, ctrl.id),
                         label=f"{ctrl.level} ({ctrl.id})" if ctrl.level else ctrl.id,
                         cases=cases,
                         output=ctrl_run.output,
@@ -691,8 +720,8 @@ class VerifyAttempt:
                     REFACTOR_REGRESSION, regression_reason(regressions), controls=tuple(entries)
                 )
                 return self._fail(req, failure)
-        turns.before()
-        return self._run_acceptance(req, tuple(entries), (session, died, turns))
+        place.turns.before()
+        return self._run_acceptance(req, tuple(entries), place)
 
     def _fail(self, req: VerifyAttemptRequest, failure: _Failure) -> VerifyResult:
         """Condense the failure for the agent and keep it whole in the attempt's directory."""
@@ -753,7 +782,7 @@ class VerifyAttempt:
         generated = changed_generated(changes, req.paths_generated)
         rejected.update(generated)
         harness = HarnessRoutes(req.harness_roots, req.harness_named)
-        rejected.update(harness.configures(changed_files))
+        rejected.update(always_a_persons(changed_files, harness))
         carved = carved_out(req.paths_writable, req.paths_protected)
         forbidden: list[str] = [
             f
@@ -863,7 +892,7 @@ class VerifyAttempt:
         return VerifyResult(ok=True)
 
     def _run_present_control(
-        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings, services: _Services
+        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings, place: Place
     ) -> ControlRun:
         """Skip a control whose path neither HEAD nor the candidate has; fail one removed.
 
@@ -873,7 +902,7 @@ class VerifyAttempt:
         if step.missing is not None:
             return not_run(step, Skipped(plugin_skip_reason(step.missing)), readings)
         if ctrl.when_exists is None:
-            return self._run_single_control(step, req, readings, services)
+            return self._run_single_control(step, req, readings, place)
         in_tree = os.path.lexists(self._tree_dir(req) / ctrl.when_exists)
         deleted = [change.path for change in self.vcs.changes(self._tree(req)) if change.is_deleted]
         status = control_path_status(ctrl.when_exists, in_tree=in_tree, deleted=deleted)
@@ -886,17 +915,16 @@ class VerifyAttempt:
                 f"el control {ctrl.id} ya no puede ejecutarse"
             )
             return not_run(step, NotExecuted(reason), readings)
-        return self._run_single_control(step, req, readings, services)
+        return self._run_single_control(step, req, readings, place)
 
     def _run_single_control(
-        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings, services: _Services
+        self, step: RunStep, req: VerifyAttemptRequest, readings: Readings, place: Place
     ) -> ControlRun:
         """Run a control with the services it needs: one that isn't there leaves it unrun, with
         why; one that died while it ran is noted beside its failure."""
         step_dir = self._step_dir(req)
-        session, died, turns = services
         ctrl = step.control
-        told = served(step, session, readings)
+        told = served(step, place, readings)
         if isinstance(told, ControlRun):
             return told
 
@@ -911,18 +939,16 @@ class VerifyAttempt:
             command: Sequence[str], timeout_s: int
         ) -> tuple[CommandOutput, tuple[str, ...]]:
             # Lictor's own restore, outside the window of the untrusted command.
-            turns.before()
+            place.turns.before()
             snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
             output = self._run_project_command(command, req, timeout_s, told)
             snapshot.verify_and_restore()
-            turns.ran(ctrl.id)
+            place.turns.ran(ctrl.id)
             return output, tuple(snapshot.changes)
 
         judging = Judging(self.readers, req.api, waits=req.waits)
         ran = run_control(step, judging, evidence_of, execute, readings)
-        dead = session.after(ctrl.id)
-        if dead is not None:
-            died[ctrl.id] = dead.reason
+        place.after(ctrl.id)
         return ran
 
     def _acceptance_output(
@@ -930,34 +956,32 @@ class VerifyAttempt:
         req: VerifyAttemptRequest,
         cmd_tokens: list[str],
         told: Mapping[str, str],
-        services: _Services,
-    ) -> tuple[CommandOutput, tuple[str, ...] | None, str | None]:
-        """Run the acceptance with its services' environment: its output, what it changed if it
-        tampered, and why a service it needs died while it ran, if one did."""
-        session, _, turns = services
-        turns.before()
+        place: Place,
+    ) -> tuple[CommandOutput, tuple[str, ...] | None]:
+        """Run the acceptance with its services' environment: its output, and what it changed if
+        it tampered. The place keeps what became of a service it needs."""
+        place.turns.before()
         snapshot = IntegritySnapshot(self.project_root / ".lictor", self.project_root, self.vcs)
         cmd_out = self.environment.run(
             cmd_tokens, self._tree_dir(req), req.acceptance_timeout_s, {**ACCEPTANCE_ENV, **told}
         )
         changes = None if snapshot.verify_and_restore() else tuple(snapshot.changes)
-        turns.ran(ACCEPTANCE_ID)
-        dead = session.after(ACCEPTANCE_ID)
-        return cmd_out, changes, dead.reason if dead is not None else None
+        place.turns.ran(ACCEPTANCE_ID)
+        place.after(ACCEPTANCE_ID)
+        return cmd_out, changes
 
     def _run_acceptance(
-        self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...], services: _Services
+        self, req: VerifyAttemptRequest, controls: tuple[ControlEntry, ...], place: Place
     ) -> VerifyResult:
         step_dir = self._step_dir(req)
         out_file = step_dir / "acceptance.xml"
         log_file = step_dir / "acceptance.log"
         cmd_tokens = fill_report_paths([(req.acceptance_run, out_file)])
 
-        told = services[0].before(ACCEPTANCE_ID)
-        if isinstance(told, ServiceDown):
-            reason = service_unavailable(ACCEPTANCE_ID, told.service, told.reason)
-            return self._fail(req, _Failure("acceptance", reason, controls=controls))
-        cmd_out, changes, died = self._acceptance_output(req, cmd_tokens, told, services)
+        told = place.before(ACCEPTANCE_ID)
+        if isinstance(told, str):
+            return self._fail(req, _Failure("acceptance", told, controls=controls))
+        cmd_out, changes = self._acceptance_output(req, cmd_tokens, told, place)
         save_output(log_file, cmd_tokens, cmd_out)
         execution = Execution.of(cmd_out, req.acceptance_timeout_s)
         ran = Ran(tuple(cmd_tokens), execution, relative_to_project(log_file, self.project_root))
@@ -979,7 +1003,7 @@ class VerifyAttempt:
                 req,
                 _Failure(
                     "acceptance",
-                    _noted(describe_crash(trusted.reason, output), died),
+                    _noted(describe_crash(trusted.reason, output), place),
                     cases=report_cases(junit),
                     output=output,
                     controls=controls,
@@ -998,7 +1022,7 @@ class VerifyAttempt:
                 req,
                 _Failure(
                     "acceptance",
-                    _noted(reason, died),
+                    _noted(reason, place),
                     cases=trusted.cases,
                     output=output,
                     controls=controls,
@@ -1018,7 +1042,7 @@ class VerifyAttempt:
                 req,
                 _Failure(
                     "acceptance",
-                    _noted(reason, died),
+                    _noted(reason, place),
                     cases=relevant_cases,
                     all_cases=trusted.cases,
                     output=output,
@@ -1051,9 +1075,10 @@ def _target_case(
     return target, mapped.get(target)
 
 
-def _noted(reason: str, died: str | None) -> str:
+def _noted(reason: str, place: Place, order: str = ACCEPTANCE_ID) -> str:
     """A failure's reason, with the service that died while its command ran: the result may be
     that (D7 of the review: in an attempt the command still gives its result)."""
+    died = place.died.get(order)
     return f"{reason}\n{died}" if died else reason
 
 

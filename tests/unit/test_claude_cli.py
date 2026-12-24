@@ -22,6 +22,7 @@ import pytest
 from lictor.adapters.agents.claude_cli import _OUTLIVES_THE_CALL, ClaudeCLI, context_tokens
 from lictor.adapters.agents.claude_harness import context_window, split_init
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
+from lictor.adapters.agents.claude_remedies import SKILLS, WHERE
 from lictor.adapters.runner.fake import FakeRunner
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import Executor
@@ -38,6 +39,9 @@ from lictor.domain.model import (
     AgentTask,
     CommandOutput,
     ConflictDeclaration,
+    DecidedDeclaration,
+    Decision,
+    HarnessDeclaration,
     HookRuns,
     McpServer,
     PermissionDenial,
@@ -121,6 +125,14 @@ class TestClaudeCLIHealth:
         assert cli.harness_named({"CLAUDE.md"}, files.get).imports == ("docs/reglas.md",)
         assert cli.harness_local() == LOCAL_PATTERNS
         assert ".claude/settings.local.json" in cli.harness_local()
+        assert runner.calls == []
+
+    def test_tells_how_the_person_leaves_out_what_a_call_declared(self) -> None:
+        """0.39.0, D2: in the person's settings; the CLI isn't called."""
+        cli, runner = _cli()
+
+        assert cli.harness_remedies(HarnessDeclaration(skills=("demo",))) == (SKILLS, WHERE)
+        assert cli.harness_remedies(HarnessDeclaration()) == ()
         assert runner.calls == []
 
     def test_health_success(self) -> None:
@@ -400,6 +412,21 @@ class TestClaudeCLIRun:
             scenarios=("IVA-003",),
             reason="IVA al 50%",
         )
+
+    def test_what_the_agent_decided_is_read_beside_a_conflict(self, tmp_path: Path) -> None:
+        """0.39.0: each mark on its line, and neither changes the call's status."""
+        answer = (
+            'LICTOR: DECIDED {"decisions": [{"what": "redondeo", "where": "src/iva.py"}]}\n'
+            'LICTOR: SPEC_CONFLICT {"rules": ["A", "B"]}'
+        )
+
+        both = _run(tmp_path, _stream(_result(result=answer)))
+        none = _run(tmp_path, _stream(_result(result="Hecho.")))
+
+        assert (both.status, none.status, none.decided) == ("ok", "ok", None)
+        assert both.decided == DecidedDeclaration((Decision("redondeo", "src/iva.py"),))
+        assert both.conflict is not None
+        assert both.conflict.rules == ("A", "B")
 
     def test_a_declaration_in_backticks_is_read(self, tmp_path: Path) -> None:
         conflict_msg = 'Fin.\n`LICTOR: SPEC_CONFLICT {"rules": ["A", "B"]}`'

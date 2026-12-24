@@ -261,3 +261,91 @@ attempt that changed `lictor.json` where the profile doesn't protect it would ha
 committed). No text of Lictor tells anyone to write the key or to commit it. What such a
 green is worth is the delegation's, not Lictor's proof, and the report says so. The conflict's
 decision (`--conflict`) stays out, as in 0.38.1.
+
+## Amendment for 0.39.0 (2026-12-24): no attempt changes `lictor.json`
+
+It replaces what «What this doesn't settle» of the amendment for 0.38.2 says of the next run: no
+attempt can commit a change to `lictor.json`, in any profile
+([ADR-0020](ADR-0020-perfil-generico-y-nivel-de-prueba.md), amendment for 0.39.0), so a run
+started from a run's commits, inside its worktree or after the integration, doesn't find there an
+`assertion.unattended` an attempt wrote. What stays is the limit that isn't Lictor's to close: it
+can't know who wrote a commit made outside a run, and one an agent makes in the person's checkout
+allows as much as the person's.
+
+## Amendment for 0.39.0 (2026-12-24): the implementer's retry repairs its attempt after a gate that ran nothing of it
+
+Point 7 gave the driver's retry a copy of its attempt; the implementer's kept starting from HEAD.
+In a real project two attempts of 67 and 34 turns were rejected at `L0-supresiones` for one
+comment each, and doing them again cost 3.78 $ and 3.50 $ of the phase's 58.82 $.
+
+**What it amends.** Point 7 holds for the implementer too, with a narrower rule.
+
+1. **A closed list of gates keeps the attempt**: `L0-supresiones` and `L0-rutas`. Both judge the
+   tree by reading it, and the agent has no command that checks them before it ends. Any other
+   gate, one added later included, starts from HEAD until someone decides otherwise. The driver's
+   rule is the opposite, a list of what doesn't keep it, because its whole attempt is judged by
+   the red check.
+2. **Not after a control or the acceptance.** They ran the tree, and the agent had the command to
+   know: an attempt that didn't converge may have the wrong approach, and starting from it ties
+   the next one to it. The journal measures what repairs cost (`agent.started`, `repairs`), and
+   that decides whether the rule grows. The same holds when the profile's fix ran before the gate
+   (S71): the attempt's code had run by then. After `L0-estado` or `L0-entorno` the tree isn't
+   trusted, as in point 7.
+3. **What `L0-rutas` discarded leaves the base for real**: those paths go back to HEAD. The rule
+   that stops the run when an attempt insists on a path only a person may change keeps its
+   meaning: a base that kept them would turn inertia into insistence.
+4. **A repair that changed nothing isn't repaired.** A tree that, without what was discarded, is
+   HEAD's or the one its copy started from is not handed over again: the next attempt starts from
+   HEAD and hears why.
+5. **No verdict changes.** What the repair leaves is read against HEAD and passes every gate, the
+   clean clone, the controls and the acceptance. The rejected attempt stays spent, and the
+   repair is the next one, with its number.
+6. **Only the implementer.** The refactor and the consolidation keep ADR-0010's rules.
+
+**Why it lowers no defence.** «Every attempt starts from HEAD» kept an attempt from inheriting
+edits nobody judged. Now it may inherit them after two gates that ran none of them, and the tree
+that results is judged whole and from scratch: what changes is where the copy comes from, not
+what is accepted.
+
+## Amendment for 0.39.0 (2026-12-24): `entry_point`, and every cause of a test in one rejection
+
+[ADR-0029](ADR-0029-entry-points.md) adds a verdict to a fresh driver's test: `entry_point`, when
+a step names an entry point and goes in beneath it.
+
+**What it amends.**
+
+1. **It is the driver's to fix**, as `red_rule`: the rejection says the step, its line and the
+   call. No constant or altered result is involved, so nothing of the oracle is told by it.
+2. **A test is told every cause it has to fix.** Until now it kept one, the first of the table, and
+   the next came with the next attempt. Now the entry points are observed before the stubs'
+   impostors, those still run, and the rejection joins both: first the cause that stands, then the
+   others. The verdict in the journal is still one per test, by the same table.
+3. **What no retry can prove yields to what one can fix.** A reopened test that passes with a
+   fresh driver waits for a person (`respecified`), unless it goes in beneath its point: then it
+   is rejected, and nobody is asked to assert a test that is to be written again.
+4. **At the pause and in `register`**, a new test beneath its point is `invalid`, whatever the
+   interface proved: a person doesn't assert it, the test is corrected.
+
+**Why it lowers no defence.** Every test rejected before is still rejected. A test the interface
+saw no call of goes to a person only when it was seen entering through the point its scenario
+names (ADR-0011, amendment for 0.39.0); any other is still the driver's.
+
+## Amendment for 0.39.0 (2026-12-24): what only a terminal asserts
+
+**Context.** The amendment for 0.38.2 lets a commit delegate the assertion. A test that passes with
+other values of its scenario (`pasa_con_otro_valor`, [ADR-0031](ADR-0031-external-services.md)) may
+compare nothing at all, and only reading it tells.
+
+**Decision.** That kind (`TERMINAL_ONLY`) is asserted only by an answer at a terminal. The question
+puts the fact before what is asserted. Three places refuse it on their own, so that no path skips it:
+
+1. **The command.** With the option it asserts the rest and leaves these, each said. If nothing is
+   left to assert it exits with 10, writes nothing and the pause goes on: an empty decision would be
+   one nobody gave. If the rest closes the pause, the text says that the next run in the worktree
+   will ask. `lictor register` registers the rest and exits with 10.
+2. **The graph.** A decision without a terminal that names one is no decision, whether it comes from
+   the resume or from the journal, and `commit_assertions` commits nothing for it.
+3. **The commit.** `commit_asserted` raises `UnattendedAssertionError`.
+
+**Why it lowers no defence.** The two confirmations of 0.38.1 and 0.38.2 keep their tables. This only
+takes a kind of test out of the second.

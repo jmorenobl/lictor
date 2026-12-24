@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Final, Literal, get_args
 
+from lictor.domain.departures import parse_departures
+from lictor.domain.entry_points import EntryFacts, parse_entered, parse_states
 from lictor.domain.errors import SpecError
 
 _TAG_PATTERN = re.compile(r"^@[A-Z][A-Z0-9]*-[0-9]+$")
@@ -316,6 +318,23 @@ class OpenDeclaration:
 
 
 @dataclass(frozen=True)
+class Decision:
+    """Something an agent chose where the specification is silent; `where`, a relative path."""
+
+    what: str
+    where: str = ""
+
+
+@dataclass(frozen=True)
+class DecidedDeclaration:
+    """What an agent wrote after `LICTOR: DECIDED`: `domain/declared_decisions.py` reads it.
+    `malformed`: the line, or an entry of it, didn't have the shape asked for."""
+
+    decisions: tuple[Decision, ...] = ()
+    malformed: bool = False
+
+
+@dataclass(frozen=True)
 class HarnessPlugin:
     """A plugin the harness loaded, without its path: that holds the person's home."""
 
@@ -402,6 +421,7 @@ class AgentResult:
     cli_version: str = ""  # as the backend reported it when the call started
     bash_commands: tuple[str, ...] = ()  # what the agent gave Bash, in order, refused or not
     declared_open: OpenDeclaration | None = None  # the last `LICTOR: OPEN` its answer wrote
+    decided: DecidedDeclaration | None = None  # the last `LICTOR: DECIDED` its answer wrote
     # What the person's harness declared when the call started (0.37.0); None: nothing declared.
     harness: HarnessDeclaration | None = None
     # The subagents' model calls, by model, apart from `turns`: no limit of Lictor's counts them.
@@ -506,6 +526,14 @@ INTERFACE_ALTERED_NONE_PROPERTY = "lictor.interface.altered_none"
 INTERFACE_VIA_PROPERTY = "lictor.interface.via"
 INTERFACE_HANDED_PROPERTY = "lictor.interface.handed"
 INTERFACE_ENTRY_PROPERTY = "lictor.interface.entry"  # by step: the libraries, comma-separated
+# What the control run saw of the declared entry points (ADR-0029): the entries, `index:kind:id`;
+# the index of the last step that began, -1 if none; and each point's state, `id:state`.
+INTERFACE_ENTERED_PROPERTY = "lictor.interface.entered"
+INTERFACE_LAST_STEP_PROPERTY = "lictor.interface.last_step"
+INTERFACE_ENTRIES_PROPERTY = "lictor.interface.entries"
+# What the control run's steps opened or launched, as JSON: from their own thread, and from others.
+INTERFACE_LEFT_PROPERTY = "lictor.interface.left"
+INTERFACE_LEFT_OTHER_PROPERTY = "lictor.interface.left_other"
 SCENARIO_PROPERTY = "lictor.scenario"  # tags of the Gherkin scenario the test executed
 FEATURE_PROPERTY = "lictor.feature"  # its feature file, relative to the project
 STEP_PROPERTY = "lictor.step"  # the kind of Gherkin step the failure was raised in
@@ -517,6 +545,7 @@ INTERFACE_SWALLOWED_AT_PROPERTY = "lictor.interface.swallowed_at"
 INTERFACE_TRACE_PROPERTY = "lictor.interface.trace"
 GHERKIN_VALUES_PROPERTY = "lictor.gherkin.values"  # the values the Then steps got from the Gherkin
 GHERKIN_ALTERABLE_PROPERTY = "lictor.gherkin.alterable"  # which of them could be changed
+GHERKIN_SHOWN_PROPERTY = "lictor.gherkin.shown"  # JSON: [step, parameter, value] of each such
 GHERKIN_UNREAD_PROPERTY = "lictor.gherkin.unread"  # JSON: [step, parameter, value] of each unread
 GHERKIN_UNRECEIVED_PROPERTY = "lictor.gherkin.unreceived"  # extracted, not taken by the step
 GHERKIN_ALTERED_PROPERTY = "lictor.gherkin.altered"  # "1" if the run changed the value it was told
@@ -597,7 +626,7 @@ def statements_from_text(value: str) -> tuple[Statement, ...]:
 @dataclass(frozen=True)
 class StepValue:
     """A value of the Gherkin a step got: the step, its parameter, the value (as a Then's that it
-    never reads, or a Given's that reaches no call to the interface)."""
+    never reads or that can be changed, or a Given's that reaches no call to the interface)."""
 
     step: str
     parameter: str
@@ -692,6 +721,11 @@ def undefined_steps_from_text(text: str) -> tuple[UndefinedStep, ...]:
     return tuple(step for step in map(_undefined_step, raw) if step is not None)
 
 
+def _step_index(text: str) -> int:
+    """The index of a step, from 0; -1 if there is none or it can't be read."""
+    return int(text) if text.isascii() and text.isdigit() else -1
+
+
 class _Reported[T]:
     """What a plugin reported of a test case under one name, read as one kind of value."""
 
@@ -716,6 +750,9 @@ class TestCaseResult:
     skip_type: str | None = None
     # How long the case took, as its report says; absent, unreadable or negative is None, never 0.
     seconds: float | None = None
+    # The services Lictor had started for the run, by the port it gave each (ADR-0031): Lictor's
+    # word, never the report's.
+    services: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def failure_kind(self) -> str:
@@ -805,11 +842,35 @@ class TestCaseResult:
     #: Each call of the driver's to the interface, in a run that traced them.
     interface_trace = _Reported(INTERFACE_TRACE_PROPERTY, _entries)
 
+    #: The entry points the driver called, with the step it called each one from (ADR-0029).
+    interface_entered = _Reported(INTERFACE_ENTERED_PROPERTY, parse_entered)
+
+    #: The index of the last step that began, from 0: -1 if none did or the plugin didn't say.
+    interface_last_step = _Reported(INTERFACE_LAST_STEP_PROPERTY, _step_index)
+
+    #: What became of the call of each entry point the plugin was told, by its id.
+    interface_entry_states = _Reported(INTERFACE_ENTRIES_PROPERTY, parse_states)
+
+    #: The connections the steps opened and the processes they launched from their own thread.
+    interface_left = _Reported(INTERFACE_LEFT_PROPERTY, parse_departures)
+
+    #: The same of any other thread while a step ran: it may be nobody's.
+    interface_left_other = _Reported(INTERFACE_LEFT_OTHER_PROPERTY, parse_departures)
+
+    def entry_facts(self) -> EntryFacts | None:
+        """What a run that observed the entry points saw of this test; None if none did."""
+        if INTERFACE_LAST_STEP_PROPERTY not in self.properties:
+            return None
+        return EntryFacts(self.interface_entered, self.interface_last_step)
+
     #: How many values the Then steps received from the Gherkin, as its impostor counted.
     gherkin_values = _Reported(GHERKIN_VALUES_PROPERTY, _count)
 
     #: The numbers of those values the impostor of the Gherkin can change.
     gherkin_alterable = _Reported(GHERKIN_ALTERABLE_PROPERTY, _numbers)
+
+    #: Those values, in the same order, as the control told them: none if the plugin didn't.
+    gherkin_shown = _Reported(GHERKIN_SHOWN_PROPERTY, _step_values)
 
     #: The values a Then received from the Gherkin and its code never reads.
     gherkin_unread = _Reported(GHERKIN_UNREAD_PROPERTY, _step_values)

@@ -40,6 +40,8 @@ class CommitGreenRequest:
     collateral: Sequence[str] = ()
     # The collaterals that were in quarantine, with the reason they went there (S70).
     released: Mapping[str, str] = field(default_factory=dict)
+    # The services Lictor doesn't start its verification used (ADR-0031): told with each green.
+    external: Sequence[str] = ()
     fixed: Sequence[str] = ()  # the controls whose fix Lictor applied to the attempt (S71)
     # The run's base: where it started, or where it left `api.base` (`base_ref`). What the
     # implementation rewrote that was there before it is told (0.32.0); without it, nothing.
@@ -159,12 +161,13 @@ class CommitGreen:
     def _green(
         self, request: CommitGreenRequest, commit: str, tree: str, sid: str, data: dict[str, object]
     ) -> None:
+        external = {"external": list(request.external)} if request.external else {}
         self.event_log.append(
             new_event(
                 self.clock,
                 "lictor.scenario.green.v1",
                 request.run_id,
                 scenario_id=sid,
-                data={"commit": commit, "tree": tree, **data},
+                data={"commit": commit, "tree": tree, **data, **external},
             )
         )

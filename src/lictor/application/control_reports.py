@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import assert_never
 
+from lictor.application.clean_turns import CleanTurns
 from lictor.application.ports import ReportReader, ReportReaders, ServiceGate
 from lictor.application.run_files import (
     fill_report_paths,
@@ -27,6 +28,8 @@ from lictor.application.run_files import (
 from lictor.domain.api import ApiBase, compare_api
 from lictor.domain.controls import (
     CommandControl,
+    Control,
+    ReaderControl,
     ReadStep,
     RunStep,
     Step,
@@ -231,16 +234,50 @@ def not_run(step: RunStep, outcome: Skipped | NotExecuted, readings: Readings) -
     return ControlRun(CommandEntry(step.control, outcome))
 
 
-def served(
-    step: RunStep, session: ServiceGate, readings: Readings
-) -> Mapping[str, str] | ControlRun:
+@dataclass(frozen=True)
+class Place:
+    """Where the commands of a verification run: the services they need, the clone each of them
+    starts from, and what each command found of a service that wasn't there."""
+
+    session: ServiceGate
+    turns: CleanTurns
+    # Why a service each command needed died while it ran, by the command's id.
+    died: dict[str, str] = field(default_factory=dict)
+    # The service Lictor doesn't start that didn't answer, before or after each command (0.39.0).
+    silent: dict[str, ServiceDown] = field(default_factory=dict)
+
+    def before(self, order: str) -> Mapping[str, str] | str:
+        """The environment its services give a command, or why it can't run."""
+        told = self.session.before(order)
+        if not isinstance(told, ServiceDown):
+            return told
+        self._silence(order, told)
+        return service_unavailable(order, told.service, told.reason)
+
+    def after(self, order: str) -> None:
+        """The command ended: keep what became of its services meanwhile."""
+        down = self.session.after(order)
+        if down is not None:
+            self.died[order] = down.reason
+            self._silence(order, down)
+
+    def _silence(self, order: str, down: ServiceDown) -> None:
+        if down.external:
+            self.silent[order] = down
+
+    def unjudged(self, failed_at: str | None, controls: Sequence[Control]) -> ServiceDown | None:
+        """The service Lictor doesn't start to blame for a command that failed or didn't run: its
+        own, or for a reader, that of the control it reads. None if the failure is its own."""
+        reads = {c.id: c.reads for c in controls if isinstance(c, ReaderControl)}
+        order = failed_at or ""
+        return self.silent.get(reads.get(order, order))
+
+
+def served(step: RunStep, place: Place, readings: Readings) -> Mapping[str, str] | ControlRun:
     """The environment the services of `step`'s control give it; or the control unrun, with
     why, if one of them isn't there (0.38.1)."""
-    told = session.before(step.control.id)
-    if isinstance(told, ServiceDown):
-        reason = service_unavailable(step.control.id, told.service, told.reason)
-        return not_run(step, NotExecuted(reason), readings)
-    return told
+    told = place.before(step.control.id)
+    return not_run(step, NotExecuted(told), readings) if isinstance(told, str) else told
 
 
 def run_control(

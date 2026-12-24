@@ -8,6 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from lictor.application.decisions_report import TITLE as DECISIONS_TITLE
+from lictor.application.decisions_report import decision_lines
+from lictor.application.entry_report import UNMOVED_TITLE, EntryReport
 from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
 from lictor.application.person_tests_report import PersonTestsReport
 from lictor.application.ports import EventLog, TextSearch
@@ -21,11 +24,14 @@ from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
     UNATTENDED_NOTE,
     AssertionDecision,
+    asserted_by_note,
     asserted_how,
     how_note,
     unattended_line,
     unattended_start,
+    uncalled_note,
 )
+from lictor.domain.attempt_repair import RepairsTold
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
     RELEASED_STUBS_NOTE,
@@ -52,6 +58,7 @@ from lictor.domain.consolidation import (
 )
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
+from lictor.domain.declared_decisions import AcceptedDecisions
 from lictor.domain.driver_measures import (
     PROBE_BATCHES,
     PROBE_CROWDED,
@@ -65,12 +72,12 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
-from lictor.domain.driver_verdict import RED
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Budgets, Durations
+from lictor.domain.external_service import greens_with_external
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.green_origin import GreenOrigin
-from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport
+from lictor.domain.harness_record import HARNESS_TITLE, HarnessReport, denial_lines
 from lictor.domain.model import Event, JournalDamage, role_text
 from lictor.domain.model_spend import UNKNOWN_MODEL, SpendByModel
 from lictor.domain.open_findings import (
@@ -146,6 +153,7 @@ from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
 from lictor.domain.services import services_report, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.start_context import START_CONTEXT_CHECK, start_context, start_context_lines
 from lictor.domain.structure import describe_structure
 from lictor.domain.stub_proof import unchecked_note
 from lictor.domain.turns import Turns, TurnsCall
@@ -156,6 +164,7 @@ from lictor.domain.unexecuted import (
     unexecuted_from_record,
     unexecuted_lines,
 )
+from lictor.domain.unmoved_tests import red_only
 
 _MS_PER_SECOND: Final[int] = 1000
 _SHORT_SHA: Final[int] = 12
@@ -275,6 +284,11 @@ def _verification_of(
 def _verified_outcome(data: Mapping[str, Any]) -> str:
     """A verification's cell in the attempts table: green, or where it failed."""
     return "verde" if data.get("ok") else str(data.get("failed_at") or "falló")
+
+
+def _on_agent_started(ev: Event, info: dict[str, Any]) -> None:
+    """Only what the attempt repairs, for its line (0.39.0)."""
+    info["repairs"].started(ev.scenarioid, ev.data)
 
 
 def _error_cell(data: Mapping[str, Any]) -> str:
@@ -1065,6 +1079,26 @@ def _unattended_section(lines: Sequence[str]) -> list[str]:
     return ["", "## Afirmados sin terminal (lo permite `lictor.json`)", *lines, UNATTENDED_NOTE]
 
 
+def _external_summary(info: Mapping[str, Any]) -> list[str]:
+    """What the greens verified with a service Lictor didn't start are worth (0.39.0, ADR-0031):
+    what a green can be trusted for goes on here; nothing without one."""
+    greens, asserted = info["external_greens"], info["external_asserted"]
+    told = [name for names in (*greens.values(), *asserted.values()) for name in names]
+    if not told:
+        return []
+    services = list(dict.fromkeys(told))
+    return [
+        f"- **Servicios de fuera**: {greens_with_external(len(greens), len(asserted), services)}"
+    ]
+
+
+def _note_external(told: dict[str, list[str]], event: Event) -> None:
+    """Keep the services Lictor didn't start a scenario's registration names, if any."""
+    names = event.data.get("external")
+    if event.scenarioid and isinstance(names, list):
+        told[event.scenarioid] = [str(name) for name in names]
+
+
 def _unattended_summary(info: Mapping[str, Any]) -> list[str]:
     """How many greens were asserted without a terminal, and how many in this run (0.38.2)."""
     total, now = len(info["unattended"]), info["unattended_now"]
@@ -1072,6 +1106,14 @@ def _unattended_summary(info: Mapping[str, Any]) -> list[str]:
         return []
     within = f" ({now} en esta ejecución)" if now else ""
     return [f"- **Afirmados sin terminal**: {total}{within}: nadie respondió a la pregunta"]
+
+
+def _uncalled_summary(info: Mapping[str, Any]) -> list[str]:
+    """The greens this run asserted whose test calls no code from its steps (0.39.0, O9)."""
+    told = uncalled_note(info["asserted_kinds"])
+    if told is None:
+        return []
+    return [f"- **Afirmados sin que su test llame al código desde sus pasos**: {told}"]
 
 
 def _asserted_within(green: Mapping[str, Any]) -> str:
@@ -1117,11 +1159,15 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         *_lone_catch_lines(info),
         *_crowded_lines(info["driver_measures"], info["probe_crowded"]),
         "",
+        f"## {UNMOVED_TITLE}",
+        *info["entries"].unmoved_lines(_greens(info)),
+        "",
         "## Datos de un Dado que no llegan al código",
         *_unused_given_lines(info),
         "",
         "## Interfaz que creó el driver",
         *_driver_names_lines(info["driver_names"]),
+        *info["entries"].sections(_greens(info), info["decisions"].driver),
     ]
 
 
@@ -1160,18 +1206,6 @@ def _ran(info: Mapping[str, Any]) -> _Ran:
         stubs=stubs,
         constants=stubs or any(m.declared is not None for m in measures),
         given=any(m.given is not None for m in measures),
-    )
-
-
-def _red_only(data: Mapping[str, Any]) -> list[str]:
-    """The tests a seal accepted by their red alone: the driver created no stub (E2)."""
-    scenarios = data.get("scenarios")
-    if data.get("stub_impostors") != 0 or not isinstance(scenarios, Mapping):
-        return []
-    return sorted(
-        str(sid)
-        for sid, judged in scenarios.items()
-        if judged == {"verdict": "accepted", "kind": RED}
     )
 
 
@@ -1235,7 +1269,7 @@ def _lone_catch_lines(info: Mapping[str, Any]) -> list[str]:
     """The tests one value alone proved: one constant, in the last red check that ran the stubs
     (S50), or the code there was, when the driver created none (E2)."""
     if not _ran(info).stubs:
-        return _red_only_lines(info["red_only"])
+        return _red_only_lines(info["red_only"], info["entries"])
     stubs = _last_measured(_sealed_measures(info), lambda measures: measures.stubs)
     lone = lone_catches(stubs or {})
     if not lone:
@@ -1247,11 +1281,19 @@ def _lone_catch_lines(info: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _red_only_lines(red_only: Sequence[str]) -> list[str]:
-    """The tests only their red proved, or that nothing measured it."""
-    if not red_only:
+def _red_only_lines(accepted: Sequence[str], entries: EntryReport) -> list[str]:
+    """The tests only their red proved, each with its entry point if the project declares any
+    (0.39.0), or that nothing measured it."""
+    if not accepted:
         return ["- *Sin medir: los impostores de los stubs no corrieron.*"]
-    return [_RED_ONLY_NOTE, "", *(f"- **{sid}**: solo con el código que había" for sid in red_only)]
+    return [
+        _RED_ONLY_NOTE,
+        "",
+        *(
+            f"- **{sid}**: solo con el código que había{entries.entry_note(sid)}"
+            for sid in accepted
+        ),
+    ]
 
 
 def _crowded_lines(
@@ -1767,10 +1809,16 @@ class BuildReport:
             "reopened": [],
             "reregistered": [],
             "by_hand": [],
+            # The services Lictor doesn't start this run's greens and assertions were verified
+            # with (0.39.0), by scenario.
+            "external_greens": {},
+            "external_asserted": {},
             # The greens asserted without a terminal (0.38.2), told apart from those answered at
             # a terminal; how many of them this run asserted; and the start that allowed it.
             "unattended": [],
             "unattended_now": 0,
+            # Why Lictor couldn't prove each green this run asserted, by scenario (0.39.0).
+            "asserted_kinds": {},
             "unattended_start": "",
             "collateral": [],
             "already_met": [],
@@ -1787,8 +1835,14 @@ class BuildReport:
             "pyramid": None,
             "turns": Turns(),
             "harness": HarnessReport(),
+            # What each call's context held before the agent worked (0.39.0).
+            "start_context": start_context(events[0].runid or "" if events else "", events),
             # Every conflict the calls declared, and what became of each (N1).
             "conflicts": DeclaredConflicts(),
+            # What the agents decided where the specification is silent (0.39.0).
+            "decisions": AcceptedDecisions(),
+            # Where each scenario goes in, and what no constant moved (0.39.0).
+            "entries": EntryReport(),
             # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
             "held": HeldScenarios(),
             # What the driver was sealed without: their tests pass, unproved (0.33.0).
@@ -1819,12 +1873,16 @@ class BuildReport:
             "person_tests": PersonTestsReport(),
             # The controls of the run's end, and each control's failures in the run (0.38.0).
             "run_stage": RunStageReport(),
+            # Which attempts repaired the one before (0.39.0).
+            "repairs": RepairsTold(),
             "started_at": "",
             "finished_at": "",
         }
 
         for ev in events:
             self._process_event(ev, info)
+            info["decisions"].observe(ev)
+            info["entries"].observe(ev)
 
         return info
 
@@ -1832,6 +1890,7 @@ class BuildReport:
         handlers: dict[str, Any] = {
             "lictor.run.started.v1": self._on_run_started,
             "lictor.spec.loaded.v1": self._on_spec_loaded,
+            "lictor.agent.started.v1": _on_agent_started,
             "lictor.agent.finished.v1": self._process_agent_finished,
             "lictor.agent.denied.v1": self._on_agent_denied,
             VERIFY_FINISHED: self._process_verify_finished,
@@ -1910,6 +1969,7 @@ class BuildReport:
 
     def _on_scenario_green(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
+        _note_external(info["external_greens"], ev)
         commit = str(ev.data.get("commit", ""))[:12]
         released = ev.data.get("quarantined")
         origin = GreenOrigin.of(ev.data.get("origin"))
@@ -1936,6 +1996,8 @@ class BuildReport:
         commit = str(ev.data.get("commit", "-"))
         if not sid:
             return
+        _note_external(info["external_asserted"], ev)
+        info["asserted_kinds"][sid] = str(ev.data.get("kind", ""))
         info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
         via = ev.data.get("via")
         if sid in info["scenarios"]:
@@ -1947,8 +2009,9 @@ class BuildReport:
             info["unattended_now"] += 1
         how = asserted_how(ev.data.get("by"), via)
         info[_asserted_list(via)].append(
-            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}; Lictor no "
-            f"lo ha probado: {ev.data.get('interface') or '-'}"
+            f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}"
+            f"{asserted_by_note(ev.data)}; Lictor no lo ha probado: "
+            f"{ev.data.get('interface') or '-'}"
         )
 
     @staticmethod
@@ -2003,7 +2066,7 @@ class BuildReport:
         attempt = ev.data.get("attempt")
         info["sealed_attempt"] = attempt if isinstance(attempt, int) else None
         info["stub_impostors"] = ev.data.get("stub_impostors")
-        info["red_only"] = _red_only(ev.data)
+        info["red_only"] = red_only(ev.data)
         unchecked = ev.data.get("stub_unchecked")
         if isinstance(unchecked, list) and unchecked:
             info["stub_unchecked"] = [str(sid) for sid in unchecked]
@@ -2184,6 +2247,8 @@ class BuildReport:
 
         attempt = f"{attempt} ({label})" if refactor else attempt
         outcome = _verified_outcome(ev.data) + _note_fix(info, name, attempt, ev.data)
+        info["repairs"].verified(sid, ev.data)
+        outcome += info["repairs"].note(sid, ev.data)
         info["attempts"].append(f"| {name} | {attempt} | {outcome} | {_error_cell(ev.data)} |")
         info["person_tests"].second_run(f"de {name}, intento {attempt}", ev.data.get("waited"))
 
@@ -2270,9 +2335,16 @@ class BuildReport:
             *_fix_summary(info["fixes"]),
             *info["budgets"].summary_lines(),
             *_unattended_summary(info),
+            *_uncalled_summary(info),
             *_proof_summary(info["proof"], info["unattended_start"]),
+            *_external_summary(info),
         ]
-        lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
+        lines.extend(
+            [
+                *_section("Conflictos declarados", info["conflicts"].section_lines()),
+                *_section(DECISIONS_TITLE, decision_lines(info["decisions"])),
+            ]
+        )
         lines.extend(["", "## Escenarios", *_scenario_table(info, owners, totals)])
 
         lines.extend(["", "## Por fichero", *_file_lines(info, float(totals["cost_usd"]))])
@@ -2300,7 +2372,7 @@ class BuildReport:
         )
 
         lines.extend(["", "## Denegaciones"])
-        lines.extend(info["denials"] or ["- *El backend no denegó nada al agente.*"])
+        lines.extend(denial_lines(info["denials"]))
 
         lines.extend(_attempt_sections(info))
 
@@ -2405,6 +2477,7 @@ def _agent_sections(info: Mapping[str, Any], suggested: Sequence[str] = ()) -> l
         *["", "## Por papel y modelo", *_model_spend_lines(info["by_model"])],
         *["", "## Turnos del agente", *info["turns"].lines(whole_run_ms(info["acceptance_ms"]))],
         *["", f"## {HARNESS_TITLE}", *info["harness"].lines()],
+        *["", f"## {START_CONTEXT_CHECK}", *start_context_lines(info["start_context"])],
     ]
 
 

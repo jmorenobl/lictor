@@ -33,7 +33,7 @@ def test_the_detail_names_what_runs_with_the_agent_and_what_doctor_cant_see() ->
     assert HARNESS_CHECK == "Arnés del agente"
     assert harness_detail(HARNESS) == (
         "el agente corre con tu arnés (skills, subagentes, plugins, MCP y hooks); Lictor excluye "
-        "su skill y registra lo que el arnés declara en la primera llamada; instrucciones del "
+        "sus skills y registra lo que el arnés declara en la primera llamada; instrucciones del "
         "proyecto en HEAD: CLAUDE.md (10 bytes), docs/x.md (1 bytes); "
         f"{ACCOUNT_UNSEEN}; {USER_SETTINGS_UNSEEN}"
     )

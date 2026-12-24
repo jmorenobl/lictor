@@ -25,8 +25,9 @@ from lictor.application.usecases.check_project import (
     CheckProjectResult,
 )
 from lictor.application.verification_env import EnvironmentRunner
+from lictor.domain.external_service import EXTERNAL_SERVICE
 from lictor.domain.person_tests import WaitedProof, WaitingTest, WaitRules
-from lictor.domain.services import ServiceUse, merge_uses
+from lictor.domain.services import ServiceDown, ServiceUse, merge_uses
 from lictor.domain.waited_proof import (
     SUITE_CRASHED,
     WaitedOutcome,
@@ -43,11 +44,16 @@ from lictor.domain.waited_proof import (
 
 @dataclass(frozen=True)
 class _Rejected:
-    """A pass that changed what no test result may: the run's state or its environment."""
+    """A pass that changed what no test result may, the run's state or its environment; or that a
+    service Lictor doesn't start kept from telling anything (0.39.0)."""
 
     failed_at: str
     reason: str
     services: tuple[ServiceUse, ...]
+    downs: tuple[ServiceDown, ...] = ()
+
+    def outcome(self, proof: WaitedProof, uses: tuple[ServiceUse, ...]) -> WaitedOutcome:
+        return WaitedOutcome(proof, self.failed_at, self.reason, uses, self.downs)
 
 
 class WaitedRun:
@@ -73,7 +79,7 @@ class WaitedRun:
             # Nothing tells who waits: a pass with the list alone, as the verification had it.
             found = self._pass(request, request.rules, junit_blocking(request.controls), "0")
             if isinstance(found, _Rejected):
-                return WaitedOutcome(WaitedProof(()), found.failed_at, found.reason, found.services)
+                return found.outcome(WaitedProof(()), found.services)
             uses = found.services
             crashed = untold(found.controls)
             if crashed:
@@ -102,7 +108,7 @@ class WaitedRun:
             uses = merge_uses(uses, ran.services)
             if isinstance(ran, _Rejected):
                 proof = WaitedProof(candidates, held, rules.hash, passes)
-                return WaitedOutcome(proof, ran.failed_at, ran.reason, uses)
+                return ran.outcome(proof, uses)
             found = held_in_run(ran.controls, waits, accepted)
             if not found:
                 break
@@ -147,4 +153,7 @@ class WaitedRun:
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return _Rejected("L0-entorno", env_problem, result.services)
+        downs = tuple(result.external.values())
+        if downs:
+            return _Rejected(EXTERNAL_SERVICE, downs[0].reason, result.services, downs)
         return result

@@ -172,6 +172,30 @@ def test_capture_skips_literal_paths_and_one_head_lacks(git_repo: Path, tmp_path
     assert [c.path for c in cli.changes(tree)] == ["ab.txt"]
 
 
+def test_tree_without_takes_literal_paths_back_to_head(git_repo: Path, tmp_path: Path) -> None:
+    """0.39.0: what `L0-rutas` rejected leaves the tree the next attempt starts from."""
+    (git_repo / "borrado.txt").write_text("b", encoding="utf-8")
+    subprocess.run([GIT_BIN, "add", "."], cwd=git_repo, check=True)
+    subprocess.run([GIT_BIN, "commit", "-qm", "otro"], cwd=git_repo, check=True)
+    cli = GitCli(repo_dir=git_repo)
+    workdir = _copy(cli, tmp_path)
+    (workdir / "README.md").write_text("cambiado", encoding="utf-8")
+    (workdir / "borrado.txt").unlink()
+    (workdir / "a*.txt").write_text("estrella", encoding="utf-8")
+    (workdir / "ab.txt").write_text("otro", encoding="utf-8")
+    (workdir / "nuevo.txt").write_text("n", encoding="utf-8")
+    tree = cli.capture(workdir)
+    # Neither the project's index nor its files take part.
+    (git_repo / "README.md").write_text("sin confirmar", encoding="utf-8")
+    before = cli.status()
+
+    left = cli.tree_without(tree, ["README.md", "borrado.txt", "a*.txt", "falta.txt"])
+
+    assert [c.path for c in cli.changes(left)] == ["ab.txt", "nuevo.txt"]
+    assert cli.tree_without(tree, [c.path for c in cli.changes(tree)]) == cli.get_tree("HEAD")
+    assert cli.status() == before == ["README.md"]
+
+
 def test_ignored_files_lists_what_git_ignores_and_doesnt_index(
     git_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

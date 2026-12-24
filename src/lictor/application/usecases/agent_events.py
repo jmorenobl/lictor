@@ -10,6 +10,7 @@ from lictor.application.events import new_event
 from lictor.application.ports import Clock
 from lictor.application.run_files import relative_to_project
 from lictor.domain.controls import whole_acceptance_runs
+from lictor.domain.declared_decisions import decisions_data
 from lictor.domain.harness import harness_refusals
 from lictor.domain.harness_record import HarnessCall, harness_call
 from lictor.domain.model import (
@@ -80,7 +81,8 @@ class AgentCall:
     prompt_sha: str
     raw_path: Path
     project_root: Path
-    prompt: Mapping[str, str] | None = None  # the file the prompt was saved to, and its hash
+    # The file the prompt was saved to, with its hash and its size in bytes.
+    prompt: Mapping[str, str | int] | None = None
     max_turns: int = 0  # the call's limit, which the report sets its turns against
     effort: Effort | None = None  # what the call asked of its model; None: the backend's own
     # The acceptance as the run has it: what the agent's whole runs of it are counted against.
@@ -117,7 +119,7 @@ def started_call(
     task: AgentTask,
     scenario_id: str | None,
     attempt: int,
-    prompt: Mapping[str, str] | None,
+    prompt: Mapping[str, str | int] | None,
 ) -> AgentCall:
     """The call about to start, from its request and its task, as the journal will tell it."""
     return AgentCall(
@@ -214,6 +216,7 @@ def agent_finished_event(
             "stderr": (
                 relative_to_project(stderr_path, call.project_root) if stderr_path else None
             ),
+            **decisions_data(call.role, result.decided),
             **call.phase_data(),
             **(extra or {}),
         },

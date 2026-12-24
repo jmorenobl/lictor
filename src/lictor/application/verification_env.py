@@ -29,8 +29,8 @@ import shlex
 import shutil
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn
 
@@ -64,11 +64,16 @@ from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorErro
 from lictor.domain.model import CommandOutput
 from lictor.domain.services import (
     Consumer,
+    Declared,
+    ExternalService,
     NotStarted,
     Service,
     StopReport,
+    external,
     fill_ports,
+    needed_ids,
     service_env,
+    started,
 )
 
 ENV_DIR_PLACEHOLDER = "{env_dir}"
@@ -83,7 +88,7 @@ _MODULE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 class ServiceHosting:
     """The services declared, and the host that keeps an instance alive between commands."""
 
-    declared: tuple[Service, ...] = ()
+    declared: tuple[Declared, ...] = ()
     host: ServiceHost | None = field(default=None, compare=False, repr=False)
 
 
@@ -212,6 +217,20 @@ class VerificationEnvironment:
         other._move_to(EnvironmentPlace(root / "env", root / "env.json", rev, log_dir))
         return other
 
+    def withholding(self, names: Collection[str]) -> "VerificationEnvironment":
+        """This same environment, already built, whose commands don't get these variables, whether
+        they are inherited or fixed (0.39.0): how the test base runs without a service Lictor
+        doesn't start. The services of those commands still open in the one it is made from."""
+        other = self._copy()
+        other.spec = replace(
+            self.spec,
+            inherit=tuple(name for name in self.spec.inherit if name not in names),
+            env={name: value for name, value in self.spec.env.items() if name not in names},
+        )
+        other._installed_plugins = list(self._installed_plugins)
+        other._move_to(self.place)
+        return other
+
     def _copy(self) -> "VerificationEnvironment":
         return VerificationEnvironment(
             self.vcs, self.runner, self.audit, self.project_root, self.spec
@@ -237,6 +256,15 @@ class VerificationEnvironment:
             for key, names in asked.items()
         }
         return {key: names for key, names in missing.items() if names}
+
+    def missing_service_env(self) -> dict[str, tuple[str, ...]]:
+        """The variables that say how to reach each service Lictor doesn't start and that nobody
+        exported, by the service's id (0.39.0): their names, never a value."""
+        missing = {
+            service.id: tuple(name for name in service.env if name not in os.environ)
+            for service in external(self.spec.services.declared)
+        }
+        return {name: names for name, names in missing.items() if names}
 
     def search_path(self) -> str:
         """Return where a verification command looks for its program, as `Popen` reads it."""
@@ -309,7 +337,8 @@ class VerificationEnvironment:
         if not any(consumer.needs for consumer in consumers):
             yield NO_SERVICES
             return
-        self._host()
+        if needed_ids(consumers, started(self.spec.services.declared)):
+            self._host()  # without one, what follows would fail halfway
         plan = SessionPlan(self.spec.services.declared, consumers, tree, log_dir, extra_env, cancel)
         session = ServiceSession(self, plan)
         try:
@@ -382,6 +411,19 @@ class VerificationEnvironment:
         return self.runner.run(
             tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env, cancel=cancel
         )
+
+    def probe_command(
+        self,
+        service: ExternalService,
+        tree: Path,
+        extra_env: Mapping[str, str] | None,
+        timeout_s: int,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> CommandOutput:
+        """Ask a service Lictor doesn't start whether it answers, as any verification command
+        runs: from the clone, with a home of its own, and no guard nor ports (0.39.0)."""
+        return self.run(shlex.split(service.ready), tree, timeout_s, extra_env, cancel=cancel)
 
     def service_alive(self, running: RunningService) -> bool:
         return self._host().alive(running.handle)

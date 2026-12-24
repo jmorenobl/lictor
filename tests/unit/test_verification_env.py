@@ -29,7 +29,7 @@ from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.errors import EnvironmentUnavailableError, InternalLictorError
 from lictor.domain.harness import AGENT_ROLE_VARIABLE
 from lictor.domain.model import CommandOutput
-from lictor.domain.services import Consumer, Service
+from lictor.domain.services import Consumer, ExternalService, Service
 
 COMMAND_HOME = Path("/casa-de-la-verificacion")
 
@@ -210,6 +210,33 @@ def test_only_declared_variables_are_inherited_and_fixed_ones_win(
     environment, _ = _environment(tmp_path, FakeRunner(), spec)
 
     assert environment.command_env(COMMAND_HOME) == {"DECLARADA": "x", "FIJADA": "1"}
+
+
+def test_the_same_environment_can_withhold_variables_from_its_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test base without a service Lictor doesn't start (ADR-0030): inherited or fixed, its
+    variables aren't there; what is built is the same, and the first keeps them."""
+    monkeypatch.setenv("DECLARADA", "x")
+    monkeypatch.setenv("APP_URL", "x")
+    spec = replace(SPEC, inherit=("DECLARADA", "APP_URL"), env={"FIJADA": "1", "OTRA": "2"})
+    spec = replace(spec, plugin_variable="CARGA")
+    runner = _Builder()
+    environment, _ = _environment(tmp_path, runner, spec)
+    environment.ensure("R")
+    environment._installed_plugins = ["plugin_a"]
+
+    without = environment.withholding(("APP_URL", "FIJADA"))
+
+    assert without.command_env(COMMAND_HOME) == {
+        "DECLARADA": "x",
+        "OTRA": "2",
+        "CARGA": "plugin_a",
+    }
+    assert {"APP_URL", "FIJADA"} <= set(environment.command_env(COMMAND_HOME))
+    assert (without.env_dir, without.manifest) == (environment.env_dir, environment.manifest)
+    assert without.installed_plugins == environment.installed_plugins == ("plugin_a",)
+    assert runner.builds == 1
 
 
 def test_inherit_names_are_exact_not_patterns(
@@ -1071,3 +1098,41 @@ def test_a_key_that_misses_nothing_isnt_told(
     environment, _ = _environment(tmp_path, _Builder(), spec)
 
     assert environment.missing_inherit() == {}
+
+
+# --- 0.39.0 (ADR-0031): a service Lictor doesn't start --------------------------------------
+
+
+def _with_outside(*env: str) -> VerificationEnvSpec:
+    app = ExternalService("app", "app-ready --quiet", env)
+    return replace(
+        SPEC, env={"HOME": "{home_dir}"}, inherit=("APP_URL",), services=ServiceHosting((app,))
+    )
+
+
+def test_a_service_from_outside_is_asked_as_any_command_and_needs_no_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_URL", "http://fuera")
+    runner = FakeRunner()
+    environment, _ = _environment(tmp_path, runner, _with_outside("APP_URL"))
+
+    with environment.services(tmp_path, [Consumer("e2e", ("app",))], tmp_path / "step") as gate:
+        assert gate.before("e2e") == {}
+        assert gate.after("e2e") is None
+
+    assert [call["cmd"] for call in runner.calls] == [["app-ready", "--quiet"]] * 2
+    assert all(call["env"]["APP_URL"] == "http://fuera" for call in runner.calls)
+    assert runner.calls[0]["env"]["HOME"] != runner.calls[1]["env"]["HOME"]
+
+
+def test_the_variables_nobody_exported_are_named_by_their_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("P3_ESTA", "secreto")
+    monkeypatch.delenv("P3_FALTA", raising=False)
+    environment, _ = _environment(tmp_path, FakeRunner(), _with_outside("P3_ESTA", "P3_FALTA"))
+    whole, _ = _environment(tmp_path, FakeRunner(), _with_outside("P3_ESTA"))
+
+    assert environment.missing_service_env() == {"app": ("P3_FALTA",)}
+    assert whole.missing_service_env() == {}

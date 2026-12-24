@@ -5,24 +5,36 @@ from pathlib import Path
 import pytest
 
 from lictor.adapters.config.loader import PackagedProfiles
+from lictor.application import skill as skill_module
+from lictor.application.ports import ProfileCatalog
 from lictor.application.skill import (
     DETAIL_MARK,
     END_LINE,
+    LICTOR_SKILLS,
     SKILL_FILE,
+    SKILLS,
     ProfilePart,
     ProfileSkill,
     ProjectProfile,
-    install_skill_stub,
+    SkillSpec,
+    install_skill_stubs,
     parse_profile_skill,
     profile_part,
     profile_summary,
     render_skill,
+    skill_body,
+    skill_file,
+    skill_part,
+    skill_spec,
     skill_stub,
-    skill_stub_warning,
+    skill_stub_warnings,
 )
+from lictor.bootstrap import skill_content
 from lictor.domain.errors import ConfigError
 
 ROOT = Path("/proyecto")
+MAIN = SKILLS[0]
+SECOND = SkillSpec("lictor-otra", "otra.stub.md", "otra.md", ("pasos", "piezas"))
 TEXTS = {
     "perfil-a": f"Para proyectos A.\n\nLo de A.\n{DETAIL_MARK}\nMás de A.\n",
     "perfil-b": f"Para proyectos B.\n{DETAIL_MARK}\nMás de B.\n",
@@ -43,7 +55,11 @@ class FakeCatalog:
     def names(self) -> list[str]:
         return sorted(self.texts)
 
-    def skill_text(self, name: str) -> str | None:
+    def skill_text(self, name: str, part: str | None = None) -> str:
+        raise AssertionError((name, part))
+
+    def profile_text(self, name: str, suffix: str) -> str | None:
+        assert suffix == "skill"
         self.read.append(name)
         return self.texts[name]
 
@@ -62,13 +78,26 @@ def _project(**fields: str) -> ProjectProfile:
     return ProjectProfile(root=ROOT, cwd=ROOT, **fields)
 
 
+def _part(
+    project: ProjectProfile, catalog: ProfileCatalog, requested: str | None = None
+) -> ProfilePart:
+    """The profile's part of the skill `lictor`, which has one."""
+    part = profile_part(project, catalog, MAIN, requested)
+    assert part is not None
+    return part
+
+
+def _show(version: str, part: ProfilePart) -> str:
+    return render_skill(version, MAIN, skill_body(MAIN), part)
+
+
 def _render() -> str:
     """What `--show` prints for a project of the packaged profile."""
-    return render_skill("0", profile_part(_project(declared="python-uv"), PackagedProfiles()))
+    return _show("0", _part(_project(declared="python-uv"), PackagedProfiles()))
 
 
 def test_the_stub_loads_the_content_of_the_installed_version() -> None:
-    stub = skill_stub()
+    stub = skill_stub(MAIN)
 
     assert stub.startswith("---\nname: lictor\n")
     assert "description:" in stub.split("---", 2)[1]
@@ -84,15 +113,15 @@ def test_the_stub_loads_the_content_of_the_installed_version() -> None:
 
 def test_the_description_says_when_to_load_the_skill_and_nothing_of_running_it() -> None:
     """What to do when it doesn't load is the stub's body, which says it; not a trigger."""
-    description = skill_stub().split("---", 2)[1]
+    description = skill_stub(MAIN).split("---", 2)[1]
 
     assert "Úsala cuando" in description
     assert "no improvises" not in description
-    assert "no improvises" in skill_stub().split("---", 2)[2]
+    assert "no improvises" in skill_stub(MAIN).split("---", 2)[2]
 
 
 def test_the_content_puts_the_profile_s_essentials_early_and_its_detail_at_the_end() -> None:
-    text = render_skill("9.9.9", profile_part(_project(declared="perfil-a"), FakeCatalog()))
+    text = _show("9.9.9", _part(_project(declared="perfil-a"), FakeCatalog()))
 
     assert "Lictor 9.9.9" in text.splitlines()[0]
     order = [
@@ -111,7 +140,7 @@ def test_the_content_puts_the_profile_s_essentials_early_and_its_detail_at_the_e
 
 def test_the_body_never_points_to_a_detail_that_may_not_be_there() -> None:
     """Only the profile's own part says its detail is at the end: with a list there is none."""
-    text = render_skill("0", profile_part(_project(), FakeCatalog()))
+    text = _show("0", _part(_project(), FakeCatalog()))
 
     assert "al final" not in text.split("## 4. Diagnosticar")[0].split("## Límites")[1]
 
@@ -131,7 +160,7 @@ def test_the_essentials_stay_well_within_what_a_compaction_keeps() -> None:
     and the stub and the content up to the end of the essentials were about 1000 tokens. The
     limit leaves room for both to grow: 6000 characters are about 2500 tokens.
     """
-    shown = skill_stub().replace("!`lictor skill --show 2>&1 || true`", _render())
+    shown = skill_stub(MAIN).replace("!`lictor skill --show 2>&1 || true`", _render())
 
     assert shown.index("## 1. Preparar el proyecto") < 6000
 
@@ -141,16 +170,16 @@ def test_every_packaged_profile_has_its_essentials_and_its_detail() -> None:
     catalog = PackagedProfiles()
     assert catalog.names() == ["generic", "python-uv"]
     for name in catalog.names():
-        text = catalog.skill_text(name)
+        text = catalog.profile_text(name, "skill")
         assert text is not None, name
         parse_profile_skill(name, text)
-    python_uv = parse_profile_skill("python-uv", catalog.skill_text("python-uv") or "")
+    python_uv = parse_profile_skill("python-uv", catalog.profile_text("python-uv", "skill") or "")
     assert profile_summary(python_uv.essentials).startswith(
         "Para proyectos Python gestionados con `uv`"
     )
     for critical in ("uv add --dev", "capsys", "`min_score`", "nada de `--cov`", "gitleaks"):
         assert critical in python_uv.essentials
-    generic = parse_profile_skill("generic", catalog.skill_text("generic") or "")
+    generic = parse_profile_skill("generic", catalog.profile_text("generic", "skill") or "")
     for critical in (
         "lea una\n  vez el driver sellado",
         "`lictor-impostor: <A> | <B>`",
@@ -185,7 +214,7 @@ def test_a_profile_skill_splits_at_its_mark() -> None:
 def test_the_profile_lictor_json_names_wins_and_nothing_else_is_read() -> None:
     catalog = FakeCatalog(detected="perfil-a")
 
-    part = profile_part(_project(declared="perfil-b"), catalog)
+    part = _part(_project(declared="perfil-b"), catalog)
 
     assert part == ProfilePart(
         essentials=(
@@ -201,13 +230,13 @@ def test_the_profile_lictor_json_names_wins_and_nothing_else_is_read() -> None:
 def test_a_broken_skill_of_another_profile_doesn_t_break_this_one() -> None:
     catalog = FakeCatalog({**TEXTS, "perfil-c": "Sin marca."})
 
-    part = profile_part(_project(declared="perfil-a"), catalog)
+    part = _part(_project(declared="perfil-a"), catalog)
 
     assert part.detail == "## Perfil perfil-a: el detalle\n\nMás de A."
 
 
 def test_a_profile_without_its_skill_file_is_still_the_project_s() -> None:
-    part = profile_part(_project(declared="perfil-a"), FakeCatalog({"perfil-a": None}))
+    part = _part(_project(declared="perfil-a"), FakeCatalog({"perfil-a": None}))
 
     assert part == ProfilePart(
         essentials=(
@@ -220,7 +249,7 @@ def test_a_profile_without_its_skill_file_is_still_the_project_s() -> None:
 def test_the_profile_asked_for_wins_over_the_project_s() -> None:
     catalog = FakeCatalog()
 
-    part = profile_part(_project(declared="perfil-b"), catalog, requested="perfil-a")
+    part = _part(_project(declared="perfil-b"), catalog, requested="perfil-a")
 
     assert part.essentials.startswith("## Perfil perfil-a: lo esencial")
     assert catalog.detections == 0
@@ -228,13 +257,13 @@ def test_the_profile_asked_for_wins_over_the_project_s() -> None:
 
 def test_a_profile_asked_for_that_the_catalog_refuses_is_refused() -> None:
     with pytest.raises(ConfigError, match="'cobol'"):
-        profile_part(_project(), FakeCatalog(), requested="cobol")
+        _part(_project(), FakeCatalog(), requested="cobol")
 
 
 @pytest.mark.parametrize("requested", ["", "  "])
 def test_an_empty_profile_asked_for_names_the_ones_there_are(requested: str) -> None:
     with pytest.raises(ConfigError, match="--profile necesita el nombre de un perfil: perfil-a"):
-        profile_part(_project(), FakeCatalog(), requested=requested)
+        _part(_project(), FakeCatalog(), requested=requested)
 
 
 @pytest.mark.parametrize(
@@ -254,7 +283,7 @@ def test_an_empty_profile_asked_for_names_the_ones_there_are(requested: str) -> 
 def test_without_a_profile_from_lictor_json_the_detected_one_says_why(
     fields: dict[str, str], why: str
 ) -> None:
-    part = profile_part(_project(**fields), FakeCatalog(detected="perfil-a"))
+    part = _part(_project(**fields), FakeCatalog(detected="perfil-a"))
 
     assert part.essentials.startswith(
         f"## Perfil perfil-a: lo esencial\n\n{why}: este es el perfil que `lictor init` "
@@ -266,7 +295,7 @@ def test_without_a_profile_from_lictor_json_the_detected_one_says_why(
 def test_from_a_subdirectory_the_skill_names_the_project_s_root() -> None:
     project = ProjectProfile(root=ROOT, cwd=ROOT / "src", declared="perfil-a")
 
-    part = profile_part(project, FakeCatalog())
+    part = _part(project, FakeCatalog())
 
     assert part.essentials.startswith(
         "## Perfil perfil-a: lo esencial\n\nEl proyecto es `/proyecto`: ejecuta las órdenes de "
@@ -277,7 +306,7 @@ def test_from_a_subdirectory_the_skill_names_the_project_s_root() -> None:
 def test_with_no_profile_at_all_the_person_chooses_from_the_list() -> None:
     catalog = FakeCatalog({**TEXTS, "perfil-c": "\n\nSin marca, pero con su primera línea."})
 
-    part = profile_part(_project(declared="cobol"), catalog)
+    part = _part(_project(declared="cobol"), catalog)
 
     assert part.detail is None
     assert part.essentials.startswith("## Perfil del proyecto\n\n`lictor.json` pide el perfil")
@@ -288,7 +317,7 @@ def test_with_no_profile_at_all_the_person_chooses_from_the_list() -> None:
     assert "Lo de A." not in part.essentials
     assert "Pregunta a la persona" in part.essentials
     assert "`lictor skill --show --profile <nombre>`" in part.essentials
-    text = render_skill("0", part)
+    text = _show("0", part)
     assert "## Perfil perfil-" not in text
     assert text.endswith(f"{END_LINE}\n")
 
@@ -327,33 +356,34 @@ def test_the_content_never_sends_the_person_to_edit_driver_hints() -> None:
 
 
 def test_installing_writes_the_stub_and_restores_an_edited_one(tmp_path: Path) -> None:
-    path = install_skill_stub(tmp_path)
+    path, _ = install_skill_stubs(tmp_path)
 
     assert path == tmp_path / SKILL_FILE
-    assert path.read_text(encoding="utf-8") == skill_stub()
+    assert path.read_text(encoding="utf-8") == skill_stub(MAIN)
 
     path.write_text("editado\n", encoding="utf-8")
-    install_skill_stub(tmp_path)
-    assert path.read_text(encoding="utf-8") == skill_stub()
+    install_skill_stubs(tmp_path)
+    assert path.read_text(encoding="utf-8") == skill_stub(MAIN)
 
 
 def test_no_stub_is_a_decision_and_raises_no_warning(tmp_path: Path) -> None:
-    assert skill_stub_warning(tmp_path) is None
+    assert skill_stub_warnings(tmp_path) == ()
 
 
 def test_the_installed_stub_raises_no_warning(tmp_path: Path) -> None:
-    install_skill_stub(tmp_path)
+    install_skill_stubs(tmp_path)
 
-    assert skill_stub_warning(tmp_path) is None
+    assert skill_stub_warnings(tmp_path) == ()
 
 
 def test_a_stub_that_is_not_this_version_s_says_how_to_restore_it(tmp_path: Path) -> None:
-    path = install_skill_stub(tmp_path)
-    path.write_text(skill_stub().replace("lictor skill --show", "lictor ayuda"), encoding="utf-8")
+    path, _ = install_skill_stubs(tmp_path)
+    path.write_text(
+        skill_stub(MAIN).replace("lictor skill --show", "lictor ayuda"), encoding="utf-8"
+    )
 
-    warning = skill_stub_warning(tmp_path)
+    [warning] = skill_stub_warnings(tmp_path)
 
-    assert warning is not None
     assert ".claude/skills/lictor/SKILL.md" in warning
     assert "ejecuta `lictor skill`" in warning
 
@@ -395,7 +425,7 @@ def test_configuring_offers_a_minimum_coverage_that_the_agent_sees() -> None:
 
 
 def test_the_profile_says_the_coverage_is_a_score_in_the_report() -> None:
-    section = PackagedProfiles().skill_text("python-uv") or ""
+    section = PackagedProfiles().profile_text("python-uv", "skill") or ""
 
     assert "Puntuaciones" in section
     assert "su porcentaje queda en la salida del control" not in section
@@ -407,3 +437,110 @@ def test_the_own_worktree_takes_one_line_and_no_rule_about_commits() -> None:
     assert "nadie hace commits" not in text
     [line] = [line for line in text.splitlines() if "propio worktree" in line]
     assert "puede seguir haciendo commits" in line
+
+
+@pytest.fixture
+def two_skills(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second skill in the package, with parts of its own and nothing by profile."""
+    texts = {
+        "otra.stub.md": "esbozo de otra\n",
+        "otra.md": "Lo de otra.\n",
+        "otra.pasos.md": "Los pasos.\n",
+    }
+    packaged = skill_module._packaged
+    monkeypatch.setattr(skill_module, "SKILLS", (MAIN, SECOND))
+    monkeypatch.setattr(skill_module, "_packaged", lambda n: texts.get(n) or packaged(n))
+
+
+def test_only_the_skills_with_their_text_in_the_package_are_registered() -> None:
+    """A stub of a skill that isn't packaged would print nothing: only its name is kept out."""
+    assert tuple(spec.name for spec in SKILLS) == ("lictor", "lictor-bootstrap")
+    assert LICTOR_SKILLS == ("lictor", "lictor-bootstrap")
+    assert {spec.name for spec in SKILLS} <= set(LICTOR_SKILLS)
+    assert skill_spec("bootstrap") == SKILLS[1]
+    unknown = r"^No hay ninguna skill 'cobol'\. Las hay: lictor, lictor-bootstrap$"
+    with pytest.raises(ConfigError, match=unknown):
+        skill_spec("cobol")
+
+
+@pytest.mark.usefixtures("two_skills")
+def test_a_skill_is_named_with_or_without_the_prefix() -> None:
+    assert skill_spec("lictor") == MAIN
+    assert skill_spec("lictor-otra") == skill_spec("otra") == SECOND
+    for unknown in ("", "lictor-", "lictor-lictor", "tercera"):
+        with pytest.raises(ConfigError, match="Las hay: lictor, lictor-otra"):
+            skill_spec(unknown)
+
+
+@pytest.mark.usefixtures("two_skills")
+def test_a_part_is_printed_by_its_name_and_an_unknown_one_lists_those_there_are() -> None:
+    # A part may come cut too, so it closes as the whole skill does.
+    assert skill_part(SECOND, "pasos") == f"Los pasos.\n\n{END_LINE}\n"
+    with pytest.raises(ConfigError) as unknown:
+        skill_part(SECOND, "cobol")
+    assert str(unknown.value) == (
+        "La skill 'lictor-otra' no tiene la parte 'cobol'. Tiene: pasos, piezas"
+    )
+    with pytest.raises(ConfigError) as none:
+        skill_part(MAIN, "pasos")
+    assert str(none.value) == "La skill 'lictor' no tiene la parte 'pasos'. Tiene: ninguna"
+
+
+@pytest.mark.usefixtures("two_skills")
+def test_the_catalog_gives_a_skill_by_name_and_its_parts() -> None:
+    catalog = PackagedProfiles()
+
+    assert catalog.skill_text("otra") == "Lo de otra.\n"
+    assert catalog.skill_text("otra", "pasos") == f"Los pasos.\n\n{END_LINE}\n"
+    assert catalog.skill_text("lictor") == skill_body(MAIN)
+    with pytest.raises(ConfigError, match="no tiene la parte"):
+        catalog.skill_text("otra", "cobol")
+
+
+@pytest.mark.usefixtures("two_skills")
+def test_a_skill_without_a_part_by_profile_looks_for_none_and_says_its_own_order() -> None:
+    catalog = FakeCatalog()
+
+    assert profile_part(_project(declared="perfil-a"), catalog, SECOND) is None
+    assert (catalog.read, catalog.detections) == ([], 0)
+    text = render_skill("9", SECOND, skill_body(SECOND), None)
+    assert "`lictor skill --show --name otra` y sigue lo que imprima" in text
+    assert "--profile" not in text
+    assert text.endswith(f"\n\nLo de otra.\n\n{END_LINE}\n")
+
+
+def test_the_list_of_profiles_says_the_order_of_the_skill_it_is_in() -> None:
+    named = SkillSpec("lictor-otra", "otra.stub.md", "otra.md", profile_suffix="skill")
+
+    part = profile_part(_project(), FakeCatalog(), named)
+
+    assert part is not None
+    assert "`lictor skill --show --name otra --profile <nombre>`" in part.essentials
+
+
+@pytest.mark.usefixtures("two_skills")
+def test_every_registered_skill_gets_its_stub_and_its_own_warning(tmp_path: Path) -> None:
+    paths = install_skill_stubs(tmp_path)
+
+    assert paths == (tmp_path / skill_file(MAIN), tmp_path / skill_file(SECOND))
+    assert paths[1] == tmp_path / ".claude/skills/lictor-otra/SKILL.md"
+    assert paths[1].read_text(encoding="utf-8") == "esbozo de otra\n"
+    assert skill_stub_warnings(tmp_path) == ()
+
+    paths[1].write_text("editado\n", encoding="utf-8")
+    [warning] = skill_stub_warnings(tmp_path)
+    assert warning.startswith(".claude/skills/lictor-otra/SKILL.md no es el esbozo")
+    paths[0].write_text("editado\n", encoding="utf-8")
+    assert len(skill_stub_warnings(tmp_path)) == 2
+    paths[1].unlink()
+    assert len(skill_stub_warnings(tmp_path)) == 1
+
+
+@pytest.mark.usefixtures("two_skills")
+def test_show_prints_the_named_skill_or_one_part_of_it_alone(tmp_path: Path) -> None:
+    assert "\n\nLo de otra.\n\n" in skill_content(tmp_path, "otra")
+    assert skill_content(tmp_path, "otra", "pasos") == f"Los pasos.\n\n{END_LINE}\n"
+    # Neither a part nor a skill with nothing by profile takes a profile, and it isn't ignored.
+    for part in (None, "pasos"):
+        with pytest.raises(ConfigError, match="--profile solo vale con una skill entera"):
+            skill_content(tmp_path, "otra", part, "python-uv")

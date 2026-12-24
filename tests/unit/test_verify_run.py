@@ -1,6 +1,7 @@
 """The check at the run's end (0.38.0): `VerifyRun` over a clean clone of HEAD."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -21,7 +22,7 @@ from lictor.domain.person_tests import WaitRules
 from lictor.domain.results import Executed
 from lictor.domain.run_stage import ENVIRONMENT_REASON, TAMPERED_REASON
 from lictor.domain.services import Service
-from tests.environments import PlainEnvironment
+from tests.environments import APP, OutsideApp, PlainEnvironment
 from tests.readers import all_readers
 
 WAITS = WaitRules.of(("A-1", "A-2"), ["A-1", "A-2", "A-3"], [])
@@ -288,3 +289,38 @@ def test_each_command_at_the_runs_end_starts_from_head(tmp_path: Path) -> None:
     unit = res.entries[0].outcome
     assert isinstance(unit, Executed)
     assert unit.ran.left.left_behind == (".dejado",)
+
+
+def _outside(tmp_path: Path, *controls: CommandControl) -> tuple[VerifyRun, FakeRunner]:
+    use_case, environment, runner = _served(tmp_path)
+    app = OutsideApp(runner)
+    app.up = False
+    environment.runner = app
+    environment.declared = (APP,)
+    use_case.controls = list(controls)
+    return use_case, runner
+
+
+def test_a_silent_service_from_outside_blames_no_run_control(tmp_path: Path) -> None:
+    """0.39.0: with nothing else to blame the run ends with 40, as for the environment."""
+    use_case, runner = _outside(tmp_path, replace(E2E, needs=("app",)))
+
+    res = use_case.execute(VerifyRunRequest("r1", WAITS))
+
+    assert res.unavailable is not None
+    assert res.unavailable.startswith("No se pudo juzgar e2e: el servicio de fuera 'app' no")
+    assert not res.unavailable.endswith(".")
+    assert "\n" not in res.unavailable
+    assert [use.id for use in res.services] == ["app"]
+    assert runner.calls == []
+
+
+def test_a_run_control_that_fails_by_itself_still_blocks(tmp_path: Path) -> None:
+    alone = replace(E2E, id="humo", run="humo-runner", needs=())
+    use_case, runner = _outside(tmp_path, alone, replace(E2E, needs=("app",)))
+    runner.set_response("humo-runner", CommandOutput(returncode=1, stdout="mal", stderr=""))
+
+    res = use_case.execute(VerifyRunRequest("r1", WAITS))
+
+    assert res.unavailable is None
+    assert "humo" in res.verdict.blocked

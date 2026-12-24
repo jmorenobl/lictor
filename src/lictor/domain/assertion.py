@@ -18,12 +18,13 @@ once: the same one given again changes nothing, and another is refused with 10, 
 decision on a sealed conflict (`conflict_pause`).
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from lictor.domain.conflict_pause import awaiting_decision, split_ids
 from lictor.domain.driver_verdict import (
+    ENTRY_POINT,
     INTERFACE_FINAL,
     INTERFACE_FIXABLE,
     NO_INTERFACE_IMPOSTOR,
@@ -33,6 +34,7 @@ from lictor.domain.driver_verdict import (
     interface_final,
     interface_result_text,
 )
+from lictor.domain.entry_points import EntryOutcome
 from lictor.domain.excluded import REMEDY, excluded_for
 from lictor.domain.interface_proof import InterfaceProof
 from lictor.domain.person_tests import held_text
@@ -97,6 +99,12 @@ _WHY: Final[Mapping[str, str]] = {
     NO_TEST: "no tiene test",
     AMBIGUOUS: "su test no se puede atribuir a un solo escenario",
 }
+# What only an answer at a terminal asserts, whatever the run's commit delegated (0.39.0): the test
+# goes on passing with some value of its scenario changed, and no assertion of a Then catches it
+# with any; whether it compares anything takes reading it.
+TERMINAL_ONLY: Final = frozenset({interface_final("pasa_con_otro_valor")})
+# The kinds of the tests that call no code from their steps, which the report counts apart (O9).
+UNCALLED: Final = TERMINAL_ONLY | {interface_final("fuera_del_proceso")}
 _REGISTER_NOTE: Final = "el test lo escribió una persona: Lictor no lo ha juzgado frente al rojo"
 
 
@@ -108,9 +116,21 @@ class ProbedTest:
     outcome: ProbeOutcome
     kind: str
     test: str = ""
+    # The entry points outside the process its scenario names, when its test only opens
+    # connections or launches processes: what a person asserts it by (0.39.0).
+    by: tuple[str, ...] = ()
 
-    def record(self) -> dict[str, str]:
-        return {"test": self.test, "outcome": self.outcome, "kind": self.kind}
+    def record(self) -> dict[str, object]:
+        told: dict[str, object] = {
+            "test": self.test,
+            "outcome": self.outcome,
+            "kind": self.kind,
+        }
+        return {**told, **self.entry_point()}
+
+    def entry_point(self) -> dict[str, object]:
+        """What an event keeps of those points; nothing without one."""
+        return {"entry_point": list(self.by)} if self.by else {}
 
     @staticmethod
     def of(sid: str, raw: object) -> "ProbedTest | None":
@@ -121,21 +141,51 @@ class ProbedTest:
         kind, test = raw.get("kind"), raw.get("test", "")
         if outcome is None or not isinstance(kind, str):
             return None
-        return ProbedTest(sid, outcome, kind, test if isinstance(test, str) else "")
+        named = test if isinstance(test, str) else ""
+        return ProbedTest(sid, outcome, kind, named, asserted_by_point(raw))
 
 
-def probed(sid: str, cls: str, found: ScenarioTest, proof: InterfaceProof | None) -> ProbedTest:
+def asserted_by_point(raw: Mapping[str, object]) -> tuple[str, ...]:
+    """The entry points an event or the state says a test is asserted by; none if it says none."""
+    found = raw.get("entry_point")
+    return tuple(str(point) for point in found) if isinstance(found, list) else ()
+
+
+def terminal_only(tests: Iterable[ProbedTest]) -> tuple[str, ...]:
+    """The scenarios whose test is only asserted at a terminal."""
+    return tuple(test.sid for test in tests if test.kind in TERMINAL_ONLY)
+
+
+def probed(
+    sid: str,
+    cls: str,
+    found: ScenarioTest,
+    proof: InterfaceProof | None,
+    entry: EntryOutcome | None = None,
+) -> ProbedTest:
     """Judge one test the probe ran: whether it passes, and what the interface proved of it.
 
     A reopened one never goes through the impostor (ADR-0011): its test is the same one, and only
     a person knows whether the change was only of wording. `proof` is None for a new one only
-    when the profile has no impostor of the interface.
+    when the profile has no impostor of the interface. `entry` is what its control showed of the
+    entry points: a step that goes in beneath the one it names is told first, whatever the
+    interface proved, since a green promises that interface (ADR-0029).
     """
     if isinstance(found, str):
         return ProbedTest(sid, found, found)
     if found.status != "passed":
         return ProbedTest(sid, "failing", f"{FAILING}:{found.status}", found.name)
+    if entry is not None and entry.below:
+        return ProbedTest(sid, "invalid", entry_kind(entry), found.name)
     return _passing(sid, cls, found.name, proof)
+
+
+def entry_kind(entry: EntryOutcome) -> str:
+    """The kind of a test a step of which goes in beneath the points it names: the first such
+    step's points in process, and its line."""
+    step = entry.having("por_debajo")[0]
+    wanted = [point for point in step.named.entries if point not in step.outside]
+    return f"{ENTRY_POINT}:{','.join(wanted)}:{step.named.step.line}"
 
 
 def _passing(sid: str, cls: str, test: str, proof: InterfaceProof | None) -> ProbedTest:
@@ -148,7 +198,9 @@ def _passing(sid: str, cls: str, test: str, proof: InterfaceProof | None) -> Pro
         return ProbedTest(sid, "proved", PROVED, test)
     if proof.fixable:
         return ProbedTest(sid, "invalid", f"{INTERFACE_FIXABLE}:{proof.outcome}", test)
-    return ProbedTest(sid, "unproved", interface_final(proof.outcome), test)
+    kind = interface_final(proof.outcome)
+    by = tuple(point.id for point in proof.named) if kind in UNCALLED else ()
+    return ProbedTest(sid, "unproved", kind, test, by)
 
 
 def why_text(kind: str) -> str:
@@ -158,6 +210,8 @@ def why_text(kind: str) -> str:
         return interface_result_text(detail)
     if family == INTERFACE_FIXABLE:
         return _FIXABLE_TEXT.get(detail, detail or "no comprueba el resultado")
+    if family == ENTRY_POINT:
+        return _entry_why(detail)
     if family == FAILING:
         return f"su test no pasa en HEAD ({detail})"
     if family == WAITED:
@@ -167,16 +221,44 @@ def why_text(kind: str) -> str:
     return _WHY.get(kind, kind)
 
 
-def assertion_text(sid: str, test: str, kind: str, moment: Moment = "pause") -> str:
+def _entry_why(detail: str) -> str:
+    """`cli:14`, or `cli,api:14`, in words."""
+    entries, _, line = detail.partition(":")
+    named = [f"`{entry}`" for entry in entries.split(",")]
+    if len(named) == 1:
+        return f"no entra por el punto de entrada {named[0]}, que nombra el paso de la línea {line}"
+    return (
+        f"no entra por ninguno de los puntos de entrada {' y '.join(named)}, que nombra el paso "
+        f"de la línea {line}"
+    )
+
+
+def by_text(points: Sequence[str]) -> str:
+    """« por `instalacion`», the points a scenario is asserted by; nothing without one."""
+    return f" por {' y '.join(f'`{point}`' for point in points)}" if points else ""
+
+
+def assertion_text(found: ProbedTest, moment: Moment = "pause") -> str:
     """What a person asserts of one scenario: a clause, «Afirmas que …» before it."""
+    sid, test, kind = found.sid, found.test, found.kind
     if kind == RESPECIFIED:
         told = f"solo cambió la redacción de {sid}; su test `{test}` sigue pasando"
     else:
-        told = (
-            f"el código de HEAD cumple {sid} y su test `{test}` lo comprueba; Lictor no pudo "
-            f"probarlo: {why_text(kind)}"
-        )
+        told = f"el código de HEAD cumple {sid}{by_text(found.by)} y su test `{test}` lo comprueba"
+        if kind not in TERMINAL_ONLY:
+            told = f"{told}; Lictor no pudo probarlo: {why_text(kind)}"
     return f"{told}; {_REGISTER_NOTE}" if moment == "register" else told
+
+
+def claim_text(verb: str, test: ProbedTest, moment: Moment = "pause") -> str:
+    """The whole sentence a person reads before asserting one, without its final stop: `verb`
+    («Afirmas», «afirmarías») and what; the fact against a test goes first (0.39.0)."""
+    said = f"que {assertion_text(test, moment)}"
+    if test.kind not in TERMINAL_ONLY:
+        return f"{verb} {said}"
+    fact = why_text(test.kind)
+    first = fact[0].upper() if verb[0].isupper() else fact[0]
+    return f"{first}{fact[1:]}. Aun así {verb.lower()} {said}"
 
 
 def problem_text(found: ProbedTest, moment: Moment = "register") -> str:
@@ -194,9 +276,9 @@ def problem_text(found: ProbedTest, moment: Moment = "register") -> str:
             "driver escribirá el test y, si Lictor no puede probarlo, el run te preguntará al final"
         )
     if found.outcome == "invalid":
-        return (
-            f"{sid}: su test `{test}` no comprueba el resultado: {why_text(found.kind)}; corrígelo"
-        )
+        entry = found.kind.startswith(f"{ENTRY_POINT}:")
+        what = "" if entry else "no comprueba el resultado: "
+        return f"{sid}: su test `{test}` {what}{why_text(found.kind)}; corrígelo"
     if found.outcome == "failing":
         return f"{sid}: {why_text(found.kind)}, `{test}`"
     if found.outcome == WAITED:
@@ -319,15 +401,31 @@ class AssertionDecision:
         """The same decision, answered the way `via` says."""
         return replace(self, via=via)
 
-    def against(self, waiting: Sequence[str], vias: Sequence[Via]) -> "AssertionDecision | None":
-        """The decision over what waits: every other one declined; None if it names another, or
-        asserts something without saying with whose identity, or answered in a way that doesn't
-        count here (`vias`: without a terminal only where the run's commit allows it, 0.38.2)."""
-        if not set(self.asserted) <= set(waiting):
+    def leaving(self, ids: Collection[str]) -> "AssertionDecision":
+        """The same decision without asserting those."""
+        return replace(self, asserted=tuple(sid for sid in self.asserted if sid not in ids))
+
+    def counts(self, vias: Sequence[Via], held: Collection[str]) -> bool:
+        """Whether the answer counts: it arrived in a way that does here (`vias`: without a
+        terminal only where the run's commit allows it, 0.38.2) and, without one, asserts none of
+        `held`, which only a terminal asserts (0.39.0)."""
+        if not self.via or self.via not in vias:
+            return False
+        return self.via == "terminal" or not set(self.asserted) & set(held)
+
+    def against(
+        self, waiting: Sequence[ProbedTest], vias: Sequence[Via]
+    ) -> "AssertionDecision | None":
+        """The decision over the tests that wait: every other one declined; None if it names
+        another, or asserts something without saying with whose identity, or by an answer that
+        doesn't count (`counts`). It takes the tests, not their IDs, so what they are is never
+        left out."""
+        ids = [test.sid for test in waiting]
+        if not set(self.asserted) <= set(ids):
             return None
-        if self.asserted and not (self.by and self.via in vias):
+        if self.asserted and not (self.by and self.counts(vias, terminal_only(waiting))):
             return None
-        declined = tuple(sid for sid in waiting if sid not in self.asserted)
+        declined = tuple(sid for sid in ids if sid not in self.asserted)
         return AssertionDecision(self.asserted, declined, self.by, self.via)
 
     @staticmethod
@@ -346,10 +444,10 @@ class AssertionDecision:
             return None
         return AssertionDecision(asserted, declined, by, how)
 
-    def asserter(self, vias: Sequence[Via]) -> "Asserter | None":
+    def asserter(self, vias: Sequence[Via], held: Collection[str]) -> "Asserter | None":
         """With whose identity and how it was answered; None for a decision that asserts nothing,
-        says nothing of how, or was answered in a way that doesn't count here (0.38.2)."""
-        if not self.via or self.via not in vias or not self.asserted:
+        says nothing of how, or whose answer doesn't count (`counts`)."""
+        if not self.via or not self.asserted or not self.counts(vias, held):
             return None
         return Asserter(self.by, self.via)
 
@@ -423,13 +521,20 @@ def unattended_start(raw: object) -> str:
     return commit if isinstance(commit, str) else ""
 
 
+# What a delegation doesn't cover, wherever one is told (0.39.0).
+_BUT_AT_A_TERMINAL: Final = (
+    "salvo el test que sigue pasando con otro valor en lugar de alguno de los de su escenario sin "
+    "que una aserción de su Entonces cace ninguno, que solo se afirma en un terminal"
+)
+
+
 def unattended_line(start: str) -> str:
     """What the run's start, its report and `status` say of a start that allows an assertion
     without a terminal, beside the level of proof (0.38.2)."""
     return (
         f"Este run salió de `{start[:12]}`, cuyo `lictor.json` permite afirmar sin terminal: lo "
-        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta; esos "
-        "verdes quedan marcados «afirmados sin terminal»."
+        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta, "
+        f"{_BUT_AT_A_TERMINAL}; esos verdes quedan marcados «afirmados sin terminal»."
     )
 
 
@@ -450,8 +555,8 @@ def unattended_check(*, at_head: bool, in_tree: bool) -> str | None:
     or only the tree's says so and it doesn't count; None when neither says so."""
     if at_head:
         return (
-            "`lictor.json` de HEAD permite afirmar sin terminal; esos verdes quedan marcados "
-            "«afirmados sin terminal»."
+            f"`lictor.json` de HEAD permite afirmar sin terminal, {_BUT_AT_A_TERMINAL}; esos "
+            "verdes quedan marcados «afirmados sin terminal»."
         )
     if in_tree:
         return (
@@ -511,6 +616,8 @@ UNATTENDED_YES: Final = (
     "«afirmados sin terminal» (`Lictor-Asserted-Via: unattended`), nunca como respondidos en un "
     "terminal."
 )
+# What the pause adds of a test that option doesn't assert, where it asserts the rest (0.39.0).
+UNATTENDED_LEAVES: Final = "solo se afirma en un terminal: con `--yes` queda sin afirmar."
 # What an assertion's pause and its refusal say to an agent where the commit allows it.
 DELEGATED_AGENT_NOTE: Final = (
     "Si eres un agente: afirma solo si la persona te lo delegó a ti; si no, o si no lo sabes, no "
@@ -531,6 +638,46 @@ def confirmation_refusal(kind: Confirmation, delegation: Delegation = NO_DELEGAT
             f"terminal: {UNATTENDED_YES} {DELEGATED_AGENT_NOTE}"
         )
     return f"{NO_TERMINAL_REFUSED}{_uncounted(delegation)}"
+
+
+def not_unattended(sid: str) -> str:
+    """Why an answer without a terminal doesn't assert one, wherever a delegation allows the
+    rest (0.39.0)."""
+    return (
+        f"{sid} no se afirma sin terminal: con otro valor en lugar de alguno de los de su "
+        "escenario su test sigue pasando y ninguno lo caza una aserción de su Entonces, y eso lo "
+        "lee una persona."
+    )
+
+
+def terminal_only_text(sid: str, then: Literal["paused", "closed", "register"]) -> str:
+    """Why the option doesn't assert one, and what comes next: the pause goes on, it closes
+    without it, or `register` leaves it out."""
+    why = not_unattended(sid)
+    if then == "paused":
+        return (
+            f"{why} No se ha afirmado nada: la pausa sigue. Lanza `lictor run --assert {sid}` en "
+            "un terminal."
+        )
+    if then == "closed":
+        return (
+            f"{why} Queda sin afirmar: el run siguiente en este worktree te lo preguntará al "
+            "final, en un terminal."
+        )
+    return f"{why} No se ha registrado: lanza `lictor register {sid}` en un terminal."
+
+
+def uncalled_note(kinds: Mapping[str, str]) -> str | None:
+    """How many of these asserted scenarios (their kind, by ID) have a test that calls no code
+    from its steps, and of them how many pass with other values too; None without any (O9)."""
+    uncalled = [sid for sid, kind in kinds.items() if kind in UNCALLED]
+    if not uncalled:
+        return None
+    blind = sum(kinds[sid] in TERMINAL_ONLY for sid in uncalled)
+    return (
+        f"{len(uncalled)} ({', '.join(uncalled)}); de ellos, con un test que sigue pasando con "
+        f"otros valores: {blind}"
+    )
 
 
 def _uncounted(delegation: Delegation) -> str:
@@ -578,18 +725,20 @@ def decided_record(
 def last_asserted(
     decided: Iterable[Mapping[str, object]],
     head: str,
-    waiting: Sequence[str],
+    waiting: Sequence[ProbedTest],
     vias: Sequence[Via],
 ) -> AssertionDecision | None:
     """The last decision the journal recorded on this pause, matched by HEAD and what waited.
 
     Only one `against` accepts counts: a decision that asserts without saying how (0.38.0's) is
     no decision, and the pause asks as if there were none (review of P7-A, C3); nor is one
-    without a terminal where the run's commit doesn't allow it (0.38.2)."""
+    without a terminal where the run's commit doesn't allow it (0.38.2), or that asserts what only
+    a terminal does (0.39.0)."""
+    ids = sorted(test.sid for test in waiting)
     found: AssertionDecision | None = None
     for data in decided:
         decision = AssertionDecision.of(data)
-        answers = data.get("head") == head and data.get("waiting") == sorted(waiting)
+        answers = data.get("head") == head and data.get("waiting") == ids
         if decision is not None and answers and decision.against(waiting, vias) is not None:
             found = decision
     return found
@@ -738,11 +887,8 @@ def pause_text(
     """
     ids = [test.sid for test in waiting]
     branch = f" --branch {name}" if name else ""
-    each = "\n".join(
-        f"- {test.sid}: afirmarías que {assertion_text(test.sid, test.test, test.kind)}."
-        for test in waiting
-    )
     allowed = delegation.allowed
+    each = "\n".join(_waiting_line(test, delegated=allowed) for test in waiting)
     who = (
         f"o quien ella delegó: `lictor.json` en `{delegation.sha[:12]}` permite afirmar sin "
         "terminal"
@@ -761,6 +907,14 @@ def pause_text(
         f"{_plural(ids, 'el escenario pendiente', 'los escenarios pendientes')} con "
         f"`lictor run{branch} --no-assert`. {note} Detalle en {report}"
     )
+
+
+def _waiting_line(test: ProbedTest, *, delegated: bool) -> str:
+    """What asserting one test means, and, where the option asserts, that it doesn't this one."""
+    line = f"- {test.sid}: {claim_text('afirmarías', test)}."
+    if not delegated or test.kind not in TERMINAL_ONLY:
+        return line
+    return f"{line} {test.sid} {UNATTENDED_LEAVES}"
 
 
 # What every assertion's pause says to whoever reads it, which is most often an agent (0.38.1).
@@ -828,9 +982,16 @@ def asserted_body(tests: Sequence[ProbedTest], passed_at: str, moment: Moment) -
     result and the moment (F3)."""
     return "\n".join(
         f"{test.sid}: test `{test.test}`; pasó en {passed_at[:12]}; interfaz: "
-        f"{why_text(test.kind)}; momento: {_MOMENT[moment]}."
+        f"{why_text(test.kind)}{asserted_by_note(test.entry_point())}; momento: {_MOMENT[moment]}."
         for test in tests
     )
+
+
+def asserted_by_note(told: Mapping[str, object]) -> str:
+    """«; afirmado por `instalacion`», after what a commit or the report says of an assertion;
+    nothing for one that names no point outside."""
+    points = asserted_by_point(told)
+    return f"; afirmado{by_text(points)}" if points else ""
 
 
 _SUBJECT_MOMENT: Final[Mapping[Moment, str]] = {

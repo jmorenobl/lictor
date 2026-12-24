@@ -727,9 +727,13 @@ def _context_report(
     ]
 
 
-def test_the_context_at_start_goes_against_the_window_and_the_rest_is_the_harnesss() -> None:
+@pytest.mark.parametrize("role", ["driver", "implement", "refactor"])
+def test_the_context_at_start_goes_against_the_window_beside_the_drivers_measure(
+    role: str,
+) -> None:
+    """What wasn't the prompt's is told apart, for every role («Contexto de partida», 0.39.0)."""
     lines = _context_report(
-        "driver",
+        role,
         {"driver_prompt_measure": _MEASURE},
         context_at_start=83_859,
         context_window=1_000_000,
@@ -739,32 +743,7 @@ def test_the_context_at_start_goes_against_the_window_and_the_rest_is_the_harnes
         "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)",
         "- El prompt del driver, medido al empezar el run en su peor caso y con las "
         "instrucciones del proyecto: unos 49092 tokens",
-        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
-        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
-        "los esquemas de los MCP",
     ]
-
-
-@pytest.mark.parametrize("role", ["implement", "refactor"])
-def test_a_first_call_that_isnt_a_drivers_gives_no_rest(role: str) -> None:
-    """The measure is of the driver's prompt: against another call's context it says nothing."""
-    lines = _context_report(role, {"driver_prompt_measure": _MEASURE}, context_at_start=83_859)
-
-    assert lines == [
-        "- Contexto al empezar: 83859 tokens",
-        "- El prompt del driver, medido al empezar el run en su peor caso y con las "
-        "instrucciones del proyecto: unos 49092 tokens",
-    ]
-
-
-@pytest.mark.parametrize(("context", "told"), [(49_092, False), (49_093, True), (0, False)])
-def test_the_rest_is_told_only_when_the_context_passes_the_measure(
-    context: int, told: bool
-) -> None:
-    lines = _context_report("driver", {"driver_prompt_measure": _MEASURE}, context_at_start=context)
-
-    assert any(line.startswith("- El resto, unos 1 o más") for line in lines) is told
-    assert any(line.startswith("- El resto") for line in lines) is told
 
 
 def test_without_a_measure_the_context_goes_alone() -> None:
@@ -788,15 +767,11 @@ def test_the_first_starts_measure_is_the_one_kept() -> None:
     assert report.prompt_measure.tokens == 49_092
 
 
-def test_the_window_and_the_role_are_the_first_calls() -> None:
+def test_the_window_is_the_first_calls() -> None:
     report = HarnessReport()
     first = _finished(harness=declaration_record(DECL), context_at_start=10, context_window=5)
     later = _finished(harness=declaration_record(DECL), context_at_start=20, context_window=9)
     report.finished("a", "driver", first)
     report.finished("b", "implement", later)
 
-    assert (report.context_at_start, report.context_window, report.first_role) == (
-        10,
-        5,
-        "driver",
-    )
+    assert (report.context_at_start, report.context_window) == (10, 5)

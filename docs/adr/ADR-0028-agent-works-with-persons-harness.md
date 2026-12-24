@@ -315,3 +315,33 @@ open, the agent reads the project's `CLAUDE.md` from HEAD, and a reviewed copy o
   - local files reach the copy and never a commit;
   - what the harness leaves in the copy is rejected with its remedy, and passes once ignored;
   - a hook writing state fails the attempt at `L0-estado`.
+
+## Amendment for 0.39.0 (2026-12-24): `doctor` tells what each call started with
+
+The maintainer's decision (D2, 2026-12-24, after encina's first phase, whose calls started with
+39,379 to 44,340 tokens): the harness is the person's. Lictor informs and the person decides;
+`lictor.json` doesn't choose what is loaded, and Lictor doesn't touch their configuration. Design
+and review by Fable: `.audits/qa/0.39.0/arnes-pendientes.md` and `pequenas-revision.md` (P6).
+
+1. **What is told is measured, and named for what it is.** Each call's `prompt` in the journal
+   gains its `bytes`; the context the call started with, less that prompt, is what at least wasn't
+   Lictor's. It is called «Contexto de partida», never the harness's cost: it also holds the
+   backend's base, which can't be removed or told apart without a call with an empty harness, and
+   the project's and the user's instructions. No text promises a saving.
+2. **`doctor` tells the last run that measured it**, by its id, with no ⚠ and no threshold, and as
+   data in `doctor --json`. It makes no probe call, doesn't read `~/.claude` and converts nothing
+   to money: the one cost it tells is the shortest call's, a fact of the journal.
+3. **The remedy is in the person's configuration.** The backend's adapter words it
+   (`Executor.harness_remedies`), a line per piece a call declared. It follows the documentation;
+   no capture of the real CLI pins it yet (`start-contract.md` lists what is pending).
+4. **The report's «Denegaciones» says what a rule can open** (E17): an `allow` rule of the user
+   settings opens what no rule allowed; nothing opens what Lictor denies.
+
+Discarded: choosing the harness in `lictor.json`, passing `skillOverrides` or
+`--strict-mcp-config` on Lictor's own account, and a Lictor skill that writes
+`.claude/settings.json`: each is deciding the harness for the person.
+
+## Amendment for 0.39.0 (2026-12-24): what is excluded is a list of names
+The skills Lictor keeps out of its calls (`LICTOR_SKILLS`: `lictor` and `lictor-bootstrap`) are a
+list of names, independent of the skills a version packages (`SKILLS`), so no agent of a run loads
+one of Lictor's whether or not this version brings it.

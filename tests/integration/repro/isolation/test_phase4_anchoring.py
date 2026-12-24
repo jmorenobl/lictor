@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from lictor import cli
 from lictor.application.usecases.commit_green import CommitGreen
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.model import AgentStatus, AgentTask
 from lictor.domain.rules import STATE_CHANGED_OUTSIDE_COPY
+from lictor.orchestration import graph
 from tests.integration.repro.conftest import ProjectFactory
 from tests.integration.repro.harness import (
     DRIVER,
@@ -347,7 +347,7 @@ def test_every_node_that_runs_untrusted_code_holds_the_checkpoint_lock(
     root = make_project()
     savers: list[SqliteSaver] = []
     held: dict[str, list[bool]] = {"driver": [], "impl": [], "comandos": []}
-    open_saver = cli.get_sqlite_saver
+    open_saver = graph.get_sqlite_saver
     run_command = VerificationEnvironment.run
 
     def recording_saver(path: Path) -> SqliteSaver:
@@ -366,7 +366,7 @@ def test_every_node_that_runs_untrusted_code_holds_the_checkpoint_lock(
         held["impl"].append(savers[-1].lock.locked())
         good_impl(task, scenario_id, attempt)
 
-    monkeypatch.setattr(cli, "get_sqlite_saver", recording_saver)
+    monkeypatch.setattr(graph, "get_sqlite_saver", recording_saver)
     monkeypatch.setattr(VerificationEnvironment, "run", recording_run)
 
     assert run_lictor(root, Agent(driver=driver, impl=impl)) == Outcome(0)

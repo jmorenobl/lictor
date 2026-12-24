@@ -2,6 +2,7 @@
 
 import pytest
 
+from lictor.domain.entry_points import EntryPoint, EntryTarget
 from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
     COST_TOLD_MS,
@@ -11,6 +12,7 @@ from lictor.domain.prompt_lists import (
     driver_greens_rule,
     driver_pending_list,
     driver_person_tests_rule,
+    entry_points_block,
     forbidden_rule,
     greens_rule,
     guarded_rule,
@@ -308,3 +310,57 @@ def test_the_driver_hears_every_pending_scenario_grouped_by_its_file() -> None:
         "Escenarios pendientes, cada uno necesita su test (2 en 1 fichero):"
     )
     assert driver_pending_list([]) == ""
+
+
+_CLI = EntryPoint(
+    "cli",
+    "cli",
+    EntryTarget("encina_cli.main", "main"),
+    (),
+    ("con la CLI", '"encina '),
+    "Llama a run_cli(argv)\n  y guarda la salida.",
+)
+_API = EntryPoint("api", "http", EntryTarget("encina_cli.api", "request"), (), ("GET ",), "")
+_REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
+_WORKER = EntryPoint("cola", "worker", None, ("redis", "worker"), ("en la cola",), "")
+
+
+def test_the_driver_hears_the_rule_of_the_entry_points_and_how_each_is_entered() -> None:
+    assert entry_points_block([_CLI, _REMOTE, _WORKER], "driver") == (
+        "Puntos de entrada del proyecto. Un paso Cuando que nombra uno entra por él en ese paso; "
+        "un Entonces que lo nombra entra por él o comprueba lo que devolvió un paso anterior que "
+        "entró. Lictor lo comprueba. Si el escenario no nombra por dónde se entra y lo eliges tú, "
+        "decláralo siempre con `LICTOR: DECIDED`.\n"
+        "- `cli` (cli), en proceso, por `encina_cli.main:main`. Lo nombran: «con la CLI», "
+        '«"encina ». Llama a run_cli(argv) y guarda la salida.\n'
+        "- `instalacion` (http), fuera del proceso, por el servicio `instancia`. Lo nombran: «en "
+        "la instalación».\n"
+        "- `cola` (worker), fuera del proceso, por los servicios `redis` y `worker`. Lo nombran: "
+        "«en la cola».\n\n"
+    )
+
+
+def test_the_driver_isn_t_told_that_lictor_checks_what_its_profile_can_t_observe() -> None:
+    told = entry_points_block([_CLI], "driver", observed=False)
+
+    assert "Lictor lo comprueba" not in told
+    assert "que entró. Si el escenario" in told
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor"])
+def test_the_others_hear_a_line_that_names_each_point(role: Role) -> None:
+    assert entry_points_block([_CLI, _API, _REMOTE], role) == (
+        "Puntos de entrada: `cli` (`encina_cli.main:main`), `api` (`encina_cli.api:request`); "
+        "`instalacion` corre fuera del proceso.\n"
+    )
+    assert entry_points_block([_CLI], role) == (
+        "Puntos de entrada: `cli` (`encina_cli.main:main`).\n"
+    )
+    assert entry_points_block([_REMOTE, _WORKER], role) == (
+        "Puntos de entrada: `instalacion` y `cola` corren fuera del proceso.\n"
+    )
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_without_entry_points_no_prompt_says_anything_of_them(role: Role) -> None:
+    assert entry_points_block([], role) == ""

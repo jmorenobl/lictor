@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from lictor.domain.errors import InternalLictorError
-from lictor.domain.services import Service
+from lictor.domain.services import Declared, started
 from lictor.domain.stub_proof import Caught
 
 # How each test a run judged ended, by its ID; None for a run that told nothing.
@@ -232,13 +232,14 @@ def tmpdir_warning(own: int) -> str | None:
 
 
 def parallel_problem(
-    parallel: int, needs: Sequence[str], services: Sequence[Service]
+    parallel: int, needs: Sequence[str], services: Sequence[Declared]
 ) -> str | None:
     """Why `acceptance.parallel` can't be what it is: the acceptance needs a service without
-    `ports`, whose script picks its own port, and two runs at once would share it."""
+    `ports`, whose script picks its own port, and two runs at once would share it. One Lictor
+    doesn't start has no port to pick: the runs share it, and `doctor` says so."""
     if parallel <= 1:
         return None
-    by_id = {service.id: service for service in services}
+    by_id = {service.id: service for service in started(services)}
     portless = [name for name in needs if name in by_id and not by_id[name].ports]
     if not portless:
         return None

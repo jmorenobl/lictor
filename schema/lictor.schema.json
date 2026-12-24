@@ -172,6 +172,37 @@
       "title": "BackendConfig",
       "type": "object"
     },
+    "BaseConfig": {
+      "additionalProperties": false,
+      "description": "La base de pruebas de la persona: qué control la ejecuta y dónde está (0.39.0).",
+      "properties": {
+        "control": {
+          "title": "Control",
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Paths",
+          "type": "array"
+        },
+        "uncovered": {
+          "items": {
+            "$ref": "#/$defs/UncoveredPiece"
+          },
+          "title": "Uncovered",
+          "type": "array"
+        }
+      },
+      "required": [
+        "control",
+        "paths"
+      ],
+      "title": "BaseConfig",
+      "type": "object"
+    },
     "BlindSpotsConfig": {
       "additionalProperties": false,
       "description": "What the person accepts that no control sees, only counted: paths, and «file: command»\nfor a step of the CI.",
@@ -467,6 +498,71 @@
         "id"
       ],
       "title": "ControlChange",
+      "type": "object"
+    },
+    "EntryPointConfig": {
+      "additionalProperties": false,
+      "description": "Un punto de entrada del proyecto (0.39.0): cómo se entra en él y cómo lo nombra un paso.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "form": {
+          "enum": [
+            "cli",
+            "http",
+            "worker",
+            "ui",
+            "mcp"
+          ],
+          "title": "Form",
+          "type": "string"
+        },
+        "enters": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(\\.\\w+)*:[A-Za-z_]\\w*(\\.\\w+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "La función o el método (módulo:nombre) cuya llamada desde un paso es entrar, del proyecto o de una biblioteca. Con él, el punto corre en el proceso de la aceptación.",
+          "title": "Enters"
+        },
+        "needs": {
+          "description": "Sin enters: los servicios (ids de services) que lo llevan fuera del proceso.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Needs",
+          "type": "array"
+        },
+        "named_by": {
+          "description": "Los literales con los que un Cuando o un Entonces lo nombra: tal cual, con mayúsculas, y de 3 caracteres o más sin contar los espacios de los extremos.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Named By",
+          "type": "array"
+        },
+        "how": {
+          "default": "",
+          "description": "Cómo se prueba por él, para el driver.",
+          "maxLength": 1000,
+          "title": "How",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "form"
+      ],
+      "title": "EntryPointConfig",
       "type": "object"
     },
     "Generator": {
@@ -780,18 +876,40 @@
     },
     "ServiceConfig": {
       "additionalProperties": false,
-      "description": "Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).\n\nLictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus\npuertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la\nusan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).",
+      "description": "Una orden de larga duración que necesitan algunas órdenes de verificación (0.38.1).\n\nLictor la arranca una vez por clon, cuando llega la primera orden que la necesita, elige sus\npuertos, acota cada espera y la para siempre, también si Lictor muere. Entre dos órdenes que la\nusan se rearranca, salvo con `reset` (cómo se limpia) o `stateless` (no guarda estado).\n\nCon `external` es un servicio de fuera (0.39.0): Lictor no lo arranca ni lo para, solo\ncomprueba con `ready` que responde, antes y después de cada orden que lo necesita.",
       "properties": {
         "id": {
           "pattern": "^[a-z][a-z0-9_]*$",
           "title": "Id",
           "type": "string"
         },
+        "external": {
+          "default": false,
+          "description": "Lo levanta la persona, y Lictor solo comprueba que responde, nunca qué ejecuta: sin start, stop, reset, stateless, detached ni ports.",
+          "title": "External",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "Con external, los nombres de las variables con las que se llega a él; cada uno tiene que estar en verification.inherit.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "array"
+        },
         "start": {
-          "description": "La orden que se queda en primer plano mientras el servicio vive. Con detached, termina con 0 y deja algo en marcha.",
-          "minLength": 1,
-          "title": "Start",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "La orden que se queda en primer plano mientras el servicio vive. Con detached, termina con 0 y deja algo en marcha. Obligatoria salvo con external.",
+          "title": "Start"
         },
         "ready": {
           "description": "La orden que sale con 0 cuando el servicio contesta; se repite, acotada.",
@@ -849,11 +967,19 @@
           "type": "array"
         },
         "ready_timeout_s": {
-          "default": 60,
-          "exclusiveMinimum": 0,
-          "maximum": 1800,
-          "title": "Ready Timeout S",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1800,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cuánto se espera a que ready salga con 0: 60 s, o 10 con external.",
+          "title": "Ready Timeout S"
         },
         "stop_timeout_s": {
           "default": 30,
@@ -872,7 +998,6 @@
       },
       "required": [
         "id",
-        "start",
         "ready"
       ],
       "title": "ServiceConfig",
@@ -905,6 +1030,27 @@
         }
       },
       "title": "TurnLimitsConfig",
+      "type": "object"
+    },
+    "UncoveredPiece": {
+      "additionalProperties": false,
+      "description": "Un servicio o un punto de entrada que la base de pruebas no cubre, y por qué.",
+      "properties": {
+        "piece": {
+          "title": "Piece",
+          "type": "string"
+        },
+        "why": {
+          "minLength": 1,
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "piece",
+        "why"
+      ],
+      "title": "UncoveredPiece",
       "type": "object"
     }
   },
@@ -1075,6 +1221,26 @@
     "assertion": {
       "$ref": "#/$defs/AssertionConfig",
       "description": "Si se puede afirmar sin terminal (`unattended`): solo cuenta en el lictor.json del commit del que sale el run, o del HEAD de `lictor register`, y esos verdes quedan marcados «afirmados sin terminal», nunca como respondidos en un terminal."
+    },
+    "entry_points": {
+      "description": "Por dónde entran las pruebas en el proyecto: con qué llamada, si corre en el proceso de la aceptación (enters), o qué servicios lo llevan, si corre fuera (needs). Un paso Cuando que nombra uno en proceso (named_by) entra por él, y un Entonces entra o comprueba lo que devolvió un paso anterior que entró.",
+      "items": {
+        "$ref": "#/$defs/EntryPointConfig"
+      },
+      "title": "Entry Points",
+      "type": "array"
+    },
+    "base": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BaseConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "La base de pruebas: tests de la persona, sin escenario, que recorren la fontanería del proyecto. control es el control que los ejecuta, paths dónde están (fuera de lo que escribe el agente) y uncovered lo que no cubren, con su motivo."
     }
   },
   "required": [

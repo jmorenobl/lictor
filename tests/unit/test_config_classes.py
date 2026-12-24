@@ -74,7 +74,7 @@ def test_the_lists_a_project_writes_join_the_profiles_in_order(tmp_path: Path) -
     config = load_config(
         _write(
             tmp_path,
-            profile="python-uv@0.5",
+            profile="python-uv@0.6",
             suppressions=["# nolint", "# noqa"],
             banned_patterns=[r"\bt\.Skip\("],
             forbidden_paths=["go.mod", "uv.lock"],
@@ -90,8 +90,8 @@ def test_the_lists_a_project_writes_join_the_profiles_in_order(tmp_path: Path) -
 
 
 def test_what_a_project_adds_counts_in_the_fingerprint(tmp_path: Path) -> None:
-    plain = load_config(_write(tmp_path / "a", profile="python-uv@0.5"))
-    more = load_config(_write(tmp_path / "b", profile="python-uv@0.5", suppressions=["# x"]))
+    plain = load_config(_write(tmp_path / "a", profile="python-uv@0.6"))
+    more = load_config(_write(tmp_path / "b", profile="python-uv@0.6", suppressions=["# x"]))
 
     assert config_fingerprint(plain, resolve_defences(plain)) != config_fingerprint(
         more, resolve_defences(more)
@@ -99,7 +99,7 @@ def test_what_a_project_adds_counts_in_the_fingerprint(tmp_path: Path) -> None:
 
 
 def test_a_banned_pattern_of_the_project_must_be_a_regex(tmp_path: Path) -> None:
-    message = _refused(_write(tmp_path, profile="python-uv@0.5", banned_patterns=["(("]))
+    message = _refused(_write(tmp_path, profile="python-uv@0.6", banned_patterns=["(("]))
 
     assert "banned_patterns contiene una expresión inválida '(('" in message
 
@@ -109,7 +109,7 @@ def test_a_banned_pattern_of_the_project_must_be_a_regex(tmp_path: Path) -> None
 
 def test_a_profile_that_builds_its_environment_keeps_it(tmp_path: Path) -> None:
     message = _refused(
-        _write(tmp_path, profile="python-uv@0.5", verification={"prepare": "uv sync"})
+        _write(tmp_path, profile="python-uv@0.6", verification={"prepare": "uv sync"})
     )
 
     assert message.startswith("lictor.json no puede declarar verification.prepare: el perfil")
@@ -117,7 +117,7 @@ def test_a_profile_that_builds_its_environment_keeps_it(tmp_path: Path) -> None:
 
 
 def test_a_profile_that_says_where_the_code_is_refuses_an_exclusion(tmp_path: Path) -> None:
-    message = _refused(_write(tmp_path, profile="python-uv@0.5", code_exclude=["*_test.py"]))
+    message = _refused(_write(tmp_path, profile="python-uv@0.6", code_exclude=["*_test.py"]))
 
     assert message.startswith("lictor.json no puede declarar code_exclude: el perfil python-uv")
     assert "L0-alcance" in message
@@ -147,7 +147,7 @@ def test_without_the_profiles_the_project_writes_them_and_they_are_its_defences(
 
 
 def test_the_profiles_driver_hints_are_the_ones_the_driver_gets(tmp_path: Path) -> None:
-    defences = resolve_defences(load_config(_write(tmp_path, profile="python-uv@0.5")))
+    defences = resolve_defences(load_config(_write(tmp_path, profile="python-uv@0.6")))
 
     assert defences.driver_hints.startswith("Usa pytest-bdd.")
 
@@ -159,7 +159,7 @@ def test_protected_paths_a_project_writes_join_the_profiles(tmp_path: Path) -> N
     config = load_config(
         _write(
             tmp_path,
-            profile="python-uv@0.5",
+            profile="python-uv@0.6",
             paths={"protected": ["tests/architecture/", "lictor.json"]},
         )
     )
@@ -177,14 +177,14 @@ def test_protected_paths_a_project_writes_join_the_profiles(tmp_path: Path) -> N
 
 
 def test_a_full_copy_of_the_profiles_paths_resolves_the_same(tmp_path: Path) -> None:
-    profile = load_config(_write(tmp_path / "perfil", profile="python-uv@0.5")).paths
+    profile = load_config(_write(tmp_path / "perfil", profile="python-uv@0.6")).paths
     written = {
         "writable": ["src/", "tests/unit/"],
         "driver": ["tests/acceptance/"],
         "protected": ["features/", "tests/acceptance/", "lictor.json", "pyproject.toml", "uv.lock"],
     }
 
-    config = load_config(_write(tmp_path / "copia", profile="python-uv@0.5", paths=written))
+    config = load_config(_write(tmp_path / "copia", profile="python-uv@0.6", paths=written))
 
     assert config.paths == profile
 
@@ -197,7 +197,7 @@ def test_generated_paths_and_their_generators_are_the_projects(tmp_path: Path) -
     config = load_config(
         _write(
             tmp_path,
-            profile="python-uv@0.5",
+            profile="python-uv@0.6",
             paths={"generated": ["src/*/migrations"]},
             generators=[generator],
         )
@@ -207,12 +207,12 @@ def test_generated_paths_and_their_generators_are_the_projects(tmp_path: Path) -
     assert config.paths.writable == ["src/", "tests/unit/"]
     assert config.generators == [generator]
     assert config.agent_tools[-1] == f"Bash({generator}:*)"
-    assert load_config(_write(tmp_path / "sin", profile="python-uv@0.5")).paths.generated == []
+    assert load_config(_write(tmp_path / "sin", profile="python-uv@0.6")).paths.generated == []
 
 
 def test_a_generated_path_outside_the_writable_ones_is_refused(tmp_path: Path) -> None:
     refused = _refused(
-        _write(tmp_path, profile="python-uv@0.5", paths={"generated": ["migraciones/*"]})
+        _write(tmp_path, profile="python-uv@0.6", paths={"generated": ["migraciones/*"]})
     )
 
     assert "paths.generated incluye 'migraciones/*'" in refused
@@ -222,7 +222,7 @@ def test_a_generated_path_outside_the_writable_ones_is_refused(tmp_path: Path) -
 def test_a_generator_that_would_grant_any_command_is_refused(
     tmp_path: Path, generator: str
 ) -> None:
-    refused = _refused(_write(tmp_path, profile="python-uv@0.5", generators=[generator]))
+    refused = _refused(_write(tmp_path, profile="python-uv@0.6", generators=[generator]))
 
     assert "generators" in refused
 
@@ -230,7 +230,7 @@ def test_a_generator_that_would_grant_any_command_is_refused(
 def test_writable_and_driver_a_project_writes_replace_the_profiles(tmp_path: Path) -> None:
     config = load_config(
         _write(
-            tmp_path, profile="python-uv@0.5", paths={"writable": ["src/", "tests/unit/", "lib/"]}
+            tmp_path, profile="python-uv@0.6", paths={"writable": ["src/", "tests/unit/", "lib/"]}
         )
     )
 
@@ -244,11 +244,58 @@ def test_a_path_the_profile_protects_cant_be_made_writable(tmp_path: Path) -> No
         "protected": ["features/", "tests/acceptance/", "lictor.json", "pyproject.toml"],
     }
 
-    message = _refused(_write(tmp_path, profile="python-uv@0.5", paths=written))
+    message = _refused(_write(tmp_path, profile="python-uv@0.6", paths=written))
 
     assert "'uv.lock' lo protege el perfil python-uv:" in message
     assert "paths.protected solo añade rutas" in message
     assert "solaparse" not in message
+
+
+def test_every_profile_protects_the_configuration_once(tmp_path: Path, profiles: Path) -> None:
+    """0.39.0: whoever writes `paths`, the resolved `protected` names `lictor.json`, once."""
+    generic = {"paths": PATHS, "acceptance": ACCEPTANCE, "code_paths": ["iva/"]}
+    named = {**PATHS, "protected": ["./lictor.json", "features/"]}
+
+    for path, protected in (
+        (_write(tmp_path / "a", profile="generic@0.2", **generic), ["features/", "go.mod"]),
+        (_bare(tmp_path / "b"), ["features/", "go.mod"]),
+    ):
+        config = load_config(path, profiles)
+        assert config.paths.protected == [*protected, "lictor.json"]
+    written = load_config(_bare(tmp_path / "c", paths=named), profiles)
+    assert written.paths.protected == ["./lictor.json", "features/"]
+    for fields in ({}, {"paths": {"protected": ["docs/"]}}):
+        config = load_config(_write(tmp_path / "d", profile="python-uv@0.6", **fields), profiles)
+        assert config.paths.protected.count("lictor.json") == 1
+
+
+@pytest.mark.parametrize("profile", ["generic@0.2", "python-uv@0.6"])
+@pytest.mark.parametrize("key", ["writable", "driver"])
+@pytest.mark.parametrize("named", ["./lictor.json", "/lictor.json"])
+def test_no_profile_lets_a_path_name_the_configuration(
+    tmp_path: Path, profile: str, key: str, named: str
+) -> None:
+    paths = {**PATHS, key: [*PATHS[key], named]}
+
+    message = _refused(
+        _write(tmp_path, profile=profile, paths=paths, acceptance=ACCEPTANCE, code_paths=["iva/"])
+    )
+
+    assert message == (
+        f"paths.{key} nombra 'lictor.json': ese fichero solo lo cambia una persona, en cualquier "
+        "perfil. Quítalo."
+    )
+
+
+def test_a_profile_cant_exempt_the_driver_from_the_configuration(
+    tmp_path: Path, profiles: Path
+) -> None:
+    exempting = {**BARE, "driver_exempt_paths": ["lictor.json"]}
+    (profiles / "bare.json").write_text(json.dumps(exempting), encoding="utf-8")
+    config = load_config(_bare(tmp_path), profiles)
+
+    with pytest.raises(ConfigError, match="ese fichero solo lo cambia una persona"):
+        resolve_defences(config, profiles)
 
 
 def test_without_the_profiles_paths_every_key_is_needed(tmp_path: Path, profiles: Path) -> None:
@@ -403,12 +450,12 @@ def test_init_with_generic_names_what_the_person_writes(tmp_path: Path) -> None:
 
 
 def test_an_empty_list_of_the_project_takes_nothing_from_the_profile(tmp_path: Path) -> None:
-    plain = resolve_defences(load_config(_write(tmp_path / "a", profile="python-uv@0.5")))
+    plain = resolve_defences(load_config(_write(tmp_path / "a", profile="python-uv@0.6")))
     emptied = resolve_defences(
         load_config(
             _write(
                 tmp_path / "b",
-                profile="python-uv@0.5",
+                profile="python-uv@0.6",
                 suppressions=[],
                 banned_patterns=[],
                 forbidden_paths=[],
@@ -422,7 +469,7 @@ def test_an_empty_list_of_the_project_takes_nothing_from_the_profile(tmp_path: P
 
 def test_every_field_only_a_profile_declares_has_the_common_sentence(tmp_path: Path) -> None:
     for key in ("name", "detect", "hint_values", "retired_versions"):
-        message = _refused(_write(tmp_path / key, profile="python-uv@0.5", **{key: []}))
+        message = _refused(_write(tmp_path / key, profile="python-uv@0.6", **{key: []}))
         assert message == (
             f"lictor.json no puede declarar {key}: solo lo declara el perfil, y ningún proyecto "
             "lo escribe. Bórralo."
@@ -439,7 +486,7 @@ def test_a_control_the_person_exempts_from_the_driver_reaches_the_domain(tmp_pat
     config = load_config(
         _write(
             tmp_path,
-            profile="python-uv@0.5",
+            profile="python-uv@0.6",
             controls=[{"id": "lint", "driver": False}, added],
         )
     )
@@ -454,7 +501,7 @@ def test_a_control_the_person_exempts_from_the_driver_reaches_the_domain(tmp_pat
 def test_the_skipped_cases_a_profile_control_admits_reach_the_domain(tmp_path: Path) -> None:
     """S33: `max_skipped` on the profile's `unit`, changed by its `id`."""
     config = load_config(
-        _write(tmp_path, profile="python-uv@0.5", controls=[{"id": "unit", "max_skipped": 0}])
+        _write(tmp_path, profile="python-uv@0.6", controls=[{"id": "unit", "max_skipped": 0}])
     )
 
     admitted = {
@@ -475,7 +522,7 @@ def test_a_control_whose_check_the_person_keeps_from_the_agent_reaches_the_domai
     config = load_config(
         _write(
             tmp_path,
-            profile="python-uv@0.5",
+            profile="python-uv@0.6",
             controls=[{"id": "lint", "agent": False}, added],
         )
     )
@@ -499,7 +546,7 @@ def test_the_agent_run_of_a_granted_control_loads_without_agent_tools(tmp_path: 
         "report": "exit-code",
         "agent_run": "uv run python -I -B {lictor_files}/lictor_with_src.py lint-imports",
     }
-    config = load_config(_write(tmp_path, profile="python-uv@0.5", controls=[imports]))
+    config = load_config(_write(tmp_path, profile="python-uv@0.6", controls=[imports]))
 
     (control,) = [c for c in domain_controls(config) if c.id == "imports"]
 
@@ -508,7 +555,7 @@ def test_the_agent_run_of_a_granted_control_loads_without_agent_tools(tmp_path: 
         load_config(
             _write(
                 tmp_path / "otro",
-                profile="python-uv@0.5",
+                profile="python-uv@0.6",
                 controls=[{**imports, "agent": False}],
             )
         )

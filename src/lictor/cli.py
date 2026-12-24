@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable, Collection, Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, NamedTuple, assert_never
+from typing import Annotated, Any, Literal, NamedTuple, assert_never
 from urllib.parse import unquote, urlparse
 
 import typer
@@ -42,7 +42,7 @@ from lictor.application.run_index import (
     remove_from_run_index,
     run_worktree,
 )
-from lictor.application.skill import SKILL_FILE, install_skill_stub
+from lictor.application.skill import install_skill_stubs
 from lictor.application.spec_history import REGISTER_RUN_PREFIX
 from lictor.application.usecases.build_report import BuildReportRequest
 from lictor.application.usecases.check_project import (
@@ -83,15 +83,17 @@ from lictor.domain.assertion import (
     Delegation,
     ProbedTest,
     Via,
-    assertion_text,
     assertion_verdict,
     awaited,
     awaiting_assertion,
+    claim_text,
     confirmation,
     confirmation_refusal,
     delegation,
     given_decision,
     last_asserted,
+    terminal_only,
+    terminal_only_text,
     unasked_note,
     unfinished_scenarios,
     waiting_tests,
@@ -130,6 +132,7 @@ from lictor.domain.errors import (
     RunInProgressError,
 )
 from lictor.domain.excluded import to_assert_left
+from lictor.domain.external_service import EXTERNAL_SERVICE
 from lictor.domain.harness import HarnessRefusal
 from lictor.domain.harness_record import harness_blocked_reason, refusal_from_record
 from lictor.domain.model import Event
@@ -190,7 +193,7 @@ from lictor.domain.run_standing import (
     standing_note,
     unlinked_note,
 )
-from lictor.domain.services import stop_forced
+from lictor.domain.services import check_unanswered, stop_forced
 from lictor.domain.stages import run_stage_failed, with_sentence
 from lictor.domain.structure import describe_structure
 from lictor.domain.unexecuted import UNEXECUTED_TITLE, UnexecutedChanges, unexecuted_lines
@@ -198,7 +201,7 @@ from lictor.domain.verdicts import Passed
 from lictor.orchestration.graph import (
     DURABILITY,
     create_graph,
-    get_sqlite_saver,
+    writing_checkpoints,
 )
 from lictor.resumption import current_run_id, resume_refusal
 
@@ -271,6 +274,13 @@ def _gitignore_line(res: InitProjectResult) -> str:
     return "  .gitignore: sin tocar (.lictor/ se ignora con su propio .gitignore)"
 
 
+def _skill_lines(stubs: Sequence[Path], root: Path) -> list[str]:
+    """Where the project keeps the stub of each of Lictor's skills."""
+    return [
+        f"Skill de Lictor para Claude Code: {stub.relative_to(root).as_posix()}" for stub in stubs
+    ]
+
+
 def describe_init(res: InitProjectResult) -> str:
     """Say what `init` decided for the person, what to review, and what comes next (F08)."""
     status = f" ({res.status}: puede cambiar sin aviso)" if res.status != "stable" else ""
@@ -283,8 +293,8 @@ def describe_init(res: InitProjectResult) -> str:
         _gitignore_line(res),
     ]
     helper = ""
-    if res.skill_path:
-        lines.append(f"  Skill de Lictor para Claude Code: {SKILL_FILE.as_posix()}")
+    if res.skill_paths:
+        lines.extend(f"  {line}" for line in _skill_lines(res.skill_paths, res.config_path.parent))
         helper = " (en Claude Code, la skill de Lictor te ayuda a redactarlos)"
     if res.to_write:
         fields = " y ".join(", ".join(f"`{name}`" for name in res.to_write).rsplit(", ", 1))
@@ -386,6 +396,21 @@ def skill_command(
             help="Imprimir la skill completa de la versión instalada, sin escribir nada",
         ),
     ] = False,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            help="Con --show, la skill que imprimir, con o sin el prefijo «lictor-» "
+            "(por omisión, lictor)",
+        ),
+    ] = None,
+    part: Annotated[
+        str | None,
+        typer.Option(
+            "--part",
+            help="Con --show, imprimir solo esa parte de la skill",
+        ),
+    ] = None,
     profile: Annotated[
         str | None,
         typer.Option(
@@ -409,19 +434,21 @@ def skill_command(
     """
 
     def _execute() -> int:
-        if profile is not None and not show:
-            raise ConfigError("--profile solo vale con --show")
         if show:
-            typer.echo(skill_content(cwd, profile), nl=False)
+            typer.echo(skill_content(cwd, name, part, profile), nl=False)
             return 0
-        install_skill_stub(cwd)
-        typer.echo(f"Skill de Lictor para Claude Code: {SKILL_FILE.as_posix()}")
+        for option, value in (("--name", name), ("--part", part), ("--profile", profile)):
+            if value is not None:
+                raise ConfigError(f"{option} solo vale con --show")
+        typer.echo("\n".join(_skill_lines(install_skill_stubs(cwd), cwd)))
         return 0
 
     _safe_run(_execute)
 
 
-def _doctor_checks(root: Path) -> tuple[CheckPreconditions, Clock, str | None, str]:
+def _doctor_checks(
+    root: Path, *, quiet: bool = False
+) -> tuple[CheckPreconditions, Clock, str | None, str]:
     """The checks `doctor` makes, why the configuration didn't load, if it didn't, and the key
     its kept environment is rebuilt for: the configuration's hash (G5)."""
     try:
@@ -431,7 +458,8 @@ def _doctor_checks(root: Path) -> tuple[CheckPreconditions, Clock, str | None, s
         checks, clock = unconfigured_preconditions(root)
         return checks, clock, str(err), ""
     status = "" if runtime.profile_status == "stable" else f" ({runtime.profile_status})"
-    typer.echo(f"✓ Configuración válida: perfil '{runtime.config.profile}'{status}")
+    if not quiet:
+        typer.echo(f"✓ Configuración válida: perfil '{runtime.config.profile}'{status}")
     return runtime.preconditions, runtime.clock, None, runtime.config_hash
 
 
@@ -477,6 +505,29 @@ def _echo_checks(report: PreconditionsReport) -> int:
     return code
 
 
+def _checks_json(report: PreconditionsReport) -> int:
+    """Print the same checks as one JSON document, with the start context as data (0.39.0); null
+    is «sin medir»."""
+    code = precondition_exit_code(report.problems)
+    found = report.start_context
+    payload = {
+        "exit_code": int(code),
+        "checks": [
+            {
+                "name": check.name,
+                "problems": [{"kind": p.kind, "message": p.message} for p in check.problems],
+                "warnings": list(check.warnings),
+                "skipped": check.skipped,
+                "detail": check.detail,
+            }
+            for check in report.checks
+        ],
+        "start_context": found.record() if found is not None else None,
+    }
+    typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+    return code
+
+
 @app.command()
 def doctor(
     cwd: Annotated[
@@ -491,15 +542,21 @@ def doctor(
         bool,
         typer.Option(
             "--fresh",
-            help="Rehace el entorno de verificación de doctor en vez de reutilizar el anterior",
+            help="Rehace el entorno de verificación de doctor y vuelve a observar los puntos de "
+            "entrada, en vez de reutilizar lo anterior",
         ),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Mostrar las comprobaciones en formato JSON")
     ] = False,
 ) -> None:
     """Comprueba las precondiciones de `lictor run` sin llamar al agente."""
 
     def _execute() -> int:
         resolved_cwd = cwd.resolve()
-        preconditions, clock, config_problem, config_hash = _doctor_checks(resolved_cwd)
+        preconditions, clock, config_problem, config_hash = _doctor_checks(
+            resolved_cwd, quiet=as_json
+        )
 
         # Building takes the temporary directory, which a run starting now would sweep.
         with holding_project(resolved_cwd) as held:
@@ -523,9 +580,10 @@ def doctor(
                 check_stage=True,
                 survey_dir=log_dir / "survey",
                 config_advice=True,
+                fresh=fresh,
             )
             report = preconditions.execute(request)
-        return _echo_checks(report)
+        return _checks_json(report) if as_json else _echo_checks(report)
 
     _safe_run(_execute)
 
@@ -621,9 +679,10 @@ def check(
         if res.tampered:
             typer.echo(f"\nL0-entorno: {res.tampered}", err=True)
             return int(ExitCode.ENVIRONMENT_UNAVAILABLE)
-        if not res.check.ok:
-            return int(ExitCode.PRECONDITION)
-        return 0
+        if res.check.unanswered:
+            typer.echo(f"\n{check_unanswered(res.check.external)}", err=True)
+            return int(ExitCode.ENVIRONMENT_UNAVAILABLE)
+        return 0 if res.check.ok else int(ExitCode.PRECONDITION)
 
     _safe_run(_execute)
 
@@ -1035,7 +1094,9 @@ def _paused_exit_code(runtime: BootstrapResult, run_id: str, state_snapshot: Any
         else to_assert_left(values.get("excluded", {}), values.get("status", {}))
     )
     reason = f"{reason} {unasked_note(left, ending=False)}" if left else reason
-    return _paused_stop(runtime, run_id, code, reason, detail, values)
+    silent = interrupts[0].value.get("service") if pause_reason == EXTERNAL_SERVICE else None
+    extra = {"pause": EXTERNAL_SERVICE, "service": silent} if silent else None
+    return _paused_stop(runtime, run_id, code, reason, detail, values, extra)
 
 
 def _assertion_paused(runtime: BootstrapResult, run_id: str, values: Any) -> int:
@@ -1121,6 +1182,8 @@ def _pause_explained(
     """
     if pause_reason == "harness_blocked":
         return int(ExitCode.ENVIRONMENT_UNAVAILABLE), harness_blocked_reason(refusal), ""
+    if pause_reason == EXTERNAL_SERVICE:
+        return int(ExitCode.ENVIRONMENT_UNAVAILABLE), detail, ""
     if pause_reason == "branch_blocked":
         code = int(ExitCode.PRECONDITION)
         reason = (
@@ -1321,7 +1384,7 @@ def _asserting(
     waiting = waiting_tests(values.get("assertion_probe")) if pause == "assertion" else []
     ids = [test.sid for test in waiting]
     delegated = _run_delegation(runtime, values)
-    recorded = _recorded_assertion(runtime, run_id, values, pause, ids, delegated.vias())
+    recorded = _recorded_assertion(runtime, run_id, values, pause, waiting, delegated.vias())
     decision = _given_assertion(runtime, given)
     verdict = assertion_verdict(pause, ids, recorded, decision)
     if verdict in ("conflict_pause", "not_waiting", "not_yet", "differs"):
@@ -1380,20 +1443,57 @@ def _confirmed_assertion(
 ) -> AssertionDecision | int:
     """Show what is asserted, each test with its why, and ask at a terminal; without one, or
     with the option that no longer asserts, 10 and nothing written (0.38.1). Where the run's
-    commit allows it, the option asserts without asking (0.38.2)."""
+    commit allows it, the option asserts without asking (0.38.2), but what only a terminal
+    asserts (0.39.0): that stays unasserted, and with nothing else to assert the pause goes on."""
+    left = _left_to_assert(decision, waiting, yes=yes, delegated=delegated)
+    if left is None:
+        return int(ExitCode.PRECONDITION)
+    _tell_asserted(left, waiting)
+    if not left.asserted:
+        return left
+    via = _answer(yes=yes, delegated=delegated)
+    if via is not None:
+        return left.answered(via)
+    typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
+    return int(ExitCode.PRECONDITION)
+
+
+def _left_to_assert(
+    decision: AssertionDecision,
+    waiting: Sequence[ProbedTest],
+    *,
+    yes: bool,
+    delegated: Delegation,
+) -> AssertionDecision | None:
+    """The decision without what the option can't assert, each said; None when nothing else was
+    to be asserted, and the pause goes on: an empty decision is one nobody gave."""
+    named = [test for test in waiting if test.sid in decision.asserted]
+    left, held = _without_terminal_only(decision, named, yes=yes, delegated=delegated)
+    then: Literal["closed", "paused"] = "closed" if left.asserted else "paused"
+    for sid in held:
+        typer.echo(terminal_only_text(sid, then), err=True)
+    return None if held and not left.asserted else left
+
+
+def _tell_asserted(decision: AssertionDecision, waiting: Sequence[ProbedTest]) -> None:
+    """What the decision asserts of each test, with its why, and which it leaves."""
     for test in waiting:
         if test.sid in decision.asserted:
-            typer.echo(f"- Afirmas que {assertion_text(test.sid, test.test, test.kind)}.")
+            typer.echo(f"- {claim_text('Afirmas', test)}.")
     declined = [test.sid for test in waiting if test.sid not in decision.asserted]
     if declined:
         typer.echo(f"Quedan sin afirmar: {', '.join(declined)}.")
-    if not decision.asserted:
-        return decision
-    via = _answer(yes=yes, delegated=delegated)
-    if via is not None:
-        return decision.answered(via)
-    typer.echo("No se ha afirmado nada: la pausa sigue.", err=True)
-    return int(ExitCode.PRECONDITION)
+
+
+def _without_terminal_only[T: (AssertionDecision, RegistrationPlan)](
+    asserting: T, waiting: Sequence[ProbedTest], *, yes: bool, delegated: Delegation
+) -> tuple[T, tuple[str, ...]]:
+    """What the option asserts without a terminal, and what it leaves out because only a terminal
+    asserts it (0.39.0): nothing where it is going to ask, or to refuse everything."""
+    if confirmation(terminal=False, yes=yes, unattended=delegated.allowed) != "unattended":
+        return asserting, ()
+    held = terminal_only(waiting)
+    return asserting.leaving(held), held
 
 
 def _answer(*, yes: bool, delegated: Delegation) -> Via | None:
@@ -1427,7 +1527,7 @@ def _recorded_assertion(
     run_id: str,
     values: Any,
     pause: Awaiting | None,
-    waiting: Sequence[str],
+    waiting: Sequence[ProbedTest],
     vias: Sequence[Via],
 ) -> AssertionDecision | None:
     """What the person asserted: the checkpoint's, or, on a run still at the pause, the
@@ -1934,27 +2034,27 @@ def _run_holding_project(
 
     journal = observed_journal(resolved_cwd, progress) if progress is not None else None
     runtime = bootstrap_runtime(resolved_cwd, event_log=journal)
-    saver = get_sqlite_saver(db_path)
     given = budget or _RunBudget()
     context = dataclasses.replace(
         runtime.graph_context, budget=given.over(runtime.graph_context.budget)
     )
     runtime = dataclasses.replace(runtime, graph_context=context)
-    graph = create_graph(context, checkpointer=saver)
-    sweep_scratch(resolved_cwd)
+    with writing_checkpoints(db_path) as saver:
+        graph = create_graph(context, checkpointer=saver)
+        sweep_scratch(resolved_cwd)
 
-    resumable = None if force_new else _resumable_run(graph, current_run_file)
-    if resumable is not None:
-        run_id, state_snapshot = resumable
-        if isinstance(progress, _ProgressPrinter):
-            progress.catch_up(runtime.event_log.events(run_id=run_id))
-        return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, answer)
-    refusal = answer.refusal() if answer is not None else None
-    if refusal is not None:
-        typer.echo(f"Error: {refusal}", err=True)
-        return int(ExitCode.PRECONDITION)
+        resumable = None if force_new else _resumable_run(graph, current_run_file)
+        if resumable is not None:
+            run_id, state_snapshot = resumable
+            if isinstance(progress, _ProgressPrinter):
+                progress.catch_up(runtime.event_log.events(run_id=run_id))
+            return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, answer)
+        refusal = answer.refusal() if answer is not None else None
+        if refusal is not None:
+            typer.echo(f"Error: {refusal}", err=True)
+            return int(ExitCode.PRECONDITION)
 
-    return _start_new_run(runtime, graph, current_run_file, resolved_cwd, run_id)
+        return _start_new_run(runtime, graph, current_run_file, resolved_cwd, run_id)
 
 
 def _resumable_run(graph: Any, current_run_file: Path) -> tuple[str, Any] | None:
@@ -2009,11 +2109,10 @@ def register(
         # It moves the branch, which a run in progress has anchored.
         with exclusive_run(resolved_cwd, "lictor register"):
             runtime = bootstrap_runtime(resolved_cwd)
-            graph = create_graph(
-                runtime.graph_context,
-                checkpointer=get_sqlite_saver(lictor_dir / "checkpoints.sqlite"),
-            )
-            if _resumable_run(graph, lictor_dir / "current_run") is not None:
+            with writing_checkpoints(lictor_dir / "checkpoints.sqlite") as saver:
+                graph = create_graph(runtime.graph_context, checkpointer=saver)
+                resumable = _resumable_run(graph, lictor_dir / "current_run")
+            if resumable is not None:
                 typer.echo(
                     "Error: hay una ejecución a medias y registrar movería la rama que ancló. "
                     "Termínala con `lictor run` o empieza otra con `lictor run --new`.",
@@ -2055,6 +2154,20 @@ def _register_planned(
             f"Registrados en {proved[:12]}, probados por la interfaz: {', '.join(plan.proved)}. "
             "No hace falta que los afirmes."
         )
+    for note in plan.notes:
+        typer.echo(note)
+    waiting = plan.probe.having("unproved") if plan.probe else []
+    plan, held = _without_terminal_only(plan, waiting, yes=yes, delegated=delegated)
+    for sid in held:
+        typer.echo(terminal_only_text(sid, "register"), err=True)
+    left = int(ExitCode.PRECONDITION) if held else 0
+    return _register_asserted(registering, plan, yes=yes, delegated=delegated) or left
+
+
+def _register_asserted(
+    registering: RegisterScenarios, plan: RegistrationPlan, *, yes: bool, delegated: Delegation
+) -> int:
+    """Ask for what is left to assert, and register it; nothing to ask is nothing to do."""
     if not plan.unproved:
         return 0
     for statement in plan.statements():
@@ -2588,6 +2701,8 @@ def _status_payload(view: StatusView, people: _People) -> dict[str, Any]:
         "excluded": dict(values.get("excluded") or {}),
         # The person's tests that still wait for a scenario, and why a second run held it.
         "person_tests": person_tests_of(view, values.get("status") or {}),
+        # Where the test of each scenario went in (ADR-0029); None without entry points.
+        "entry_points": progress.entries.outcomes(),
         "awaiting_decision": _awaiting_payload(view),
         "awaiting_assertion": _awaiting_assertion_payload(view),
         **_resumption_payload(view),

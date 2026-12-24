@@ -1,6 +1,6 @@
 [project]
 name = "lictor"
-version = "0.38.3"
+version = "0.39.0"
 description = "Implementa escenarios Gherkin con un agente y los verifica de forma determinista."
 readme = "README.md"
 authors = [
@@ -182,6 +182,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_assertion.py",
     "tests/unit/test_scenario_tests.py",
     "tests/unit/test_driver_verdict.py",
+    "tests/unit/test_attempt_repair.py",
     "tests/unit/test_driver_repair.py",
     "tests/unit/test_driver_head.py",
     "tests/unit/test_excluded.py",
@@ -189,6 +190,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_harness_record.py",
     "tests/unit/test_harness_paths_domain.py",
     "tests/unit/test_project_harness.py",
+    "tests/unit/test_start_context.py",
     "tests/unit/test_stub_proof.py",
     "tests/unit/test_declared_stubs.py",
     "tests/unit/test_basic_stub_proof.py",
@@ -236,6 +238,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_refactor_scope.py",
     "tests/unit/test_structure.py",
     "tests/unit/test_open_findings.py",
+    "tests/unit/test_declared_decisions.py",
     "tests/unit/test_consolidation.py",
     "tests/unit/test_lictor_remove.py",
     "tests/unit/test_api.py",
@@ -247,4 +250,13 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_git_config.py",
     "tests/unit/test_hints.py",
     "tests/unit/test_services.py",
+    "tests/unit/test_entry_points.py",
+    "tests/unit/test_departures.py",
+    "tests/unit/test_external_service.py",
+    "tests/unit/test_entry_texts.py",
+    "tests/unit/test_entry_journal.py",
+    "tests/unit/test_unmoved_tests.py",
+    "tests/unit/test_base_proof.py",
+    "tests/unit/test_entry_start.py",
+    "tests/unit/test_observed_memory.py",
 ]

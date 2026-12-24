@@ -36,6 +36,8 @@ class CommitRefactorRequest:
     collateral: Sequence[str] = ()
     # The collaterals that were in quarantine, with the reason they went there (S70).
     released: Mapping[str, str] = field(default_factory=dict)
+    # The services Lictor doesn't start its verification used (ADR-0031): told with each green.
+    external: Sequence[str] = ()
     refactor_of: str | None = None  # the green's commit: what its scenario wrote (S63)
     added: Added = NOTHING_ADDED  # what its verification found new in the interface (S42)
     # The run's base: where it started, or where it left `api.base` (`base_ref`). What came after
@@ -69,6 +71,8 @@ class ChainedRequest(Protocol):
     def collateral(self) -> Sequence[str]: ...
     @property
     def released(self) -> Mapping[str, str]: ...
+    @property
+    def external(self) -> Sequence[str]: ...
 
 
 class BranchAdvance:
@@ -110,6 +114,8 @@ class BranchAdvance:
             }
             if sid in request.released:
                 data["quarantined"] = request.released[sid]
+            if request.external:
+                data["external"] = list(request.external)
             self.event_log.append(
                 new_event(
                     self.clock,

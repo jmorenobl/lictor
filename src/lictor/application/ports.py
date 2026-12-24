@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from lictor.domain.ci import CiSteps
+from lictor.domain.entry_points import ScenarioStep
 from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import (
@@ -17,6 +18,7 @@ from lictor.domain.model import (
     Candidate,
     CommandOutput,
     Event,
+    HarnessDeclaration,
     Health,
     JournalDamage,
     RepoPin,
@@ -80,6 +82,12 @@ class Executor(Protocol):
 
         Each is a path matched in any folder; one ending in `/` stands for what is under that
         folder. They reach every call's copy, never a candidate.
+        """
+        ...
+
+    def harness_remedies(self, harness: HarnessDeclaration) -> tuple[str, ...]:
+        """How the person leaves out, in their own configuration, each piece a declaration shows
+        (0.39.0). The names are the backend's; Lictor tells them and sets none (ADR-0028).
         """
         ...
 
@@ -195,6 +203,10 @@ class Vcs(Protocol):
 
     def capture(self, workdir: Path, skip: Sequence[str] = ()) -> str:
         """Return the tree of HEAD with what `workdir` holds, leaving the paths in `skip` alone."""
+        ...
+
+    def tree_without(self, tree: str, paths: Sequence[str]) -> str:
+        """Return `tree` with those literal paths as HEAD has them: one HEAD lacks leaves it."""
         ...
 
     def changes(self, tree: str) -> list[TreeChange]:
@@ -544,6 +556,10 @@ class SpecSource(Protocol):
         """Load and validate all scenarios from the given directory."""
         ...
 
+    def steps(self, features_dir: Path) -> dict[str, tuple[ScenarioStep, ...]]:
+        """The steps of each scenario by its ID, its backgrounds' first, in the order they run."""
+        ...
+
     def problems(self, features_dir: Path) -> list[SpecProblem]:
         """Every problem of the features, warnings included; `load` refuses the blocking ones."""
         ...
@@ -615,14 +631,21 @@ class ConfigInitializer(Protocol):
 
 
 class ProfileCatalog(Protocol):
-    """The profiles of this version, as the skill needs them, read only when asked."""
+    """What this version's skills say, and its profiles as they need them, read when asked."""
 
     def names(self) -> Sequence[str]:
         """Every profile's name, sorted."""
         ...
 
-    def skill_text(self, name: str) -> str | None:
-        """The profile's `<name>.skill.md`, or None if it has none."""
+    def skill_text(self, name: str, part: str | None = None) -> str:
+        """The body of the skill `name`, or one of its parts.
+
+        Raises `ConfigError` for a skill or a part this version doesn't have.
+        """
+        ...
+
+    def profile_text(self, name: str, suffix: str) -> str | None:
+        """The profile's `<name>.<suffix>.md`, its part of a skill, or None if it has none."""
         ...
 
     def requested(self, name: str) -> str:

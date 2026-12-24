@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -534,3 +535,21 @@ def test_route_commit_consolidation() -> None:
 def test_a_pause_resumes_the_consolidation_where_it_stopped() -> None:
     assert route_pause({"resume_to": "consolidate"}) == "consolidate"
     assert route_pause({"resume_to": "commit_consolidation"}) == "commit_consolidation"
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        route_red_check,
+        route_verify,
+        route_verify_refactor,
+        route_verify_consolidation,
+        route_assert_scenarios,
+    ],
+)
+def test_a_service_from_outside_that_doesnt_answer_pauses_any_verification(route: Any) -> None:
+    """0.39.0 (ADR-0031): whatever the last verification said; an exit goes first."""
+    state = {"agent_signal": "external_service", "last_verify": {"ok": True}, "attempt": 9}
+
+    assert route(state) == "pause"
+    assert route({**state, "exit_code": 40}) == END

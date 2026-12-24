@@ -5,6 +5,7 @@ Aceptada. La ADR-0011 cambia el punto 3 para un escenario nuevo que pasa con un 
 The amendment for 0.32.0 (at the end) is Accepted (2026-12-09), after Fable review.
 ADR-0025 (0.33.0) changes point 3 (see the note at the end).
 The amendment for 0.36.0 (at the end) is Accepted (2026-12-15), after Fable review and Jorge's approval.
+The amendment for 0.39.0 (at the end) is Accepted (2026-12-24), after Fable review.
 
 ## Contexto
 El driver sellado decide qué escenario está en verde. La auditoría de la v0.1 mostró cuatro huecos en ese ciclo:
@@ -234,3 +235,42 @@ oracle defence changes: a stop never makes a green, every changed tree is still 
 declared attempt with changes is still judged by its tree (F54), and a later green's tree still
 releases the quarantine (S70). An agent that asks in prose and leaves any change still spends its
 attempts. A new run starts every scenario with no idle attempts. No exit code is added.
+
+## Amendment for 0.39.0 (2026-12-24): an agent says what it decided where the specification is silent
+
+**Context.** An agent has a mark for what it can't do without a person (`LICTOR: SPEC_CONFLICT`)
+and none for what it chose and went on with. That choice stayed in its free text, which nobody
+reads, or in the code: in aip-runner one was lost (CLS-001), and encina made up a mark of its own
+(nine `# Precedent:` comments). The driver's choices weigh the most: once sealed they are the
+oracle.
+
+**Decision.**
+
+1. *A third mark*, `LICTOR: DECIDED {"decisions": [{"what": "…", "where": "<path>"}]}`, for the
+   implementer and the driver. The refactor and the consolidation decide no behaviour and have none.
+2. *It only informs.* It is read by its shape, at most five decisions, each in one line. A
+   malformed one is noted and ignored. No verdict, route, gate or count of attempts reads it, and
+   it never fails an attempt nor saves an idle one.
+3. *It never replaces a conflict.* The prompts draw the border by facts the agent can check: a
+   choice under which two reasonable readings give a different Then, or that a user or another
+   system sees and is costly to change later, is a conflict. The rest is the agent's, and it says
+   so. By where a scenario enters, when it names no interface, is always declared by the driver:
+   that is what its green promises.
+4. *It goes to the journal and to `report.md`, never to a commit nor to another prompt.* An agent's
+   text in a commit message could forge a trailer, and git is the source of the greens.
+5. *The report shows only what stands*: the decisions of the last call before the green or the
+   seal, whatever its signal: one that declared a conflict may end green too. A call that
+   repaired an attempt adds that one's, told apart, since its code went on and the agent has no
+   reason to repeat them. The rest stays in the journal.
+
+**Consequences.** No defence of the oracle changes. The risk is indirect: an agent that decides
+what it should ask. So the mark is on trial, measured in the next real pass by reading each
+decision, a call's own and the inherited counted apart. With fewer than ten, another pass is measured first. One decision that was a person's
+rewrites the text of the prompts; two, or more than one in ten, retire the mark. So does noise:
+more than half of the declared decisions not being one. If fewer than a third of the decisions
+made were declared, the text is rewritten first, and if more than one mark in ten is malformed, its
+form changes.
+
+**Discarded.** Reading decisions from the free text (status comes from fields); a file the agent
+writes in its copy (it would enter the commit); reading a project's own comments; and handing the
+decisions to the next agent.

@@ -7,9 +7,16 @@ import pytest
 
 from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS
+from lictor.adapters.agents.claude_remedies import SKILLS, WHERE
 from lictor.adapters.agents.fake import FAKE_HARNESS, FakeExecutor, FakeMode
 from lictor.application.ports import Executor
-from lictor.domain.model import AgentTask, HarnessDeclaration, PermissionDenial
+from lictor.domain.model import (
+    AgentTask,
+    DecidedDeclaration,
+    Decision,
+    HarnessDeclaration,
+    PermissionDenial,
+)
 
 
 def _sample_task(
@@ -46,6 +53,7 @@ class TestFakeExecutor:
 
         assert fake.harness_named({"AGENTS.md"}, files.get).imports == ("docs/reglas.md",)
         assert fake.harness_local() == LOCAL_PATTERNS
+        assert fake.harness_remedies(FAKE_HARNESS) == (SKILLS, WHERE)
 
     def test_keeps_the_excluded_skills_and_declares_its_harness(self, tmp_path: Path) -> None:
         fake = FakeExecutor()
@@ -335,3 +343,13 @@ def test_a_refactor_deletes_what_is_under_its_key_and_says_what_it_left_open(
     assert not (tmp_path / "src" / "tmp_probe.py").exists()
     assert res.declared_open is not None
     assert res.declared_open.reasons == (("C1", "es la tabla del BOE"),)
+    assert res.decided is None
+
+
+def test_an_implementer_may_say_what_it_decided(tmp_path: Path) -> None:
+    line = 'LICTOR: DECIDED {"decisions": [{"what": "redondeo"}]}'
+    fake = FakeExecutor(answers={"IVA-001": line})
+
+    res = fake.run(_sample_task(tmp_path, tmp_path / "raw.json"))
+
+    assert res.decided == DecidedDeclaration((Decision("redondeo"),))

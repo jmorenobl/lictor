@@ -3,7 +3,7 @@
 import contextlib
 import shlex
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from lictor.adapters.runner.fake import FakeServiceHost
@@ -17,6 +17,8 @@ from lictor.application.service_session import (
 from lictor.domain.model import CommandOutput
 from lictor.domain.services import (
     Consumer,
+    Declared,
+    ExternalService,
     NotStarted,
     Service,
     StopReport,
@@ -37,7 +39,7 @@ class PlainEnvironment:
         self,
         runner: CommandRunner,
         installed_plugins: Sequence[str] = (),
-        services: Sequence[Service] = (),
+        services: Sequence[Declared] = (),
         host: FakeServiceHost | None = None,
     ) -> None:
         self.runner = runner
@@ -136,6 +138,20 @@ class PlainEnvironment:
         tokens = shlex.split(fill_ports(command, running.ports))
         return self.runner.run(tokens, cwd=running.tree, timeout_s=timeout_s, env=running.env)
 
+    def probe_command(
+        self,
+        service: ExternalService,
+        tree: Path,
+        extra_env: Mapping[str, str] | None,
+        timeout_s: int,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> CommandOutput:
+        self.cancels.append(cancel)
+        return self.runner.run(
+            shlex.split(service.ready), cwd=tree, timeout_s=timeout_s, env=dict(extra_env or {})
+        )
+
     def service_alive(self, running: RunningService) -> bool:
         return self.host.alive(running.handle)
 
@@ -155,3 +171,42 @@ class _Clock:
 
     def sleep(self, seconds: float) -> None:
         self._now += seconds
+
+
+class OutsideApp:
+    """A runner with a service Lictor doesn't start (ADR-0031): `READY` answers while it is `up`,
+    `falls` says whether a command takes it down (by the command, once it ran), and every other
+    command goes to `inner`."""
+
+    READY = "app-ready"
+
+    def __init__(
+        self, inner: CommandRunner, falls: Callable[[Sequence[str]], bool] | None = None
+    ) -> None:
+        self.inner = inner
+        self.falls = falls or (lambda _cmd: False)
+        self.up = True
+        self.probes: list[bool] = []
+        self.probe_envs: list[dict[str, str] | None] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+        *,
+        cancel: threading.Event | None = None,
+    ) -> CommandOutput:
+        if cmd[0] == self.READY:
+            self.probes.append(self.up)
+            self.probe_envs.append(env)
+            return CommandOutput(0 if self.up else 1, "", "" if self.up else "rechazada")
+        output = self.inner.run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+        if self.falls(cmd):
+            self.up = False
+        return output
+
+
+# The service `OutsideApp` answers for; a second is enough to call it silent on the real clock.
+APP = ExternalService("app", OutsideApp.READY, ready_timeout_s=1)

@@ -61,7 +61,7 @@ def _drop(payload: dict[str, object], dotted: str) -> None:
 # What ADR-0027 lets change for a project without a workspace, and what isn't the profile's.
 _ALLOWED = (
     "config.backend",  # Lictor's default model, not the profile's
-    "config.profile",  # point 11: python-uv@0.5
+    "config.profile",  # point 11: python-uv@0.6
     "config.sources",  # point 1: the resolved roots
     "config.refactor.consolidation",  # 0.36.0: the consolidation at the end of the run
     "config.conventions",  # 0.37.0: the project's rules are its harness's, not lictor.json's
@@ -74,7 +74,7 @@ _ALLOWED = (
 
 
 def _without_structure(payload: dict[str, object]) -> None:
-    """What `python-uv@0.5` adds after the fixture: the `structure` control (0.36.0)."""
+    """What `python-uv@0.6` adds after the fixture: the `structure` control (0.36.0)."""
     config = payload["config"]
     defences = payload["defences"]
     assert isinstance(config, dict)

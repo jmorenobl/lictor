@@ -10,7 +10,9 @@ Reglas:
 {regla_generadas}{regla_prohibidas}{regla_solo_ci}- Si el escenario no se puede cumplir sin cambiar algo de lo anterior (una dependencia nueva en la
   configuración del proyecto, una pipeline), no busques rodeos como copiar o reimplementar una
   dependencia: haz el cambio que haría falta. Se descartará y Lictor se lo pedirá a una persona.
-  Los tests de aceptación y los features no entran aquí: no se tocan nunca.
+  Los tests de aceptación y los features no entran aquí: no se tocan nunca. Tampoco `lictor.json`,
+  que dice qué verifica Lictor: si un control, un umbral o una ruta te impide cumplir el escenario,
+  declara el conflicto como se indica al final.
 - Trabajas en una copia sin historial: no hay git ni commits. Lictor guarda tu trabajo si pasa la verificación.
 - Un test no fija la lista exacta de los nombres públicos de un módulo: el driver que la amplíe
   en una ejecución posterior no podría pasarlo. Si algo no debe ser público, comprueba eso.
@@ -25,7 +27,7 @@ Reglas:
 {arreglos}
 {medidas}
 
-{precedencia}Contexto del proyecto: {hints}
+{puntos_de_entrada}{precedencia}Contexto del proyecto: {hints}
 {contexto_con_alcance}Si el contexto de estos escenarios choca con el del proyecto, gana el de
 estos escenarios.
 Si este contexto remite a un fichero como sus indicaciones y los dos se contradicen, vale el
@@ -48,3 +50,12 @@ Si no puedes cumplir el escenario sin que una persona decida algo que la especif
 no lo preguntes en tu respuesta: Lictor no la lee, y un intento sin cambios y sin la marca cuenta
 como fallido. Decláralo con la marca, con `scenarios`, `rules` y `driver` vacíos y en `reason` qué
 falta decidir, las opciones y la evidencia.
+Eso vale cuando la decisión cambia lo que el escenario promete: si dos lecturas razonables darían
+un Entonces distinto, o lo que elijas lo verá un usuario u otro sistema y cambiarlo después rompe
+datos o una interfaz, es un conflicto. Lo demás (un nombre interno, dónde va el código, cómo tratas
+un caso que ningún escenario nombra y nadie más ve) lo eliges tú, lo implementas y lo dices:
+termina tu respuesta con una línea
+LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste, en una frase>", "where": "<fichero>"}]}
+No sustituye al conflicto ni lo evita: Lictor no la lee para decidir nada, solo se la enseña a una
+persona. Si no decidiste nada, no la escribas.
+Si además declaras un conflicto, cada marca va en su propia línea.

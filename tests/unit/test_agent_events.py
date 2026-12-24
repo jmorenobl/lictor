@@ -17,6 +17,8 @@ from lictor.domain.harness import harness_digest
 from lictor.domain.model import (
     AgentResult,
     AgentTask,
+    DecidedDeclaration,
+    Decision,
     HarnessDeclaration,
     PermissionDenial,
     Tokens,
@@ -28,6 +30,11 @@ class _Clock:
         return "2026-11-03T12:00:00Z"
 
 
+PROMPT: dict[str, str | int] = {
+    "path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md",
+    "hash": "sha256:q",
+    "bytes": 9_190,
+}
 CALL = AgentCall(
     run_id="R1",
     scenario_id="IVA-001",
@@ -39,7 +46,7 @@ CALL = AgentCall(
     prompt_sha="sha256:p",
     raw_path=Path("/p/.lictor/runs/R1/IVA-001/002-implement.json"),
     project_root=Path("/p"),
-    prompt={"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+    prompt=PROMPT,
     max_turns=40,
     effort="high",
     acceptance_run="suite tests/acceptance -q --junitxml {out}",
@@ -90,7 +97,7 @@ def test_agent_finished_event_records_the_whole_call() -> None:
         "whole_acceptance_runs": 2,
         "duration_ms": 700,
         "prompt_sha": "sha256:p",
-        "prompt": {"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+        "prompt": PROMPT,
         "raw": ".lictor/runs/R1/IVA-001/002-implement.json",
         "stderr": ".lictor/runs/R1/IVA-001/002-implement.stderr.log",
         "reverted_files": ["x"],
@@ -102,6 +109,22 @@ def test_agent_finished_event_without_cost_or_stderr() -> None:
 
     assert (event.data["cost_usd"], event.data["stderr"], event.data["prompt"]) == (0.0, None, None)
     assert "reverted_files" not in event.data
+
+
+def test_agent_finished_event_keeps_what_was_decided_only_from_who_decides() -> None:
+    declared = DecidedDeclaration((Decision("redondeo", "src/iva.py"),), malformed=True)
+    result = replace(RESULT, decided=declared)
+
+    plain = agent_finished_event(_Clock(), CALL, RESULT)
+    said = agent_finished_event(_Clock(), CALL, result)
+    refactor = agent_finished_event(_Clock(), replace(CALL, role="refactor"), result)
+
+    assert said.data == {
+        **plain.data,
+        "decisions": [{"what": "redondeo", "where": "src/iva.py"}],
+        "decisions_malformed": True,
+    }
+    assert not {"decisions", "decisions_malformed"} & {*plain.data, *refactor.data}
 
 
 def test_tamper_and_denial_events_share_the_envelope_of_the_call() -> None:
@@ -145,8 +168,22 @@ def test_agent_started_event_says_which_attempt_of_how_many_and_where_the_prompt
         "role": "implement",
         "attempt": 2,
         "max_attempts": 3,
-        "prompt": {"path": ".lictor/runs/R1/IVA-001/002-implement.prompt.md", "hash": "sha256:q"},
+        "prompt": PROMPT,
     }
+
+
+def test_every_event_of_a_call_with_a_phase_tells_it() -> None:
+    """The consolidation's call has no scenario: its phase says whose it is (0.36.0)."""
+    call = replace(CALL, scenario_id=None, role="refactor", phase="consolidation")
+    finished = agent_finished_event(_Clock(), call, RESULT)
+    events = (
+        agent_started_event(_Clock(), call, max_attempts=1),
+        finished,
+        tamper_event(finished, (".git/config",)),
+        denial_event(RESULT, finished),
+    )
+
+    assert [event.data.get("phase") for event in events] == ["consolidation"] * 4
 
 
 def test_agent_started_event_without_a_saved_prompt() -> None:

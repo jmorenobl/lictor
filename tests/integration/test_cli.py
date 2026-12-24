@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 import lictor
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.application.run_files import exclusive_run
-from lictor.application.skill import SKILL_FILE, skill_stub
+from lictor.application.skill import SKILL_FILE, SKILLS, skill_stub
 from lictor.cli import app, version_line
 from lictor.domain.model import Health
 
@@ -59,7 +59,7 @@ def test_cli_status_and_report(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     lictor_json = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"implement": "fake-model-1"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "echo test {out}"},
@@ -190,7 +190,7 @@ def test_cli_init_installs_the_skill_stub_and_says_so(tmp_path: Path) -> None:
     result = runner.invoke(app, ["init", "--cwd", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub()
+    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub(SKILLS[0])
     assert ".claude/skills/lictor/SKILL.md" in result.output
 
 
@@ -204,7 +204,7 @@ def test_cli_init_summarizes_what_it_wrote_and_says_the_next_step(tmp_path: Path
 
     assert result.exit_code == 0, result.output
     out = result.output
-    assert "Perfil: python-uv@0.5" in out
+    assert "Perfil: python-uv@0.6" in out
     assert "Modelo: claude-sonnet-5-5" in out
     assert "Python >=3.14" in out
     assert ".gitignore: añadidas __pycache__/" in out
@@ -230,7 +230,7 @@ def test_cli_skill_restores_the_stub_without_touching_the_configuration(tmp_path
     result = runner.invoke(app, ["skill", "--cwd", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub()
+    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub(SKILLS[0])
     assert (tmp_path / "lictor.json").read_text(encoding="utf-8") == "{}"
 
 
@@ -279,6 +279,26 @@ def test_cli_skill_show_from_a_subdirectory_speaks_of_the_project(tmp_path: Path
     assert "Aún no hay `lictor.json`: este es el perfil que `lictor init` detecta" in result.output
 
 
+def test_cli_skill_show_prints_the_bootstrap_skill_and_one_of_its_parts(tmp_path: Path) -> None:
+    show = ["skill", "--show", "--name", "bootstrap", "--cwd", str(tmp_path)]
+    whole = runner.invoke(app, show)
+    part = runner.invoke(app, [*show, "--part", "entradas"])
+
+    assert whole.exit_code == part.exit_code == 0
+    assert "`lictor skill --show --name bootstrap --part entradas`" in whole.output
+    assert "`lictor skill --show --name bootstrap --profile <nombre>`" in whole.output
+    assert part.output.startswith("# Puntos de entrada")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cli_skill_show_by_name_prints_what_it_prints_without_one(tmp_path: Path) -> None:
+    default = runner.invoke(app, ["skill", "--show", "--cwd", str(tmp_path)])
+    named = runner.invoke(app, ["skill", "--show", "--name", "lictor", "--cwd", str(tmp_path)])
+
+    assert named.exit_code == 0, named.output
+    assert named.output == default.output
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
@@ -286,11 +306,13 @@ def test_cli_skill_show_from_a_subdirectory_speaks_of_the_project(tmp_path: Path
         (["skill", "--show", "--profile", "python-uv@0.1"], "ya no existe"),
         (["skill", "--show", "--profile", ""], "--profile necesita el nombre de un perfil"),
         (["skill", "--profile", "python-uv"], "--profile solo vale con --show"),
+        (["skill", "--name", "lictor"], "--name solo vale con --show"),
+        (["skill", "--part", "pasos"], "--part solo vale con --show"),
+        (["skill", "--show", "--name", "cobol"], "No hay ninguna skill 'cobol'"),
+        (["skill", "--show", "--part", "pasos"], "no tiene la parte 'pasos'. Tiene: ninguna"),
     ],
 )
-def test_cli_skill_refuses_a_profile_it_cant_show(
-    tmp_path: Path, args: list[str], message: str
-) -> None:
+def test_cli_skill_refuses_what_it_cant_show(tmp_path: Path, args: list[str], message: str) -> None:
     result = runner.invoke(app, [*args, "--cwd", str(tmp_path)])
 
     assert result.exit_code == 10
@@ -323,6 +345,63 @@ def test_cli_doctor_with_a_config_that_doesnt_load_checks_everything_else(tmp_pa
     assert "- Ejecutor: no comprobado: la configuración no carga" in result.output
     assert "- Entorno de verificación: no comprobado: la configuración no carga" in result.output
     assert "Error (10)" not in result.output
+
+    # `--json` is still one document, and each problem says who has to fix it.
+    as_json = runner.invoke(app, ["doctor", "--json", "--cwd", str(tmp_path)])
+    payload = json.loads(as_json.stdout)
+    assert payload["exit_code"] == as_json.exit_code == 10
+    assert payload["start_context"] is None
+    [config_check] = [c for c in payload["checks"] if c["name"] == "Configuración"]
+    assert set(config_check) == {"name", "problems", "warnings", "skipped", "detail"}
+    [problem] = config_check["problems"]
+    assert problem["kind"] == "config"
+    assert problem["message"].startswith("lictor.json no puede declarar acceptance.driver_hints")
+
+
+def test_cli_doctor_gives_the_last_runs_start_context_as_data(tmp_path: Path) -> None:
+    """0.39.0, D2: `--json` is one document, with the measure of the last run or null."""
+    _init_git_repo(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert runner.invoke(app, ["init", "--cwd", str(tmp_path)]).exit_code == 0
+    config = json.loads((tmp_path / "lictor.json").read_text(encoding="utf-8"))
+    config["backend"]["kind"] = "fake"
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "x"], cwd=tmp_path, check=True, capture_output=True)
+    ask = ["doctor", "--json", "--cwd", str(tmp_path)]
+
+    # A run in progress: `doctor` leaves the environment unbuilt, which this doesn't need.
+    with exclusive_run(tmp_path, "lictor run"):
+        before = runner.invoke(app, ask)
+        run_id = "20261223-164330-b97c"
+        kept = tmp_path / ".lictor" / "retired" / f"hito-{run_id}"
+        kept.mkdir(parents=True)
+        event = {
+            "specversion": "1.0",
+            "id": "1",
+            "source": "lictor/0.39.0",
+            "type": "lictor.agent.finished.v1",
+            "time": "2026-12-23T16:43:30Z",
+            "runid": run_id,
+            "data": {
+                "role": "driver",
+                "context_at_start": 44_340,
+                "prompt": {"bytes": 20_779},
+                "harness": {"skills": ["demo"]},
+            },
+        }
+        (kept / "journal.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+        after = runner.invoke(app, ask)
+        told = runner.invoke(app, ["doctor", "--cwd", str(tmp_path)])
+
+    unmeasured, measured = json.loads(before.stdout), json.loads(after.stdout)
+    assert unmeasured["start_context"] is None
+    assert measured["exit_code"] == after.exit_code == told.exit_code
+    assert measured["start_context"]["run"] == run_id
+    assert measured["start_context"]["outside_prompt_min"] == 37_413
+    [check] = [c for c in measured["checks"] if c["name"] == "Contexto de partida"]
+    assert f"✓ Contexto de partida: {check['detail']}" in told.stdout
+    assert "Lictor no elige qué se carga" in check["detail"]
 
 
 def test_cli_init_sends_to_the_scenarios_and_to_the_skill_before_the_commit(

@@ -5,6 +5,7 @@ from typing import cast
 
 import pytest
 
+from lictor.domain.entry_points import Entered, EntryFacts
 from lictor.domain.errors import ExitCode, PreconditionError, SpecError
 from lictor.domain.model import (
     AGENT_ROLES,
@@ -546,6 +547,36 @@ def test_interface_entries_split_the_libraries_by_comma() -> None:
 
     assert case.interface_entries(("when",)) == ("a", "b")
     assert case.interface_entries(("then",)) == (" d", "c")
+
+
+def test_the_entry_points_a_test_reports_are_its_facts() -> None:
+    case = TestCaseResult(
+        "t",
+        properties={
+            "lictor.interface.entered": "-1::cli,2:when:api",
+            "lictor.interface.last_step": "12",
+            "lictor.interface.entries": "cli:envuelta,api:fija",
+        },
+    )
+
+    entered = (Entered(-1, "", "cli"), Entered(2, "when", "api"))
+    assert case.interface_entered == entered
+    assert case.entry_facts() == EntryFacts(entered, 12)
+    assert case.interface_entry_states == {"cli": "envuelta", "api": "fija"}
+
+
+@pytest.mark.parametrize("last", ["-1", "", "x", "²", "1x"])
+def test_a_test_whose_steps_never_began_has_facts_with_no_step(last: str) -> None:
+    case = TestCaseResult("t", properties={"lictor.interface.last_step": last})
+
+    assert case.entry_facts() == EntryFacts((), -1)
+
+
+def test_a_test_nothing_observed_has_no_entry_facts() -> None:
+    case = TestCaseResult("t", properties={"lictor.interface.entered": "0:when:cli"})
+
+    assert case.entry_facts() is None
+    assert (case.interface_last_step, case.interface_entry_states) == (-1, {})
 
 
 def test_an_event_read_back_keeps_its_spec_version_and_absent_ids() -> None:

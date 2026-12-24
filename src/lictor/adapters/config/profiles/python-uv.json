@@ -1,7 +1,7 @@
 {
   "name": "python-uv",
-  "version": "0.5",
-  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos", "0.4": "mide los módulos muertos (vacíos o tapados por un paquete) con el control structure, corre la suite entera en lictor check con el control suite y compila el bytecode de lo que instala prepare"},
+  "version": "0.6",
+  "retired_versions": {"0.1": "mide la cobertura en la ejecución de unit", "0.2": "hace fallar en unit los tests que usan lo que quitará la próxima versión mayor de pytest", "0.3": "resuelve las raíces del código de un workspace de uv y prepara el entorno con las dependencias de todos sus miembros; sin workspace, las rutas, las órdenes y los controles son los mismos", "0.4": "mide los módulos muertos (vacíos o tapados por un paquete) con el control structure, corre la suite entera en lictor check con el control suite y compila el bytecode de lo que instala prepare", "0.5": "observa por qué punto de entrada entra cada test, y si abre conexiones o lanza procesos desde sus pasos"},
   "status": "stable",
   "detect": ["pyproject.toml"],
   "paths": {
@@ -100,7 +100,7 @@
         {"code": "\\1return __import__(\"lictor_doubles\").stub(\"EMPTY\")", "name": "un doble vacío de Lictor", "double": true}
       ]
     },
-    "interface_impostor": {"variable": "LICTOR_IMPOSTOR", "gherkin": "LICTOR_GHERKIN", "control": "control", "modes": ["mas", "menos"]},
+    "interface_impostor": {"variable": "LICTOR_IMPOSTOR", "gherkin": "LICTOR_GHERKIN", "control": "control", "modes": ["mas", "menos"], "entries": true},
     "targets": "LICTOR_TARGETS"
   },
   "agent_tools": ["Bash(uv run pytest:*)", "Bash(uv run ruff:*)", "Bash(uv run mypy:*)", "Bash(uv run python -I -B {lictor_files}/lictor_complexity.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_coverage.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_duplication.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_structure.py:*)"],

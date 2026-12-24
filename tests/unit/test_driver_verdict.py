@@ -1,9 +1,12 @@
 """The fresh driver judged test by test (0.33.0, ADR-0025)."""
 
+from collections.abc import Mapping, Sequence
+
 import pytest
 
 from lictor.domain.driver_verdict import (
     BASIC_IMPOSTOR,
+    ENTRY_POINT,
     FINAL_INTERFACE_RESULTS,
     INTERFACE_FIXABLE,
     KEPT_STUB,
@@ -33,6 +36,26 @@ from lictor.domain.driver_verdict import (
 )
 
 
+def _causes(
+    judgement: DriverJudgement, details: Mapping[str, str]
+) -> dict[str, list[tuple[str, str]]]:
+    """Each test with the one cause that stands, and its facts."""
+    return {sid: [(judgement.scenarios[sid].kind, told)] for sid, told in details.items()}
+
+
+def _told(
+    judgement: DriverJudgement,
+    details: Mapping[str, str],
+    accepted_before: Sequence[str],
+    max_chars: int,
+) -> str:
+    return judgement_text(judgement, _causes(judgement, details), accepted_before, max_chars)
+
+
+def _told_to_person(judgement: DriverJudgement, details: Mapping[str, str]) -> str:
+    return to_assert_text(judgement, _causes(judgement, details))
+
+
 @pytest.mark.parametrize(
     ("kind", "verdict"),
     [
@@ -42,6 +65,7 @@ from lictor.domain.driver_verdict import (
         (BASIC_IMPOSTOR, "to_fix"),
         (KEPT_STUB, "to_fix"),
         (INTERFACE_FIXABLE, "to_fix"),
+        (ENTRY_POINT, "to_fix"),
         (NO_INTERFACE_IMPOSTOR, "to_assert"),
         (RESPECIFIED, "to_assert"),
         (STUB_UNCHECKED, "unchecked"),
@@ -68,6 +92,8 @@ def test_the_final_results_are_those_the_spec_names() -> None:
         "provocada",
         "solo_el_valor",
         "ilegible",
+        "fuera_del_proceso",
+        "pasa_con_otro_valor",
     } == FINAL_INTERFACE_RESULTS
 
 
@@ -185,7 +211,7 @@ def test_the_text_tells_the_whole_first_then_each_test_with_the_regressions_firs
     )
     details = {"A": "El test de A falla con error", "B": "El test de B pasa\ncon None"}
 
-    text = judgement_text(judgement, details, accepted_before=["B"], max_chars=4000)
+    text = _told(judgement, details, accepted_before=["B"], max_chars=4000)
 
     assert text == (
         "No pasa el control 'lint'.\n\n"
@@ -207,7 +233,7 @@ def test_the_text_is_bounded_and_names_the_tests_it_leaves_out() -> None:
     judgement = judged([(sid, RED_RULE) for sid in ids])
     details = dict.fromkeys(ids, "x" * 200)
 
-    text = judgement_text(judgement, details, [], max_chars=1500)
+    text = _told(judgement, details, [], max_chars=1500)
 
     assert len(text) <= 1500
     assert "- S-001:" in text
@@ -224,7 +250,7 @@ def test_one_tests_long_facts_leave_room_for_the_rest() -> None:
     judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
     details = {"A": f"Traceback{'a' * 5000}AssertionError: 3 != 4", "B": "El test de B falla"}
 
-    text = judgement_text(judgement, details, [], max_chars=2000)
+    text = _told(judgement, details, [], max_chars=2000)
 
     assert "  Traceback" in text
     assert "AssertionError: 3 != 4" in text
@@ -239,7 +265,7 @@ def test_one_long_trace_that_fits_is_told_whole() -> None:
     judgement = judged([("A", RED_RULE)])
     trace = f"Traceback{'a' * 2990}AssertionError"
 
-    text = judgement_text(judgement, {"A": trace}, [], max_chars=4000)
+    text = _told(judgement, {"A": trace}, [], max_chars=4000)
 
     assert trace in text
 
@@ -247,13 +273,13 @@ def test_one_long_trace_that_fits_is_told_whole() -> None:
 def test_the_text_for_runs_keeps_every_fact() -> None:
     judgement = judged([("A", RED_RULE)])
 
-    assert "a" * 5000 in judgement_text(judgement, {"A": "a" * 5000}, [], max_chars=10**9)
+    assert "a" * 5000 in _told(judgement, {"A": "a" * 5000}, [], max_chars=10**9)
 
 
 def test_everything_that_fits_is_told_whole() -> None:
     judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
 
-    text = judgement_text(judgement, {}, [], max_chars=120)
+    text = _told(judgement, {}, [], max_chars=120)
 
     assert "más:" not in text
     assert text.count("su test no falla") == 2
@@ -262,14 +288,14 @@ def test_everything_that_fits_is_told_whole() -> None:
 def test_a_whole_problem_longer_than_the_limit_is_cut() -> None:
     judgement = judged([("A", RED_RULE)], [WholeProblem("mapeo", "m" * 50)])
 
-    assert judgement_text(judgement, {}, [], max_chars=20) == "m" * 20
-    assert judgement_text(judgement, {}, [], max_chars=50) == "m" * 50
+    assert _told(judgement, {}, [], max_chars=20) == "m" * 20
+    assert _told(judgement, {}, [], max_chars=50) == "m" * 50
 
 
 def test_what_a_person_reads_of_the_tests_left_out_of_the_seal() -> None:
     judgement = judged([("A", RED), ("B", NO_INTERFACE_IMPOSTOR)])
 
-    text = to_assert_text(judgement, {"B": "El test test_b pasa con un driver nuevo."})
+    text = _told_to_person(judgement, {"B": "El test test_b pasa con un driver nuevo."})
 
     assert text == (
         f"- B: {kind_text(NO_INTERFACE_IMPOSTOR)}.\n  El test test_b pasa con un driver nuevo."
@@ -302,7 +328,7 @@ def test_a_result_of_the_interface_with_a_colon_is_told_whole() -> None:
 def test_a_blank_line_of_a_detail_stays_blank() -> None:
     judgement = judged([("A", RED_RULE)])
 
-    text = judgement_text(judgement, {"A": "uno\n\ndos"}, [], max_chars=4000)
+    text = _told(judgement, {"A": "uno\n\ndos"}, [], max_chars=4000)
 
     assert text == (f"Tests por corregir:\n- A: {kind_text(RED_RULE)}.\n  uno\n\n  dos")
 
@@ -312,23 +338,23 @@ def test_every_problem_of_the_whole_is_told_before_the_tests() -> None:
         [("A", RED_RULE)], [WholeProblem("control", "Uno."), WholeProblem("mapeo", "Dos.")]
     )
 
-    text = judgement_text(judgement, {}, [], max_chars=4000)
+    text = _told(judgement, {}, [], max_chars=4000)
 
     assert text == f"Uno.\n\nDos.\n\nTests por corregir:\n- A: {kind_text(RED_RULE)}."
 
 
 def test_a_text_exactly_at_the_limit_is_told_whole() -> None:
     judgement = judged([("A", RED_RULE), ("B", RED_RULE)])
-    full = judgement_text(judgement, {}, [], max_chars=4000)
+    full = _told(judgement, {}, [], max_chars=4000)
 
-    assert judgement_text(judgement, {}, [], max_chars=len(full)) == full
-    assert judgement_text(judgement, {}, [], max_chars=len(full) - 1) != full
+    assert _told(judgement, {}, [], max_chars=len(full)) == full
+    assert _told(judgement, {}, [], max_chars=len(full) - 1) != full
 
 
 def _three_pieces() -> tuple[DriverJudgement, dict[str, str], list[str]]:
     judgement = judged([("A", RED_RULE), ("B", RED_RULE), ("C", RED_RULE)])
     details = {"C": "c" * 300}
-    pieces = judgement_text(judgement, details, [], max_chars=10_000).split("\n\n")
+    pieces = _told(judgement, details, [], max_chars=10_000).split("\n\n")
     assert len(pieces) == 3
     return judgement, details, pieces
 
@@ -339,24 +365,72 @@ def test_a_test_is_told_only_if_it_fits_with_the_names_of_the_rest() -> None:
     judgement, details, (a, _b, _c) = _three_pieces()
     shown_a = len(a) + 2 + 80 + 2 * (1 + 2)
 
-    assert judgement_text(judgement, details, [], shown_a - 1) == "… y 3 más: A, B, C"
-    assert judgement_text(judgement, details, [], shown_a) == f"{a}\n\n… y 2 más: B, C"
+    assert _told(judgement, details, [], shown_a - 1) == "… y 3 más: A, B, C"
+    assert _told(judgement, details, [], shown_a) == f"{a}\n\n… y 2 más: B, C"
 
 
 def test_each_test_told_counts_with_its_separator() -> None:
     judgement, details, (a, b, _c) = _three_pieces()
     shown_b = len(a) + 2 + len(b) + 2 + 80 + (1 + 2)
 
-    assert judgement_text(judgement, details, [], shown_b - 1) == f"{a}\n\n… y 2 más: B, C"
-    assert judgement_text(judgement, details, [], shown_b) == f"{a}\n\n{b}\n\n… y 1 más: C"
+    assert _told(judgement, details, [], shown_b - 1) == f"{a}\n\n… y 2 más: B, C"
+    assert _told(judgement, details, [], shown_b) == f"{a}\n\n{b}\n\n… y 1 más: C"
 
 
 def test_each_test_left_out_of_the_seal_is_told_apart() -> None:
     judgement = judged([("A", RESPECIFIED), ("B", NO_INTERFACE_IMPOSTOR)])
 
-    text = to_assert_text(judgement, {"B": "Detalle de B."})
+    text = _told_to_person(judgement, {"B": "Detalle de B."})
 
     assert text == (
         f"- A: {kind_text(RESPECIFIED)}.\n\n"
         f"- B: {kind_text(NO_INTERFACE_IMPOSTOR)}.\n  Detalle de B."
     )
+
+
+def test_a_test_with_two_causes_to_fix_is_told_both_at_once() -> None:
+    """0.39.0: told one at a time, the second would cost the driver another attempt. The cause
+    that stands goes first, whatever the order, and what a person decides is no cause to fix."""
+    judgement = judged([("A", RED), ("A", ENTRY_POINT), ("A", STUB_IMPOSTOR)])
+    causes = {
+        "A": [
+            (STUB_IMPOSTOR, "Detalle del stub."),
+            (ENTRY_POINT, "El paso no entra."),
+            (RESPECIFIED, "Lo decide una persona."),
+        ]
+    }
+
+    text = judgement_text(judgement, causes, [], max_chars=4000)
+
+    assert text == (
+        f"Tests por corregir:\n- A: {kind_text(ENTRY_POINT)}.\n  El paso no entra.\n"
+        f"  Además: {kind_text(STUB_IMPOSTOR)}.\n  Detalle del stub."
+    )
+    assert judgement.record() == {"A": {"verdict": "to_fix", "kind": ENTRY_POINT}}
+
+
+def test_two_long_causes_share_what_one_test_may_take() -> None:
+    judgement = judged([("A", ENTRY_POINT), ("A", STUB_IMPOSTOR), ("B", RED_RULE)])
+    causes = {"A": [(ENTRY_POINT, "e" * 3000), (STUB_IMPOSTOR, "s" * 3000)]}
+
+    text = judgement_text(judgement, causes, [], max_chars=2000)
+
+    # A quarter of the limit for the test, half of it for each cause, the cut among them.
+    assert (text.count("e" * 122), text.count("s" * 122)) == (2, 2)
+    assert "e" * 125 not in text
+    assert "Además: su test no comprueba" in text
+    assert "- B:" in text
+
+
+def test_what_a_person_decides_is_told_with_the_cause_that_stands_alone() -> None:
+    judgement = judged([("A", RESPECIFIED), ("A", interface_final("a_traves"))])
+    causes = {"A": [(RESPECIFIED, "Uno."), (interface_final("a_traves"), "Dos.")]}
+
+    assert to_assert_text(judgement, causes) == f"- A: {kind_text(RESPECIFIED)}.\n  Uno."
+
+
+def test_a_person_never_reads_what_the_agent_would_have_to_fix() -> None:
+    judgement = judged([("A", RESPECIFIED)])
+    causes = {"A": [(RESPECIFIED, "Uno."), (STUB_IMPOSTOR, "Dos.")]}
+
+    assert to_assert_text(judgement, causes) == f"- A: {kind_text(RESPECIFIED)}.\n  Uno."

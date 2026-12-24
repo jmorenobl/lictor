@@ -158,6 +158,24 @@ def test_a_call_starting_says_who_and_which_attempt_of_how_many() -> None:
     ]
 
 
+def test_a_repair_says_which_attempt_it_repairs_and_what_rejected_it() -> None:
+    """0.39.0: only an attempt that starts from the one before says so."""
+    progress = RunProgress()
+    rejected = _verified("A-001", 1, ok=False, failed_at="L0-supresiones")
+    rejected = replace(rejected, data={**rejected.data, "role": "implement"})
+    call = {"role": "implement", "max_attempts": 3}
+
+    assert _lines(
+        progress,
+        rejected,
+        _event("agent.started", "A-001", attempt=2, repairs=1, **call),
+        _event("agent.started", "A-001", attempt=3, repairs=None, **call),
+    )[1:] == [
+        "A-001: implementando, intento 2 de 3; repara el intento 1, rechazado en L0-supresiones…",
+        "A-001: implementando, intento 3 de 3…",
+    ]
+
+
 def test_a_call_without_a_known_limit_gives_only_its_attempt() -> None:
     event = _event("agent.started", "A-001", role="implement", attempt=1, max_attempts=0)
 
@@ -576,6 +594,25 @@ def test_a_quarantine_says_why_and_what_it_cost() -> None:
     assert progress.quarantined == ["A-001"]
 
 
+def test_the_run_ends_with_how_many_decisions_stand() -> None:
+    """0.39.0: those of the attempt that ended green, never the rejected one's."""
+    called = {"role": "implement", "signal": "ok", "status": "ok"}
+
+    lines = _lines(
+        RunProgress(),
+        _spec("A-001"),
+        _event("agent.finished", "A-001", **called, attempt=1, decisions=[{"what": "no"}]),
+        _event("agent.finished", "A-001", **called, attempt=2, decisions=[{"what": "sí"}]),
+        _event("scenario.green", "A-001", attempt=2),
+        _event("run.finished", exit_code=0),
+    )
+
+    assert lines[-1] == (
+        "El agente declaró 1 decisión donde la especificación calla; detalle en report.md."
+    )
+    assert lines[-2].startswith("Total: ")
+
+
 def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_own() -> None:
     """S70: counted green, no longer quarantined, and not held with the plain collaterals."""
     progress = RunProgress()
@@ -601,6 +638,26 @@ def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_o
     ]
     assert progress.quarantined == []
     assert progress.collateral == ["A-001"]
+
+
+def test_the_runs_end_tells_what_its_calls_started_with_over_their_prompts() -> None:
+    """0.39.0, D2: the least of every role's calls, before the total; nothing without a measure."""
+    calls = [
+        _event("agent.finished", "A-001", role="implement", context_at_start=n, prompt=prompt)
+        for n, prompt in ((40_000, {"bytes": 9_000}), (31_000, {"bytes": 3_000}), (5, None))
+    ]
+
+    lines = _lines(RunProgress(), _spec("A-001"), *calls, _event("run.finished", exit_code=0))
+
+    assert lines[-2] == (
+        "Contexto de partida: al menos 30.000 tokens por llamada fuera del prompt de Lictor, "
+        "2 llamadas medidas."
+    )
+    assert lines[-1].startswith("Total: 3 llamadas")
+    unmeasured = _lines(
+        RunProgress(), _spec("A-001"), calls[2], _event("run.finished", exit_code=0)
+    )
+    assert not [line for line in unmeasured if line.startswith("Contexto de partida")]
 
 
 def test_a_quarantine_a_refactor_makes_pass_says_so() -> None:
@@ -2316,3 +2373,51 @@ def test_the_start_tells_what_it_was_asked_to_inherit_and_is_missing() -> None:
         "⚠ Variables heredadas: Falta A.",
         "⚠ Variables heredadas: Falta B.",
     ]
+
+
+def test_the_terminal_tells_a_pause_for_a_service_from_outside() -> None:
+    lines = _lines(
+        RunProgress(), _event("run.stopped", exit_code=40, pause="external_service", service="app")
+    )
+
+    assert lines == ["⏸ el servicio de fuera 'app' no responde"]
+
+
+def test_the_seal_and_the_run_s_end_tell_of_the_entry_points() -> None:
+    sealed = {"entered": {"A": ["cli"]}, "below": [], "unobserved": ["B"], "outside": []}
+    step = {"index": 1, "line": 20, "entries": ["cli"], "outside": [], "finding": "por_debajo"}
+    end = {"scenarios": {"B": {"steps": [step]}}, "awaited": {"B": [1]}, "problem": None}
+
+    lines = RunProgress().observe(_event("driver.sealed", attempt=1, **sealed))
+    assert "Puntos de entrada: 1 entra, 1 por observar al final." in lines
+    assert RunProgress().observe(_event("run.entries", **end)) == [
+        "⚠ B no entra por `cli` en el paso de la línea 20."
+    ]
+
+
+def test_the_time_of_a_red_names_the_phase_that_observed_the_entry_points() -> None:
+    phases = {"red": {"runs": 1, "duration_ms": 1000}, "entry": {"runs": 1, "duration_ms": 2000}}
+
+    text = red_timing_text({"duration_ms": 3000, "phases": phases})
+
+    assert text is not None
+    assert "puntos de entrada" in text
+
+
+def test_the_seal_counts_the_tests_no_constant_moved_and_status_reads_the_entries() -> None:
+    accepted = {"verdict": "accepted", "kind": "red"}
+    progress = RunProgress()
+    step = {"index": 0, "line": 5, "entries": ["cli"], "outside": [], "finding": "entra"}
+    entry = {"A": {"entered": ["cli"], "steps": [step]}}
+    sealed = {"stub_impostors": 2, "scenarios": {"A": accepted, "B": accepted}}
+    told = {"entered": {"A": ["cli"]}, "below": [], "unobserved": [], "outside": []}
+
+    assert progress.entries.outcomes() is None
+    progress.observe(_event("driver.measured", attempt=1, same_as_red=["A"], entry=entry))
+    lines = progress.observe(_event("driver.sealed", attempt=1, **sealed, **told))
+
+    assert lines[1:] == [
+        "1 test aceptado sin que ninguna constante lo moviera.",
+        "Puntos de entrada: 1 entra.",
+    ]
+    assert progress.entries.outcomes() == {"A": "entra"}

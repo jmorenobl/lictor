@@ -56,6 +56,7 @@ def _judge(text: str, role: AgentRole = "driver") -> DeclaredConflict:
         ('{"scenarios": [3]}', "unformed"),
         ('{"reason": 7}', "unformed"),
         ("", "unformed"),
+        pytest.param("[" * 200_000, "unformed", id="nested past the parser"),
     ],
 )
 def test_each_declaration_has_its_class(text: str, kind: ConflictKind) -> None:

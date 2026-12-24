@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from lictor.application.ports import ConfigInitializer, ProfileInitConfig
-from lictor.application.skill import SKILL_FILE, skill_stub
+from lictor.application.skill import SKILL_FILE, SKILLS, skill_file, skill_stub
 from lictor.application.usecases.init_project import (
     InitProject,
     InitProjectRequest,
@@ -15,9 +15,9 @@ from lictor.domain.errors import ConfigError
 class FakeConfigInitializer(ConfigInitializer):
     def __init__(
         self,
-        profile_name: str = "python-uv@0.5",
+        profile_name: str = "python-uv@0.6",
         gitignore_entries: Sequence[str] = ("__pycache__/", ".venv/"),
-        config_json: str = '{"profile": "python-uv@0.5"}',
+        config_json: str = '{"profile": "python-uv@0.6"}',
     ) -> None:
         self.model = "claude-sonnet-5-5"
         self.hints = "Python >=3.14, gestor uv."
@@ -49,7 +49,7 @@ def test_init_project_creates_files_and_gitignore(tmp_path: Path) -> None:
     assert res.config_path == tmp_path / "lictor.json"
     assert (tmp_path / "lictor.json").read_text(
         encoding="utf-8"
-    ).strip() == '{"profile": "python-uv@0.5"}'
+    ).strip() == '{"profile": "python-uv@0.6"}'
     assert (tmp_path / ".lictor").is_dir()
     # G6: git ignores `.lictor/` by its own `.gitignore`, so the project's doesn't name it.
     assert (tmp_path / ".lictor" / ".gitignore").read_text(encoding="utf-8") == "*\n"
@@ -100,13 +100,16 @@ def test_init_project_existing_gitignore_preserves_content_and_appends_missing(
 
 def test_init_project_installs_the_skill_stub_unless_told_not_to(tmp_path: Path) -> None:
     with_skill = InitProject(FakeConfigInitializer()).execute(InitProjectRequest(tmp_path))
-    assert with_skill.skill_path == tmp_path / SKILL_FILE
-    assert with_skill.skill_path.read_text(encoding="utf-8") == skill_stub()
+    assert with_skill.skill_paths == tuple(tmp_path / skill_file(spec) for spec in SKILLS)
+    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub(SKILLS[0])
+    # Only the skills whose text is packaged: no empty one, and no other.
+    written = sorted(path.name for path in (tmp_path / ".claude/skills").iterdir())
+    assert written == ["lictor", "lictor-bootstrap"]
 
     other = tmp_path / "otro"
     other.mkdir()
     without = InitProject(FakeConfigInitializer()).execute(InitProjectRequest(other, skill=False))
-    assert without.skill_path is None
+    assert without.skill_paths == ()
     assert not (other / ".claude").exists()
 
 
@@ -116,7 +119,7 @@ def test_init_project_says_what_it_decided(tmp_path: Path) -> None:
 
     res = InitProject(FakeConfigInitializer()).execute(InitProjectRequest(tmp_path))
 
-    assert res.profile_name == "python-uv@0.5"
+    assert res.profile_name == "python-uv@0.6"
     assert res.model == "claude-sonnet-5-5"
     assert res.hints == "Python >=3.14, gestor uv."
     assert res.gitignore_added == ("__pycache__/",)

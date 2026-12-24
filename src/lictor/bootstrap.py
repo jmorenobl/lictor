@@ -3,7 +3,7 @@
 import json
 import os
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -19,6 +19,8 @@ from lictor.adapters.config.loader import (
     ProfileConfigInitializer,
     config_fingerprint,
     declared_profile,
+    domain_base,
+    domain_entry_points,
     load_config,
     load_profile,
     project_root_of,
@@ -50,11 +52,16 @@ from lictor.adapters.store.clock import SystemClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.base_proof import ProveBase
 from lictor.application.batches import RedBatches
 from lictor.application.control_reports import measuring_without
+from lictor.application.entry_check import EntryCheck, HeadAcceptance, observes
 from lictor.application.events import ObservedEventLog
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.head_run import HeadPlace
+from lictor.application.interface_check import InterfaceCheck
+from lictor.application.last_start import last_start_context
+from lictor.application.observed_memory import OBSERVED_DIR, ObservedMemory
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -68,11 +75,14 @@ from lictor.application.ports import (
 from lictor.application.run_files import CHECK_DIR, DOCTOR_DIR, aside_dir, lock_held
 from lictor.application.run_index import RunEntry, read_run_index
 from lictor.application.skill import (
+    SKILLS,
     ProjectProfile,
     profile_part,
     render_skill,
+    skill_spec,
 )
 from lictor.application.spec_history import SpecHistory
+from lictor.application.start_foundations import StartFoundations, Watching
 from lictor.application.start_survey import StartSurvey, SurveyedCommandSpec
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.assert_scenarios import AssertionAcceptance, AssertScenarios
@@ -85,6 +95,7 @@ from lictor.application.usecases.commit_refactor import CommitRefactor
 from lictor.application.usecases.consolidate_run import ConsolidateRun
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.init_project import InitProject
+from lictor.application.usecases.observe_entries import ObserveEntries
 from lictor.application.usecases.preconditions import CheckPreconditions
 from lictor.application.usecases.prepare_driver import PrepareDriver
 from lictor.application.usecases.quarantine import Quarantine
@@ -107,6 +118,7 @@ from lictor.domain.controls import (
     controls_of_stage,
     run_stage_refused,
 )
+from lictor.domain.entry_points import ScenarioStep
 from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
@@ -180,13 +192,24 @@ def bootstrap_init(project_root: Path) -> InitProject:
     return InitProject(initializer=initializer)
 
 
-def skill_content(cwd: Path, profile: str | None = None) -> str:
-    """Lictor's skill as the installed version tells it, with the project's profile.
+def skill_content(
+    cwd: Path, name: str | None = None, part: str | None = None, profile: str | None = None
+) -> str:
+    """One of Lictor's skills as the installed version tells it, with the project's profile, or
+    one of its parts alone. Without a name, the first.
 
     The profile is the one asked for, the one `lictor.json` names, or the one `lictor init` would
     detect, from the project's root even when asked from a subdirectory; with none of them, the
     skill lists them for the person to choose.
     """
+    spec = SKILLS[0] if name is None else skill_spec(name)
+    catalog = PackagedProfiles()
+    text = catalog.skill_text(spec.name, part)
+    if profile is not None and (part is not None or spec.profile_suffix is None):
+        msg = "--profile solo vale con una skill entera que tenga una parte por perfil"
+        raise ConfigError(msg)
+    if part is not None:
+        return text
     root = project_root_of(cwd)
     declared: str | None = None
     unreadable: str | None = None
@@ -195,7 +218,8 @@ def skill_content(cwd: Path, profile: str | None = None) -> str:
     except ConfigError as err:
         unreadable = str(err)
     project = ProjectProfile(root=root, cwd=cwd.resolve(), declared=declared, unreadable=unreadable)
-    return render_skill(__version__, profile_part(project, PackagedProfiles(), requested=profile))
+    chosen = profile_part(project, catalog, spec, requested=profile)
+    return render_skill(__version__, spec, text, chosen)
 
 
 def project_journal(project_root: Path) -> EventLog:
@@ -406,9 +430,97 @@ def _assertion_acceptance(
         oracle=_red_oracle(config, defences),
         link=defences.map_link,
         interface_impostor=defences.interface_impostor,
+        entry_points=domain_entry_points(config),
         targets_variable=defences.targets_variable,
         controls=tuple(controls),
     )
+
+
+def _entry_check(
+    interface: InterfaceCheck,
+    acceptance: AssertionAcceptance,
+    files: Mapping[str, str],
+    steps: Mapping[str, tuple[ScenarioStep, ...]],
+) -> EntryCheck:
+    """What observes the entry points over HEAD, with each scenario's file and its steps."""
+    face = acceptance.interface_impostor
+    head = HeadAcceptance(acceptance.setup("", files), face) if face is not None else None
+    return EntryCheck(interface, steps, acceptance.entry_points, head)
+
+
+def _start_foundations(
+    config: LictorConfig,
+    acceptance: AssertionAcceptance,
+    readers: ReportReaders,
+    vcs: GitCli,
+    clock: Clock,
+) -> StartFoundations | None:
+    """What checks the entry points and the test base before a run (ADR-0030); None with neither."""
+    points, base = acceptance.entry_points, domain_base(config)
+    if not points and base is None:
+        return None
+    face, profile = acceptance.interface_impostor, load_profile(config.profile)
+    services = domain_services(config)
+
+    def observer(
+        environment: VerificationEnvironment,
+        files: Mapping[str, str],
+        steps: Mapping[str, tuple[ScenarioStep, ...]],
+    ) -> EntryCheck:
+        interface = InterfaceCheck(environment, vcs, readers.junit)
+        return _entry_check(interface, acceptance, files, steps)
+
+    return StartFoundations(
+        points=tuple(points),
+        services=services,
+        acceptance_needs=acceptance.acceptance_needs,
+        watching=Watching(
+            driver=tuple(config.paths.driver),
+            writable=tuple(config.paths.writable),
+            acceptance_run=config.acceptance.run,
+            lictor_version=__version__,
+            profile=profile.name,
+            profile_version=profile.version,
+        ),
+        spec_source=GherkinSource(),
+        clock=clock,
+        # The checkout's, so that a run remembers what `doctor` saw of the same commit.
+        memory=ObservedMemory(aside_dir(vcs.main_checkout(), OBSERVED_DIR)),
+        observer=observer if observes(face, points) else None,
+        base_runs=(
+            ProveBase(
+                base,
+                (*acceptance.controls, *controls_of_stage(domain_controls(config), RUN)),
+                services,
+                acceptance.acceptance_needs,
+                face,
+                tuple(config.paths.writable),
+                points,
+            )
+            if base is not None
+            else None
+        ),
+    )
+
+
+def _observe_entries(
+    interface: Callable[[], InterfaceCheck],
+    spec_source: SpecSource,
+    acceptance: AssertionAcceptance,
+    audit: AuditSink,
+) -> ObserveEntries | None:
+    """What observes, at the run's end, the steps no red reached (ADR-0029); None with no entry
+    point in process, or a profile that can't observe them."""
+    face, points = acceptance.interface_impostor, acceptance.entry_points
+    if face is None or not observes(face, points):
+        return None
+
+    def check() -> EntryCheck:
+        features = acceptance.project_root / "features"
+        files = {s.id.value: s.file for s in spec_source.load(features)}
+        return _entry_check(interface(), acceptance, files, spec_source.steps(features))
+
+    return ObserveEntries(check, audit, acceptance.project_root)
 
 
 def _result_branch(vcs: GitCli, root: Path) -> ResultBranch | None:
@@ -643,6 +755,7 @@ def bootstrap_runtime(
         JsonlEventLog(aside_dir(resolved_root, DOCTOR_DIR) / "journal.jsonl"), active_clock
     )
     unattended_at = unattended_reader(vcs)
+    acceptance = _assertion_acceptance(resolved_root, active_config, defences, attempt_controls)
     preconditions_uc = CheckPreconditions(
         vcs=vcs,
         executor=executor,
@@ -701,6 +814,16 @@ def bootstrap_runtime(
         service_consumers=consumers_of(controls, active_config.acceptance.needs),
         red_batches=red_batches,
         interface_impostor=defences.interface_impostor is not None,
+        last_start=lambda: last_start_context(
+            vcs.main_checkout(), lambda path, run_id: JsonlEventLog(path).events(run_id)
+        ),
+        foundations=_start_foundations(
+            active_config,
+            acceptance,
+            readers,
+            vcs,
+            active_clock,
+        ),
     )
 
     graph_context = GraphContext(
@@ -726,6 +849,7 @@ def bootstrap_runtime(
         acceptance_run=active_config.acceptance.run,
         acceptance_select=active_config.acceptance.agent_select,
         acceptance_needs=tuple(active_config.acceptance.needs),
+        services=domain_services(active_config),
         agent_whole=active_config.acceptance.agent_whole,
         acceptance_timeout_s=active_config.acceptance.timeout_s,
         controls=attempt_controls,
@@ -755,8 +879,16 @@ def bootstrap_runtime(
             vcs,
             readers,
             audit_sink,
-            _assertion_acceptance(resolved_root, active_config, defences, attempt_controls),
+            acceptance,
             batches=red_batches,
+            spec_source=spec_source,
+        ),
+        entry_points=acceptance.entry_points,
+        observe_entries=_observe_entries(
+            lambda: InterfaceCheck(environment, vcs, readers.junit, batches=red_batches),
+            spec_source,
+            acceptance,
+            audit_sink,
         ),
         profile_name=active_config.profile,
         result=_result_branch(vcs, resolved_root),

@@ -24,7 +24,7 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
-from lictor.domain.harness_record import declaration_record
+from lictor.domain.harness_record import DENIALS_NOTE, declaration_record
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Event, HarnessDeclaration, JournalDamage, StepCounts, StepValue
 from lictor.domain.results import FIX_SCOPE_HINT
@@ -59,7 +59,7 @@ def test_build_report_generates_markdown_with_metrics(tmp_path: Path) -> None:
             data={
                 "lictor_version": "0.1.0",
                 "cli_version": "claude-code 1.0.0",
-                "profile": "python-uv@0.5",
+                "profile": "python-uv@0.6",
                 "config_hash": "cfg123",
             },
         ),
@@ -1054,10 +1054,15 @@ def test_report_lists_what_the_backend_denied_the_agent(tmp_path: Path) -> None:
         "- **driver, intento 1**: Bash `python3 - <<'E'…`",
         "- **driver, intento 1**: Write",
     ]
+    assert lines[start + 4 : start + 6] == ["", DENIALS_NOTE]
+    assert "no las abre ninguna regla" in DENIALS_NOTE
 
 
 def test_report_says_when_nothing_was_denied(tmp_path: Path) -> None:
-    assert "- *El backend no denegó nada al agente.*" in _report(tmp_path, [])
+    report = _report(tmp_path, [])
+
+    assert "- *El backend no denegó nada al agente.*" in report
+    assert DENIALS_NOTE not in report
 
 
 def test_report_cuts_a_long_denied_command(tmp_path: Path) -> None:
@@ -2934,7 +2939,7 @@ def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_decl
     tmp_path: Path,
 ) -> None:
     """0.38.2, H4c and H5 of P7: what the run's start measured of the driver's prompt, the
-    context its first call read against the window the backend declared, and the rest."""
+    context its first call read against the window the backend declared."""
     decl = HarnessDeclaration(cli_version="2.1.346", model="claude-haiku-5-5")
     measure = {"bytes": 147_276, "tokens": 49_092, "window": 200_000}
     events = [
@@ -2954,10 +2959,30 @@ def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_decl
         "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)\n"
         "- El prompt del driver, medido al empezar el run en su peor caso y con las "
         "instrucciones del proyecto: unos 49092 tokens\n"
-        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
-        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
-        "los esquemas de los MCP\n"
     ) in section
+
+
+def test_the_report_tells_what_every_call_started_with_whatever_its_role(tmp_path: Path) -> None:
+    """0.39.0, D2: an implementer's call counts as a driver's, from its own prompt's size."""
+    events = [
+        _event("lictor.run.started.v1", {"instruction_bytes": 6_300}),
+        _turned(
+            _call("IVA-001", 1, 0.37, {}), context_at_start=39_379, prompt={"bytes": 9_190}, turns=3
+        ),
+        _turned(
+            _call(None, 1, 1.02, {}), context_at_start=44_340, prompt={"bytes": 20_779}, turns=14
+        ),
+    ]
+
+    section = _report(tmp_path, events).split("## Contexto de partida\n")[1].split("\n## ")[0]
+
+    assert section.startswith(
+        "- En el run `run-1`, 2 llamadas medidas: cada una empezó con entre 39.379 y 44.340 "
+        "tokens, y al menos 36.315 no eran del prompt de Lictor."
+    )
+    assert "las instrucciones del proyecto (unos 2.100)" in section
+    assert "arnés del agente" not in section.lower()
+    assert "- *Sin medir:" in _report(tmp_path, [])
 
 
 def test_a_consolidation_stopped_before_any_attempt_has_no_section(tmp_path: Path) -> None:
@@ -3290,3 +3315,181 @@ def test_a_start_that_allows_it_is_told_beside_the_level_of_proof(tmp_path: Path
     assert told == f"- {unattended_line(_UNATTENDED_START)}"
     assert "sin terminal" not in plain
     assert report.replace(f"{told}\n", "") == plain
+
+
+def test_the_report_says_what_the_greens_with_a_service_from_outside_are_worth(
+    tmp_path: Path,
+) -> None:
+    """0.39.0 (ADR-0031): one line in the summary, over greens and assertions; none without."""
+    loaded = _event("lictor.spec.loaded.v1", {"scenarios": [{"id": "A-001", "name": "A-001"}]})
+    greens = [
+        _event("lictor.scenario.green.v1", {"commit": "c", "external": ["app"]}, "A-001"),
+        _event("lictor.scenario.green.v1", {"commit": "c"}, "A-002"),
+    ]
+    asserted = _event(
+        "lictor.scenario.asserted.v1", {"commit": "c", "external": ["app", "cola"]}, "A-003"
+    )
+
+    report = _report(tmp_path, [loaded, *greens, asserted])
+
+    assert (
+        "- **Servicios de fuera**: 1 verde y 1 afirmación se verificaron con servicios de fuera "
+        "(app, cola): Lictor comprobó que respondían, no qué ejecutan."
+    ) in report
+    assert "Servicios de fuera" not in _report(tmp_path, [loaded, greens[1]])
+
+
+def _decided(attempt: int, signal: str, raw: str, what: str = "") -> Event:
+    data = {"role": "implement", "attempt": attempt, "signal": signal, "raw": raw}
+    decisions = {"decisions": [{"what": what, "where": "src/iva.py"}]} if what else {}
+    return _event("lictor.agent.finished.v1", {**data, **decisions}, "IVA-001")
+
+
+def test_the_report_tells_the_decisions_of_the_green_attempt_alone(tmp_path: Path) -> None:
+    """0.39.0: the last call before the green, also one that declared a conflict."""
+    report = _report(
+        tmp_path,
+        [
+            _decided(1, "ok", "001", "la rechazada"),
+            _decided(1, "rate_limited", "002", "la cortada"),
+            _decided(2, "spec_conflict", "003", "la buena"),
+            _event("lictor.scenario.green.v1", {"attempt": 2, "commit": "c1"}, "IVA-001"),
+        ],
+    )
+
+    section = report.split("## Decisiones del agente donde la especificación calla\n")[1]
+    assert section.split("\n## ")[0].strip().splitlines()[2:] == [
+        "- **IVA-001**:",
+        "  - la buena (`src/iva.py`)",
+    ]
+    assert "rechazada" not in report
+    assert "cortada" not in report
+
+
+def test_without_decisions_the_report_has_no_section_for_them(tmp_path: Path) -> None:
+    green = _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "IVA-001")
+
+    assert "Decisiones del agente" not in _report(tmp_path, [_decided(1, "ok", "001"), green])
+
+
+def test_report_counts_the_asserted_whose_test_calls_no_code(tmp_path: Path) -> None:
+    """0.39.0, O9: what stops being proved is told in the summary, each scenario once."""
+    kinds = {
+        "INS-003": "interface_final:fuera_del_proceso",
+        "INS-005": "interface_final:pasa_con_otro_valor",
+        "INS-007": "interface_final:fuera_del_proceso",
+        "INS-001": "respecified",
+    }
+
+    def asserted(*sids: str) -> str:
+        events = [
+            _event("lictor.scenario.asserted.v1", {"commit": "c", "kind": kinds[sid]}, sid)
+            for sid in sids
+        ]
+        return _report(tmp_path, events)
+
+    line = "- **Afirmados sin que su test llame al código desde sus pasos**: "
+    assert (
+        f"{line}3 (INS-003, INS-005, INS-007); de ellos, con un test que sigue pasando "
+        "con otros valores: 1\n"
+    ) in asserted("INS-003", "INS-005", "INS-007", "INS-001", "INS-003")
+    assert line not in asserted("INS-001")
+
+
+def _entries_run(**started: object) -> list[Event]:
+    """A driver without stubs whose only test went in by the CLI, and its green."""
+    step = {"index": 0, "kind": "when", "line": 5, "entries": ["cli"], "finding": "entra"}
+    entry = {"IVA-001": {"entered": ["cli"], "steps": [{**step, "entered": ["cli"]}]}}
+    accepted = {"IVA-001": {"verdict": "accepted", "kind": "red"}}
+    sealed = {"attempt": 1, "stub_impostors": 0, "scenarios": accepted}
+    points = {"entered": {}, "below": [], "unobserved": [], "outside": []} if started else {}
+    scenarios = [{"id": "IVA-001", "name": "n", "file": "f"}]
+    return [
+        _event("lictor.run.started.v1", started),
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _event("lictor.driver.measured.v1", {"attempt": 1, "entry": entry if started else None}),
+        _event("lictor.driver.sealed.v1", {**sealed, **points}),
+        _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "IVA-001"),
+    ]
+
+
+def test_an_asserted_green_that_names_a_point_outside_is_only_in_the_assertions(
+    tmp_path: Path,
+) -> None:
+    """0.39.0 (P4b): three scenarios name the same point outside. The two a person asserted are
+    told by what a person asserted, with their point; the one with a plain green, by its step."""
+    outside = "interface_final:fuera_del_proceso"
+    other_value = "interface_final:pasa_con_otro_valor"
+    kinds = {"INS-003": outside, "INS-005": other_value, "INS-007": "red"}
+    step = {"index": 0, "kind": "when", "line": 5, "entries": ["instalacion"], "finding": "fuera"}
+    entry = {
+        sid: {"entered": [], "steps": [{**step, "entered": [], "outside": ["instalacion"]}]}
+        for sid in kinds
+    }
+    accepted = {
+        sid: {"verdict": "accepted" if kind == "red" else "to_assert", "kind": kind}
+        for sid, kind in kinds.items()
+    }
+    points = {"entered": {}, "below": [], "unobserved": [], "outside": list(kinds)}
+    events = [
+        _event("lictor.run.started.v1", {"entry_points": {"points": [], "below": []}}),
+        _event(
+            "lictor.spec.loaded.v1",
+            {"scenarios": [{"id": sid, "name": "n", "file": "f"} for sid in kinds]},
+        ),
+        _event("lictor.driver.measured.v1", {"attempt": 1, "entry": entry}),
+        _event(
+            "lictor.driver.sealed.v1",
+            {"attempt": 1, "stub_impostors": 0, "scenarios": accepted, **points},
+        ),
+        _event("lictor.scenario.green.v1", {"attempt": 1, "commit": "c1"}, "INS-007"),
+        *(
+            _event(
+                "lictor.scenario.asserted.v1",
+                {
+                    "commit": "c2",
+                    "kind": kinds[sid],
+                    "by": "Ana",
+                    "via": "terminal",
+                    "interface": "no llama al código",
+                    "entry_point": ["instalacion"],
+                },
+                sid,
+            )
+            for sid in ("INS-003", "INS-005")
+        ),
+    ]
+
+    report = _report(tmp_path, events)
+
+    asserted = "Afirmados sin que su test llame al código desde sus pasos"
+    assert (
+        f"- **{asserted}**: 2 (INS-003, INS-005); de ellos, con un test que sigue pasando con "
+        "otros valores: 1\n"
+    ) in report
+    unproved = _section(report, "Verdes que no prueban la interfaz que nombran")
+    assert "**INS-007**" in unproved
+    assert "INS-003" not in unproved
+    assert "INS-005" not in unproved
+    lines = [line for line in report.splitlines() if line.startswith("- **INS-00")]
+    told = [line for line in lines if "; afirmado por `instalacion`; Lictor no lo ha" in line]
+    assert [line[:13] for line in told] == ["- **INS-003**", "- **INS-005**"]
+
+
+def test_the_report_tells_where_each_scenario_goes_in(tmp_path: Path) -> None:
+    report = _report(tmp_path, _entries_run(entry_points={"points": [], "below": []}))
+
+    assert "- **IVA-001**: solo con el código que había; entra por `cli`\n" in report
+    assert "- En «Tests que prueba un solo valor»: 1 (IVA-001)\n" in report
+    assert "| IVA-001 | Cuando, línea 5 | `cli` | entra | `cli` | en el rojo |" in report
+    assert "## Verdes que no prueban la interfaz que nombran\n- *Ninguno" in report
+    assert "## Base de pruebas\n- *Sin medir" in report
+
+
+def test_a_project_without_entry_points_only_hears_of_the_unmoved_greens(tmp_path: Path) -> None:
+    report = _report(tmp_path, _entries_run())
+
+    assert "- **IVA-001**: solo con el código que había\n" in report
+    assert "## Verdes que ninguna constante movió\n" in report
+    for title in ("Por dónde entra", "Verdes que no prueban", "Base de pruebas"):
+        assert f"## {title}" not in report

@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal, NamedTuple
 
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.model import AgentRole
 from lictor.domain.person_tests import WaitingTest
 
@@ -286,6 +287,54 @@ def driver_person_tests_rule(modules: Sequence[str]) -> str:
         "antes de fijar los nombres de la interfaz: el sello no deja cambiarlos, y esos tests "
         "no los toca nadie más que la persona.\n"
     )
+
+
+def entry_points_block(points: Sequence[EntryPoint], role: Role, *, observed: bool = True) -> str:
+    """The project's entry points (ADR-0029): the driver hears the rule its steps are judged by
+    and how each point is entered; the others, a line that names them. Nothing without any.
+
+    `observed` says whether the profile can check it: the driver isn't told that Lictor does
+    what it doesn't.
+    """
+    if not points:
+        return ""
+    if role != "driver":
+        return f"Puntos de entrada: {_entry_calls(points)}.\n"
+    checked = " Lictor lo comprueba." if observed else ""
+    head = (
+        "Puntos de entrada del proyecto. Un paso Cuando que nombra uno entra por él en ese paso; "
+        "un Entonces que lo nombra entra por él o comprueba lo que devolvió un paso anterior que "
+        f"entró.{checked} Si el escenario no nombra por dónde se entra y lo eliges tú, decláralo "
+        "siempre con `LICTOR: DECIDED`."
+    )
+    return "\n".join([head, *(_entry_line(point) for point in points)]) + "\n\n"
+
+
+def _entry_line(point: EntryPoint) -> str:
+    where = (
+        f"en proceso, por `{point.enters}`"
+        if point.enters is not None
+        else f"fuera del proceso, por {_carried_by(point.needs)}"
+    )
+    named = ", ".join(f"«{literal}»" for literal in point.named_by)
+    how = " ".join(point.how.split())
+    return f"- `{point.id}` ({point.form}), {where}. Lo nombran: {named}.{f' {how}' if how else ''}"
+
+
+def _carried_by(needs: Sequence[str]) -> str:
+    names = " y ".join(f"`{need}`" for need in needs)
+    return f"{'el servicio' if len(needs) == 1 else 'los servicios'} {names}"
+
+
+def _entry_calls(points: Sequence[EntryPoint]) -> str:
+    """Each point in process with its call, then the ones that run outside."""
+    inside = [f"`{p.id}` (`{p.enters}`)" for p in points if p.in_process]
+    outside = [f"`{p.id}`" for p in points if not p.in_process]
+    parts = [", ".join(inside)] if inside else []
+    if outside:
+        run = "corre" if len(outside) == 1 else "corren"
+        parts.append(f"{' y '.join(outside)} {run} fuera del proceso")
+    return "; ".join(parts)
 
 
 def filled(template: str, replacements: Mapping[str, str]) -> str:

@@ -32,7 +32,9 @@ from lictor.application.run_files import (
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.driver_measures import Crowded, red_check_phase
+from lictor.domain.entry_points import EntryPoint, told_entries
 from lictor.domain.errors import AbandonedError, DriverError
+from lictor.domain.external_service import ExternalServiceDownError, unjudged
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.interface_proof import (
     ALTERED_STEPS,
@@ -63,7 +65,14 @@ from lictor.domain.rules import (
     map_test_cases_to_scenarios,
     stub_lines,
 )
-from lictor.domain.services import Consumer, ServiceDown, ServiceUse, service_untold
+from lictor.domain.scenario_tests import map_scenario_tests
+from lictor.domain.services import (
+    Consumer,
+    ServiceDown,
+    ServiceUse,
+    service_untold,
+    services_by_port,
+)
 from lictor.domain.stub_proof import caught
 from lictor.domain.value_runs import ValueGroup, value_groups
 from lictor.domain.verdicts import Crashed, Execution, report_cases, trust
@@ -97,6 +106,7 @@ class RunBroken:
 
     kind: Literal["L0-estado", "L0-entorno"]
     reason: str
+    ran: bool = True  # False: the environment had already changed, and nothing ran
 
 
 @dataclass(frozen=True)
@@ -139,10 +149,26 @@ class Proving:
     rev: str
     impostor: InterfaceImpostor
     judged: ToProve
+    # The project's entry points, which its runs in control observe (ADR-0029): empty, the
+    # impostor is told nothing of them.
+    entries: Sequence[EntryPoint] = ()
 
     def evidence(self, impostor: str, run: str) -> Path:
         prefix = impostor if self.judged.stubs_at is None else f"stubs-{impostor}"
         return self.step_dir / f"{prefix}-{run}"
+
+    @property
+    def calls(self) -> dict[str, str]:
+        """The call that enters each entry point in process, by its id."""
+        return {point.id: str(point.enters) for point in self.entries if point.enters is not None}
+
+    def observed(self, mode: str) -> dict[str, object]:
+        """What a run is told of the entry points: only in control, since a run that alters
+        nothing is the only one that may wrap a library (ADR-0029)."""
+        if mode != self.impostor.control or not self.impostor.entries:
+            return {}
+        told = told_entries(self.entries)
+        return {"entries": told} if told else {}
 
 
 @dataclass(frozen=True)
@@ -193,6 +219,8 @@ class SuiteRun:
     tampered: list[str]
     down: ServiceDown | None = None
     uses: tuple[ServiceUse, ...] = ()
+    # The services Lictor started for it, by the port it gave each.
+    services: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def told(self) -> CommandOutput | None:
@@ -292,6 +320,12 @@ class Executed:
     output: CommandOutput | None
     down: ServiceDown | None
     uses: tuple[ServiceUse, ...]
+    services: Mapping[int, str] = field(default_factory=dict)
+
+    @property
+    def silenced(self) -> bool:
+        """Whether a service Lictor doesn't start kept it from telling anything."""
+        return self.down is not None and self.down.external
 
 
 @dataclass(frozen=True)
@@ -344,7 +378,9 @@ class InterfaceCheck:
             return runs
         untold = _untold(runs)
         control_run = runs.pop(impostor.control)
-        proofs = interface_proofs(judged.scenario_ids, control_run, runs, setup.oracle.driver)
+        proofs = interface_proofs(
+            judged.scenario_ids, control_run, runs, setup.oracle.driver, proving.calls
+        )
         control_cases = {} if isinstance(control_run, str) else control_run
         modes = {mode: {} if isinstance(run, str) else run for mode, run in runs.items()}
         if impostor.gherkin is None or not control_cases:
@@ -497,12 +533,38 @@ class InterfaceCheck:
     ) -> Mapping[str, TestCaseResult] | RunBroken:
         """One run of `targets` alone, with the interface in control, tracing, and the Gherkin
         told `gherkin`; a run that told nothing counts for none of them."""
-        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
-        ran = self.impostor_run(proving, run_dir, told)
+        ran = self._control_run(proving, run_dir, gherkin, targets)
         if isinstance(ran, RunBroken):
             return ran
         results = self._interface_results(proving.setup, ran, targets)
         return {} if isinstance(results, str) else results
+
+    def observing_run(
+        self,
+        proving: Proving,
+        run_dir: Path,
+        gherkin: Mapping[str, object],
+        targets: Sequence[str],
+    ) -> Mapping[str, TestCaseResult] | str | RunBroken:
+        """`gherkin_run`, each test of `targets` read on its own: one without a case, or that
+        can't be told from another's, is left out, and the rest still count. Or why the run told
+        nothing."""
+        ran = self._control_run(proving, run_dir, gherkin, targets)
+        if isinstance(ran, RunBroken):
+            return ran
+        setup = proving.setup
+        cases = self._trusted_cases(setup, ran)
+        if isinstance(cases, str):
+            return cases
+        found = map_scenario_tests(cases, targets, proving.ids, setup.link, setup.scenario_files)
+        return {sid: case for sid, case in found.items() if isinstance(case, TestCaseResult)}
+
+    def _control_run(
+        self, proving: Proving, run_dir: Path, gherkin: Mapping[str, object], targets: Sequence[str]
+    ) -> Ran | RunBroken:
+        """A run of `targets` alone in control, tracing, with the Gherkin told `gherkin`."""
+        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
+        return self.impostor_run(proving, run_dir, told)
 
     def impostor_run(self, proving: Proving, run_dir: Path, told: Told) -> Ran | RunBroken:
         """Run the acceptance in a clean clone of the revision, with the impostors told `told`."""
@@ -526,6 +588,7 @@ class InterfaceCheck:
             "stubs": {str(clone / rel): lines for rel, lines in proving.judged.told(stubs)},
             "trace": told.trace,
             "root": str(clone),
+            **proving.observed(told.mode),
         }
         env = {impostor.variable: json.dumps(face), **targets_env(setup, told.targets)}
         if told.gherkin is not None and impostor.gherkin is not None:
@@ -669,8 +732,9 @@ class InterfaceCheck:
         """Run the batch inside one `IntegritySnapshot`, and check the environment once it ended:
         a tampering by any of its runs, past the cut too, breaks it (question 5, C5)."""
         snapshot = IntegritySnapshot(setup.project_root / ".lictor", setup.project_root, self.vcs)
+        silent: list[Executed] = []
         tasks = [
-            functools.partial(self._task, setup, rev, index, item)
+            functools.partial(self._task, (setup, rev, silent), index, item)
             for index, item in enumerate(items)
         ]
         ordered = run_batch(tasks, workers, functools.partial(_stops_at, plan))
@@ -684,23 +748,35 @@ class InterfaceCheck:
         env_problem = self.environment.ensure(setup.run_id)
         if env_problem:
             return RunBroken("L0-entorno", env_problem)
+        self._raise_silent(silent)
         return done, ordered.discarded
+
+    def _raise_silent(self, silent: Sequence[Executed]) -> None:
+        """Runs that a service Lictor doesn't start kept from telling anything leave no verdict:
+        whoever verifies a candidate says what it costs it, over all of them (ADR-0031)."""
+        if silent:
+            for executed in silent:
+                self.service_uses.extend(executed.uses)
+            raise ExternalServiceDownError([e.down for e in silent if e.down is not None])
 
     def _task[T](
         self,
-        setup: AcceptanceSetup,
-        rev: str,
+        batch: tuple[AcceptanceSetup, str, list[Executed]],
         index: int,
         item: BatchItem[T],
         cancel: threading.Event | None,
     ) -> _Done[T]:
         """One run of a batch, in its own clone and `TMPDIR`: it keeps its log and gives back what
-        it told, and touches nothing of the use case (invariant 7)."""
+        it told, and touches nothing of the use case (invariant 7). One that a service Lictor
+        doesn't start silenced goes to the batch's list too, which outlives a cut."""
+        setup, rev, silent = batch
         with self._prepared(setup, rev, item) as (tmp, clone, env):
             cmd_args = fill_report_paths([(setup.acceptance_run, item.run_dir / "acceptance.xml")])
             command = _Command(cmd_args, item.run_dir, env, tmp)
             executed = self._execute(setup, command, clone, cancel)
-        suite = SuiteRun(cmd_args, executed.output, [], executed.down)
+        if executed.silenced:
+            silent.append(executed)
+        suite = SuiteRun(cmd_args, executed.output, [], executed.down, services=executed.services)
         _keep_log(item.run_dir, suite)
         facts = RunFacts(item.run_dir, suite, clone, env, self._moved(tmp), executed.uses)
         return _Done(index, facts, item.read(facts))
@@ -749,6 +825,16 @@ class InterfaceCheck:
         self, setup: AcceptanceSetup, ran: Ran, ids: Sequence[str]
     ) -> Mapping[str, TestCaseResult] | str:
         """What one run of the impostor reported of each of `ids`, or why it told nothing."""
+        cases = self._trusted_cases(setup, ran)
+        if isinstance(cases, str):
+            return cases
+        try:
+            return map_test_cases_to_scenarios(cases, list(ids), setup.link, setup.scenario_files)
+        except DriverError as exc:
+            return f"la aceptación con el modo {ran.mode} del impostor no se pudo emparejar: {exc}"
+
+    def _trusted_cases(self, setup: AcceptanceSetup, ran: Ran) -> Sequence[TestCaseResult] | str:
+        """The cases of one run of the impostor, or why it told nothing."""
         mode = ran.mode
         untold = ran.suite.untold
         if untold is not None:
@@ -760,12 +846,8 @@ class InterfaceCheck:
             return f"la aceptación con el modo {mode} del impostor no dejó un informe válido: " + (
                 trusted.reason
             )
-        try:
-            return map_test_cases_to_scenarios(
-                trusted.cases, list(ids), setup.link, setup.scenario_files
-            )
-        except DriverError as exc:
-            return f"la aceptación con el modo {mode} del impostor no se pudo emparejar: {exc}"
+        services = ran.suite.services
+        return [replace(case, services=services) for case in trusted.cases]
 
     def impersonate(
         self, clone: Path, oracle: RedOracle, pattern: str, replacement: str | None
@@ -830,7 +912,18 @@ class InterfaceCheck:
         if alone.count:
             self.service_uses.extend(executed.uses)
             self._count_run(setup, out_file, (executed.output, alone.extra_env or {}))
-        return SuiteRun(cmd_args, executed.output, snapshot.changes, executed.down, executed.uses)
+        suite = SuiteRun(
+            cmd_args,
+            executed.output,
+            snapshot.changes,
+            executed.down,
+            executed.uses,
+            executed.services,
+        )
+        if executed.silenced and not snapshot.changes:
+            _keep_log(out_file.parent, suite)
+            self._raise_silent([replace(executed, uses=() if alone.count else executed.uses)])
+        return suite
 
     def _execute(
         self,
@@ -846,17 +939,19 @@ class InterfaceCheck:
         plan = [Consumer(ACCEPTANCE_ID, tuple(setup.acceptance_needs))]
         own = {} if command.tmp is None else {"TMPDIR": str(command.tmp)}
         output: CommandOutput | None = None
+        ports: dict[int, str] = {}
         with self._services(tree, plan, command.log_dir, own, cancel) as session:
             told = session.before(ACCEPTANCE_ID)
             if isinstance(told, ServiceDown):
                 down: ServiceDown | None = told
             else:
                 env = {**ACCEPTANCE_ENV, **(command.extra_env or {}), **own, **told}
+                ports = services_by_port(self.environment.spec.services.declared, told)
                 output = self._run(command.args, tree, setup.acceptance_timeout_s, env, cancel)
-                down = session.after(ACCEPTANCE_ID)
+                down = _after(session, output)
         if output is not None and output.abandoned:
             raise AbandonedError("La aceptación se abandonó con su lote")
-        return Executed(command.args, output, down, session.uses)
+        return Executed(command.args, output, down, session.uses, ports)
 
     def _services(
         self,
@@ -915,6 +1010,16 @@ class InterfaceCheck:
         ran = {(case.classname, case.name) for case in report_cases(self.reader.read(out_file))}
         if len(ran - known) > len(targets) - len(known):
             self.crowded.append(Crowded(out_file.parent.name, len(targets), len(ran)))
+
+
+def _after(session: ServiceGate, output: CommandOutput) -> ServiceDown | None:
+    """The service that keeps a run of the acceptance from telling anything, once it ended: one
+    of Lictor's that died, or one it doesn't start that no longer answers after a run that
+    failed. After one that passed it is only counted (ADR-0031)."""
+    down = session.after(ACCEPTANCE_ID)
+    if down is None or not down.external:
+        return down
+    return unjudged(down, passed=output.returncode == 0 and not output.timed_out)
 
 
 def targets_env(setup: AcceptanceSetup, targets: Sequence[str] | None) -> dict[str, str]:
@@ -987,7 +1092,11 @@ def _ran_endings(driver: Sequence[str], run: Mapping[str, TestCaseResult] | str)
 
 
 def _stops_at[T](plan: BatchPlan[T], done: _Done[T]) -> bool:
-    """Whether a run stops its phase: never a control, which is only compared (C4)."""
+    """Whether a run stops its phase: never a control, which is only compared (C4), nor one a
+    service Lictor doesn't start silenced: the runs beside it may say it was the candidate."""
+    down = done.facts.suite.down
+    if down is not None and down.external:
+        return False
     return stops_phase(done.index, plan.expected, plan.stops(done.value))
 
 

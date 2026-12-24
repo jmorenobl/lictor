@@ -6,12 +6,13 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
+from lictor.application.repair_start import REPAIR_COMMIT_MESSAGE
 from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.prepare_driver import (
-    REPAIR_COMMIT_MESSAGE,
     PrepareDriver,
     PrepareDriverRequest,
     PrepareDriverResult,
+    _discarded_paths,
 )
 from lictor.domain.controls import AgentFix
 from lictor.domain.declared_conflict import conflict_record, read_declaration
@@ -43,6 +44,7 @@ from lictor.domain.model import (
 )
 from lictor.domain.prompt_lists import PendingScenario
 from lictor.domain.rules import STATE_CHANGED_OUTSIDE_COPY
+from lictor.domain.services import ExternalService, Service
 
 
 def _changed(path: str) -> TreeChange:
@@ -385,6 +387,19 @@ def test_the_driver_hears_the_generic_traps_and_the_shape_of_a_conflict(tmp_path
     assert "si no lo hay, no la escribas" in prompt
 
 
+def test_the_driver_hears_when_a_silence_is_a_conflict_and_when_it_says_what_it_chose(
+    tmp_path: Path,
+) -> None:
+    _, executor, _ = _execute_driver(tmp_path, AgentResult(status="ok"))
+
+    prompt = " ".join(_prompt(executor).split())
+    assert "si dos lecturas razonables darían un Entonces distinto" in prompt
+    assert "no nombra por dónde se entra y lo eliges tú, va siempre en esa línea" in prompt
+    assert 'LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste' in prompt
+    assert "No sustituye al conflicto ni lo evita" in prompt
+    assert "cada marca va en su propia línea" in prompt
+
+
 def test_prepare_driver_tampering_with_the_repository_is_rejected(tmp_path: Path) -> None:
     result, _, event_log = _execute_driver(
         tmp_path, AgentResult(status="ok"), moved=(".git/config",)
@@ -511,6 +526,32 @@ def test_prepare_driver_discards_a_path_the_harness_names_whatever_exempts_it(
         "tests/acceptance/guia.md",
         "src/reglas.md",
     )
+
+
+def test_the_driver_never_writes_the_configuration_whatever_holds_or_exempts_it(
+    tmp_path: Path,
+) -> None:
+    """0.39.0: neither a `paths.driver` that holds it nor an exemption makes it the driver's."""
+    request = PrepareDriverRequest(
+        project_root=tmp_path,
+        run_id="R",
+        model="m",
+        allowed_tools=[],
+        max_turns=1,
+        timeout_s=1,
+        paths_writable=[""],
+        paths_driver=[""],
+        paths_protected=[],
+        driver_hints="",
+        hints="",
+        green_ids=[],
+        driver_attempts=0,
+        forbidden_paths=["lictor.json"],
+        driver_exempt_paths=["lictor.json"],
+    )
+    changes = [_changed("lictor.json"), _changed("tests/lictor.json"), _changed("tests/test_a.py")]
+
+    assert _discarded_paths(changes, request) == ["lictor.json"]
 
 
 def test_prepare_driver_discards_a_protected_file_inside_writable(tmp_path: Path) -> None:
@@ -1143,3 +1184,25 @@ def test_the_driver_never_gets_lictors_delete_command(tmp_path: Path) -> None:
     assert "lictor_remove" not in task.prompt
     assert "Para borrar un fichero" not in task.prompt
     assert "Lictor te concede en Bash las órdenes que empiezan por: `make`." in task.prompt
+
+
+def test_the_prompt_says_how_the_services_of_the_acceptance_are_reached(tmp_path: Path) -> None:
+    """0.39.0: their variables and who starts them; one the acceptance doesn't need, nothing."""
+    services = (
+        ExternalService("app", "listo", ("APP_URL",)),
+        Service("db", "serve", "listo", ports=("sql",)),
+        Service("otro", "serve", "listo"),
+    )
+    _, executor, _ = _execute_driver(
+        tmp_path, AgentResult(status="ok"), services=services, acceptance_needs=("app", "db")
+    )
+    told = _prompt(executor)
+    _, silent, _ = _execute_driver(tmp_path, AgentResult(status="ok"), services=services)
+
+    assert (
+        "- `app` (de fuera: Lictor no lo arranca, solo comprueba que responde); variables: "
+        "`APP_URL`\n- `db` (lo arranca Lictor); variables: `LICTOR_SERVICE_DB_PORT_SQL`\n\n"
+    ) in told
+    assert "`otro`" not in told
+    assert "Servicios que necesita la aceptación" not in _prompt(silent)
+    assert "{servicios}" not in _prompt(silent)

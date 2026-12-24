@@ -1,9 +1,13 @@
 """What a fresh driver's red check saw, and what C and the interface decided of it."""
 
+from dataclasses import replace
+from typing import cast
+
 import pytest
 
 from lictor.domain.basic_stub_proof import VariantFact
 from lictor.domain.driver_measures import (
+    RED_PHASES,
     Crowded,
     DeclaredMeasure,
     DriverMeasures,
@@ -23,6 +27,13 @@ from lictor.domain.driver_measures import (
     red_measures,
     stub_measures,
     variant_word,
+)
+from lictor.domain.entry_points import (
+    EntryFacts,
+    EntryPoint,
+    EntryTarget,
+    ScenarioStep,
+    entry_outcome,
 )
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
@@ -651,3 +662,19 @@ def test_a_gherkin_record_from_before_its_field_reads_it_as_empty(absent: str) -
 @pytest.mark.parametrize("broken", ["via", "handed"])
 def test_a_record_without_what_a_library_did_doesnt_follow_the_schema(broken: str) -> None:
     assert measures_from_record(_broken(("interface", "A-4", broken), None)) is None
+
+
+def test_the_entry_points_are_kept_only_when_something_observed_them() -> None:
+    step = ScenarioStep(0, "when", 4, "con la CLI")
+    point = EntryPoint("cli", "cli", EntryTarget("m", "n"), (), ("con la CLI",), "")
+    outcome = entry_outcome((step,), EntryFacts((), 0), (point,))
+
+    assert "entry" not in measures_record(FULL)
+    kept = measures_record(replace(FULL, entry={"B-1": outcome, "A-1": outcome}))
+    assert kept["entry"] == {"A-1": outcome.record(), "B-1": outcome.record()}
+    assert list(cast(dict[str, object], kept["entry"])) == ["A-1", "B-1"]
+
+
+def test_the_run_that_observes_them_is_a_phase_of_its_own_after_the_red() -> None:
+    assert red_check_phase("entrada-control", "001-red") == "entry"
+    assert RED_PHASES[:2] == ("red", "entry")

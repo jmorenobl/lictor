@@ -1,0 +1,10 @@
+[project]
+name = "miniweb"
+version = "0.1.0"
+description = "Una biblioteca web mínima, para el ejemplo de puntos de entrada de Lictor"
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.12.18,<0.13.0"]
+build-backend = "uv_build"

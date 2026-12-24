@@ -28,6 +28,7 @@ from lictor.domain.model import ModelChoice, RoleModels
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import PROVED, proof_level
 from lictor.domain.stages import ATTEMPT
+from lictor.orchestration.graph import worst_driver_prompt
 
 
 def test_bootstrap_init(tmp_path: Path) -> None:
@@ -39,7 +40,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
     config_file = tmp_path / "lictor.json"
     config_file.write_text(
         """{
-  "profile": "python-uv@0.5",
+  "profile": "python-uv@0.6",
   "backend": {
     "kind": "claude-cli",
     "model": {"driver": "claude-opus-4-6", "implement": "claude-3-5-sonnet"},
@@ -80,7 +81,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
         event_log=event_log,
     )
 
-    assert res.config.profile == "python-uv@0.5"
+    assert res.config.profile == "python-uv@0.6"
     assert res.executor is fake_exec
     assert res.graph_context.project_root == tmp_path
     assert res.graph_context.models == RoleModels(
@@ -106,7 +107,7 @@ def test_bootstrap_runtime_with_existing_config(tmp_path: Path) -> None:
 
 def test_bootstrap_hands_the_acceptance_failure_codes_to_the_graph(tmp_path: Path) -> None:
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "suite {out}", "failure_exit_codes": [1, 2]},
@@ -128,7 +129,7 @@ def test_the_red_check_and_the_probe_share_one_measure_of_parallel(
     """`acceptance.parallel` reaches both through one `RedBatches` (0.38.2, C1): an interference
     the red check saw keeps the probe at the end of the run in serial."""
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "suite {out}", "parallel": 4},
@@ -158,7 +159,7 @@ def test_without_parallel_both_run_one_at_a_time(tmp_path: Path) -> None:
 
 def _fake_project(root: Path) -> None:
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
         "acceptance": {"run": "suite {out}"},
@@ -217,7 +218,7 @@ def test_a_driver_exemption_over_a_harness_root_exits_10(tmp_path: Path, exempt:
 def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path: Path) -> None:
     """ADR-0007: the run never runs a `check` control, and only looks for `attempt` programs."""
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "controls": [
             {"id": "unit", "stage": "check"},
@@ -262,7 +263,7 @@ def test_doctor_hears_which_controls_write_their_driver(tmp_path: Path) -> None:
     """0.38.2: a written `"driver": true` is told with ✓; the default still warns."""
     arch = {"level": "L1", "run": "lint-imports", "report": "exit-code"}
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "controls": [{"id": "arquitectura", **arch, "driver": True}, {"id": "capas", **arch}],
     }
@@ -280,7 +281,7 @@ def test_the_survey_hears_what_lictor_json_declares_each_control_executes(
     """0.38.2: from the controls the survey is asked about, so every reader sees the same."""
     mutation = {"level": "L5", "run": "uv run python tools/m.py", "report": "exit-code"}
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "controls": [{"id": "mutation", **mutation, "executes": ["tests/unit"]}],
     }
@@ -295,7 +296,7 @@ def test_the_survey_hears_what_lictor_json_declares_each_control_executes(
 def test_doctor_hears_which_check_controls_cant_run_at_the_end(tmp_path: Path) -> None:
     """0.38.2: the API control is judged against every attempt; `run` isn't offered to it."""
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "controls": [{"id": "api", "stage": "check"}, {"id": "types", "stage": "check"}],
     }
@@ -310,7 +311,7 @@ def test_doctor_hears_which_check_controls_cant_run_at_the_end(tmp_path: Path) -
 def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) -> None:
     """`python-uv`'s `suite` only runs in `lictor check`: no attempt of a run pays for it."""
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
     }
     (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
@@ -331,7 +332,7 @@ def test_doctor_hears_the_trees_key_and_reads_the_commits(tmp_path: Path, unatte
     """`doctor` gets the tree's word, to warn that it doesn't count, and the commit reader the
     graph gets, to say whether HEAD allows it (0.38.2)."""
     config = {
-        "profile": "python-uv@0.5",
+        "profile": "python-uv@0.6",
         "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
         "assertion": {"unattended": unattended},
     }
@@ -345,7 +346,7 @@ def test_doctor_hears_the_trees_key_and_reads_the_commits(tmp_path: Path, unatte
 
 
 def test_python_uv_resolves_to_the_proved_level(tmp_path: Path) -> None:
-    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.5"}', encoding="utf-8")
+    (tmp_path / "lictor.json").write_text('{"profile": "python-uv@0.6"}', encoding="utf-8")
     config = load_config(tmp_path)
     controls = controls_of_stage(domain_controls(config), ATTEMPT)
 
@@ -365,7 +366,7 @@ def test_doctor_names_only_the_blocking_controls_the_project_added_on_the_driver
         {"id": "exenta", "level": "L2", "run": "x", "report": "exit-code", "driver": False},
         {"id": "medida", "level": "L2", "run": "y", "report": "exit-code", "mode": "measure"},
     ]
-    config_text = json.dumps({"profile": "python-uv@0.5", "controls": added})
+    config_text = json.dumps({"profile": "python-uv@0.6", "controls": added})
     (tmp_path / "lictor.json").write_text(config_text, encoding="utf-8")
     config = load_config(tmp_path)
 
@@ -413,11 +414,11 @@ def test_a_commits_lictor_json_is_what_allows_never_the_tree(tmp_path: Path, fol
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "sin lictor.json")
     bare = _git(repo, "rev-parse", "HEAD")
-    without = _commit_config(repo, project, {"profile": "python-uv@0.5"})
+    without = _commit_config(repo, project, {"profile": "python-uv@0.6"})
     allowing = _commit_config(
-        repo, project, {"profile": "python-uv@0.5", "assertion": {"unattended": True}}
+        repo, project, {"profile": "python-uv@0.6", "assertion": {"unattended": True}}
     )
-    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.5"}), "utf-8")
+    (project / "lictor.json").write_text(json.dumps({"profile": "python-uv@0.6"}), "utf-8")
 
     allows = unattended_reader(GitCli(project))
 
@@ -427,7 +428,46 @@ def test_a_commits_lictor_json_is_what_allows_never_the_tree(tmp_path: Path, fol
     assert allows("0" * 40) is False
     assert allows("HEAD") is True, "the tree says false; the commit decides"
     (project / "lictor.json").write_text(
-        json.dumps({"profile": "python-uv@0.5", "assertion": {"unattended": True}}), "utf-8"
+        json.dumps({"profile": "python-uv@0.6", "assertion": {"unattended": True}}), "utf-8"
     )
     _git(repo, "reset", "-q", "--soft", without)
     assert allows("HEAD") is False, "written and not committed allows nothing"
+
+
+def test_the_entry_points_reach_every_prompt_the_probe_and_the_run_s_end(tmp_path: Path) -> None:
+    """0.39.0 (ADR-0029): what observes at the run's end exists only with a point in process, and
+    `doctor` measures the driver's prompt with them."""
+    _fake_project(tmp_path)
+    (tmp_path / "features").mkdir()
+    (tmp_path / "features" / "iva.feature").write_text(
+        "# language: es\nCaracterística: IVA\n  @IVA-001\n  Escenario: general\n"
+        "    Cuando calcula el IVA con la CLI\n    Entonces se ve 21\n",
+        encoding="utf-8",
+    )
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"]):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", *identity, *args], cwd=tmp_path, check=True)
+    without = bootstrap_runtime(tmp_path).graph_context
+    declared = json.loads((tmp_path / "lictor.json").read_text(encoding="utf-8"))
+    point = {"id": "cli", "form": "cli", "enters": "app.main:main", "named_by": ["con la CLI"]}
+    (tmp_path / "lictor.json").write_text(
+        json.dumps({**declared, "entry_points": [point]}), encoding="utf-8"
+    )
+    context = bootstrap_runtime(tmp_path).graph_context
+
+    assert (without.entry_points, without.observe_entries) == ((), None)
+    assert "Puntos de entrada" not in worst_driver_prompt(without)
+    assert [point.id for point in context.entry_points] == ["cli"]
+    assert context.assert_scenarios.acceptance.entry_points == context.entry_points
+    assert context.assert_scenarios.spec_source is not None
+    told = worst_driver_prompt(context)
+    assert "- `cli` (cli), en proceso, por `app.main:main`. Lo nombran: «con la CLI»." in told
+    assert "Lictor lo comprueba." in told
+    blind = worst_driver_prompt(replace(context, observe_entries=None))
+    assert "- `cli` (cli), en proceso" in blind
+    assert "Lictor lo comprueba" not in blind, "it never says it does what it can't"
+    assert context.observe_entries is not None
+    check = context.observe_entries.check()
+    assert check.points == context.entry_points
+    assert check.head is not None
+    assert check.head.setup.acceptance_run == "suite {out}"

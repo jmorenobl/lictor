@@ -25,6 +25,7 @@ from lictor.domain.interface_proof import (
     ASSERTION_KIND,
     STEP_PLACE,
     InterfaceProof,
+    ProofOutcome,
     failure_place,
     said,
     unproved_reason,
@@ -219,6 +220,9 @@ _REASONS: Mapping[str, str] = {
         "Entonces, el resultado con el valor que da su escenario."
     ),
 }
+_NOT_THE_INTERFACE: frozenset[ProofOutcome] = frozenset(
+    {"no_llama", "a_traves", "solo_el_valor", "fuera_del_proceso", "pasa_con_otro_valor"}
+)
 _INTERFACE_PASSES = "pasa aunque los stubs no estén implementados"
 
 
@@ -234,10 +238,11 @@ def stub_reason(
     if proof.outcome == "a_la_interfaz":
         if interface is None:
             key = "sin_interfaz"
-        elif interface.outcome in ("no_llama", "a_traves", "solo_el_valor"):
-            # Through a library or not at all, what it checks doesn't come from what the
-            # interface returns it: the command it runs passes without the stubs too. One that
-            # reads only its scenario's value doesn't compare what the interface returns either.
+        elif interface.outcome in _NOT_THE_INTERFACE:
+            # Through a library, a connection, a process or not at all, what it checks doesn't come
+            # from what the interface returns it: the command it runs passes without the stubs too.
+            # One that reads only its scenario's value doesn't compare what the interface returns
+            # either.
             key = "sin_codigo"
         elif interface.outcome == "provocada":
             key = "provocada"

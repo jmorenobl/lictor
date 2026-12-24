@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.batches import RedBatches
+from lictor.application.entry_check import EntryCheck, observation, observes
 from lictor.application.events import new_event
 from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
@@ -30,7 +31,7 @@ from lictor.application.interface_check import (
     RunBroken,
     ToProve,
 )
-from lictor.application.ports import AuditSink, ReportReaders, Vcs
+from lictor.application.ports import AuditSink, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
     describe_crash,
     format_output,
@@ -49,15 +50,32 @@ from lictor.domain.assertion import (
     Moment,
     ProbedTest,
     asserted_body,
+    not_unattended,
     probed,
     proved_body,
     proved_subject,
+    terminal_only,
     waited_test,
     why_text,
 )
 from lictor.domain.controls import Control
 from lictor.domain.driver_measures import PROBE_BATCHES, PROBE_CROWDED, Crowded, crowded_record
-from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof, unproved_reason
+from lictor.domain.driver_verdict import INTERFACE_FIXABLE
+from lictor.domain.entry_points import EntryOutcome, EntryPoint
+from lictor.domain.errors import UnattendedAssertionError
+from lictor.domain.external_service import (
+    EXTERNAL_SERVICE,
+    ExternalPause,
+    ExternalServiceDownError,
+    settle,
+)
+from lictor.domain.interface_proof import (
+    InterfaceImpostor,
+    InterfaceProof,
+    naming,
+    person_notes,
+    unproved_reason,
+)
 from lictor.domain.model import Candidate, TestCaseResult
 from lictor.domain.person_tests import (
     WaitedProof,
@@ -73,6 +91,7 @@ from lictor.domain.rules import (
     registration_subject,
 )
 from lictor.domain.scenario_tests import ScenarioTest, map_scenario_tests
+from lictor.domain.services import ServiceDown, external_ids, raise_it
 from lictor.domain.verdicts import Crashed, Execution, trust
 from lictor.domain.waited_proof import WaitedRequest
 
@@ -93,12 +112,29 @@ class AssertionAcceptance:
     oracle: RedOracle = field(default_factory=RedOracle)
     link: MapLink = "name"
     interface_impostor: InterfaceImpostor | None = None
+    # The project's entry points: a test goes in through the one its scenario names (ADR-0029).
+    entry_points: Sequence[EntryPoint] = ()
     targets_variable: str | None = None
     # The `attempt` controls: the blocking JUnit ones run again for what a person's test waits
     # for (ADR-0026, point 3).
     controls: Sequence[Control] = ()
     # The services the acceptance needs (0.38.1).
     acceptance_needs: Sequence[str] = ()
+
+    def setup(self, run_id: str, scenario_files: Mapping[str, str]) -> AcceptanceSetup:
+        """How the acceptance runs over a revision, for a run's evidence."""
+        return AcceptanceSetup(
+            project_root=self.project_root,
+            run_id=run_id,
+            acceptance_run=self.acceptance_run,
+            acceptance_timeout_s=self.acceptance_timeout_s,
+            acceptance_failure_exit_codes=self.acceptance_failure_exit_codes,
+            scenario_files=scenario_files,
+            oracle=self.oracle,
+            link=self.link,
+            targets_variable=self.targets_variable,
+            acceptance_needs=self.acceptance_needs,
+        )
 
 
 @dataclass(frozen=True)
@@ -122,13 +158,14 @@ class ProbeRequest:
 class ProbeError:
     """Why the probe could judge nothing: the acceptance or the impostor fell, or tampered.
 
-    `environment` says the verification environment couldn't even be built: what only the
-    machine has to fix (40).
+    `environment` says the verification environment couldn't even be built, or that a service
+    Lictor doesn't start didn't answer (`external`, 0.39.0): what only the machine has to fix (40).
     """
 
     kind: str
     cause: str
     environment: bool = False
+    external: ExternalPause | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +181,11 @@ class AssertionProbe:
     # What the impostor saw of each `invalid` test, as the driver's agent is told it (0.38.3).
     # In memory only: `register` tells it, and the state never keeps a text.
     reasons: Mapping[str, str] = field(default_factory=dict)
+    # What Lictor saw of each `unproved` one the impostor judged, for the person (0.39.0). In
+    # memory only too.
+    notes: tuple[str, ...] = ()
+    # The services Lictor doesn't start it was judged with (ADR-0031).
+    external: tuple[str, ...] = ()
 
     def having(self, *outcomes: str) -> list[ProbedTest]:
         return [test for test in self.tests.values() if test.outcome in outcomes]
@@ -157,12 +199,20 @@ class AssertionProbe:
         }
         if self.waited is not None:
             kept["waited"] = self.waited.record()
+        if self.external:
+            kept["external"] = list(self.external)
         return kept
 
     @classmethod
     def of(cls, raw: Mapping[str, object], tests: Mapping[str, ProbedTest]) -> "AssertionProbe":
         """The probe the state kept, with these of its tests."""
-        return cls(str(raw.get("head", "")), tests, waited=waited_from_record(raw.get("waited")))
+        told = raw.get("external")
+        return cls(
+            str(raw.get("head", "")),
+            tests,
+            waited=waited_from_record(raw.get("waited")),
+            external=tuple(str(name) for name in told) if isinstance(told, list) else (),
+        )
 
 
 @dataclass(frozen=True)
@@ -172,6 +222,15 @@ class Registered:
     sha: str
     run_id: str
     moment: Moment
+
+
+@dataclass(frozen=True)
+class _Proved:
+    """What the probe's interface proved of each new test, and what its control showed of the
+    entry points."""
+
+    proofs: Mapping[str, InterfaceProof] = field(default_factory=dict)
+    entries: Mapping[str, EntryOutcome] = field(default_factory=dict)
 
 
 class AssertScenarios:
@@ -186,8 +245,10 @@ class AssertScenarios:
         acceptance: AssertionAcceptance,
         *,
         batches: RedBatches | None = None,
+        spec_source: SpecSource | None = None,
     ) -> None:
         self.environment = environment
+        self.spec_source = spec_source
         self.vcs = vcs
         self.reader = readers.junit
         self.audit = audit
@@ -200,26 +261,37 @@ class AssertScenarios:
     def probe(self, request: ProbeRequest) -> AssertionProbe:
         """Run the whole acceptance over the revision and judge each scenario asked."""
         rev = self.vcs.get_head_sha() if request.rev == "HEAD" else request.rev
+        self.interface.service_uses = []
+        try:
+            return self._probe(request, rev)
+        except ExternalServiceDownError as silent:
+            return AssertionProbe(rev, error=_silent_error(silent.downs))
+
+    def _probe(self, request: ProbeRequest, rev: str) -> AssertionProbe:
         env_problem = self.environment.ensure(request.run_id)
         if env_problem:
             return AssertionProbe(rev, error=ProbeError("L0-entorno", env_problem, True))
-        setup = self._setup(request)
+        setup = self.acceptance.setup(request.run_id, request.scenario_files)
         step_dir = new_step_dir(self.project_root / ".lictor" / "runs" / request.run_id / "assert")
         self.interface.crowded = []
         self.interface.batch_facts = []
         found = self._acceptance(setup, request, step_dir, rev)
         if isinstance(found, ProbeError):
             return AssertionProbe(rev, error=found)
-        proofs = self._proofs(setup, request, step_dir, rev, found)
+        ran = self._proofs(setup, request, step_dir, rev, found)
         self._tell_crowded(request.run_id)
         self._tell_batches(request.run_id, step_dir)
-        if isinstance(proofs, ProbeError):
-            return AssertionProbe(rev, error=proofs)
+        if isinstance(ran, ProbeError):
+            return AssertionProbe(rev, error=ran)
         tests = {
-            sid: probed(sid, request.classes[sid], found[sid], proofs.get(sid))
-            for sid in request.classes
+            sid: probed(sid, cls, found[sid], ran.proofs.get(sid), ran.entries.get(sid))
+            for sid, cls in request.classes.items()
         }
-        judged = AssertionProbe(rev, tests, reasons=self._reasons(tests, proofs))
+        external = external_ids(self.interface.service_uses)
+        reasons = self._reasons(tests, ran.proofs)
+        final = {sid: p for sid, p in ran.proofs.items() if tests[sid].outcome == "unproved"}
+        notes = tuple(person_notes(final, external))
+        judged = AssertionProbe(rev, tests, reasons=reasons, notes=notes, external=external)
         return replace(
             self._waited(request, step_dir, judged), crowded=tuple(self.interface.crowded)
         )
@@ -227,12 +299,13 @@ class AssertScenarios:
     def _reasons(
         self, tests: Mapping[str, ProbedTest], proofs: Mapping[str, InterfaceProof]
     ) -> dict[str, str]:
-        """What the impostor saw of each test that has to change: the step, the line, the mode."""
+        """What the impostor saw of each test that has to change: the step, the line, the mode.
+        One that goes in beneath an entry point has its reason in its kind."""
         writable = self.acceptance.oracle.writable
         return {
             sid: unproved_reason(sid, test.test, proofs[sid], writable, "pasa en HEAD")
             for sid, test in tests.items()
-            if test.outcome == "invalid" and sid in proofs
+            if test.kind.startswith(INTERFACE_FIXABLE) and sid in proofs
         }
 
     def _tell_crowded(self, run_id: str) -> None:
@@ -273,6 +346,8 @@ class AssertScenarios:
                 waits=request.person_waits,
             )
         )
+        if outcome.downs:
+            raise ExternalServiceDownError(outcome.downs)
         if outcome.failed_at is not None:
             error = ProbeError(outcome.failed_at, outcome.reason)
             return replace(probe, tests={}, error=error)
@@ -281,22 +356,8 @@ class AssertScenarios:
             sid: waited_test(t, held[sid]) if sid in held else t for sid, t in probe.tests.items()
         }
         waited = outcome.proof if outcome.proof.passes else None
-        return replace(probe, tests=judged, waited=waited)
-
-    def _setup(self, request: ProbeRequest) -> AcceptanceSetup:
-        accepting = self.acceptance
-        return AcceptanceSetup(
-            project_root=self.project_root,
-            run_id=request.run_id,
-            acceptance_run=accepting.acceptance_run,
-            acceptance_timeout_s=accepting.acceptance_timeout_s,
-            acceptance_failure_exit_codes=accepting.acceptance_failure_exit_codes,
-            scenario_files=request.scenario_files,
-            oracle=accepting.oracle,
-            link=accepting.link,
-            targets_variable=accepting.targets_variable,
-            acceptance_needs=accepting.acceptance_needs,
-        )
+        external = tuple(dict.fromkeys((*probe.external, *external_ids(outcome.services))))
+        return replace(probe, tests=judged, waited=waited, external=external)
 
     def _acceptance(
         self, setup: AcceptanceSetup, request: ProbeRequest, step_dir: Path, rev: str
@@ -336,15 +397,16 @@ class AssertScenarios:
         step_dir: Path,
         rev: str,
         found: Mapping[str, ScenarioTest],
-    ) -> dict[str, InterfaceProof] | ProbeError:
+    ) -> _Proved | ProbeError:
         """What the impostor of the interface proves of each new test that passes; none without
-        one in the profile, and never of a reopened one (ADR-0011)."""
+        one in the profile, and never of a reopened one (ADR-0011). Its control observes the
+        entry points of those tests, and of no other (ADR-0029)."""
         impostor = self.acceptance.interface_impostor
         to_prove = [
             sid for sid, test in found.items() if request.classes[sid] == "new" and _passes(test)
         ]
         if impostor is None or not to_prove:
-            return {}
+            return _Proved()
         # Each test by the identity the probe's report gave it, as the red check does (0.36.0).
         identities = {
             sid: (test.classname, test.name)
@@ -352,14 +414,31 @@ class AssertScenarios:
             if isinstance(test := found[sid], TestCaseResult)
         }
         alone = replace(setup, identities=identities)
-        proving = Proving(alone, to_prove, step_dir, rev, impostor, ToProve(to_prove))
+        points = self.acceptance.entry_points
+        proving = Proving(alone, to_prove, step_dir, rev, impostor, ToProve(to_prove), points)
         ran = self.interface.prove(proving)
         if isinstance(ran, RunBroken):
             return ProbeError(ran.kind, ran.reason)
         if ran.untold:
             cause = "El impostor de la interfaz no dio resultado: " + "; ".join(ran.untold)
             return ProbeError("impostor", cause)
-        return ran.proofs
+        entries = self._entries(impostor, ran.control, to_prove)
+        return _Proved(naming(ran.proofs, entries, points), entries)
+
+    def _entries(
+        self,
+        impostor: InterfaceImpostor,
+        control: Mapping[str, TestCaseResult],
+        ids: Sequence[str],
+    ) -> dict[str, EntryOutcome]:
+        """What the control showed of the entry points each test's scenario names; with nothing
+        it can observe, only which ones it names, which the declaration alone tells."""
+        points = self.acceptance.entry_points
+        outside = any(not point.in_process for point in points)
+        if self.spec_source is None or not (outside or observes(impostor, points)):
+            return {}
+        steps = self.spec_source.steps(self.project_root / "features")
+        return EntryCheck(self.interface, steps, points).judged(observation(control), ids)
 
     def commit_proved(
         self, probe: AssertionProbe, ids: Sequence[str], run_id: str, moment: Moment
@@ -377,14 +456,15 @@ class AssertScenarios:
         }
         subject = registration_subject(names, proved_subject(moment))
         sha = self._commit(probe.rev, f"{subject}\n\n{proved_body(moment)}", trailers)
-        self.announce_proved(Registered(sha, run_id, moment), names, probe.waited)
+        self.announce_proved(Registered(sha, run_id, moment), names, probe)
         return sha
 
     def announce_proved(
-        self, registered: Registered, ids: Sequence[str], waited: WaitedProof | None = None
+        self, registered: Registered, ids: Sequence[str], probe: AssertionProbe
     ) -> None:
         """Tell the journal what the commit `sha` registered as proved, once per scenario, with
-        the second run that proved it, if a person's test waited for it (ADR-0026).
+        the second run that proved it, if a person's test waited for it (ADR-0026), and the
+        services Lictor didn't start (ADR-0031).
 
         `commit_proved` calls it right after its commit; a pass repeated after a kill between
         both calls it again, for what it finds already registered (N1).
@@ -395,7 +475,8 @@ class AssertScenarios:
                 "collateral": True,
                 "proof": "interface",
                 "moment": registered.moment,
-                **_waited_of(sid, waited),
+                **_waited_of(sid, probe.waited),
+                **_external_of(probe),
             }
             self._event(SCENARIO_GREEN, registered.run_id, sid, data)
 
@@ -411,8 +492,12 @@ class AssertScenarios:
         the answer arrived (0.38.1).
 
         HEAD's tree is the probe's: the caller checks it, and the proved commit may sit between.
+        It is the only place that writes how an assertion was answered, so it refuses one without
+        a terminal of what only a terminal asserts (0.39.0), whoever let it get here.
         """
         tests = [probe.tests[sid] for sid in ids]
+        if asserter.via == "unattended" and (held := terminal_only(tests)):
+            raise UnattendedAssertionError(" ".join(not_unattended(sid) for sid in held))
         trailers: dict[str, str | list[str]] = {
             "Scenario": list(ids),
             ASSERTED_TRAILER: asserter.by,
@@ -440,8 +525,10 @@ class AssertScenarios:
                 "passed_at": probe.rev,
                 "kind": test.kind,
                 "interface": why_text(test.kind),
+                **test.entry_point(),
                 "moment": registered.moment,
                 **_waited_of(test.sid, probe.waited),
+                **_external_of(probe),
             }
             self._event(SCENARIO_ASSERTED, registered.run_id, test.sid, data)
 
@@ -473,6 +560,18 @@ def _waited_of(sid: str, waited: WaitedProof | None) -> dict[str, object]:
     if waited is None or sid not in waited.proved:
         return {}
     return {"waited": waited.record()}
+
+
+def _external_of(probe: AssertionProbe) -> dict[str, object]:
+    """The services Lictor doesn't start a registration's event keeps, if there was one."""
+    return {"external": list(probe.external)} if probe.external else {}
+
+
+def _silent_error(downs: Sequence[ServiceDown]) -> ProbeError:
+    """Why nothing was judged: the machine's, and never a candidate's, since HEAD is probed."""
+    settled = settle(downs, "", None, ())
+    pause = settled if isinstance(settled, ExternalPause) else ExternalPause(downs[0])
+    return ProbeError(EXTERNAL_SERVICE, raise_it(pause.down.reason), True, pause)
 
 
 def _passes(test: ScenarioTest) -> bool:

@@ -11,8 +11,10 @@ from typing import Any, Final, Literal
 
 from lictor.adapters.agents import claude_harness
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
+from lictor.adapters.agents.claude_remedies import remedies
 from lictor.application.ports import InputCommandRunner
 from lictor.domain.declared_conflict import declaration_in
+from lictor.domain.declared_decisions import decisions_in
 from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.harness import AGENT_ROLE_VARIABLE, agent_role_value
 from lictor.domain.harness_paths import HarnessNames
@@ -22,6 +24,7 @@ from lictor.domain.model import (
     AgentTask,
     CommandOutput,
     CostKind,
+    HarnessDeclaration,
     Health,
     Tokens,
 )
@@ -503,6 +506,7 @@ class ClaudeCLI:
             status=status,
             conflict=conflict,
             declared_open=declared_open,
+            decided=decisions_in(result_text),
             text=result_text,
             session_id=str(session_id) if session_id is not None else None,
             duration_ms=effective_duration,
@@ -534,6 +538,10 @@ class ClaudeCLI:
     def harness_local(self) -> tuple[str, ...]:
         """What the CLI loads of the person's that git ignores (C1)."""
         return LOCAL_PATTERNS
+
+    def harness_remedies(self, harness: HarnessDeclaration) -> tuple[str, ...]:
+        """What the person can leave out in Claude Code's settings, of what a call declared."""
+        return remedies(harness)
 
     def run(self, task: AgentTask) -> AgentResult:
         """Run claude -p for the given task and map the output to AgentResult."""
