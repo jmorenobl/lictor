@@ -332,7 +332,9 @@ PARALLEL_DESCRIPTION = (
     "comparten nada fuera de su clon y su TMPDIR (una base de datos del sistema, un puerto fijo, "
     "un fichero en otra ruta, un contenedor con nombre) y que no dependen del tiempo. Lictor "
     "nunca usa más que las CPU del proceso, y vuelve a 1 en cuanto ve que las ejecuciones se "
-    "pisan."
+    "pisan. Los ports de cada servicio deben nombrar todos los puertos que abre: uno que Lictor "
+    "no le dio (el 3000 fijo de un servidor de desarrollo) lo comparten las ejecuciones fuera de "
+    "su clon, y Lictor no lo ve."
 )
 
 
