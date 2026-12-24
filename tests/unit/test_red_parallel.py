@@ -30,6 +30,12 @@ from tests.unit.test_check_red import (
     _RED,
     _TRUE,
     _case_xml,
+    _gherkin_check,
+    _gherkin_xml,
+    _given_check,
+    _given_reports,
+    _given_xml,
+    _iface_xml,
     _impostor_check,
     _interface_check,
     _proved_reports,
@@ -64,6 +70,9 @@ class _SideBySide(FakeRunner):
         self.envs: list[dict[str, str]] = []
         self.readies: list[dict[str, str]] = []
         self.cwds: list[Path] = []
+        # The cancel each worker thread's call got: the acceptance's, and each `ready`'s.
+        self.cancels: list[threading.Event | None] = []
+        self.ready_cancels: list[threading.Event | None] = []
         self.swap: Callable[[dict[str, str]], CommandOutput | None] | None = None
 
     @override
@@ -77,16 +86,22 @@ class _SideBySide(FakeRunner):
         *,
         cancel: threading.Event | None = None,
     ) -> CommandOutput:
+        worker = threading.current_thread() is not _MAIN
         if cmd[0] == "listo":  # the service's `ready`
-            self.readies.append(dict(env or {}))
+            with self.lock:
+                self.readies.append(dict(env or {}))
+                if worker:
+                    self.ready_cancels.append(cancel)
             return CommandOutput(0, "", "")
         told = dict(env or {})
         with self.lock:
+            if worker:
+                self.cancels.append(cancel)
             self.threads.append(threading.current_thread().name)
             self.tmpdirs.append(told.get("TMPDIR"))
             self.envs.append(told)
             self.cwds.append(cwd)
-        if self.swap is not None and threading.current_thread() is not _MAIN:
+        if self.swap is not None and worker:
             swapped = self.swap({**told, "out": cmd[-1], "cwd": str(cwd)})
             if swapped is not None:
                 return swapped
@@ -177,6 +192,46 @@ def _run(
     return result, _outcome(result, event_log, root), use_case, runner
 
 
+def _gherkin_values(**overrides: tuple[str, int]) -> Build:
+    """The Gherkin's values: a second control (`bis`) and two changes in one batch."""
+
+    def build(root: Path) -> tuple[CheckRed, CheckRedRequest, MagicMock]:
+        control = _suite(_iface_xml("test_iva_001", "assertion"), _gherkin_xml(_IVA_2))
+        caught = _suite(_gherkin_xml(_IVA_2, "assertion", altered="1"))
+        reports = {
+            "red": (_IFACE_RED, 1),
+            "first": (control, 1),
+            "mas": (_IFACE_RED, 1),
+            "menos": (_IFACE_RED, 1),
+            "bis": (_suite(_gherkin_xml(_IVA_2)), 0),
+            "gherkin-mas-0": (caught, 1),
+            "gherkin-menos-0": (caught, 1),
+            **overrides,
+        }
+        use_case, request, event_log, _ = _gherkin_check(root, reports)
+        return use_case, request, event_log
+
+    return build
+
+
+def _given_values(root: Path) -> tuple[CheckRed, CheckRedRequest, MagicMock]:
+    """The Givens' values, in two groups: each with its second control and its change."""
+    reports = {
+        **_given_reports(),
+        "dado-control": (
+            _suite(
+                _given_xml("test_iva_001", "1:aa:x1", alterable="0"),
+                _given_xml(_IVA_2, "1:bb:y1", alterable="1"),
+            ),
+            1,
+        ),
+        "dado-mas-0": (_suite(_given_xml("test_iva_001", "1:aa:x1", "1", alterable="0")), 1),
+        "dado-mas-1": (_suite(_given_xml(_IVA_2, "1:bb:y2", "1", alterable="1")), 1),
+    }
+    use_case, request, event_log, _ = _given_check(root, reports)
+    return use_case, request, event_log
+
+
 _CRASHED = ("", 3)
 _CASES: dict[str, Build] = {
     "interface caught": _interface(_proved_reports()),
@@ -191,6 +246,8 @@ _CASES: dict[str, Build] = {
     "constants kept a stub": _constants(
         _four(**{"return True": (_suite(_RED), 1), "return 0": (_suite(_RED), 1)})
     ),
+    "gherkin values": _gherkin_values(),
+    "given values": _given_values,
 }
 
 
@@ -366,3 +423,178 @@ def test_a_tampering_by_a_run_past_the_cut_still_breaks_the_check(tmp_path: Path
     assert result.ok is False
     assert "L0-estado" in (result.last_error or "")
     assert state.read_text(encoding="utf-8") == "estado"
+
+
+@pytest.mark.parametrize("case", ["gherkin values", "given values"])
+def test_the_values_run_in_a_batch_of_their_own(tmp_path: Path, case: str) -> None:
+    """Each second control is its batch's control: without what it should end as, the values
+    would go one at a time and the table above wouldn't notice (A3.3)."""
+    _, _, use_case, _ = _run(_CASES[case], tmp_path / "p", 4)
+
+    [values] = [f for f in use_case.interface.batch_facts if f.phase == "gherkin"]
+    assert values.workers >= 2
+    assert values.interfered is False
+
+
+def _bis_told_otherwise(told: dict[str, str]) -> CommandOutput | None:
+    """In a batch, the second control fails as the changes do: alone it passes."""
+    raw = told.get("LICTOR_GHERKIN")
+    if not raw or json.loads(raw)["mode"] != "control" or not told.get("LICTOR_TARGETS"):
+        return None
+    caught = _suite(_gherkin_xml(_IVA_2, "assertion", altered="1"))
+    Path(told["out"]).write_text(caught, encoding="utf-8")
+    return CommandOutput(returncode=1, stdout="", stderr="")
+
+
+def _interfering_run(
+    build: Build, root: Path, swap: Callable[[dict[str, str]], CommandOutput | None]
+) -> tuple[CheckRedResult, str, CheckRed, _SideBySide]:
+    root.mkdir()
+    use_case, request, event_log = build(root)
+    runner = _SideBySide(use_case.environment.runner)
+    runner.swap = swap
+    use_case.environment.runner = runner
+    use_case.interface.batches = RedBatches(4, 4)
+    result = use_case.execute(request)
+    return result, _outcome(result, event_log, root), use_case, runner
+
+
+def test_a_second_control_that_doesnt_hold_is_an_interference(tmp_path: Path) -> None:
+    _, serial_told, _, _ = _run(_CASES["gherkin values"], tmp_path / "uno", 1)
+
+    _, told, use_case, _ = _interfering_run(
+        _CASES["gherkin values"], tmp_path / "cuatro", _bis_told_otherwise
+    )
+
+    assert told == serial_told
+    assert use_case.interface.batches.interfered is True
+    [values] = [f for f in use_case.interface.batch_facts if f.phase == "gherkin"]
+    assert values.interfered is True
+
+
+def _constants_control_told_otherwise(told: dict[str, str]) -> CommandOutput | None:
+    """The constants' control (the first constant again) passes everything in its batch."""
+    if "return None" not in (Path(told["cwd"]) / "src" / "iva.py").read_text(encoding="utf-8"):
+        return None
+    Path(told["out"]).write_text(_MISSES, encoding="utf-8")
+    return CommandOutput(returncode=0, stdout="", stderr="")
+
+
+def test_a_constants_control_that_doesnt_hold_is_an_interference(tmp_path: Path) -> None:
+    """The added control is compared with what ran alone, not repeated (A3.6)."""
+    _, serial_told, _, _ = _run(_CASES["constants caught"], tmp_path / "uno", 1)
+
+    _, told, use_case, runner = _interfering_run(
+        _CASES["constants caught"], tmp_path / "cuatro", _constants_control_told_otherwise
+    )
+
+    assert told == serial_told
+    [fact] = use_case.interface.batch_facts
+    assert (fact.phase, fact.interfered, fact.repeated) == ("stubs", True, 0)
+    # D4 after an interference too: every run of the impostors keeps a TMPDIR of its own.
+    impostors = [t for t, cwd in zip(runner.tmpdirs, runner.cwds, strict=True) if cwd.name]
+    assert impostors[1:]
+    assert None not in impostors[1:], "after the red, every run has its own TMPDIR"
+
+
+def _true_tells_nothing_side_by_side(told: dict[str, str]) -> CommandOutput | None:
+    if "return True" in (Path(told["cwd"]) / "src" / "iva.py").read_text(encoding="utf-8"):
+        return CommandOutput(returncode=3, stdout="", stderr="caída")
+    return None
+
+
+def test_a_run_mute_in_the_batch_that_keeps_a_stub_alone_falls_back_to_serial(
+    tmp_path: Path,
+) -> None:
+    """`return True` tells nothing in the batch and keeps a stub alone: it ended otherwise, so
+    the batch interfered, and the phase stops where serial stops it, nothing behind it told."""
+    kept = _constants(_four(**{"return True": (_suite(_RED), 1)}))
+    _, serial_told, _, _ = _run(kept, tmp_path / "uno", 1)
+
+    _, told, use_case, _ = _interfering_run(
+        kept, tmp_path / "cuatro", _true_tells_nothing_side_by_side
+    )
+
+    assert told == serial_told
+    [fact] = use_case.interface.batch_facts
+    assert (fact.repeated, fact.interfered) == (1, True)
+
+
+def test_every_run_of_a_batch_and_its_service_get_the_batchs_cancel(tmp_path: Path) -> None:
+    """The batch's one event reaches each run's command and its service's `ready` (C2)."""
+    root = tmp_path / "p"
+    root.mkdir()
+    use_case, request, _ = _CASES["interface caught"](root)
+    environment = use_case.environment
+    environment.spec = dataclasses.replace(
+        environment.spec, services=ServiceHosting((_PORTED,), FakeServiceHost())
+    )
+    runner = _SideBySide(environment.runner)
+    environment.runner = runner
+    use_case.interface.batches = RedBatches(4, 4)
+
+    assert use_case.execute(dataclasses.replace(request, acceptance_needs=("db",))).ok is True
+
+    events = {id(c) for c in [*runner.cancels, *runner.ready_cancels]}
+    assert len(runner.cancels) == 3
+    assert len(runner.ready_cancels) == 3
+    assert None not in [*runner.cancels, *runner.ready_cancels]
+    assert len(events) == 1
+
+
+class _BoomError(Exception):
+    pass
+
+
+def test_a_failing_run_sets_the_cancel_the_others_hold(tmp_path: Path) -> None:
+    """`mas` raises once the control and `menos` hold the batch's event: it comes out, and the
+    event they hold is set, which kills their commands (C2)."""
+    root = tmp_path / "p"
+    root.mkdir()
+    use_case, request, _ = _CASES["interface caught"](root)
+    runner = _SideBySide(use_case.environment.runner)
+    others = threading.Barrier(3, timeout=5.0)
+
+    def boom(told: dict[str, str]) -> CommandOutput | None:
+        others.wait()  # every run of the batch has its cancel
+        raw = told.get("LICTOR_IMPOSTOR")
+        if raw and json.loads(raw)["mode"] == "mas":
+            raise _BoomError("una")
+        return None
+
+    runner.swap = boom
+    use_case.environment.runner = runner
+    use_case.interface.batches = RedBatches(4, 4)
+
+    with pytest.raises(_BoomError):
+        use_case.execute(request)
+
+    assert len(runner.cancels) == 3
+    assert all(c is not None and c.is_set() for c in runner.cancels)
+
+
+def test_a_batch_that_changed_the_environment_breaks_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The environment is checked once the batch ended, as after a run alone (invariant 5)."""
+    root = tmp_path / "p"
+    root.mkdir()
+    use_case, request, _ = _CASES["interface caught"](root)
+    runner = _SideBySide(use_case.environment.runner)
+    changed = threading.Event()
+
+    def change(_told: dict[str, str]) -> CommandOutput | None:
+        changed.set()
+        return None
+
+    runner.swap = change
+    use_case.environment.runner = runner
+    monkeypatch.setattr(
+        use_case.environment, "ensure", lambda _run_id: "cambió" if changed.is_set() else None
+    )
+    use_case.interface.batches = RedBatches(4, 4)
+
+    result = use_case.execute(request)
+
+    assert (result.ok, result.failed_at) == (False, "L0-entorno")
+    assert "cambió" in (result.last_error or "")

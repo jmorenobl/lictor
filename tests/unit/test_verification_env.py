@@ -1011,3 +1011,30 @@ def test_a_cancel_reaches_the_runner_only_when_there_is_one(tmp_path: Path) -> N
     environment.run(["orden"], tmp_path, 10, cancel=cancel)
 
     assert runner.cancels == ["ninguno", cancel]
+
+
+def test_a_runner_over_the_environment_passes_a_cancel_on(tmp_path: Path) -> None:
+    runner = _Cancels()
+    environment, _ = _environment(tmp_path, runner, VerificationEnvSpec())
+    cancel = threading.Event()
+
+    EnvironmentRunner(environment).run(["orden"], tmp_path, 10)
+    EnvironmentRunner(environment).run(["orden"], tmp_path, 10, cancel=cancel)
+
+    assert runner.cancels == ["ninguno", cancel]
+
+
+def test_a_cancel_reaches_a_services_ready_only_when_there_is_one(tmp_path: Path) -> None:
+    """`services()` puts it in the session's plan, and `service_command` gives it to the
+    runner of `ready` (C2): without one, `ready` runs as in 0.38.1."""
+    runner = _Cancels()
+    environment, _ = _environment(tmp_path, runner, _with_services(FakeServiceHost()))
+    plan = [Consumer(ACCEPTANCE_ID, ("api",))]
+    cancel = threading.Event()
+
+    with environment.services(tmp_path, plan, tmp_path / "uno") as gate:
+        gate.before(ACCEPTANCE_ID)
+    with environment.services(tmp_path, plan, tmp_path / "dos", cancel=cancel) as gate:
+        gate.before(ACCEPTANCE_ID)
+
+    assert runner.cancels == ["ninguno", cancel]
