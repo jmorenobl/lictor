@@ -20,7 +20,7 @@ entra en el proyecto:
 | `web` | `miniweb:Cliente.get`, el cliente de pruebas de una biblioteca | «GET /lista» |
 
 Se declara la llamada que hacen los tests. Por eso el punto `web` es de la biblioteca:
-`lib/miniweb/` hace aquí el papel de un framework web instalado, que el agente no escribe.
+`vendor/miniweb/` hace aquí el papel de un framework web instalado, que el agente no escribe.
 
 ## Qué hay ya y qué falta
 

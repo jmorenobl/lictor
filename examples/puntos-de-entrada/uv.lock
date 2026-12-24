@@ -96,7 +96,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "miniweb", directory = "lib/miniweb" }]
+requires-dist = [{ name = "miniweb", directory = "vendor/miniweb" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -356,7 +356,7 @@ wheels = [
 [[package]]
 name = "miniweb"
 version = "0.1.0"
-source = { directory = "lib/miniweb" }
+source = { directory = "vendor/miniweb" }
 
 [[package]]
 name = "mypy"
