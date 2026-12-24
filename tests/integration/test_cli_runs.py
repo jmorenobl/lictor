@@ -455,6 +455,41 @@ def test_report_of_a_branch_is_written_in_its_worktree(project: Path, run_uno: R
     assert not (project / ".lictor" / "report.md").exists()
 
 
+def test_report_from_the_checkout_asks_which_run(project: Path, run_uno: RunEntry) -> None:
+    """E18 of encina: it wrote a report of the run «». Not even an only one is guessed."""
+    only = runner.invoke(app, ["report", "--cwd", str(project)])
+    assert _run(project, "--branch", "dos", "--new").exit_code == 0
+    both = runner.invoke(app, ["report", "--cwd", str(project)])
+
+    asked = (
+        "Error: desde este checkout hay que decir de qué ejecución: `lictor report --branch uno`"
+    )
+    assert (only.exit_code, only.stderr) == (10, f"{asked}.\n")
+    assert (both.exit_code, both.stderr) == (10, f"{asked}, `lictor report --branch dos`.\n")
+    assert only.stdout == both.stdout == ""
+    assert not list(project.glob(".lictor/**/report.md"))
+    assert not (Path(run_uno.worktree) / ".lictor" / "report.md").exists()
+
+
+def test_report_without_any_run_says_so_and_writes_nothing(project: Path) -> None:
+    result = runner.invoke(app, ["report", "--cwd", str(project)])
+
+    assert result.exit_code == 10
+    assert result.stderr == "Error: no hay ninguna ejecución registrada en el proyecto.\n"
+    assert not list(project.glob(".lictor/**/report.md"))
+
+
+def test_report_inside_the_worktree_is_of_its_run(project: Path, run_uno: RunEntry) -> None:
+    worktree = Path(run_uno.worktree)
+    (worktree / ".lictor").mkdir(exist_ok=True)
+    (worktree / ".lictor" / "current_run").write_text(f"{run_uno.run_id}\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["report", "--cwd", str(worktree)])
+
+    assert result.exit_code == 0, result.output
+    assert (worktree / ".lictor" / "runs" / run_uno.run_id / "report.md").is_file()
+
+
 def _only_lictor_left(project: Path, worktree: Path) -> None:
     """What a failed `git worktree remove` left in the Go pass: git's entry gone, and the tree
     but `.lictor/`."""

@@ -57,7 +57,7 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.controls import Control
 from lictor.domain.driver_measures import PROBE_BATCHES, PROBE_CROWDED, Crowded, crowded_record
-from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
+from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof, unproved_reason
 from lictor.domain.model import Candidate, TestCaseResult
 from lictor.domain.person_tests import (
     WaitedProof,
@@ -141,6 +141,9 @@ class AssertionProbe:
     waited: WaitedProof | None = None  # the second run, if one ran (ADR-0026)
     # The interface's runs told to judge the new tests alone that ran more (0.36.0).
     crowded: tuple[Crowded, ...] = ()
+    # What the impostor saw of each `invalid` test, as the driver's agent is told it (0.38.3).
+    # In memory only: `register` tells it, and the state never keeps a text.
+    reasons: Mapping[str, str] = field(default_factory=dict)
 
     def having(self, *outcomes: str) -> list[ProbedTest]:
         return [test for test in self.tests.values() if test.outcome in outcomes]
@@ -216,9 +219,21 @@ class AssertScenarios:
             sid: probed(sid, request.classes[sid], found[sid], proofs.get(sid))
             for sid in request.classes
         }
+        judged = AssertionProbe(rev, tests, reasons=self._reasons(tests, proofs))
         return replace(
-            self._waited(request, step_dir, rev, tests), crowded=tuple(self.interface.crowded)
+            self._waited(request, step_dir, judged), crowded=tuple(self.interface.crowded)
         )
+
+    def _reasons(
+        self, tests: Mapping[str, ProbedTest], proofs: Mapping[str, InterfaceProof]
+    ) -> dict[str, str]:
+        """What the impostor saw of each test that has to change: the step, the line, the mode."""
+        writable = self.acceptance.oracle.writable
+        return {
+            sid: unproved_reason(sid, test.test, proofs[sid], writable, "pasa en HEAD")
+            for sid, test in tests.items()
+            if test.outcome == "invalid" and sid in proofs
+        }
 
     def _tell_crowded(self, run_id: str) -> None:
         """The journal hears of the interface's runs that weren't alone, if any (0.36.0)."""
@@ -240,17 +255,17 @@ class AssertScenarios:
             self.audit.event_log.append(event)
 
     def _waited(
-        self, request: ProbeRequest, step_dir: Path, rev: str, tests: Mapping[str, ProbedTest]
+        self, request: ProbeRequest, step_dir: Path, probe: AssertionProbe
     ) -> AssertionProbe:
         """Run the blocking controls again for what would be registered or asked about and a
         person's test waits for: what that run holds is `waited` (ADR-0026, point 3)."""
-        candidates = [t.sid for t in tests.values() if t.outcome in ("proved", "unproved")]
+        candidates = [t.sid for t in probe.having("proved", "unproved")]
         if request.waits is None or not candidates:
-            return AssertionProbe(rev, tests)
+            return probe
         outcome = self.waited.prove(
             WaitedRequest(
                 run_id=request.run_id,
-                rev=rev,
+                rev=probe.rev,
                 candidates=candidates,
                 controls=self.acceptance.controls,
                 rules=request.waits,
@@ -259,10 +274,14 @@ class AssertScenarios:
             )
         )
         if outcome.failed_at is not None:
-            return AssertionProbe(rev, error=ProbeError(outcome.failed_at, outcome.reason))
+            error = ProbeError(outcome.failed_at, outcome.reason)
+            return replace(probe, tests={}, error=error)
         held = outcome.proof.held
-        judged = {sid: waited_test(t, held[sid]) if sid in held else t for sid, t in tests.items()}
-        return AssertionProbe(rev, judged, waited=outcome.proof if outcome.proof.passes else None)
+        judged = {
+            sid: waited_test(t, held[sid]) if sid in held else t for sid, t in probe.tests.items()
+        }
+        waited = outcome.proof if outcome.proof.passes else None
+        return replace(probe, tests=judged, waited=waited)
 
     def _setup(self, request: ProbeRequest) -> AcceptanceSetup:
         accepting = self.acceptance

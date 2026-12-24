@@ -691,6 +691,32 @@ def test_a_run_keeps_what_its_start_measured_of_the_drivers_prompt(tmp_path: Pat
     assert started.data["driver_prompt_measure"] == {"bytes": 30, "tokens": 10, "window": 200_000}
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_run_keeps_what_it_was_asked_to_inherit_and_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    """0.38.3, E4: with everything exported the journal is the one before, without the key."""
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    environment = context.preconditions.environment
+    assert environment is not None
+    environment.spec = dataclasses.replace(environment.spec, asked_inherit=("P0383_TOKEN",))
+    monkeypatch.setenv("P0383_TOKEN", "secreto")
+    if missing:
+        monkeypatch.delenv("P0383_TOKEN")
+
+    final = _run_to_the_end(context, "20261113-100000-0010")
+
+    assert final["exit_code"] == 0
+    events = context.event_log.events(run_id="20261113-100000-0010")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert ("inherit" in started.data) is missing
+    if missing:
+        [line] = started.data["inherit"]
+        assert "(`verification.inherit`): P0383_TOKEN." in line
+
+
 def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(
     tmp_path: Path,
 ) -> None:

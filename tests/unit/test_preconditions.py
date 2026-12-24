@@ -31,7 +31,7 @@ from lictor.application.usecases.preconditions import (
     PreconditionsReport,
     PreconditionsRequest,
 )
-from lictor.application.verification_env import VerificationEnvironment
+from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.cli import _echo_checks
 from lictor.domain.api import ApiBase
 from lictor.domain.assertion import UNATTENDED_CHECK, unattended_check
@@ -112,6 +112,7 @@ class _Parts:
         self.executor.health.return_value = HEALTHY
         self.environment = MagicMock(spec=VerificationEnvironment)
         self.environment.search_path.return_value = str(bin_dir)
+        self.environment.spec = VerificationEnvSpec()
         self.use_case = CheckPreconditions(
             self.vcs,
             self.executor,
@@ -2238,3 +2239,58 @@ def test_doctor_without_commits_reads_no_delegation(tmp_path: Path, bin_dir: Pat
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
 
     assert UNATTENDED_CHECK not in [check.name for check in report.checks]
+
+
+INHERITED = "Variables heredadas"
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [VerificationEnvSpec(asked_inherit=("A",)), VerificationEnvSpec(asked_prepare_inherit=("A",))],
+    ids=["inherit", "prepare_inherit"],
+)
+def test_what_the_person_asks_to_inherit_and_is_there_passes(
+    tmp_path: Path, bin_dir: Path, asked: VerificationEnvSpec
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.environment.spec = asked
+    parts.environment.missing_inherit.return_value = {}
+
+    report = parts.use_case.execute(RUN)
+
+    names = [check.name for check in report.checks]
+    assert names.index(INHERITED) == names.index("Entorno de verificación") - 1
+    [found] = [check for check in report.checks if check.name == INHERITED]
+    assert found == PreconditionCheck(INHERITED)
+    assert report.inherit_warnings == ()
+
+
+def test_a_variable_nobody_exported_is_a_warning_and_never_a_problem(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """E4 of encina: told too when the environment isn't built, with the same exit code."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.environment.spec = VerificationEnvSpec(asked_inherit=("A", "B"))
+    parts.environment.missing_inherit.return_value = {"verification.inherit": ("A", "B")}
+
+    report = parts.use_case.execute(
+        PreconditionsRequest(run_id="r1", environment="none", skip_reason="x")
+    )
+
+    assert report.problems == []
+    assert report.checks[-1].skipped is not None
+    assert report.inherit_warnings == (
+        "Falta en el entorno lo que lictor.json pide heredar (`verification.inherit`): A, B. "
+        "Los comandos de verificación correrán sin ello: expórtalo antes de lanzar, o quítalo de "
+        "lictor.json.",
+    )
+
+
+def test_what_only_the_profile_inherits_has_no_check(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.environment.spec = VerificationEnvSpec(inherit=("A",), prepare_inherit=("B",))
+
+    report = parts.use_case.execute(RUN)
+
+    assert INHERITED not in [check.name for check in report.checks]
+    parts.environment.missing_inherit.assert_not_called()

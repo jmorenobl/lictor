@@ -623,6 +623,7 @@ class RunProgress:
                 for line in (dependencies if isinstance(dependencies, list) else [])
                 if isinstance(line, str)
             ),
+            *(f"⚠ Variables heredadas: {line}" for line in _strings(event.data.get("inherit"))),
             *(
                 f"⚠ Lo que los controles no ven: {line}"
                 for line in blind_spot_lines(event.data.get("blind_spots")) or []

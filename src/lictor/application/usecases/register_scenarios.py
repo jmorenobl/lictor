@@ -107,7 +107,10 @@ class RegisterScenarios:
             return RegistrationPlan(problems=(problem,), run_id=run_id)
         stopping = probe.having(*STOPPING)
         if stopping:
-            problems = tuple(PreconditionProblem("config", problem_text(t)) for t in stopping)
+            problems = tuple(
+                PreconditionProblem("config", probe.reasons.get(t.sid) or problem_text(t))
+                for t in stopping
+            )
             return RegistrationPlan(problems=problems, run_id=run_id)
         return RegistrationPlan(probe, asked.identity, run_id=run_id)
 
