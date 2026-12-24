@@ -623,7 +623,7 @@ class RunProgress:
                 for line in (dependencies if isinstance(dependencies, list) else [])
                 if isinstance(line, str)
             ),
-            *(f"⚠ Variables heredadas: {line}" for line in _strings(event.data.get("inherit"))),
+            *_inherit_lines(event.data.get("inherit")),
             *(
                 f"⚠ Lo que los controles no ven: {line}"
                 for line in blind_spot_lines(event.data.get("blind_spots")) or []
@@ -1298,6 +1298,11 @@ def _unattended_lines(start: str) -> list[str]:
     """The line that says the start's commit allows an assertion without a terminal (0.38.2);
     none without it."""
     return [unattended_line(start)] if start else []
+
+
+def _inherit_lines(value: object) -> list[str]:
+    """What a run was asked to inherit and nobody exported, as its start warned (0.38.3)."""
+    return [f"⚠ Variables heredadas: {line}" for line in _strings(value)]
 
 
 def _strings(value: object) -> list[str]:
