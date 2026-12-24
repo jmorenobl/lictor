@@ -352,15 +352,10 @@ class VerifyAttempt:
         # The commands above run project code, which can reach the environment as well.
         env_problem = self._environment_problem(req)
         if env_problem:
-            return self._fail(
-                req,
-                _Failure(
-                    "L0-entorno",
-                    env_problem,
-                    controls=result.controls,
-                    acceptance=result.acceptance,
-                ),
+            changed = _Failure(
+                "L0-entorno", env_problem, controls=result.controls, acceptance=result.acceptance
             )
+            return replace(self._fail(req, changed), services=result.services)
         collateral = collateral_greens(result.scenario_results, req.collateral_candidates, scenario)
         waits = merged_waits(req.person_waits, waits_found(result.controls))
         proved, waited_uses = self._prove_waited(req, candidate, collateral, waits)
@@ -490,13 +485,16 @@ class VerifyAttempt:
                 "L0-estado", describe_tampering(applied.changes), controls=failed.controls
             )
             discarded = replace(record, discarded=STATE_TAMPERED.lower())
-            return _with_fix(self._fail(replace(req, step_dir=fix_dir), tampering), discarded)
+            stopped = self._fail(replace(req, step_dir=fix_dir), tampering)
+            return _with_fix(replace(stopped, services=failed.services), discarded)
         if isinstance(applied, _FixFailed):
             return _with_fix(failed, replace(record, discarded=applied.reason))
         record = self._judge_fix(req, candidate, applied, record, fix_dir)
         if record.discarded is not None:
             return _with_fix(failed, record)
-        return self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+        fixed = self._verify_fixed(replace(req, tree=applied), scenario, record, step_dir)
+        # The first verification's services ran too, though the fixed one decides (0.38.3).
+        return replace(fixed, services=merge_uses(failed.services, fixed.services))
 
     def _verify_fixed(
         self, req: VerifyAttemptRequest, scenario: str, record: FixRecord, step_dir: Path

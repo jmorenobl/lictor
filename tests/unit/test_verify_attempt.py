@@ -3123,3 +3123,49 @@ def test_a_verification_adds_what_its_second_run_used(
 
     assert result.failed_at == kind
     assert result.services == (ServiceUse("api", starts=3, resets=1), ServiceUse("db", starts=1))
+
+
+# The first control uses the service; the format, which Lictor may fix, comes after it.
+_USES_API = replace(_DB, level="L1")
+
+
+def _serving(verifier: VerifyAttempt, runner: FakeRunner) -> None:
+    verifier.environment = PlainEnvironment(runner, services=(_API,))
+
+
+def test_an_environment_changed_after_the_commands_keeps_what_the_services_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O1 of the review of 0.38.3 A: the verification failed, and its session ran all the same."""
+    verifier, req, environment, _ = _with_service(tmp_path, _DB)
+    problems = iter([None, "manipulado"])
+    monkeypatch.setattr(environment, "ensure", lambda _run_id: next(problems))
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-entorno"
+    assert result.services == (ServiceUse("api", starts=1, resets=1),)
+
+
+def test_a_fixed_verification_adds_what_the_first_one_used(tmp_path: Path) -> None:
+    runner = _Formatter()
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_USES_API, _FORMAT))
+    _serving(verifier, runner)
+
+    result = verifier.execute(req)
+
+    assert result.ok is True, result.condensed_error
+    assert result.services == (ServiceUse("api", starts=2),)
+
+
+def test_a_fix_that_changes_the_state_keeps_what_the_first_verification_used(
+    tmp_path: Path,
+) -> None:
+    runner = _Formatter(tamper=tmp_path / ".lictor" / "seal.json")
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_USES_API, _FORMAT))
+    _serving(verifier, runner)
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-estado"
+    assert result.services == (ServiceUse("api", starts=1),)
