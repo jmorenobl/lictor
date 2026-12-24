@@ -436,3 +436,16 @@ mismo `check` (R16): diez informes de diez tandas no responden a la pregunta de 
 Con `api.base` (enmienda 0.20.0 de la ADR-0017), tras «Los controles pasan en HEAD» se compara la
 API de HEAD con el punto en que salió de esa rama, una vez: una referencia que no resuelve, o una
 rotura que nadie aceptó con `api` en `block`, es ✗ `config`, porque cada intento la pagaría.
+
+## Enmienda 0.39.0: los puntos de entrada y la base de pruebas
+
+Con `entry_points` o `base` en `lictor.json`, el contrato de partida mira también en qué se apoyan
+los escenarios, tras «Los controles pasan en HEAD» y el sondeo de los servicios (ADR-0030):
+
+- **«Puntos de entrada»**: cada `enters` se tiene que haber visto entrar en HEAD, en un verde que
+  lo nombre o en la base. Uno que nadie recorre es ✗ `config`, con la causa.
+- **«Base de pruebas»**: opcional. Donde se declara, tiene que fallar sin cada servicio que usa.
+
+Lo observado se recuerda por commit en `.lictor/observed/`; lo que prueba cada servicio, no. Sin
+`entry_points` ni `base`, nada de esto existe. Un run que ya va a parar por algo anterior no
+ejecuta nada de ello, y `doctor` tampoco si lo que falla es de la máquina.

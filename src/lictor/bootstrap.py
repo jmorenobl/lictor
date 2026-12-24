@@ -3,7 +3,7 @@
 import json
 import os
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -19,6 +19,7 @@ from lictor.adapters.config.loader import (
     ProfileConfigInitializer,
     config_fingerprint,
     declared_profile,
+    domain_base,
     domain_entry_points,
     load_config,
     load_profile,
@@ -51,6 +52,7 @@ from lictor.adapters.store.clock import SystemClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.base_proof import ProveBase
 from lictor.application.batches import RedBatches
 from lictor.application.control_reports import measuring_without
 from lictor.application.entry_check import EntryCheck, HeadAcceptance, observes
@@ -59,6 +61,7 @@ from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.head_run import HeadPlace
 from lictor.application.interface_check import InterfaceCheck
 from lictor.application.last_start import last_start_context
+from lictor.application.observed_memory import OBSERVED_DIR, ObservedMemory
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -79,6 +82,7 @@ from lictor.application.skill import (
     skill_spec,
 )
 from lictor.application.spec_history import SpecHistory
+from lictor.application.start_foundations import StartFoundations, Watching
 from lictor.application.start_survey import StartSurvey, SurveyedCommandSpec
 from lictor.application.unexecuted import UnexecutedSurvey
 from lictor.application.usecases.assert_scenarios import AssertionAcceptance, AssertScenarios
@@ -114,6 +118,7 @@ from lictor.domain.controls import (
     controls_of_stage,
     run_stage_refused,
 )
+from lictor.domain.entry_points import ScenarioStep
 from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
@@ -431,6 +436,73 @@ def _assertion_acceptance(
     )
 
 
+def _entry_check(
+    interface: InterfaceCheck,
+    acceptance: AssertionAcceptance,
+    files: Mapping[str, str],
+    steps: Mapping[str, tuple[ScenarioStep, ...]],
+) -> EntryCheck:
+    """What observes the entry points over HEAD, with each scenario's file and its steps."""
+    face = acceptance.interface_impostor
+    head = HeadAcceptance(acceptance.setup("", files), face) if face is not None else None
+    return EntryCheck(interface, steps, acceptance.entry_points, head)
+
+
+def _start_foundations(
+    config: LictorConfig,
+    acceptance: AssertionAcceptance,
+    readers: ReportReaders,
+    vcs: GitCli,
+    clock: Clock,
+) -> StartFoundations | None:
+    """What checks the entry points and the test base before a run (ADR-0030); None with neither."""
+    points, base = acceptance.entry_points, domain_base(config)
+    if not points and base is None:
+        return None
+    face, profile = acceptance.interface_impostor, load_profile(config.profile)
+    services = domain_services(config)
+
+    def observer(
+        environment: VerificationEnvironment,
+        files: Mapping[str, str],
+        steps: Mapping[str, tuple[ScenarioStep, ...]],
+    ) -> EntryCheck:
+        interface = InterfaceCheck(environment, vcs, readers.junit)
+        return _entry_check(interface, acceptance, files, steps)
+
+    return StartFoundations(
+        points=tuple(points),
+        services=services,
+        acceptance_needs=acceptance.acceptance_needs,
+        watching=Watching(
+            driver=tuple(config.paths.driver),
+            writable=tuple(config.paths.writable),
+            acceptance_run=config.acceptance.run,
+            lictor_version=__version__,
+            profile=profile.name,
+            profile_version=profile.version,
+        ),
+        spec_source=GherkinSource(),
+        clock=clock,
+        # The checkout's, so that a run remembers what `doctor` saw of the same commit.
+        memory=ObservedMemory(aside_dir(vcs.main_checkout(), OBSERVED_DIR)),
+        observer=observer if observes(face, points) else None,
+        base_runs=(
+            ProveBase(
+                base,
+                (*acceptance.controls, *controls_of_stage(domain_controls(config), RUN)),
+                services,
+                acceptance.acceptance_needs,
+                face,
+                tuple(config.paths.writable),
+                points,
+            )
+            if base is not None
+            else None
+        ),
+    )
+
+
 def _observe_entries(
     interface: Callable[[], InterfaceCheck],
     spec_source: SpecSource,
@@ -446,8 +518,7 @@ def _observe_entries(
     def check() -> EntryCheck:
         features = acceptance.project_root / "features"
         files = {s.id.value: s.file for s in spec_source.load(features)}
-        head = HeadAcceptance(acceptance.setup("", files), face)
-        return EntryCheck(interface(), spec_source.steps(features), points, head)
+        return _entry_check(interface(), acceptance, files, spec_source.steps(features))
 
     return ObserveEntries(check, audit, acceptance.project_root)
 
@@ -684,6 +755,7 @@ def bootstrap_runtime(
         JsonlEventLog(aside_dir(resolved_root, DOCTOR_DIR) / "journal.jsonl"), active_clock
     )
     unattended_at = unattended_reader(vcs)
+    acceptance = _assertion_acceptance(resolved_root, active_config, defences, attempt_controls)
     preconditions_uc = CheckPreconditions(
         vcs=vcs,
         executor=executor,
@@ -745,9 +817,15 @@ def bootstrap_runtime(
         last_start=lambda: last_start_context(
             vcs.main_checkout(), lambda path, run_id: JsonlEventLog(path).events(run_id)
         ),
+        foundations=_start_foundations(
+            active_config,
+            acceptance,
+            readers,
+            vcs,
+            active_clock,
+        ),
     )
 
-    acceptance = _assertion_acceptance(resolved_root, active_config, defences, attempt_controls)
     graph_context = GraphContext(
         project_root=resolved_root,
         paths_writable=active_config.paths.writable,

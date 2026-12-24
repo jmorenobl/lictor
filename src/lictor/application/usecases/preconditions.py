@@ -34,6 +34,11 @@ from lictor.application.spec_history import (
     specified,
     tree_scenarios,
 )
+from lictor.application.start_foundations import (
+    SCENARIOS_UNLOADED,
+    HeadGround,
+    StartFoundations,
+)
 from lictor.application.start_survey import StartSurvey
 from lictor.application.usecases.check_project import CheckProjectRequest, CheckProjectResult
 from lictor.application.verification_env import VerificationEnvironment
@@ -188,7 +193,6 @@ NO_CODE_YET = (
     "no comprobado: aún no hay código en code_paths; lo juzga L0-alcance en el primer refactor"
 )
 AGENT_COMMANDS = "Órdenes del agente"
-SCENARIOS_UNLOADED = "no comprobado: los escenarios no cargan"
 NO_COMMITS_SKIP = "no comprobado: el repositorio no tiene commits"
 SERVICES = "Servicios"
 PARALLEL_CHECK = "Impostores a la vez"
@@ -245,6 +249,8 @@ class PreconditionsRequest:
     env_key: str = ""
     # `doctor` tells what in the configuration would cost driver attempts (S39, S51).
     config_advice: bool = False
+    # `doctor --fresh`: what was observed of this commit before isn't read (0.39.0).
+    fresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -271,6 +277,8 @@ class PreconditionsReport:
     instruction_bytes: int | None = None
     # What the services did on HEAD, with its controls and in their probe (0.38.3).
     services: tuple[ServiceUse, ...] = ()
+    # What `run.started` keeps of the entry points and the test base (0.39.0); empty without them.
+    foundations: Mapping[str, object] = field(default_factory=dict)
 
     @property
     def problems(self) -> list[PreconditionProblem]:
@@ -307,14 +315,28 @@ def _ignored_allow(harness: ProjectHarness | None) -> dict[str, int]:
 
 
 # What checking on the environment just built gives: its checks, the blind spots, HEAD's API
-# against its base, the level of proof, and what the services did.
+# against its base, the level of proof, what the services did, and what the scenarios stand on.
 type _Contract = tuple[
     list[PreconditionCheck],
     BlindSpots | None,
     ApiComparison | None,
     ProofLevel | None,
     tuple[ServiceUse, ...],
+    Mapping[str, object],
 ]
+
+
+@dataclass(frozen=True)
+class _HeadChecked:
+    """The controls on HEAD: their checks, and what they gave and what was due, if any ran."""
+
+    checks: list[PreconditionCheck]
+    result: CheckProjectResult | None = None
+    waits: WaitRules | None = None
+
+    @property
+    def uses(self) -> tuple[ServiceUse, ...]:
+        return self.result.services if self.result is not None else ()
 
 
 @dataclass
@@ -410,6 +432,8 @@ class CheckPreconditions:
     red_batches: RedBatches | None = None
     # What the last run with a measure says its calls started with (0.39.0), for `doctor`.
     last_start: Callable[[], StartContext | None] | None = None
+    # The entry points and the test base (0.39.0, ADR-0030); None when neither is declared.
+    foundations: StartFoundations | None = None
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
@@ -446,7 +470,7 @@ class CheckPreconditions:
         if self.services:
             checks.append(self._services(environment, has_commits=has_commits))
         checks.extend(_inherited(environment, self._unreachable(environment)))
-        built, spots, api_start, proof, uses = self._environment(
+        built, spots, api_start, proof, uses, founded = self._environment(
             environment, req, checks, scratch_ok=not scratch.problems, has_commits=has_commits
         )
         checks.extend(built)
@@ -461,6 +485,7 @@ class CheckPreconditions:
             measure,
             instructions,
             services=uses,
+            foundations=founded,
         )
 
     def _harness_checks(
@@ -939,6 +964,7 @@ class CheckPreconditions:
                 None,
                 proof,
                 (),
+                {},
             )
         try:
             if req.environment == "run":
@@ -958,7 +984,7 @@ class CheckPreconditions:
             failed = PreconditionCheck(name, (PreconditionProblem("environment", str(err)),))
             unchecked = self._unchecked(req, "no comprobado: el entorno no se pudo construir")
             checks, proof = self._level(req, None)
-            return [failed, *unchecked, *checks], None, None, proof, ()
+            return [failed, *unchecked, *checks], None, None, proof, (), {}
 
     @staticmethod
     def _why_not_built(
@@ -987,8 +1013,48 @@ class CheckPreconditions:
             PreconditionCheck(DEPENDENCIES, skipped=reason),
             PreconditionCheck(BLIND_SPOTS, skipped=reason),
             PreconditionCheck(HEAD_CONTROLS, skipped=reason),
+            *(PreconditionCheck(name, skipped=reason) for name in self._founded),
             *([PreconditionCheck(API_BASE, skipped=reason)] if self._compares_api() else []),
         ]
+
+    @property
+    def _founded(self) -> tuple[str, ...]:
+        return self.foundations.names if self.foundations is not None else ()
+
+    def _found_on_head(
+        self,
+        environment: VerificationEnvironment,
+        req: PreconditionsRequest,
+        head: _HeadChecked,
+        earlier: Sequence[PreconditionCheck],
+    ) -> tuple[list[PreconditionCheck], Mapping[str, object]]:
+        """The entry points and the test base, once the controls and the services were seen on
+        HEAD (ADR-0030). A run that is going to stop anyway runs none of it, and neither does
+        `doctor` when what failed is the machine's: a service that doesn't answer says nothing."""
+        if self.foundations is None or self.readers is None or req.survey_dir is None:
+            return [], {}
+        stopping = [
+            problem
+            for check in earlier
+            for problem in check.problems
+            if req.environment == "run" or problem.kind == "environment"
+        ]
+        found = self.foundations.execute(
+            HeadGround(
+                HeadPlace(environment, self.vcs, self.readers, self.project_root),
+                _env_id(req),
+                req.survey_dir,
+                head.result,
+                head.waits,
+                stop="no comprobado: antes hay que resolver lo anterior" if stopping else None,
+                fresh=req.fresh,
+            )
+        )
+        checks = [
+            PreconditionCheck(c.name, c.problems, c.skipped, c.warnings, c.detail)
+            for c in found.checks
+        ]
+        return checks, found.record
 
     def _compares_api(self) -> bool:
         """Whether there is an API control and an `api.base` to compare HEAD with."""
@@ -999,12 +1065,14 @@ class CheckPreconditions:
         against its base; with what the services of those controls and of their probe did."""
         checks, spots = self._start_contract(environment, req)
         if req.survey_dir is None:
-            return checks, spots, None, None, ()
-        head, uses = self._head_controls(environment, req, req.survey_dir)
-        checks.extend(head)
-        probed, probe_uses = self._probe_services(environment, req.survey_dir, uses)
+            return checks, spots, None, None, (), {}
+        head = self._head_controls(environment, req, req.survey_dir)
+        checks.extend(head.checks)
+        probed, probe_uses = self._probe_services(environment, req.survey_dir, head.uses)
         if probed is not None:
             checks.append(probed)
+        founded, record = self._found_on_head(environment, req, head, checks)
+        checks.extend(founded)
         api_start = None
         if self.api is not None and self.api.ref is not None:
             api_check, api_start = self._api_against_base(
@@ -1012,7 +1080,8 @@ class CheckPreconditions:
             )
             checks.append(api_check)
         level, proof = self._level(req, environment.installed_plugins)
-        return [*checks, *level], spots, api_start, proof, merge_uses(uses, probe_uses)
+        uses = merge_uses(head.uses, probe_uses)
+        return [*checks, *level], spots, api_start, proof, uses, record
 
     def _level(
         self, req: PreconditionsRequest, installed: Sequence[str] | None
@@ -1113,7 +1182,7 @@ class CheckPreconditions:
 
     def _head_controls(
         self, environment: VerificationEnvironment, req: PreconditionsRequest, survey_dir: Path
-    ) -> tuple[list[PreconditionCheck], tuple[ServiceUse, ...]]:
+    ) -> _HeadChecked:
         """Run on a clean clone of HEAD the controls that block, as the first attempt would, and
         tell what the services they needed did (0.38.1).
 
@@ -1126,11 +1195,12 @@ class CheckPreconditions:
         notes = (head_not_started(left_out),) if left_out else ()
         if not blocking or self.readers is None:
             skipped = NONE_STARTS if notes else "ningún control bloquea"
-            return [PreconditionCheck(HEAD_CONTROLS, skipped=skipped)], ()
+            return _HeadChecked([PreconditionCheck(HEAD_CONTROLS, skipped=skipped)])
         evidence = survey_dir / "controles"
         shutil.rmtree(evidence, ignore_errors=True)
         evidence.mkdir(parents=True)
         stopped: list[PreconditionCheck] = []
+        due: list[WaitRules | None] = []
 
         def request(clone: ExportedClone) -> CheckProjectRequest | None:
             tree = clone.tree
@@ -1138,6 +1208,7 @@ class CheckPreconditions:
             if isinstance(waits, PreconditionCheck):
                 stopped.append(waits)
                 return None
+            due.append(waits)
             return CheckProjectRequest(
                 project_root=self.project_root,
                 controls=self._on_head,
@@ -1157,7 +1228,7 @@ class CheckPreconditions:
         place = HeadPlace(environment, self.vcs, self.readers, self.project_root)
         ran = run_on_head(place, _env_id(req), request)
         if ran is None:
-            return stopped, ()
+            return _HeadChecked(stopped)
         result = ran.result
         problems = _head_problems(result, relative_to_project(evidence, self.project_root))
         problems += self._run_stage_waits(result)
@@ -1169,7 +1240,7 @@ class CheckPreconditions:
             problems.append(PreconditionProblem("environment", ran.environment))
         waiting = all_waits(result.controls)
         head = PreconditionCheck(HEAD_CONTROLS, tuple(problems), warnings=notes, waiting=waiting)
-        return [head, *_suite_checks(result)], result.services
+        return _HeadChecked([head, *_suite_checks(result)], result, due[0])
 
     def _run_stage_waits(self, result: CheckProjectResult) -> list[PreconditionProblem]:
         """A `run` control can't hold a person's test that waits for a scenario: that test is

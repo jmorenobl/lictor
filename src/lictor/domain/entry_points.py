@@ -172,6 +172,15 @@ class EntryOutcome:
         }
 
 
+def told_entries(points: Iterable[EntryPoint]) -> list[dict[str, str]]:
+    """The points in process as a run that observes them is told: each one's id and its call."""
+    return [
+        {"id": point.id, "module": point.enters.module, "name": point.enters.name}
+        for point in points
+        if point.enters is not None
+    ]
+
+
 def names(text: str, literal: str) -> bool:
     """Whether a step's text, without its keyword, holds the literal: as written, case included,
     once both are in NFC."""
