@@ -271,10 +271,11 @@ def test_every_profile_protects_the_configuration_once(tmp_path: Path, profiles:
 
 @pytest.mark.parametrize("profile", ["generic@0.2", "python-uv@0.5"])
 @pytest.mark.parametrize("key", ["writable", "driver"])
+@pytest.mark.parametrize("named", ["./lictor.json", "/lictor.json"])
 def test_no_profile_lets_a_path_name_the_configuration(
-    tmp_path: Path, profile: str, key: str
+    tmp_path: Path, profile: str, key: str, named: str
 ) -> None:
-    paths = {**PATHS, key: [*PATHS[key], "./lictor.json"]}
+    paths = {**PATHS, key: [*PATHS[key], named]}
 
     message = _refused(
         _write(tmp_path, profile=profile, paths=paths, acceptance=ACCEPTANCE, code_paths=["iva/"])
