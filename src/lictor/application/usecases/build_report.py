@@ -39,7 +39,12 @@ from lictor.domain.conflict_pause import (
     HeldScenarios,
     decision_clause,
 )
-from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
+from lictor.domain.consolidation import (
+    CONSOLIDATED,
+    CONSOLIDATION,
+    consolidation_lines,
+    told_record,
+)
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
@@ -1887,7 +1892,10 @@ class BuildReport:
 
     @staticmethod
     def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
-        """An attempt of the consolidation, or why it stopped (0.36.0)."""
+        """An attempt of the consolidation, or why it stopped (0.36.0); a stop before any
+        attempt only by the budget, as the terminal (0.38.2)."""
+        if not told_record(ev.data):
+            return
         info["consolidation"]["lines"].extend(consolidation_lines(ev.data))
         # The reasons it declared, which «Diseño» tells after the refactors' (0.36.0).
         for finding in findings_of(ev.data.get("open")) or ():

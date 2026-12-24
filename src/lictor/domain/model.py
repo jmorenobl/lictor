@@ -413,6 +413,9 @@ class AgentResult:
     # The context the main loop's first model call read, in tokens (input and cache): what the
     # prompt, the instructions and the harness weigh together before any work.
     context_at_start: int = 0
+    # The context window the backend declared for the main loop's model, in tokens (0.38.2);
+    # 0: it declared none.
+    context_window: int = 0
 
 
 @dataclass(frozen=True)

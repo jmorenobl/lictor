@@ -2091,3 +2091,23 @@ def test_status_says_which_persons_tests_wait() -> None:
 
 def test_the_api_at_the_start_keeps_its_base_and_what_it_broke_in_order() -> None:
     assert api_start_record("abc", ["b", "a"]) == {"base": "abc", "broken": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    ("stopped", "attempt", "said"),
+    [
+        ("nothing", 0, []),
+        ("no_measures", 0, []),
+        ("unmeasured", 0, []),
+        ("budget", 0, ["consolidación: terminada, detenida por presupuesto."]),
+        ("spent", 2, ["consolidación: terminada, intentos agotados."]),
+    ],
+)
+def test_a_stop_the_run_never_needed_is_recorded_but_not_told(
+    stopped: str, attempt: int, said: list[str]
+) -> None:
+    """0.38.2, H8 of P7: the journal keeps every stop; the terminal keeps quiet about a
+    consolidation that never had anything to do, as before."""
+    event = _event("run.consolidated", attempt=attempt, outcome="stopped", stopped=stopped)
+
+    assert RunProgress().observe(event) == said

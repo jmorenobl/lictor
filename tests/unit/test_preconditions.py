@@ -48,7 +48,7 @@ from lictor.domain.model import (
     TurnLimits,
 )
 from lictor.domain.project_harness import HARNESS_CHECK, PROMPT_UNCOUNTED
-from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget
+from lictor.domain.prompt_budget import PROMPT_CHECK, PromptBudget, PromptMeasure
 from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
@@ -218,6 +218,20 @@ def test_without_a_message_the_executor_gives_its_auth_status(
     assert parts.check()[0].message == "el ejecutor no está disponible: none"
 
 
+def test_without_a_configuration_a_run_still_keeps_the_prompts_measure(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """The measure doesn't need the environment: the report without one carries it too."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case.environment = None
+    parts.use_case.driver_prompt = lambda: "x" * 30
+    parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
+
+    report = parts.use_case.execute(RUN)
+
+    assert report.prompt_measure == PromptMeasure(30, 10, 200_000)
+
+
 @pytest.mark.parametrize(
     ("size", "warned"), [(143_291, False), (300_001, True)], ids=["cabe", "pasa-de-la-mitad"]
 )
@@ -235,6 +249,7 @@ def test_the_drivers_prompt_is_measured_against_the_context_and_only_warns(
     assert report.problems == []
     assert bool(check.warnings) is warned
     assert report.prompt_warnings == check.warnings
+    assert report.prompt_measure == PromptMeasure(size, -(-size // 3), 200_000)
     assert (check.detail is None) is warned
     if not warned:
         assert check.detail is not None
@@ -251,9 +266,11 @@ def test_scenarios_that_dont_load_leave_the_prompt_unmeasured(
     parts.use_case.driver_prompt = broken
     parts.use_case.prompt_budget = PromptBudget(200_000, "opus")
 
-    [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PROMPT_CHECK]
+    report = parts.use_case.execute(RUN)
 
+    [check] = [c for c in report.checks if c.name == PROMPT_CHECK]
     assert check.skipped == "no comprobado: los escenarios no cargan"
+    assert report.prompt_measure is None
 
 
 def test_without_a_commit_the_prompt_is_unmeasured_and_head_is_never_read(
@@ -275,6 +292,7 @@ def test_without_a_commit_the_prompt_is_unmeasured_and_head_is_never_read(
     [check] = [c for c in report.checks if c.name == PROMPT_CHECK]
     assert check.skipped == "no comprobado: el repositorio no tiene commits"
     assert report.problems == [PreconditionProblem("repository", NO_COMMITS)]
+    assert report.prompt_measure is None
 
 
 def test_a_temporary_directory_that_isnt_private_stops_the_build(
