@@ -249,7 +249,7 @@ def base_detail(
 ) -> str:
     """What the base proved, what the person left out of it and why, and what it cost."""
     proved = [
-        f"falla sin `{result.piece}` ({_some(result.cases)})"
+        f"falla sin `{result.piece}` ({some_cases(result.cases)})"
         for result in results
         if result.outcome == "demostrado"
     ]
@@ -262,7 +262,8 @@ def cost(runs: int, duration_ms: int) -> str:
     return f"{runs} {'ejecución' if runs == 1 else 'ejecuciones'}, {round(duration_ms / 1000)} s"
 
 
-def _some(cases: Sequence[str]) -> str:
+def some_cases(cases: Sequence[str]) -> str:
+    """The first cases that proved a service, and how many more there are."""
     rest = len(cases) - _CASES_SHOWN
     shown = ", ".join(cases[:_CASES_SHOWN])
     return f"{shown} y {rest} más" if rest > 0 else shown

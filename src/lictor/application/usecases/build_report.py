@@ -10,6 +10,7 @@ from typing import Any, Final, NamedTuple
 
 from lictor.application.decisions_report import TITLE as DECISIONS_TITLE
 from lictor.application.decisions_report import decision_lines
+from lictor.application.entry_report import UNMOVED_TITLE, EntryReport
 from lictor.application.person_tests_report import TITLE as PERSON_TESTS_TITLE
 from lictor.application.person_tests_report import PersonTestsReport
 from lictor.application.ports import EventLog, TextSearch
@@ -69,7 +70,6 @@ from lictor.domain.driver_measures import (
     measures_from_record,
 )
 from lictor.domain.driver_rejections import HEAD_ATTEMPT, attempt_label
-from lictor.domain.driver_verdict import RED
 from lictor.domain.duplication import describe_duplication
 from lictor.domain.durations import Budgets, Durations
 from lictor.domain.external_service import greens_with_external
@@ -162,6 +162,7 @@ from lictor.domain.unexecuted import (
     unexecuted_from_record,
     unexecuted_lines,
 )
+from lictor.domain.unmoved_tests import red_only
 
 _MS_PER_SECOND: Final[int] = 1000
 _SHORT_SHA: Final[int] = 12
@@ -1148,11 +1149,15 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         *_lone_catch_lines(info),
         *_crowded_lines(info["driver_measures"], info["probe_crowded"]),
         "",
+        f"## {UNMOVED_TITLE}",
+        *info["entries"].unmoved_lines(_greens(info)),
+        "",
         "## Datos de un Dado que no llegan al código",
         *_unused_given_lines(info),
         "",
         "## Interfaz que creó el driver",
         *_driver_names_lines(info["driver_names"]),
+        *info["entries"].sections(_greens(info), info["decisions"].driver),
     ]
 
 
@@ -1191,18 +1196,6 @@ def _ran(info: Mapping[str, Any]) -> _Ran:
         stubs=stubs,
         constants=stubs or any(m.declared is not None for m in measures),
         given=any(m.given is not None for m in measures),
-    )
-
-
-def _red_only(data: Mapping[str, Any]) -> list[str]:
-    """The tests a seal accepted by their red alone: the driver created no stub (E2)."""
-    scenarios = data.get("scenarios")
-    if data.get("stub_impostors") != 0 or not isinstance(scenarios, Mapping):
-        return []
-    return sorted(
-        str(sid)
-        for sid, judged in scenarios.items()
-        if judged == {"verdict": "accepted", "kind": RED}
     )
 
 
@@ -1266,7 +1259,7 @@ def _lone_catch_lines(info: Mapping[str, Any]) -> list[str]:
     """The tests one value alone proved: one constant, in the last red check that ran the stubs
     (S50), or the code there was, when the driver created none (E2)."""
     if not _ran(info).stubs:
-        return _red_only_lines(info["red_only"])
+        return _red_only_lines(info["red_only"], info["entries"])
     stubs = _last_measured(_sealed_measures(info), lambda measures: measures.stubs)
     lone = lone_catches(stubs or {})
     if not lone:
@@ -1278,11 +1271,19 @@ def _lone_catch_lines(info: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _red_only_lines(red_only: Sequence[str]) -> list[str]:
-    """The tests only their red proved, or that nothing measured it."""
-    if not red_only:
+def _red_only_lines(accepted: Sequence[str], entries: EntryReport) -> list[str]:
+    """The tests only their red proved, each with its entry point if the project declares any
+    (0.39.0), or that nothing measured it."""
+    if not accepted:
         return ["- *Sin medir: los impostores de los stubs no corrieron.*"]
-    return [_RED_ONLY_NOTE, "", *(f"- **{sid}**: solo con el código que había" for sid in red_only)]
+    return [
+        _RED_ONLY_NOTE,
+        "",
+        *(
+            f"- **{sid}**: solo con el código que había{entries.entry_note(sid)}"
+            for sid in accepted
+        ),
+    ]
 
 
 def _crowded_lines(
@@ -1828,6 +1829,8 @@ class BuildReport:
             "conflicts": DeclaredConflicts(),
             # What the agents decided where the specification is silent (0.39.0).
             "decisions": AcceptedDecisions(),
+            # Where each scenario goes in, and what no constant moved (0.39.0).
+            "entries": EntryReport(),
             # What a person held on the sealed conflict (0.32.0), and what each green rewrote.
             "held": HeldScenarios(),
             # What the driver was sealed without: their tests pass, unproved (0.33.0).
@@ -1867,6 +1870,7 @@ class BuildReport:
         for ev in events:
             self._process_event(ev, info)
             info["decisions"].observe(ev)
+            info["entries"].observe(ev)
 
         return info
 
@@ -2048,7 +2052,7 @@ class BuildReport:
         attempt = ev.data.get("attempt")
         info["sealed_attempt"] = attempt if isinstance(attempt, int) else None
         info["stub_impostors"] = ev.data.get("stub_impostors")
-        info["red_only"] = _red_only(ev.data)
+        info["red_only"] = red_only(ev.data)
         unchecked = ev.data.get("stub_unchecked")
         if isinstance(unchecked, list) and unchecked:
             info["stub_unchecked"] = [str(sid) for sid in unchecked]
