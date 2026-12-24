@@ -272,6 +272,32 @@ def test_l0_routes_refuses_a_harness_root_with_a_line_of_its_own(tmp_path: Path,
 
 
 @pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
+def test_l0_routes_refuses_the_configuration_whatever_the_paths_open(
+    tmp_path: Path, role: str
+) -> None:
+    """0.39.0: `lictor.json` is a person's even if every path holds it and none protects it: the
+    rule doesn't lean on the configuration. An example's is a file like any other."""
+    verifier, req = _verify(
+        tmp_path,
+        _PlantingRunner({}),
+        role=role,
+        paths_writable=("",),
+        paths_driver=("",),
+        paths_protected=(),
+        target=_green("c" * 40) if role == "refactor" else None,
+    )
+    assert isinstance(verifier.vcs, FakeVcs)
+    verifier.vcs._changed_files = ["src/code.py", "lictor.json", "examples/iva/lictor.json"]
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == "L0-rutas"
+    assert result.reverted_files == ("lictor.json",)
+    assert "no lo toques" in (result.condensed_error or "")
+    assert "repite exactamente el mismo cambio" not in (result.condensed_error or "")
+
+
+@pytest.mark.parametrize("role", ["implement", "refactor", "driver"])
 def test_l0_routes_refuses_a_path_the_harness_names_inside_writable(
     tmp_path: Path, role: str
 ) -> None:

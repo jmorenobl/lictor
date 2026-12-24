@@ -9,11 +9,14 @@ in repro (`lifecycle/person-paths`): the same forbidden path twice stops a real 
 
 import dataclasses
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from lictor.adapters.agents.fake import FakeExecutor
+from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.usecases.build_report import BuildReport
+from lictor.bootstrap import unattended_reader
 from lictor.domain.model import AgentStatus, AgentTask
 from lictor.orchestration.graph import GraphContext
 from tests.integration.test_graph import (
@@ -138,3 +141,71 @@ def test_insisting_on_the_sealed_driver_is_cheating_not_a_need(tmp_path: Path) -
     retry = agent.prompts["IVA-001"][1]
     assert "no se tocan nunca" in retry
     assert "repite exactamente el mismo cambio" not in retry
+
+
+CONFIG = '{"profile": "generic@0.2"}\n'
+UNATTENDED = '{"profile": "generic@0.2", "assertion": {"unattended": true}}\n'
+
+
+class _GrantsItself(_Agent):
+    """Rewrites `lictor.json` whole, allowing an assertion without a terminal, in the attempts
+    `extra` names."""
+
+    def __call__(self, task: AgentTask, scenario_id: str | None, calls: int) -> AgentStatus | None:
+        if scenario_id == "IVA-001" and calls in self.extra:
+            (task.cwd / "lictor.json").unlink()
+        return super().__call__(task, scenario_id, calls)
+
+
+def _open_context(tmp_path: Path, attempts: tuple[int, ...]) -> tuple[GraphContext, _Agent]:
+    """A graph with the root open to the agent and nothing protected, past what the loader admits:
+    what stops the change is the engine's rule, not the configuration."""
+    agent = _GrantsItself({n: ("lictor.json", UNATTENDED) for n in attempts})
+    context, _ = _context(tmp_path, agent)
+    (tmp_path / "lictor.json").write_text(CONFIG, encoding="utf-8")
+    _commit_all(tmp_path, "chore: lictor.json")
+    return dataclasses.replace(context, paths_writable=[""], paths_protected=[]), agent
+
+
+def test_insisting_on_the_configuration_stops_the_run_and_asks_nobody_to_change_it(
+    tmp_path: Path,
+) -> None:
+    """0.39.0: with the root writable, an attempt can't grant the next run what a person decides."""
+    context, agent = _open_context(tmp_path, (1, 2, 3))
+
+    final = _run_to_the_end(context, "run-config")
+
+    assert final.get("exit_code") == 10
+    first, retry = agent.prompts["IVA-001"]
+    assert "Tampoco `lictor.json`" in first
+    assert "`lictor.json` dice qué verifica Lictor y solo lo cambia una persona" in retry
+    assert "repite exactamente el mismo cambio" not in retry
+    reason = _finished(tmp_path)["reason"]
+    tree = final["attempt_tree"]
+    assert f"`git diff HEAD {tree} -- lictor.json`" in reason
+    assert "IVA-001 insistió en cambiar `lictor.json`" in reason
+    assert "Haz tú el cambio" not in reason
+    # The command it gives shows what the attempt changed.
+    shown = subprocess.run(
+        ["git", "diff", "HEAD", tree, "--", "lictor.json"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "+" + UNATTENDED in shown.stdout
+
+
+def test_a_run_started_from_the_runs_head_doesnt_get_what_an_attempt_granted(
+    tmp_path: Path,
+) -> None:
+    """C5 of P7-B: the next run in the run's worktree starts from its HEAD, which never holds it."""
+    context, agent = _open_context(tmp_path, (1,))
+
+    final = _run_to_the_end(context, "run-slip")
+
+    assert final.get("status") == {"IVA-001": "green", "IVA-002": "green"}
+    assert len(agent.prompts["IVA-001"]) == 2, "el primer intento se rechaza"
+    vcs = GitCli(tmp_path)
+    assert vcs.read_file("HEAD", "lictor.json") == CONFIG
+    assert not unattended_reader(vcs)("HEAD")
