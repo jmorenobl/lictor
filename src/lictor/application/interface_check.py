@@ -522,8 +522,7 @@ class InterfaceCheck:
     ) -> Mapping[str, TestCaseResult] | RunBroken:
         """One run of `targets` alone, with the interface in control, tracing, and the Gherkin
         told `gherkin`; a run that told nothing counts for none of them."""
-        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
-        ran = self.impostor_run(proving, run_dir, told)
+        ran = self._control_run(proving, run_dir, gherkin, targets)
         if isinstance(ran, RunBroken):
             return ran
         results = self._interface_results(proving.setup, ran, targets)
@@ -539,8 +538,7 @@ class InterfaceCheck:
         """`gherkin_run`, each test of `targets` read on its own: one without a case, or that
         can't be told from another's, is left out, and the rest still count. Or why the run told
         nothing."""
-        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
-        ran = self.impostor_run(proving, run_dir, told)
+        ran = self._control_run(proving, run_dir, gherkin, targets)
         if isinstance(ran, RunBroken):
             return ran
         setup = proving.setup
@@ -549,6 +547,13 @@ class InterfaceCheck:
             return cases
         found = map_scenario_tests(cases, targets, proving.ids, setup.link, setup.scenario_files)
         return {sid: case for sid, case in found.items() if isinstance(case, TestCaseResult)}
+
+    def _control_run(
+        self, proving: Proving, run_dir: Path, gherkin: Mapping[str, object], targets: Sequence[str]
+    ) -> Ran | RunBroken:
+        """A run of `targets` alone in control, tracing, with the Gherkin told `gherkin`."""
+        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
+        return self.impostor_run(proving, run_dir, told)
 
     def impostor_run(self, proving: Proving, run_dir: Path, told: Told) -> Ran | RunBroken:
         """Run the acceptance in a clean clone of the revision, with the impostors told `told`."""

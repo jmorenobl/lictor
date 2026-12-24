@@ -292,12 +292,12 @@ class ImplementScenario:
                 files,
                 [*(m.command for m in measures), *own],
             ),
+            "{puntos_de_entrada}": entry_points_block(request.entry_points, "implement"),
             "{medidas}": _measures_text(measures, blocking, files, _measures_api(request)),
             "{bloque_de_error}": _error_block(request),
             # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
-            "{puntos_de_entrada}": entry_points_block(request.entry_points, "implement"),
             **guidance_placeholders(
                 request.guidance,
                 (request.scenario.file,),

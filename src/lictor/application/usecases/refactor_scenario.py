@@ -431,13 +431,13 @@ class RefactorScenario(RefactorCaller):
             "{cambiados}": ", ".join(changed) or "nada",
             "{alcance}": scope_rule(scope),
             **refactor_replacements(request, files, tools),
+            "{puntos_de_entrada}": entry_points_block(request.entry_points, "refactor"),
             "{descartes}": discards_text(guards_tests(request.baseline)),
             "{medidas_del_codigo}": code_text(request.baseline, code, files, scope),
             "{abiertos}": open_rule(scope_findings(scope, request.baseline)),
             # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
-            "{puntos_de_entrada}": entry_points_block(request.entry_points, "refactor"),
             **guidance_placeholders(
                 request.guidance,
                 (request.scenario.file,),
