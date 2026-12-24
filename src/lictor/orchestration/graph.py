@@ -2,7 +2,7 @@
 
 import sqlite3
 import subprocess
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -3340,6 +3340,12 @@ def worst_driver_prompt(ctx: GraphContext) -> str:
     return ctx.prepare_driver.prompt(_GraphNodes(ctx).driver_request(state))
 
 
+def _after_verifying(*nodes: str) -> dict[Hashable, str]:
+    """Where a verification goes: to one of `nodes`, to the end of the run, or to the pause for
+    a service Lictor doesn't start (ADR-0031)."""
+    return {**{node: node for node in nodes}, "pause": "pause", END: END}
+
+
 def _add_consolidation(
     builder: StateGraph[Any, Any, Any, Any],
     nodes: _GraphNodes,
@@ -3369,13 +3375,7 @@ def _add_consolidation(
     builder.add_conditional_edges(
         "verify_consolidation",
         route_verify_consolidation,
-        {
-            "commit_consolidation": "commit_consolidation",
-            "consolidate": "consolidate",
-            "verify_run": "verify_run",
-            "pause": "pause",
-            END: END,
-        },
+        _after_verifying("commit_consolidation", "consolidate", "verify_run"),
     )
     builder.add_conditional_edges(
         "commit_consolidation",
@@ -3506,13 +3506,7 @@ def create_graph(
     builder.add_conditional_edges(
         "verify",
         route_verify_edge,
-        {
-            "commit": "commit",
-            "implement": "implement",
-            "quarantine": "quarantine",
-            "pause": "pause",
-            END: END,
-        },
+        _after_verifying("commit", "implement", "quarantine"),
     )
     builder.add_conditional_edges(
         "commit",
@@ -3533,12 +3527,7 @@ def create_graph(
     builder.add_conditional_edges(
         "verify_refactor",
         route_verify_refactor,
-        {
-            "commit_refactor": "commit_refactor",
-            "pick_next": "pick_next",
-            "pause": "pause",
-            END: END,
-        },
+        _after_verifying("commit_refactor", "pick_next"),
     )
     builder.add_conditional_edges(
         "commit_refactor",
