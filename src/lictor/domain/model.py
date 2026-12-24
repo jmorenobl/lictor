@@ -750,6 +750,9 @@ class TestCaseResult:
     skip_type: str | None = None
     # How long the case took, as its report says; absent, unreadable or negative is None, never 0.
     seconds: float | None = None
+    # The services Lictor had started for the run, by the port it gave each (ADR-0031): Lictor's
+    # word, never the report's.
+    services: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def failure_kind(self) -> str:

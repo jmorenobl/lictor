@@ -129,6 +129,16 @@ def service_env(service: Service, ports: Mapping[str, int]) -> dict[str, str]:
     return {port_variable(service.id, name): str(ports[name]) for name in service.ports}
 
 
+def services_by_port(services: Sequence[Declared], env: Mapping[str, str]) -> dict[int, str]:
+    """Which service Lictor gave each port to, read from the variables a command got."""
+    return {
+        int(port): service.id
+        for service in services
+        for name in service_ports(service)
+        if (port := env.get(port_variable(service.id, name))) is not None
+    }
+
+
 def needed[S: (Service, ExternalService, Declared)](
     consumer: Consumer, services: Sequence[S]
 ) -> tuple[S, ...]:

@@ -407,6 +407,80 @@ def test_a_new_test_that_passes_beneath_its_point_is_rejected_though_proved(
     spec_source.write_seal.assert_not_called()
 
 
+CONNECTED = [["when", "connect", "127.0.0.1:41233"]]
+
+
+def _outside_reports(entered: str, left: object = CONNECTED) -> dict[str, tuple[str, int]]:
+    """IVA-002 passes with a fresh driver, calls no code and connects from its When."""
+    reports = _passing_reports(entered, calls=0)
+    opened = f'<property name="lictor.interface.left" value="{html.escape(json.dumps(left))}"/>'
+    first, name, rest = reports["interfaz-first"][0].partition('name="test_iva_002"><properties>')
+    return {**reports, "interfaz-first": (first + name + opened + rest, 1)}
+
+
+def test_one_beneath_its_point_that_also_connects_is_written_again_and_nobody_is_asked(
+    tmp_path: Path,
+) -> None:
+    """P4b: the entry point goes before what the test opened. «Don't change it» beside «call it»
+    would leave the agent with two orders."""
+    use_case, request, event_log, spec_source, _ = _check(tmp_path, _outside_reports(BELOW))
+
+    result = use_case.execute(request)
+
+    assert result.rejection is not None
+    assert result.rejection.tests == (("IVA-002", "entry_point"),)
+    assert result.to_assert == ()
+    error = result.last_error or ""
+    assert "nombra el punto de entrada `cli`" in error
+    assert "no lo cambies" not in error
+    kept = "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("error.txt"))
+    assert "nombra el punto de entrada `cli`" in kept
+    assert "no lo cambies" not in kept
+    assert "Lictor no pudo comprobar" not in kept
+    assert list(tmp_path.rglob("to_assert.txt")) == []
+    assert _rejection(event_log).data["scenarios"]["IVA-002"]["kind"] == "entry_point"
+    spec_source.write_seal.assert_not_called()
+
+
+@pytest.mark.parametrize("points", [(CLI, REMOTE), (REMOTE,)], ids=["observed", "all outside"])
+def test_one_that_connects_and_names_a_point_outside_goes_to_a_person_naming_it(
+    tmp_path: Path, points: tuple[EntryPoint, ...]
+) -> None:
+    """P4b: the point comes from the declaration, so it is said with nothing to observe too."""
+    use_case, request, event_log, spec_source, _ = _check(
+        tmp_path, _outside_reports(BELOW), entry_points=points
+    )
+    outside = ScenarioStep(1, "when", 9, "pide el IVA en la instalación")
+    spec_source.steps.return_value = {**STEPS, "IVA-002": (outside,)}
+
+    result = use_case.execute(request)
+
+    assert result.to_assert == ("IVA-002",)
+    [sealed] = _events(event_log, "lictor.driver.sealed.v1")
+    kind = sealed.data["scenarios"]["IVA-002"]["kind"]
+    assert kind == "interface_final:fuera_del_proceso"
+    [told] = tmp_path.rglob("to_assert.txt")
+    assert (
+        "Su escenario nombra `instalacion`, que corre fuera del proceso. Lo que sí vio:"
+    ) in told.read_text(encoding="utf-8")
+
+
+def test_one_that_opens_nothing_and_names_a_point_outside_hears_how_to_enter(
+    tmp_path: Path,
+) -> None:
+    use_case, request, _, spec_source, _ = _check(tmp_path, _outside_reports(BELOW, []))
+    outside = ScenarioStep(1, "when", 9, "pide el IVA en la instalación")
+    spec_source.steps.return_value = {**STEPS, "IVA-002": (outside,)}
+
+    result = use_case.execute(request)
+
+    assert result.rejection is not None
+    assert result.rejection.tests == (("IVA-002", "interface_fixable"),)
+    assert "su escenario nombra `instalacion`, que corre fuera del proceso, y desde" in (
+        result.last_error or ""
+    )
+
+
 def test_a_new_test_that_passes_and_enters_is_judged_by_the_interface(tmp_path: Path) -> None:
     use_case, request, event_log, _, runner = _check(tmp_path, _passing_reports(ENTERS))
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.batches import RedBatches
-from lictor.application.entry_check import EntryCheck, observation, observes
+from lictor.application.entry_check import EntryCheck, Observation, observation, observes
 from lictor.application.events import new_event
 from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
@@ -72,6 +72,7 @@ from lictor.domain.external_service import (
 from lictor.domain.interface_proof import (
     InterfaceImpostor,
     InterfaceProof,
+    naming,
     person_notes,
     unproved_reason,
 )
@@ -421,17 +422,24 @@ class AssertScenarios:
         if ran.untold:
             cause = "El impostor de la interfaz no dio resultado: " + "; ".join(ran.untold)
             return ProbeError("impostor", cause)
-        return _Proved(ran.proofs, self._entries(impostor, ran.control))
+        entries = self._entries(impostor, ran.control, to_prove)
+        return _Proved(naming(ran.proofs, entries, points), entries)
 
     def _entries(
-        self, impostor: InterfaceImpostor, control: Mapping[str, TestCaseResult]
+        self,
+        impostor: InterfaceImpostor,
+        control: Mapping[str, TestCaseResult],
+        ids: Sequence[str],
     ) -> dict[str, EntryOutcome]:
-        """What the control showed of the entry points each test's scenario names."""
+        """What the control showed of the entry points each test's scenario names; with nothing
+        it can observe, only which ones it names, which the declaration alone tells."""
         points = self.acceptance.entry_points
-        if self.spec_source is None or not observes(impostor, points):
+        watched = observes(impostor, points)
+        if self.spec_source is None or not (watched or any(not p.in_process for p in points)):
             return {}
+        seen = observation(control) if watched else Observation()
         steps = self.spec_source.steps(self.project_root / "features")
-        return EntryCheck(self.interface, steps, points).judged(observation(control), control)
+        return EntryCheck(self.interface, steps, points).judged(seen, ids)
 
     def commit_proved(
         self, probe: AssertionProbe, ids: Sequence[str], run_id: str, moment: Moment
@@ -518,6 +526,7 @@ class AssertScenarios:
                 "passed_at": probe.rev,
                 "kind": test.kind,
                 "interface": why_text(test.kind),
+                **test.entry_point(),
                 "moment": registered.moment,
                 **_waited_of(test.sid, probe.waited),
                 **_external_of(probe),

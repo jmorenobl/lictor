@@ -73,7 +73,7 @@ from lictor.domain.entry_points import (
     entry_outcome,
 )
 from lictor.domain.excluded import REMEDY
-from lictor.domain.interface_proof import InterfaceProof, interface_proof
+from lictor.domain.interface_proof import InterfaceProof, ProofOutcome, interface_proof
 from lictor.domain.model import TestCaseResult
 from lictor.domain.run_standing import Awaiting
 from lictor.domain.scenario_tests import ScenarioTest
@@ -154,17 +154,83 @@ def test_a_probed_test_goes_to_the_state_and_back() -> None:
     )
 
 
+def _asserted(kind: str, *by: str) -> ProbedTest:
+    return ProbedTest("A", "unproved", kind, "test_a", by)
+
+
 def test_what_a_person_asserts_says_what_lictor_couldnt_prove() -> None:
-    assert assertion_text("A", "test_a", "no_interface_impostor") == (
+    assert assertion_text(_asserted("no_interface_impostor")) == (
         "el código de HEAD cumple A y su test `test_a` lo comprueba; Lictor no pudo probarlo: "
         "el perfil no tiene impostor de la interfaz"
     )
-    assert assertion_text("A", "test_a", "respecified") == (
+    assert assertion_text(_asserted("respecified")) == (
         "solo cambió la redacción de A; su test `test_a` sigue pasando"
     )
-    assert assertion_text("A", "test_a", "respecified", "register").endswith(
+    assert assertion_text(_asserted("respecified"), "register").endswith(
         "; el test lo escribió una persona: Lictor no lo ha juzgado frente al rojo"
     )
+
+
+OUTSIDE = "interface_final:fuera_del_proceso"
+REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
+
+
+def test_who_asserts_a_test_that_leaves_the_process_reads_the_point_it_names() -> None:
+    found = _asserted(OUTSIDE, "instalacion")
+
+    assert assertion_text(found).startswith(
+        "el código de HEAD cumple A por `instalacion` y su test `test_a` lo comprueba; "
+    )
+    assert "cumple A por `instalacion` y `cola` y su" in assertion_text(
+        _asserted(OUTSIDE, "instalacion", "cola")
+    )
+    body = asserted_body([found], "0123456789abcdef", "pause")
+    assert body.endswith("; afirmado por `instalacion`; momento: pausa al final de la ejecución.")
+    assert "afirmado" not in asserted_body([_asserted(OUTSIDE)], "0123456789abcdef", "pause")
+
+
+def test_the_point_goes_to_the_state_and_back_only_when_there_is_one() -> None:
+    found = _asserted(OUTSIDE, "instalacion", "cola")
+
+    assert found.record() == {
+        "test": "test_a",
+        "outcome": "unproved",
+        "kind": OUTSIDE,
+        "entry_point": ["instalacion", "cola"],
+    }
+    assert ProbedTest.of("A", found.record()) == found
+    assert "entry_point" not in _asserted(OUTSIDE).record()
+    assert ProbedTest.of("A", {**found.record(), "entry_point": "x"}) == _asserted(OUTSIDE)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "by"),
+    [
+        ("fuera_del_proceso", ("instalacion",)),
+        ("pasa_con_otro_valor", ("instalacion",)),
+        ("a_traves", ()),  # what it did there Lictor saw in process
+    ],
+)
+def test_only_a_test_that_leaves_the_process_is_asserted_by_its_point(
+    outcome: ProofOutcome, by: tuple[str, ...]
+) -> None:
+    case = TestCaseResult("test_a")
+    got = probed("A", "new", case, InterfaceProof(outcome, named=(REMOTE,)))
+
+    assert (got.kind, got.by) == (f"interface_final:{outcome}", by)
+
+
+@pytest.mark.parametrize("outcome", ["fuera_del_proceso", "pasa_con_otro_valor", "a_traves"])
+def test_a_test_beneath_its_point_is_that_whatever_it_opened(outcome: ProofOutcome) -> None:
+    """P4b: a person is never asked for a test that is to be written again (ADR-0029)."""
+    cli = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+    step = ScenarioStep(0, "when", 7, "entra con la CLI en la instalación")
+    beneath = entry_outcome([step], EntryFacts((), 0), (cli, REMOTE))
+    proof = InterfaceProof(outcome, named=(REMOTE,))
+
+    got = probed("A", "new", TestCaseResult("test_a"), proof, beneath)
+
+    assert (got.outcome, got.kind, got.by) == ("invalid", "entry_point:cli:7", ())
 
 
 def test_why_is_rebuilt_from_the_kind() -> None:

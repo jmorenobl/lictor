@@ -147,6 +147,7 @@ from lictor.domain.head_controls import (
 from lictor.domain.interface_proof import (
     InterfaceImpostor,
     InterfaceProof,
+    naming,
     person_notes,
     unproved_reason,
     without_impostor_reason,
@@ -394,6 +395,10 @@ class _Judging:
         self.kinds = [(s, k) for s, k in self.kinds if s != sid or verdict_of(k) != "to_assert"]
         self.causes[sid] = [c for c in self.causes.get(sid, []) if verdict_of(c[0]) == "to_fix"]
         self.add(sid, kind, detail)
+
+    def to_fix(self, sid: str) -> bool:
+        """Whether something found of it so far is the agent's to fix."""
+        return any(s == sid and verdict_of(kind) == "to_fix" for s, kind in self.kinds)
 
     def judgement(self, whole: "_Rejection | None" = None) -> DriverJudgement:
         problems = [WholeProblem(whole.kind, whole.reason)] if whole is not None else []
@@ -1263,6 +1268,7 @@ class CheckRed:
         ran = self._prove_interface(request, step_dir, rev, impostor, ToProve(list(unproven)))
         if isinstance(ran, _Rejection):
             return ran, registration
+        proofs = naming(ran.proofs, registration.entries or {}, request.entry_points)
         measures = registration.measures
         if measures is not None:
             found = interface_measures(
@@ -1270,7 +1276,7 @@ class CheckRed:
             )
             measures = replace(measures, interface=found)
         external = external_ids(self.interface.service_uses)
-        proved = _judge_proofs(judging, unproven, ran.proofs, request.oracle.writable, external)
+        proved = _judge_proofs(judging, unproven, proofs, request.oracle.writable, external)
         return None, replace(registration, measures=measures, already_met=proved)
 
     def _measured(
@@ -2286,7 +2292,8 @@ def _judge_proofs(
             continue
         kind = INTERFACE_FIXABLE if proof.fixable else interface_final(proof.outcome)
         judging.add(sid, kind, unproved_reason(sid, case.name, proof, writable))
-    final = {sid: p for sid, p in proofs.items() if not (p.proved or p.fixable)}
+    asked = [sid for sid in unproven if not judging.to_fix(sid)]  # one to rewrite asks nobody
+    final = {sid: proofs[sid] for sid in asked if not proofs[sid].proved}
     judging.person.extend(person_notes(final, external))
     return tuple(sid for sid in unproven if proofs[sid].proved)
 

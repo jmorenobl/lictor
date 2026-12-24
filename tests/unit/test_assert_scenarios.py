@@ -593,6 +593,48 @@ def test_the_probe_s_control_says_which_new_tests_go_in_beneath_their_point(
         use_case.spec_source.steps.assert_not_called()
 
 
+_REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
+
+
+@pytest.mark.parametrize("points", [(_REMOTE,), (_CLI, _REMOTE)], ids=["alone", "beside-one"])
+def test_an_assertion_names_the_point_outside_its_scenario_names(
+    tmp_path: Path, points: tuple[EntryPoint, ...]
+) -> None:
+    """P4b: in what is asked, the event and the commit; with nothing to observe too."""
+    use_case, vcs, event_log, interface = _use_case(
+        tmp_path, _report(iva_001=PASSED, iva_002=PASSED)
+    )
+    face = InterfaceImpostor("V", "control", ("cero",), entries=True)
+    use_case.acceptance = replace(use_case.acceptance, interface_impostor=face, entry_points=points)
+    use_case.spec_source = MagicMock(spec=SpecSource)
+    use_case.spec_source.steps.return_value = {
+        "IVA-001": (ScenarioStep(0, "when", 7, "entra en la instalación"),),
+        "IVA-002": (ScenarioStep(0, "when", 9, "entra"),),
+    }
+    left = InterfaceProof(
+        "fuera_del_proceso", "sin_valores", left=(Departure("when", "launch", "kubectl"),)
+    )
+    seen = {sid: TestCaseResult("t") for sid in ("IVA-001", "IVA-002")}
+    interface.prove.return_value = InterfaceRuns(dict.fromkeys(seen, left), seen, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new"})
+
+    assert {sid: test.by for sid, test in probe.tests.items()} == {
+        "IVA-001": ("instalacion",),
+        "IVA-002": (),
+    }
+    assert "Su escenario nombra `instalacion`, que corre" in probe.notes[0]
+    assert "Su escenario nombra" not in probe.notes[1]
+    use_case.commit_asserted(probe, ["IVA-001", "IVA-002"], ANA_AT_TERMINAL, "r1", "pause")
+    told = {
+        event.scenarioid: event.data.get("entry_point")
+        for call in event_log.append.call_args_list
+        if (event := call.args[0]).type == "lictor.scenario.asserted.v1"
+    }
+    assert told == {"IVA-001": ["instalacion"], "IVA-002": None}
+    assert "afirmado por `instalacion`" in str(vcs.commit_tree.call_args)
+
+
 def test_no_commit_says_nobody_answered_for_what_only_a_terminal_asserts(tmp_path: Path) -> None:
     """The third closure (0.39.0): whoever signs refuses it, whatever let it get there."""
     use_case, vcs, event_log, _ = _use_case(tmp_path, "")

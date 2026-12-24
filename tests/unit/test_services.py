@@ -52,6 +52,7 @@ from lictor.domain.services import (
     service_untold,
     service_uses_record,
     service_warnings,
+    services_by_port,
     services_report,
     services_summary,
     start_ended,
@@ -224,6 +225,20 @@ def test_ports_go_in_a_service_command_and_in_variables() -> None:
     assert port_variable("api", "http") == "LICTOR_SERVICE_API_PORT_HTTP"
     assert service_env(API, {"http": 9000}) == {"LICTOR_SERVICE_API_PORT_HTTP": "9000"}
     assert service_env(API_RESET, {}) == {}
+
+
+def test_each_port_lictor_gave_says_whose_it_is() -> None:
+    """One Lictor doesn't start has none of its own, whatever its variable says."""
+    api = Service("api", "s", "r", ports=("http", "admin"))
+    declared = [api, Service("cola", "s", "r", ports=("tcp",)), ExternalService("fuera", "r")]
+    env = {
+        "LICTOR_SERVICE_API_PORT_HTTP": "9000",
+        "LICTOR_SERVICE_API_PORT_ADMIN": "9001",
+        "LICTOR_SERVICE_FUERA_PORT_HTTP": "9002",
+        "OTRA": "9003",
+    }
+
+    assert services_by_port(declared, env) == {9000: "api", 9001: "api"}
 
 
 def test_how_two_commands_share_a_service() -> None:

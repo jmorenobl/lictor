@@ -190,7 +190,13 @@ class EntryReport:
             return lines
         if not found:
             return [self._nothing_observed()]
-        return ["- *Ninguno: cada verde de este run que nombra un punto de entrada entró por él.*"]
+        # What a person asserted is told in its own section, and nothing saw it going in.
+        asserted = any(found[sid].steps for sid in greens if sid in self.asserted and sid in found)
+        rest = ", sin contar los afirmados" if asserted else ""
+        return [
+            "- *Ninguno: cada verde de este run que nombra un punto de entrada entró por "
+            f"él{rest}.*"
+        ]
 
     def _unproved_now(self, mine: Mapping[str, ScenarioTold]) -> list[str]:
         """Those of this run's red check, and apart the ones the profile can't see."""

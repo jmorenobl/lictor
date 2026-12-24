@@ -7,6 +7,7 @@ from typing import Literal
 import pytest
 
 from lictor.domain.departures import Departure, ValuesSeen
+from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep, entry_outcome
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.interface_proof import (
     ALTERED_STEPS,
@@ -14,6 +15,7 @@ from lictor.domain.interface_proof import (
     interface_proof,
     interface_proofs,
     libraries_text,
+    naming,
     only_the_value_note,
     out_of_process_note,
     person_notes,
@@ -777,6 +779,104 @@ def test_what_another_thread_opened_is_told_to_the_agent_and_counts_as_no_call()
         f"{alone} Mientras corría el paso, otro hilo abrió conexiones o lanzó procesos (se conectó "
         "a 127.0.0.1:5432): no cuentan como llamada."
     )
+
+
+def test_a_service_lictor_started_is_named_in_both_lists() -> None:
+    served = replace(_left(WEB, other=(BEAT,)), services={41233: "api", 5432: "db"})
+    proof = _outcome(served)
+
+    assert proof.left == (replace(WEB, service="api"),)
+    assert proof.left_other == (replace(BEAT, service="db"),)
+
+
+# --- and the entry point its scenario names (0.39.0, ADR-0029 and ADR-0031) -------------------
+
+INSTALLED = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
+QUEUE = EntryPoint("cola", "http", None, ("cola",), ("por la cola",), "")
+CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+
+
+def _named(proof: InterfaceProof, *texts: str) -> InterfaceProof:
+    steps = [ScenarioStep(i, "when", 4 + i, text) for i, text in enumerate(texts)]
+    points = (CLI, INSTALLED, QUEUE)
+    return naming({"INS-003": proof}, {"INS-003": entry_outcome(steps, None, points)}, points)[
+        "INS-003"
+    ]
+
+
+def test_a_proof_gets_the_points_outside_its_scenario_names_and_keeps_its_result() -> None:
+    proof = _outcome(_left(WEB))
+
+    assert _named(proof, "crea en la instalación") == replace(proof, named=(INSTALLED,))
+    both = _named(proof, "lee por la cola", "crea en la instalación con la CLI", "por la cola")
+    assert both.named == (INSTALLED, QUEUE)
+    assert _named(proof, "crea con la CLI") == proof
+    assert _named(proof, "crea") == proof
+    assert naming({"INS-003": proof}, {}, (INSTALLED,)) == {"INS-003": proof}
+
+
+CALLS_NOTHING = (
+    "El test test_ins del escenario INS-003 pasa con un driver nuevo, pero su escenario nombra "
+    "`instalacion`, que corre fuera del proceso, y desde el Cuando y el Entonces tu test no llama "
+    "al código, no se conecta a nada ni lanza nada: entra por ahí desde el paso y comprueba con "
+    "assert lo que obtienes, con el valor que da su escenario."
+)
+BESIDE = (
+    " Mientras corría el paso, otro hilo abrió conexiones o lanzó procesos (se conectó a "
+    "127.0.0.1:5432): no cuentan como llamada."
+)
+
+
+@pytest.mark.parametrize(
+    ("case", "told"),
+    [
+        (_left(), CALLS_NOTHING),
+        (_left(calls={"given": 1}), CALLS_NOTHING),
+        (_left(other=(BEAT,)), CALLS_NOTHING + BESIDE),
+    ],
+    ids=["nothing", "only-from-a-given", "another-thread"],
+)
+def test_one_that_names_a_point_outside_and_opens_nothing_is_told_to_enter_by_it(
+    case: TestCaseResult, told: str
+) -> None:
+    """Calling the code would never be how to enter what runs outside."""
+    proof = _named(_outcome(case), "crea en la instalación")
+
+    assert proof.fixable
+    assert unproved_reason("INS-003", "test_ins", proof, ["src/"]) == told
+
+
+@pytest.mark.parametrize(
+    "proof",
+    [
+        InterfaceProof("no_llama", "entrega", libraries=("typer",)),
+        InterfaceProof("sobrevive", "mas"),
+        InterfaceProof("fuera_del_proceso", "sin_valores", left=(WEB,)),
+    ],
+    ids=["handed", "survives", "left"],
+)
+def test_the_point_changes_no_other_reason(proof: InterfaceProof) -> None:
+    named = _named(proof, "crea en la instalación")
+
+    assert named.named == (INSTALLED,)
+    reasons = [unproved_reason("INS-003", "t", found, ["src/"]) for found in (named, proof)]
+    assert reasons[0] == reasons[1]
+
+
+def test_the_person_reads_which_point_outside_the_scenario_names() -> None:
+    proof = _named(_outcome(_left(WEB)), "crea en la instalación")
+    several = replace(proof, named=(INSTALLED, QUEUE))
+    plain = replace(proof, named=())
+
+    before = out_of_process_note("INS-003", plain, ())
+    head, seen = "desde sus pasos. ", "Lo que sí vio:"
+    assert head + seen in before
+    assert out_of_process_note("INS-003", proof, ()) == before.replace(
+        seen, f"Su escenario nombra `instalacion`, que corre fuera del proceso. {seen}"
+    )
+    assert (
+        "Su escenario nombra `instalacion` y `cola`, que corren fuera del proceso."
+    ) in out_of_process_note("INS-003", several, ())
 
 
 NAMED = {0: "121", 1: "estudio-jorge"}

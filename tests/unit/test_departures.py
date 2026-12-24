@@ -5,6 +5,7 @@ import pytest
 from lictor.domain.departures import (
     Departure,
     acting,
+    at_services,
     departures_text,
     other_value,
     parse_departures,
@@ -55,6 +56,42 @@ def test_each_place_is_told_once_by_what_was_done() -> None:
     assert departures_text((KUBECTL,)) == "lanzó `kubectl`"
     assert departures_text((KUBECTL, WEB, again, other, git)) == (
         "se conectó a 127.0.0.1:41233, /run/x.sock; lanzó `kubectl`, `git`"
+    )
+
+
+@pytest.mark.parametrize(
+    ("found", "service"),
+    [
+        (WEB, "api"),
+        (Departure("then", "connect", "localhost:41233"), "api"),
+        (Departure("when", "connect", "127.0.1.1:41233"), "api"),
+        (Departure("when", "connect", "[::1]:41233"), "api"),
+        (Departure("when", "connect", "127.0.0.1:4123"), ""),
+        (Departure("when", "connect", "10.0.0.1:41233"), ""),
+        (Departure("when", "connect", "db.127.0.0.1:41233"), ""),
+        (Departure("when", "connect", "/run/x.sock"), ""),
+        (Departure("when", "launch", "127.0.0.1:41233"), ""),
+    ],
+    ids=["v4", "name", "v4-other", "v6", "port", "machine", "suffix", "socket", "launched"],
+)
+def test_only_a_connection_to_a_port_lictor_gave_here_names_a_service(
+    found: Departure, service: str
+) -> None:
+    [seen] = at_services((found,), {41233: "api", 41234: "cola"})
+
+    assert (seen.service, seen.step, seen.how, seen.to) == (
+        service,
+        found.step,
+        found.how,
+        found.to,
+    )
+
+
+def test_a_place_says_the_service_that_listens_there() -> None:
+    api = at_services((WEB, KUBECTL), {41233: "api"})
+
+    assert departures_text(api) == (
+        "se conectó a 127.0.0.1:41233 (el servicio `api`); lanzó `kubectl`"
     )
 
 

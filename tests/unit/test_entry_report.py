@@ -258,9 +258,13 @@ def test_an_asserted_green_is_left_to_the_section_of_the_assertions() -> None:
     before = {"id": "B", "green": {"commit": "c", "asserted_by": "p"}}
     loaded = _event("spec.loaded", scenarios=[before, {"id": "C", "green": {"commit": "c"}}])
     events = [*_red(stubs=0, A=web, B=web), loaded, _event("scenario.asserted", "A")]
-    none = "- *Ninguno: cada verde de este run que nombra un punto de entrada entró por él.*"
+    none = "- *Ninguno: cada verde de este run que nombra un punto de entrada entró por él"
 
-    assert _report(*events).unproved_lines({"A", "B"}) == [none]
+    assert _report(*events).unproved_lines({"A", "B"}) == [f"{none}, sin contar los afirmados.*"]
+    unnamed = [*_red(A=_outcome(), C=_outcome(WHEN)), _event("scenario.asserted", "A")]
+    assert _report(*unnamed).unproved_lines({"A", "C"}) == [f"{none}.*"]
+    quarantined = [*_red(A=web, C=_outcome(WHEN)), _event("scenario.asserted", "A")]
+    assert _report(*quarantined).unproved_lines({"C"}) == [f"{none}.*"]
     assert _report(*events).unmoved_lines({"A", "B"})[0].startswith("- *Ninguno")
     again = _report(*events, _event("scenario.green", "B")).unproved_lines({"A", "B"})
     assert [line[:7] for line in again] == ["- **B**"]
