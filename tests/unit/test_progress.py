@@ -334,6 +334,24 @@ def test_a_service_forced_at_the_runs_end_is_told_before_its_controls() -> None:
     assert _lines(RunProgress(), _event("run.verified", controls={})) == []
 
 
+def test_a_service_in_trouble_at_the_start_is_told_with_it() -> None:
+    """F1b (0.38.3): the controls on HEAD and the probe start services too; a stop that left
+    processes alive is a measure, for the report alone."""
+    services = {
+        "db": {"starts": 1, "forced_stops": 1},
+        "api": {"starts": 1, "survivor_stops": 1},
+        "cola": {"starts": 1, "died": 2},
+    }
+
+    before = _lines(RunProgress(), _event("run.started"))
+
+    assert _lines(RunProgress(), _event("run.started", services=services)) == [
+        *before,
+        "⚠ El servicio 'db': paradas forzadas 1",
+        "⚠ El servicio 'cola': muertes 2",
+    ]
+
+
 def test_collateral_greens_go_on_one_line_once_they_end() -> None:
     progress = RunProgress()
 

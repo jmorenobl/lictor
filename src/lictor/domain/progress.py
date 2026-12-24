@@ -628,6 +628,11 @@ class RunProgress:
                 for line in blind_spot_lines(event.data.get("blind_spots")) or []
             ),
             *(f"⚠ {PROMPT_CHECK}: {line}" for line in _strings(event.data.get("driver_prompt"))),
+            # What the services of the start did that a person should hear (0.38.3).
+            *(
+                f"⚠ {line}"
+                for line in service_troubles(uses_from_record(event.data.get("services")))
+            ),
         ]
 
     def _verify_finished(self, event: Event) -> list[str]:

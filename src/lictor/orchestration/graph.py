@@ -1167,6 +1167,9 @@ class _GraphNodes:
                     if self._unattended(head)
                     else {}
                 ),
+                # What the services did on HEAD, with its controls and in their probe (0.38.3):
+                # nothing without one, as in a verification.
+                **({"services": service_uses_record(report.services)} if report.services else {}),
             },
         )
         self.ctx.event_log.append(event)

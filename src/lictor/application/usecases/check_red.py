@@ -713,6 +713,8 @@ class CheckRed:
                 waits=request.person_waits,
             )
         )
+        # Before anything it says: a pass that rejects used its services too (0.38.3).
+        self._control_uses = merge_uses(self._control_uses, outcome.services)
         if outcome.failed_at == "L0-estado":
             return _Rejection("L0-estado", outcome.reason, second_run=True), registration
         if outcome.failed_at is not None:
@@ -881,7 +883,7 @@ class CheckRed:
                 )
             )
         snapshot.verify_and_restore()
-        self._control_uses = result.services
+        self._control_uses = merge_uses(self._control_uses, result.services)
         self._runs.append(("controls", verification_duration(result.controls, None)))
         if snapshot.changes:
             return _Rejection("L0-estado", describe_tampering(snapshot.changes))
@@ -1191,9 +1193,13 @@ class CheckRed:
         )
 
     def _services(self) -> dict[str, object]:
-        """What the services of every run of this red check did (0.38.1): nothing without one,
-        so a red with no services records what it always did."""
+        """What the services of this red check did since its last event that told it, and forget
+        it (0.38.3): the measures go before the controls and the second run, whose uses go with
+        the event that closes the red, and no two events count one use twice. Nothing without a
+        service, so a red with none records what it always did."""
         uses = merge_uses(self.interface.service_uses, self._control_uses)
+        self.interface.service_uses = []
+        self._control_uses = ()
         return {"services": service_uses_record(uses)} if uses else {}
 
     def _measure_cut_attempt(
@@ -1246,6 +1252,7 @@ class CheckRed:
                     "waited": waited.record() if waited else None,
                     "evidence": step_evidence(step_dir, request.project_root),
                     **self._timing(),
+                    **self._services(),
                 },
             )
         )
@@ -1802,6 +1809,7 @@ class CheckRed:
                     "error_path": relative_to_project(error_path, request.project_root),
                     "scenarios": judgement.record() if judgement is not None else {},
                     **self._timing(),
+                    **self._services(),
                     "evidence": step_evidence(step_dir, request.project_root),
                 },
             )
@@ -1941,6 +1949,7 @@ class CheckRed:
                 ),
                 "evidence": step_evidence(step_dir, request.project_root),
                 **self._timing(),
+                **self._services(),
             },
         )
         self.event_log.append(event)

@@ -3096,3 +3096,30 @@ def test_a_path_a_command_removed_is_back_before_the_next_ones_when_exists(
     assert result.ok is True
     assert runner.found == {"lint": [True], "unit": [True], "suite": [True]}
     assert control_summaries(result)["lint"]["restored"] == ["src/code.py"]
+
+
+@pytest.mark.parametrize(
+    ("proof", "kind"),
+    [(_HELD, None), (WaitedProof(()), "L0-estado"), (WaitedProof(()), "L0-entorno")],
+    ids=["retiene", "estado", "entorno"],
+)
+def test_a_verification_adds_what_its_second_run_used(
+    tmp_path: Path, proof: WaitedProof, kind: str | None
+) -> None:
+    """F1c (0.38.3): the second run opens sessions of its own, also when it rejects."""
+    verifier, req, _, runner = _with_service(tmp_path, _DB)
+    runner.set_report("pytest", _OK, _BOTH_GREEN)
+    req = replace(
+        req,
+        all_scenario_ids=("IVA-001", "IVA-002"),
+        collateral_candidates=("IVA-002",),
+        waits=_WAITS,
+        person_waits=_WAITING,
+    )
+    used = (ServiceUse("api", starts=2), ServiceUse("db", starts=1))
+    _second_run(verifier, WaitedOutcome(proof, kind, "x", used))
+
+    result = verifier.execute(req)
+
+    assert result.failed_at == kind
+    assert result.services == (ServiceUse("api", starts=3, resets=1), ServiceUse("db", starts=1))

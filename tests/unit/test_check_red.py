@@ -38,7 +38,7 @@ from lictor.domain.declared_conflict import (
     read_declaration,
 )
 from lictor.domain.driver_rejections import DriverRejection
-from lictor.domain.errors import DriverError
+from lictor.domain.errors import DriverError, EnvironmentUnavailableError
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import (
     Candidate,
@@ -4056,3 +4056,164 @@ def test_each_control_on_the_drivers_commit_starts_from_it(
     use_case.execute(request)
 
     assert found == {"lint": False, "types": False}
+
+
+# 0.38.3: each event of the red tells the services' uses no event before it told, once.
+_RED_EVENTS = ("measured", "sealed", "rejected", "checked")
+# `_ServedRunner` answers `listo` with 0: a control on the driver's commit that passes.
+_NEEDY = CommandControl("lint", "L1", "listo", "exit-code", needs=("db",))
+_NEEDY_PEOPLE = replace(_PEOPLE, needs=("db",))
+
+
+def _told_starts(event_log: MagicMock) -> dict[str, int | None]:
+    """The starts of `db` each event of the red tells; None for one that tells no service."""
+    return {
+        kind: event.data["services"]["db"]["starts"] if "services" in event.data else None
+        for kind in _RED_EVENTS
+        for event in _events(event_log, f"lictor.driver.{kind}.v1")
+    }
+
+
+def _started(host: FakeServiceHost) -> int:
+    return host.calls.count(("start", "db"))
+
+
+def test_the_seal_tells_what_the_controls_used_and_the_measures_the_rest(tmp_path: Path) -> None:
+    """F1a: the controls run after the measures are written, and their uses were lost."""
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), acceptance_needs=("db",), controls=[_NEEDY]
+    )
+    host = _served(use_case)
+
+    assert use_case.execute(request).ok is True
+
+    assert _told_starts(event_log) == {"measured": 3, "sealed": 1}
+    assert _started(host) == 4
+
+
+def test_a_rejection_by_a_control_tells_what_the_controls_used(tmp_path: Path) -> None:
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path,
+        _caught_by_a_constant_each(),
+        acceptance_needs=("db",),
+        controls=[replace(_NEEDY, run="lint {out}")],
+    )
+    host = _served(use_case)
+
+    assert use_case.execute(request).failed_at == "control"
+
+    assert _told_starts(event_log) == {"measured": 3, "rejected": 1}
+    assert _started(host) == 4
+
+
+def test_a_rejection_before_the_impostors_leaves_every_use_in_its_measures(tmp_path: Path) -> None:
+    broken = _suite(
+        _case_xml("test_iva_001", "assertion"), _case_xml("test_iva_002", "not_implemented")
+    )
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path,
+        {"raise NotImplementedError": (broken, 1)},
+        greens=("IVA-001",),
+        acceptance_needs=("db",),
+    )
+    _served(use_case)
+
+    assert use_case.execute(request).failed_at == "regla_del_rojo"
+
+    assert _told_starts(event_log) == {"measured": 1, "rejected": None}
+
+
+def test_a_sealed_drivers_check_tells_what_its_red_used(tmp_path: Path) -> None:
+    """With no measures of its own, its red's uses were lost."""
+    use_case, request, event_log, _, _ = _real_check(
+        tmp_path, _REPORT_RED, 1, driver_fresh=False, driver_attempts=0, acceptance_needs=("db",)
+    )
+    _served(use_case)
+
+    assert use_case.execute(request).ok is True
+
+    assert _told_starts(event_log) == {"checked": 1}
+
+
+def test_a_sealed_driver_that_stops_tells_what_its_red_used(tmp_path: Path) -> None:
+    use_case, request, event_log, _, _ = _real_check(
+        tmp_path,
+        code=1,
+        driver_fresh=False,
+        driver_attempts=0,
+        acceptance_needs=("db",),
+        **_BROKEN_GREEN,
+    )
+    _served(use_case)
+
+    with pytest.raises(DriverError):
+        use_case.execute(request)
+
+    assert _told_starts(event_log) == {"rejected": 1}
+
+
+@pytest.mark.parametrize(("tampers", "closing"), [(False, "sealed"), (True, "rejected")])
+def test_the_event_that_closes_the_red_tells_its_second_run_too(
+    tmp_path: Path, tampers: bool, closing: str
+) -> None:
+    """F1c: the controls' uses and the second run's, added up, also when the second run rejects."""
+    use_case, request, event_log, _, _ = _already_met_waited(tmp_path, passes=True)
+    if tampers:
+        _tampering(use_case, tmp_path, _proved_reports())
+    host = _served(use_case)
+
+    use_case.execute(replace(request, acceptance_needs=("db",), controls=[_NEEDY_PEOPLE]))
+
+    assert _told_starts(event_log) == {"measured": 4, closing: 2}
+    assert _started(host) == 6
+
+
+def test_what_the_measures_told_stays_when_the_red_never_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_case, request, event_log, _, _ = _impostor_check(
+        tmp_path, _caught_by_a_constant_each(), acceptance_needs=("db",)
+    )
+    _served(use_case)
+
+    def unavailable(*_: object) -> None:
+        raise EnvironmentUnavailableError("sin entorno")
+
+    monkeypatch.setattr(use_case, "_driver_controls", unavailable)
+
+    with pytest.raises(EnvironmentUnavailableError):
+        use_case.execute(request)
+
+    assert _told_starts(event_log) == {"measured": 3}
+
+
+def test_a_red_that_needs_no_service_records_what_it_did_without_any(tmp_path: Path) -> None:
+    """The whole data of each event, key by key: declaring a service nobody needs adds nothing."""
+    told = []
+    for name, declares in (("sin", False), ("con", True)):
+        (tmp_path / name).mkdir()
+        use_case, request, event_log, _, _ = _impostor_check(
+            tmp_path / name, _caught_by_a_constant_each()
+        )
+        if declares:
+            _served(use_case)
+        assert use_case.execute(request).ok is True
+        told.append(
+            {
+                kind: event.data
+                for kind in _RED_EVENTS
+                for event in _events(event_log, f"lictor.driver.{kind}.v1")
+            }
+        )
+
+    assert told[0].keys() == {"measured", "sealed"}
+    for kind, data in told[0].items():
+        assert "services" not in data
+        assert list(told[1][kind]) == list(data)
+        assert {k: v for k, v in told[1][kind].items() if k not in _TIMED} == {
+            k: v for k, v in data.items() if k not in _TIMED
+        }
+
+
+# What the machine took, the logs' hashes, and a commit that is each case's own double.
+_TIMED = ("duration_ms", "phases", "evidence", "commit")
