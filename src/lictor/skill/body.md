@@ -527,7 +527,8 @@ segunda, y otra distinta sale con 10.
 commit del que salió el run (o del HEAD de `lictor register`), y esos verdes quedan marcados
 «afirmados sin terminal», nunca como respondidos en un terminal. Permitirlo es de la persona:
 **nunca escribas ni commitees `assertion` en `lictor.json`, ni lo propongas como salida de una
-pausa**. Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
+pausa**. Dentro de un run, Lictor rechaza cualquier cambio de un intento a `lictor.json`.
+Afirma tú solo si la pausa dice que el proyecto lo permite (entonces dice con qué orden)
 y la persona te lo delegó a ti; si no, o si no lo sabes, haz lo de arriba. Antes de afirmar,
 comprueba cada test: cambia lo que espera, míralo fallar y déjalo como estaba, sin ningún cambio
 en el árbol.

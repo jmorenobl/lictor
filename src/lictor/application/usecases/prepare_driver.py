@@ -58,6 +58,7 @@ from lictor.domain.prompt_lists import (
 from lictor.domain.rules import (
     HarnessRoutes,
     agent_may_write,
+    always_a_persons,
     count_agent_failures,
     error_for_agent,
     forbidden_paths,
@@ -248,14 +249,15 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     needs (`driver_exempt_paths`); nothing else that `forbidden_paths` names, since it is sealed
     and committed with the rest: instructions or settings for the next tool that opens the project
     would be as much a plant there as anywhere. Nor a generated file HEAD had (ADR-0024), nor a
-    path the agent's harness names, which no exemption reaches (0.37.0, P3).
+    path the agent's harness names (0.37.0, P3) or `lictor.json` (0.39.0), which no exemption
+    reaches.
     """
     changed = [change.path for change in changes]
     forbidden = set(forbidden_paths(changed, request.forbidden_paths))
     forbidden.update(changed_generated(changes, request.generated.paths))
     exempt = set(request.driver_exempt_paths)
     never = set(forbidden_paths(changed, [p for p in request.forbidden_paths if p not in exempt]))
-    never.update(HarnessRoutes(named=request.harness_named).configures(changed))
+    never.update(always_a_persons(changed, HarnessRoutes(named=request.harness_named)))
     discarded: list[str] = []
     for change in changes:
         in_driver = path_within(change.path, request.paths_driver)

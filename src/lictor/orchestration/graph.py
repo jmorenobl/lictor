@@ -304,6 +304,7 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    RejectedAttempt,
     ScenarioClass,
     broken_guarded,
     collateral_candidates,
@@ -1887,7 +1888,11 @@ class _GraphNodes:
             state.get("ambiguous_scenarios", []), res.ambiguous, mapped=bool(res.scenario_results)
         )
         reason = person_stop_reason(
-            current_id, needed, ambiguous, res.ambiguous, self._harness_routes()
+            current_id,
+            needed,
+            ambiguous,
+            res.ambiguous,
+            RejectedAttempt(self._harness_routes(), state.get("attempt_tree")),
         )
         stop = self._finish(state, int(ExitCode.PRECONDITION), reason) if reason else {}
         return {

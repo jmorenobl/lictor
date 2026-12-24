@@ -262,6 +262,16 @@ committed). No text of Lictor tells anyone to write the key or to commit it. Wha
 green is worth is the delegation's, not Lictor's proof, and the report says so. The conflict's
 decision (`--conflict`) stays out, as in 0.38.1.
 
+## Amendment for 0.39.0 (2026-12-24): no attempt changes `lictor.json`
+
+It replaces what «What this doesn't settle» of the amendment for 0.38.2 says of the next run: no
+attempt can commit a change to `lictor.json`, in any profile
+([ADR-0020](ADR-0020-perfil-generico-y-nivel-de-prueba.md), amendment for 0.39.0), so a run
+started from a run's commits, inside its worktree or after the integration, doesn't find there an
+`assertion.unattended` an attempt wrote. What stays is the limit that isn't Lictor's to close: it
+can't know who wrote a commit made outside a run, and one an agent makes in the person's checkout
+allows as much as the person's.
+
 ## Amendment for 0.39.0 (2026-12-24): the implementer's retry repairs its attempt after a gate that ran nothing of it
 
 Point 7 gave the driver's retry a copy of its attempt; the implementer's kept starting from HEAD.

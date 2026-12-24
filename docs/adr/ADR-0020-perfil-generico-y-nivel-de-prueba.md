@@ -124,3 +124,32 @@ Made by [ADR-0028](ADR-0028-agent-works-with-persons-harness.md), points 7 and 9
   set, by the same rule.
 - **Point 4, the table's «only the profile's» row.** `rule_files` leaves it, with all of
   `conventions`: the project's instructions are loaded by the agent's harness from HEAD.
+
+## Amendment for 0.39.0 (2026-12-24): no attempt changes `lictor.json`, in any profile
+
+Until 0.38.2 what kept an attempt from writing `lictor.json` was the `python-uv` profile, which
+lists it in `paths.protected`. `generic` declares no `paths`, so a project could name it in
+`paths.writable`, or in `paths.driver` under either profile, and Lictor would commit what the
+attempt wrote. That run had already loaded its configuration; the next one, started from those
+commits, would run with it.
+
+1. **It is a rule of the engine, on the whole file.** `lictor.json` is a path only a person
+   changes, for every role and in every profile, and no configuration opens it, as the agent's
+   harness since 0.37.0 (ADR-0028, point 7). Not only its `assertion` key: the same attempt could
+   turn a control off, lower a threshold or widen `paths.writable`, and a path is a fact of git
+   while a comparison by key reads JSON an agent wrote. Any key added later is covered.
+2. **Naming it is an error of the configuration** (exit 10): in `paths.writable`, in
+   `paths.driver`, or in a profile's `driver_exempt_paths`. The resolved `paths.protected` always
+   holds it, so the prompts and `doctor` say it. The fingerprint of a project that didn't list it
+   changes.
+3. **No text asks for the change.** What an agent that errs wants of this file is to lower what
+   is verified. The agent is told to declare the conflict, and not to repeat the change; two
+   attempts that insist stop the run with 10, and the person is told to look at what the attempt
+   changed and to review the scenario or the code, not to make the change.
+4. **The path is `lictor.json`, without a prefix.** A run only works with the project at the root
+   of its repository, and its trees name paths from there; `examples/x/lictor.json` is nobody's
+   configuration. If a run ever admits a project in a subfolder, the prefix is a fact of `Vcs`
+   that enters by the rules of what each role writes, not a constant.
+
+It isn't in `forbidden_paths`, whose patterns match in any folder and would refuse an example's.
+A commit an agent makes in the person's checkout still counts as the person's (ADR-0025).
