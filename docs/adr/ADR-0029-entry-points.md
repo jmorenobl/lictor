@@ -88,9 +88,8 @@ keeps its own.
    promises the interface its scenario names.
 3. **What the red didn't reach is observed at the run's end**, once over HEAD, for the greens only.
    It informs and changes neither a green nor the exit: the driver is sealed and there is nobody
-   left to correct it in that run. One that couldn't run (the environment had changed, or a
-   service Lictor doesn't start didn't answer, ADR-0031) ends the run with 40 and writes nothing,
-   so a resume observes it.
+   left to correct it in that run. One that a service Lictor doesn't start kept untold (ADR-0031)
+   is a `problem` in its event, and the run goes on.
 4. **The probe reads its own control**, and calls `invalid` a new test beneath its point.
 5. **A test the interface saw no call of, but seen entering**, is for a person (`a_traves`): the
    call belongs to a library the trace doesn't alter.

@@ -3305,3 +3305,63 @@ def test_a_control_that_only_measures_pauses_nothing(tmp_path: Path) -> None:
     result = verifier.execute(replace(req, acceptance_needs=()))
 
     assert (result.ok, result.external_pause) == (True, None)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_one_that_answered_the_first_pass_is_the_attempts_in_the_second(
+    tmp_path: Path, again: bool
+) -> None:
+    """The acceptance passes and takes it down, and the second run, a session of its own, is the
+    first to ask. Told as one that never answered, the attempt would never pay (O3 of P3)."""
+    people = CommandControl("people", "L2", "people {out}", "junit", needs=("app",))
+    verifier, req, app, runner = _with_app(tmp_path, people, falls=lambda c: c[0] == "pytest")
+    skipped = '<skipped type="pytest.skip" message="lictor: espera a IVA-002"/>'
+    case = f'<testcase classname="tests.people" name="test_b">{skipped}</testcase>'
+    # One report for both: a report's path under `tmp_path` says «pytest» too.
+    runner.set_report("pytest", _OK, _BOTH_GREEN.replace("</testsuite>", f"{case}</testsuite>"))
+    seen = Unanswered("app", "agent-tree")
+
+    result = verifier.execute(
+        replace(
+            req,
+            all_scenario_ids=("IVA-001", "IVA-002"),
+            collateral_candidates=("IVA-002",),
+            waits=_WAITS,
+            person_waits=_WAITING,
+            unanswered=seen if again else None,
+        )
+    )
+
+    assert app.probes[:4] == [True, True, True, False]
+    assert not any(app.probes[4:]), "the second run found it down"
+    assert len(app.probes) > 4
+    assert result.ok is False
+    if again:
+        assert (result.failed_at, result.external_pause) == ("acceptance", None)
+        assert "dos veces con este mismo intento" in (result.condensed_error or "")
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_one_that_answered_before_lictors_fix_is_the_attempts_after_it(
+    tmp_path: Path, again: bool
+) -> None:
+    """The verification of the fixed tree is another session of the same attempt's."""
+    runner = _Formatter()
+    runner.set_response("int-check", _OK)
+    verifier, req, _ = _fixing(tmp_path, runner, controls=(_NEEDS_APP, _FORMAT))
+    app = OutsideApp(runner, lambda c: c[0] == "int-check")
+    verifier.environment = PlainEnvironment(app, services=(APP,))
+    seen = Unanswered("app", req.tree or "")
+
+    result = verifier.execute(replace(req, unanswered=seen if again else None))
+
+    assert app.probes[:2] == [True, False]
+    assert result.fixed is not None
+    if again:
+        assert (result.failed_at, result.external_pause) == ("acceptance", None)
+    else:
+        assert result.external_pause is not None
+        assert result.external_pause.remember == seen

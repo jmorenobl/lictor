@@ -134,6 +134,7 @@ from lictor.domain.external_service import (
     ExternalPause,
     ExternalServiceDownError,
     Unanswered,
+    answering,
     settle,
 )
 from lictor.domain.failure_sign import failure_sign, same_under_every_constant
@@ -616,6 +617,7 @@ class CheckRed:
         self._control_uses: tuple[ServiceUse, ...] = ()
         # The services Lictor doesn't start that this red check told of already (0.39.0).
         self._external: tuple[str, ...] = ()
+        self._heard: tuple[str, ...] = ()  # those of them that answered some probe
         # How many of the impostors' runs go at once (0.38.2): the probe at the end shares it.
         self.interface = InterfaceCheck(
             environment, vcs, self.reader, on_run=self._ran, batches=batches
@@ -645,6 +647,7 @@ class CheckRed:
         self.interface.batch_facts = []
         self._control_uses = ()
         self._external = ()
+        self._heard = ()
         try:
             return self._judge(request, step_dir)
         except ExternalServiceDownError as silent:
@@ -655,7 +658,9 @@ class CheckRed:
     ) -> CheckRedResult:
         """A service Lictor doesn't start didn't answer: a pause, or a driver attempt if the same
         driver already left it silent once (ADR-0031)."""
-        settled = settle(downs, request.candidate_tree, request.unanswered)
+        used = merge_uses(self.interface.service_uses, self._control_uses)
+        heard = (*self._heard, *answering(used))
+        settled = settle(downs, request.candidate_tree, request.unanswered, heard)
         if isinstance(settled, ExternalPause):
             return CheckRedResult(ok=False, failed_at=EXTERNAL_SERVICE, external_pause=settled)
         return self._reject_or_raise(request, step_dir, _Rejection("servicio", settled))
@@ -1320,6 +1325,7 @@ class CheckRed:
         service, so a red with none records what it always did."""
         uses = merge_uses(self.interface.service_uses, self._control_uses)
         self._external = (*self._external, *external_ids(uses))
+        self._heard = (*self._heard, *answering(uses))
         self.interface.service_uses = []
         self._control_uses = ()
         return {"services": service_uses_record(uses)} if uses else {}
