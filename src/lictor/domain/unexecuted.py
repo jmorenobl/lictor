@@ -12,7 +12,7 @@ calling that «checked» would promise more than they do. These are facts for th
 verdict (ADR-0009): nothing here blocks or changes an exit code.
 """
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Final, Literal
@@ -100,6 +100,9 @@ class _Facts:
     oracle: Sequence[str]
     ran: Mapping[str, frozenset[str] | None]
     unknown: bool
+    # The commands whose tests `lictor.json` declares (`executes`, 0.38.2): without a JUnit to
+    # read, nothing says they ran any case, so they vouch for nothing.
+    declared: Collection[str] = ()
 
     def kind(self, path: str) -> UnexecutedKind | None:
         test = self.tests.get(path)
@@ -126,23 +129,34 @@ class _Facts:
     def unran(self, files: Sequence[Unexecuted]) -> list[str]:
         """The commands that name a test told `sin_ejecutar` and didn't run in this verification,
         in the order the tests name them: why such a test may have no case in any report."""
+        return self._naming(files, lambda c: c not in self.ran)
+
+    def unvouched(self, files: Sequence[Unexecuted]) -> list[str]:
+        """The declared commands that ran without a JUnit and name a test told `sin_ejecutar`:
+        their tests are told as not executed, and why (0.38.2)."""
+        return self._naming(files, lambda c: c in self.declared and self.ran.get(c, ()) is None)
+
+    def _naming(self, files: Sequence[Unexecuted], which: Callable[[str], bool]) -> list[str]:
         names: list[str] = []
         for found in files:
             test = self.tests.get(found.path)
             if found.kind != "sin_ejecutar" or test is None:
                 continue
-            names += [c for c in test.run_by if c not in self.ran and c not in names]
+            names += [c for c in test.run_by if which(c) and c not in names]
         return names
 
     def _executed(self, test: SurveyedTests) -> bool:
         """Whether a command that names the file, and that this verification ran, ran any case
         of it: its JUnit says, or, without one, the survey is trusted. A command that didn't run
-        here, as a `check` control in a run, vouches for nothing."""
+        here, as a `check` control in a run, vouches for nothing; nor does one whose tests only
+        `lictor.json` declares, without a JUnit (0.38.2): what is declared isn't what was seen."""
         for command in test.run_by:
             if command not in self.ran:
                 continue
             files = self.ran[command]
-            if files is None or test.path in files:
+            if files is None and command not in self.declared:
+                return True
+            if files is not None and test.path in files:
                 return True
         return False
 
@@ -176,7 +190,9 @@ def unexecuted_changes(
     files = tuple(
         Unexecuted(path, kind) for path in judged if (kind := facts.kind(path)) is not None
     )
-    return UnexecutedChanges(files, deleted, len(accepted), _notes(judged, facts, files))
+    return UnexecutedChanges(
+        files, deleted, len(accepted), _notes(judged, facts, files, tree.report.contradicted)
+    )
 
 
 def _split_accepted(paths: Sequence[str], rules: StartRules) -> tuple[list[str], list[str]]:
@@ -202,6 +218,7 @@ def _facts(tree: FinalTree, rules: StartRules, ran: Mapping[str, frozenset[str] 
         oracle=(FEATURES_DIR, *rules.driver),
         ran=ran,
         unknown=any(not c.understood for c in commands),
+        declared={command.id for command in report.declared},
     )
 
 
@@ -218,7 +235,12 @@ def _read(
     return loaded | users | {path for c in commands for path in c.covers}
 
 
-def _notes(judged: Sequence[str], facts: _Facts, files: Sequence[Unexecuted]) -> tuple[str, ...]:
+def _notes(
+    judged: Sequence[str],
+    facts: _Facts,
+    files: Sequence[Unexecuted],
+    contradicted: Sequence[str] = (),
+) -> tuple[str, ...]:
     notes = [CODE_NOTE] if any(path_within(p, facts.code_dirs) for p in judged) else []
     if facts.unknown:
         notes.append(
@@ -226,7 +248,29 @@ def _notes(judged: Sequence[str], facts: _Facts, files: Sequence[Unexecuted]) ->
         )
     if unran := facts.unran(files):
         notes.append(unran_note(unran))
+    if unvouched := facts.unvouched(files):
+        notes.append(unvouched_note(unvouched))
+    notes += [ignored_note(cid) for cid in contradicted]
     return tuple(notes)
+
+
+def unvouched_note(commands: Sequence[str]) -> str:
+    """Why a test only a declared command names is told as not executed (0.38.2)."""
+    names = spoken_list([f"'{cid}'" for cid in commands])
+    plural = "n" if len(commands) > 1 else ""
+    return (
+        f"{names} ejecuta{plural} tests según lictor.json (`executes`) y no deja{plural} un "
+        "informe que lo diga: sus tests salen como no ejecutados si ningún otro control los "
+        "ejecutó."
+    )
+
+
+def ignored_note(control_id: str) -> str:
+    """A declaration the survey contradicts: the survey wins, and the person is told (0.38.2)."""
+    return (
+        f"lictor.json declara `executes` en '{control_id}', y el análisis del perfil lee lo que "
+        "ejecuta: la declaración se ignora."
+    )
 
 
 def unran_note(commands: Sequence[str]) -> str:

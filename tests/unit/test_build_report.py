@@ -1894,6 +1894,18 @@ def test_report_shows_how_many_modules_are_dead(tmp_path: Path) -> None:
             {"blind_spots": {"skipped": None, "spots": [], "lines": ["Uno.", "Dos."]}},
             ["- Uno.", "- Dos."],
         ),
+        # 0.38.2: what lictor.json declares a command executes, always, after the rest.
+        (
+            {"blind_spots": {"skipped": None, "lines": [], "declared": ["Declarado."]}},
+            [
+                "- *Nada: algún control ve cada test y cada fichero que usa el código.*",
+                "- Declarado.",
+            ],
+        ),
+        (
+            {"blind_spots": {"skipped": None, "lines": ["Uno."], "declared": ["Declarado."]}},
+            ["- Uno.", "- Declarado."],
+        ),
     ],
 )
 def test_report_says_what_the_controls_didnt_see_at_the_start(

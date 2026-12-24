@@ -30,6 +30,7 @@ from lictor.application.usecases.preconditions import (
     PreconditionsRequest,
 )
 from lictor.application.verification_env import VerificationEnvironment
+from lictor.cli import _echo_checks
 from lictor.domain.api import ApiBase
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.controls import ACCEPTANCE_ID, CommandControl, ControlMode, ReaderControl
@@ -60,6 +61,7 @@ from lictor.domain.survey import (
     SurveyedCommand,
     SurveyedTests,
     SurveyReport,
+    declared_reach,
 )
 from tests.environments import PlainEnvironment
 from tests.readers import all_readers
@@ -357,7 +359,7 @@ def test_a_resume_doesnt_look_for_the_programs_of_the_check_controls(
     assert parts.check(resume) == []
 
 
-def test_doctor_looks_for_every_program_and_warns_of_the_check_controls(
+def test_doctor_looks_for_every_program_and_tells_the_check_controls(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     parts = _with_check_stage(tmp_path, bin_dir)
@@ -372,15 +374,18 @@ def test_doctor_looks_for_every_program_and_warns_of_the_check_controls(
         "'mutation' ('no-instalado run'). Instálalo o corrige el comando en lictor.json. "
         "Un run no lo necesita: solo lo ejecuta `lictor check`.",
     )
-    warned = next(c for c in report.checks if c.name == "Momento de los controles")
-    assert warned.problems == ()
-    assert warned.warnings == (
-        "Controles que solo corren en `lictor check`: mutation y audit. Un run no los "
-        "ejecuta: solo protegen lo que integras si tu CI ejecuta `lictor check`.",
+    # 0.38.2: `"stage": "check"` is written in lictor.json, so the moment is told with ✓.
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.problems == ()
+    assert moment.warnings == ()
+    assert moment.detail == (
+        "mutation y audit solo corren en `lictor check`, como dice tu lictor.json "
+        '(`"stage": "check"`): un run no los ejecuta, y protegen lo que integras si tu CI '
+        'ejecuta `lictor check`. Con `"stage": "run"` correrían una vez al final del run.'
     )
 
 
-def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
+def test_doctor_tells_a_reader_only_in_check_and_looks_for_no_program_of_it(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     """ADR-0008: a reader runs nothing, but a run still leaves it to `lictor check`."""
@@ -391,8 +396,10 @@ def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
 
     assert report.problems == []
-    warned = next(c for c in report.checks if c.name == "Momento de los controles")
-    assert "solo corre en `lictor check`: coverage." in warned.warnings[0]
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.warnings == ()
+    assert moment.detail is not None
+    assert moment.detail.startswith("coverage solo corre en `lictor check`, como dice tu")
     commands = next(c for c in report.checks if c.name == "Comandos de verificación")
     assert commands.warnings == ()
 
@@ -405,13 +412,18 @@ def test_doctor_warns_of_a_reader_only_in_check_and_looks_for_no_program_of_it(
             "suite solo corre en `lictor check`, como lo declara el perfil: un run no lo "
             "ejecuta, y protege lo que integras si tu CI ejecuta `lictor check`.",
         ),
-        ([], None),
+        (
+            [],
+            "suite solo corre en `lictor check`, como dice tu lictor.json "
+            '(`"stage": "check"`): un run no lo ejecuta, y protege lo que integras si tu CI '
+            'ejecuta `lictor check`. Con `"stage": "run"` correría una vez al final del run.',
+        ),
     ],
 )
-def test_doctor_tells_the_profiles_own_check_controls_without_a_warning(
-    tmp_path: Path, bin_dir: Path, profile_ids: list[str], told: str | None
+def test_doctor_tells_whose_each_check_control_is_without_a_warning(
+    tmp_path: Path, bin_dir: Path, profile_ids: list[str], told: str
 ) -> None:
-    """The profile decided `suite`'s moment, not the person: ✓ with what it means."""
+    """The profile decided `suite`'s moment, or lictor.json did: ✓ with what it means."""
     parts = _Parts(
         tmp_path,
         bin_dir,
@@ -424,7 +436,21 @@ def test_doctor_tells_the_profiles_own_check_controls_without_a_warning(
 
     moment = next(c for c in report.checks if c.name == "Momento de los controles")
     assert moment.detail == told
-    assert bool(moment.warnings) is (told is None)
+    assert moment.warnings == ()
+
+
+def test_doctor_doesnt_offer_run_to_a_check_control_that_cant_run_at_the_end(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """The API control is judged against every attempt: `"stage": "run"` would be refused."""
+    parts = _Parts(tmp_path, bin_dir, {"del control 'a'": "herramienta"}, check_stage_ids=["api"])
+    parts.use_case.run_refused_ids = ["api"]
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", check_stage=True))
+
+    moment = next(c for c in report.checks if c.name == "Momento de los controles")
+    assert moment.detail is not None
+    assert moment.detail.endswith("si tu CI ejecuta `lictor check`.")
 
 
 def test_doctor_still_fails_on_an_empty_command_of_a_check_control(
@@ -608,6 +634,40 @@ def test_doctor_warns_of_controls_and_guidance_that_clash_with_the_driver(
     assert report.problems == []
 
 
+@pytest.mark.parametrize(
+    ("written", "warned", "ticked"),
+    [
+        (frozenset(), True, False),
+        (frozenset({"arquitectura"}), False, True),
+        (frozenset({"arquitectura", "dominio"}), False, True),
+        (frozenset({"dominio"}), True, True),
+    ],
+)
+def test_doctor_tells_a_written_driver_with_a_tick_and_warns_of_the_default(
+    tmp_path: Path, bin_dir: Path, written: frozenset[str], warned: bool, ticked: bool
+) -> None:
+    """0.38.2: `"driver"` written in lictor.json is the person's decision; the default is not."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.use_case = replace(
+        parts.use_case, stub_checked_controls=("arquitectura",), driver_written=written
+    )
+    if "dominio" in written:
+        parts.use_case = replace(parts.use_case, stub_checked_controls=("arquitectura", "dominio"))
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
+
+    check = next(c for c in report.checks if c.name == "Controles sobre el commit del driver")
+    assert bool(check.warnings) is warned
+    assert (check.detail is not None) is ticked
+    if warned:
+        assert check.warnings[0].startswith("'arquitectura' bloquea cada intento")
+        assert 'Si es lo que quieres, escribe "driver": true en él.' in check.warnings[0]
+    if ticked:
+        assert check.detail is not None
+        assert 'como dice tu lictor.json ("driver": true)' in check.detail
+    assert report.problems == []
+
+
 def test_doctor_says_nothing_when_controls_and_guidance_agree(
     tmp_path: Path, bin_dir: Path
 ) -> None:
@@ -784,6 +844,79 @@ def test_the_start_contract_is_checked_on_the_environment_just_built(
     survey_execute.assert_called_once_with(
         parts.environment, parts.vcs, tmp_path, tmp_path / "start"
     )
+
+
+def _declared_contract(declared: dict[str, list[str]]) -> SurveyReport:
+    unread = SurveyedCommand("mutation", False, reason="python ejecuta otro programa")
+    report = replace(
+        SURVEYED,
+        commands=(*SURVEYED.commands, unread),
+        tests=(SurveyedTests("tests/unit/test_a.py", 2, ("a",)),),
+    )
+    return declared_reach(report, declared)
+
+
+def test_what_lictor_json_declares_is_told_with_a_tick_and_nothing_else(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """0.38.2: said always, as the detail, so a declaration never passes for a reading."""
+    parts = _with_contract(tmp_path, bin_dir, _declared_contract({"mutation": ["tests/unit"]}))
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert (spots.problems, spots.warnings) == ((), ())
+    assert spots.detail == (
+        "El control 'mutation' ejecuta tests/unit según lictor.json (`executes`): Lictor no lo "
+        "lee de su comando."
+    )
+
+
+def test_a_declaration_the_survey_contradicts_stops_the_start_with_10(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    parts = _with_contract(tmp_path, bin_dir, _declared_contract({"a": ["tests"]}))
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert [p.message for p in spots.problems] == [
+        "El análisis del perfil lee que 'a' ejecuta tests/unit: quita `executes` de ese control "
+        "en lictor.json, que solo vale para un comando que el perfil no lee."
+    ]
+    assert precondition_exit_code(list(spots.problems)) == 10
+
+
+def test_a_contradiction_stops_and_is_shown_even_when_the_blind_spots_are_skipped(
+    tmp_path: Path, bin_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Skipped or with problems, never both: doctor prints a skip and never its problems."""
+    surveyed = replace(_declared_contract({"a": ["tests"]}), modules=())
+    parts = _with_contract(tmp_path, bin_dir, surveyed)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert spots.skipped is None
+    assert [p.kind for p in spots.problems] == ["config"]
+    assert _echo_checks(report) == 10
+    assert (
+        f"✗ {preconditions.BLIND_SPOTS}: El análisis del perfil lee que 'a' ejecuta tests/unit"
+        in capsys.readouterr().err
+    )
+
+
+def test_without_a_contradiction_the_blind_spots_are_skipped_as_before(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    surveyed = replace(_declared_contract({}), modules=())
+    parts = _with_contract(tmp_path, bin_dir, surveyed)
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    spots = next(c for c in report.checks if c.name == preconditions.BLIND_SPOTS)
+    assert spots.skipped == "no comprobado: no hay código del proyecto en src/"
+    assert spots.problems == ()
 
 
 def test_doctor_surveys_inside_the_throwaway_before_it_is_gone(

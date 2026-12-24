@@ -512,3 +512,19 @@ def test_the_agent_run_of_a_granted_control_loads_without_agent_tools(tmp_path: 
                 controls=[{**imports, "agent": False}],
             )
         )
+
+
+def test_executes_is_refused_where_no_survey_would_read_it(tmp_path: Path) -> None:
+    """0.38.2: `executes` completes the profile's survey; generic has none, so it does nothing."""
+    control = {"id": "unit", "level": "L2", "run": "go test ./...", "report": "exit-code"}
+    path = _write(
+        tmp_path,
+        profile="generic@0.2",
+        paths=PATHS,
+        acceptance=ACCEPTANCE,
+        code_paths=["iva/"],
+        controls=[{**control, "executes": ["iva"]}],
+    )
+
+    with pytest.raises(ConfigError, match=r"executes en 'unit' no serviría: el perfil generic"):
+        load_config(path)

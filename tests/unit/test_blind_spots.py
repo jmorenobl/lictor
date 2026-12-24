@@ -14,6 +14,8 @@ from lictor.domain.blind_spots import (
     blind_spots_record,
     ci_only_rule,
     configuration_problems,
+    contradiction_problems,
+    declared_lines,
     metadata_facts,
     missing_plugins,
     noted_plugins,
@@ -31,6 +33,7 @@ from lictor.domain.survey import (
     SurveyedCommand,
     SurveyedTests,
     SurveyReport,
+    declared_reach,
     survey_report,
 )
 
@@ -153,7 +156,8 @@ def test_a_command_whose_reach_is_unknown_silences_what_it_might_see() -> None:
     assert _kinds(spots) == {"cargado": ("tests/conftest.py",)}
     assert spots.unknown == (
         "No se puede saber qué ejecuta el comando del control 'unit': make puede ejecutar "
-        "cualquier cosa.",
+        'cualquier cosa. Si sabes qué tests ejecuta, decláralo en lictor.json con `"executes": '
+        "[rutas]` en ese control.",
         # What it silences is counted, so a blind command doesn't read as a project with none.
         "Por eso queda sin juzgar 1 fichero de tests (1 test) que ningún otro comando ejecuta.",
     )
@@ -1147,3 +1151,154 @@ def test_a_members_metadata_without_a_distribution_keeps_its_folder() -> None:
         ProjectMetadata(problem="sale de git", owner="cli"),
         ProjectMetadata(not_installed="sin [build-system]", owner="portal"),
     )
+
+
+# `executes` (0.38.2): a command the profile can't read, declared by the person.
+
+_MUTATION = SurveyedCommand("mutation", False, reason="python ejecuta otro programa")
+_CHECK_ONLY = StartRules(RULES.writable, RULES.driver, FORBIDDEN, check_only=("mutation",))
+
+
+def _aipr(declared: dict[str, list[str]]) -> SurveyReport:
+    """aip-runner's shape: `unit`, a `mutation` the survey can't read, and what neither sees."""
+    return declared_reach(
+        _report(
+            commands=(UNIT, ACCEPTANCE, LINT, _MUTATION),
+            ci=(_step(9, "uv run pytest", "pytest"),),
+            tests=(
+                SurveyedTests("tests/unit/test_a.py", 3, ("unit",)),
+                SurveyedTests("tests/mut/test_m.py", 2),
+                SurveyedTests("tests/otros/test_c.py", 1),
+                SurveyedTests("tests/e2e/test_e.py", 1, (), (0,)),
+            ),
+            code_users=(CodeUser("examples/demo.py", (), IMPORT),),
+        ),
+        declared,
+    )
+
+
+def test_an_unread_command_silences_three_spots_and_the_cis_tests() -> None:
+    spots = blind_spots(_aipr({}), _CHECK_ONLY)
+
+    assert _kinds(spots) == {}
+    assert spots.in_ci is None
+    assert spots.declared == ()
+    assert spots.unknown[0].endswith(
+        'Si sabes qué tests ejecuta, decláralo en lictor.json con `"executes": [rutas]` en ese '
+        "control."
+    )
+
+
+def test_a_declared_command_brings_back_what_it_silenced_and_says_it_was_declared() -> None:
+    spots = blind_spots(_aipr({"mutation": ["tests/mut"]}), _CHECK_ONLY)
+
+    assert _kinds(spots) == {
+        "sin_control": ("tests/otros/test_c.py",),
+        "solo_check": ("tests/mut/test_m.py",),
+        "sin_lector": ("examples/demo.py",),
+    }
+    assert spots.in_ci is not None
+    assert spots.unknown == ()
+    assert spots.declared == (
+        "El control 'mutation' ejecuta tests/mut según lictor.json (`executes`): Lictor no lo "
+        "lee de su comando.",
+    )
+    assert not set(spots.declared) & set(spots.lines)
+
+
+def test_what_is_declared_is_told_with_nothing_else_to_tell() -> None:
+    report = declared_reach(
+        _report(
+            commands=(UNIT, ACCEPTANCE, LINT, _MUTATION),
+            tests=(SurveyedTests("tests/unit/test_a.py", 3, ("unit",)),),
+        ),
+        {"mutation": []},
+    )
+
+    spots = blind_spots(report, RULES)
+
+    assert spots.lines == ()
+    assert spots.declared == (
+        "El control 'mutation' no ejecuta tests según lictor.json (`executes`: []): Lictor no lo "
+        "lee de su comando.",
+    )
+    record = blind_spots_record(spots)
+    assert record is not None
+    assert record["declared"] == list(spots.declared)
+    assert declared_lines(record) == list(spots.declared)
+
+
+def test_a_declared_path_with_no_tests_is_always_a_warning() -> None:
+    report = declared_reach(
+        _report(
+            commands=(UNIT, ACCEPTANCE, LINT, _MUTATION),
+            tests=(SurveyedTests("tests/unit/test_a.py", 3, ("unit",)),),
+        ),
+        {"mutation": ["tests/unti", "tests/unit"]},
+    )
+
+    spots = blind_spots(report, RULES)
+
+    assert spots.lines == (
+        "'mutation' declara en lictor.json que ejecuta tests/unti (`executes`), y en HEAD no hay "
+        "tests ahí: no cuenta ningún test. Corrige la ruta, o quítala si aún no hay tests.",
+    )
+
+
+def test_the_record_says_nothing_of_declarations_without_any() -> None:
+    assert "declared" not in (blind_spots_record(blind_spots(_aipr({}), RULES)) or {})
+    assert declared_lines(None) == []
+    assert declared_lines({"declared": "x"}) == []
+    assert declared_lines({"declared": ["a", 1]}) == ["a"]
+
+
+def test_the_acceptance_unread_isnt_told_to_declare_anything() -> None:
+    unread = SurveyedCommand("acceptance", False, reason="no se lee")
+    spots = blind_spots(_report(commands=(UNIT, unread, LINT)), RULES)
+
+    assert spots.unknown == (
+        "No se puede saber qué ejecuta el comando de la aceptación: no se lee.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "reading"),
+    [
+        (UNIT, "lee que 'unit' ejecuta tests/unit"),
+        (LINT, "lee que 'lint' no ejecuta tests"),
+        (SurveyedCommand("unit", True, tests=True), "lee que 'unit' ejecuta tests"),
+    ],
+)
+def test_a_declaration_the_survey_contradicts_is_the_projects_to_fix(
+    command: SurveyedCommand, reading: str
+) -> None:
+    report = declared_reach(_report(commands=(command, ACCEPTANCE)), {command.id: ["tests"]})
+
+    (problem,) = contradiction_problems(report)
+
+    assert problem.kind == "config"
+    assert problem.message == (
+        f"El análisis del perfil {reading}: quita `executes` de ese control en lictor.json, que "
+        "solo vale para un comando que el perfil no lee."
+    )
+    assert contradiction_problems(_report()) == []
+
+
+def test_the_declared_paths_are_each_named() -> None:
+    report = declared_reach(
+        _report(commands=(UNIT, ACCEPTANCE, LINT, _MUTATION)), {"mutation": ["t/a", "t/b"]}
+    )
+
+    spots = blind_spots(report, RULES)
+
+    assert spots.declared[0].startswith("El control 'mutation' ejecuta t/a, t/b según")
+    assert "que ejecuta t/a, t/b (`executes`)" in spots.lines[0]
+    both = SurveyedCommand("unit", True, tests=True, paths=("t/a", "t/b"))
+    contradicted = declared_reach(_report(commands=(both,)), {"unit": []})
+    assert "lee que 'unit' ejecuta t/a, t/b:" in contradiction_problems(contradicted)[0].message
+
+
+def test_without_code_every_root_is_named() -> None:
+    spots = blind_spots(_report(modules=(), code_dirs=("a", "b")), RULES)
+
+    assert spots.skipped == "no comprobado: no hay código del proyecto en a/, b/"

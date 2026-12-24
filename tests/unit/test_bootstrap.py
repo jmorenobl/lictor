@@ -212,12 +212,60 @@ def test_a_run_gets_only_the_attempt_controls_and_the_check_ones_apart(tmp_path:
     checks = runtime.preconditions
     assert "del control 'unit'" not in checks.commands
     assert "del control 'audit'" in checks.commands
-    # A reader runs nothing: it names no program to look for.
-    # A reader runs nothing: it names no program to look for, and doctor still warns of it.
+    # A reader runs nothing: it names no program to look for, and doctor still tells it.
     assert "coverage" not in checks.check_stage_commands
     assert list(checks.check_stage_ids) == ["unit", "coverage", "mutation", "suite"]
     assert list(checks.check_stage_commands) == ["unit", "mutation", "suite"]
     assert checks.check_stage_commands["mutation"] == "mutar {out}"
+
+
+def test_doctor_hears_which_controls_write_their_driver(tmp_path: Path) -> None:
+    """0.38.2: a written `"driver": true` is told with ✓; the default still warns."""
+    arch = {"level": "L1", "run": "lint-imports", "report": "exit-code"}
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "controls": [{"id": "arquitectura", **arch, "driver": True}, {"id": "capas", **arch}],
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+    checks = bootstrap_runtime(tmp_path).preconditions
+
+    assert list(checks.stub_checked_controls) == ["arquitectura", "capas"]
+    assert set(checks.driver_written) == {"arquitectura"}
+
+
+def test_the_survey_hears_what_lictor_json_declares_each_control_executes(
+    tmp_path: Path,
+) -> None:
+    """0.38.2: from the controls the survey is asked about, so every reader sees the same."""
+    mutation = {"level": "L5", "run": "uv run python tools/m.py", "report": "exit-code"}
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "controls": [{"id": "mutation", **mutation, "executes": ["tests/unit"]}],
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+    survey = bootstrap_runtime(tmp_path).preconditions.survey
+
+    assert survey is not None
+    assert dict(survey.declared) == {"mutation": ("tests/unit",)}
+
+
+def test_doctor_hears_which_check_controls_cant_run_at_the_end(tmp_path: Path) -> None:
+    """0.38.2: the API control is judged against every attempt; `run` isn't offered to it."""
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "controls": [{"id": "api", "stage": "check"}, {"id": "types", "stage": "check"}],
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+
+    checks = bootstrap_runtime(tmp_path).preconditions
+
+    assert {"api", "types"} <= set(checks.check_stage_ids)
+    assert list(checks.run_refused_ids) == ["api"]
 
 
 def test_a_run_never_schedules_the_whole_suite_of_the_profile(tmp_path: Path) -> None:

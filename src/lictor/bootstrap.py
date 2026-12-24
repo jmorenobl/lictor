@@ -23,6 +23,7 @@ from lictor.adapters.config.loader import (
     resolve_defences,
 )
 from lictor.adapters.config.models import (
+    CommandControlConfig,
     LictorConfig,
     RetentionConfig,
     domain_controls,
@@ -94,7 +95,13 @@ from lictor.application.verification_env import (
 )
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.budget import Budget
-from lictor.domain.controls import ACCEPTANCE_ID, Control, command_controls, controls_of_stage
+from lictor.domain.controls import (
+    ACCEPTANCE_ID,
+    Control,
+    command_controls,
+    controls_of_stage,
+    run_stage_refused,
+)
 from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
@@ -269,6 +276,11 @@ def _start_survey(config: LictorConfig, defences: Defences) -> StartSurvey | Non
         reader=SurveyReader(),
         ci=YamlCiReader(defences.ci_hooks),
         driver=tuple(config.paths.driver),
+        declared={
+            c.id: tuple(c.executes)
+            for c in config.controls
+            if isinstance(c, CommandControlConfig) and c.executes is not None
+        },
     )
 
 
@@ -604,6 +616,7 @@ def bootstrap_runtime(
         check_stage_ids=[c.id for c in check_controls],
         check_stage_commands={c.id: c.run for c in command_controls(check_controls)},
         profile_check_ids=_profile_check_ids(active_config),
+        run_refused_ids=run_stage_refused(check_controls),
         aside=VerificationEnvironment(
             vcs, runner, doctor_audit, resolved_root, defences.verification
         ),
@@ -631,6 +644,7 @@ def bootstrap_runtime(
             context_tokens(active_config.backend.model.driver), active_config.backend.model.driver
         ),
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
+        driver_written=frozenset(active_config.driver_written),
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
         guidance=guidance_texts(active_config.hints, domain_scoped_hints(active_config)),
