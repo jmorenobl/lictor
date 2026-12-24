@@ -129,39 +129,43 @@ class StartContext:
 
 def start_context(run_id: str, events: Iterable[Event]) -> StartContext | None:
     """What a run's journal measured; None when no call left the measure."""
-    calls: list[StartCall] = []
-    instructions: int | None = None
-    harness: HarnessDeclaration | None = None
-    accounts: list[Mapping[str, Any]] = []
-    for event in events:
-        if event.type == "lictor.run.started.v1" and instructions is None:
-            size = event.data.get("instruction_bytes")
-            instructions = size if isinstance(size, int) else None
-        if event.type != "lictor.agent.finished.v1":
-            continue
-        if (call := StartCall.of(event.data)) is not None:
-            calls.append(call)
-        harness = harness or declaration_from_record(event.data.get("harness"))
-        account = event.data.get("harness_account")
-        accounts.extend([account] if isinstance(account, dict) else [])
+    held = list(events)
+    finished = [event.data for event in held if event.type == "lictor.agent.finished.v1"]
+    calls = tuple(filter(None, map(StartCall.of, finished)))
     if not calls:
         return None
-    skills = [n for n in (account.get("skills") for account in accounts) if isinstance(n, int)]
+    accounts = [
+        a for a in (data.get("harness_account") for data in finished) if isinstance(a, dict)
+    ]
     return StartContext(
-        run_id,
-        tuple(calls),
-        instructions,
-        None if harness is None else _with_account(harness, accounts),
-        max(skills, default=0),
+        run_id, calls, _instruction_bytes(held), _harness(finished, accounts), _skills(accounts)
     )
 
 
-def _with_account(
-    harness: HarnessDeclaration, accounts: Sequence[Mapping[str, Any]]
-) -> HarnessDeclaration:
-    """The declaration with the most plugins and servers of the account one call had."""
+def _instruction_bytes(events: Iterable[Event]) -> int | None:
+    """What the run's first start that says it measured of the project's instructions."""
+    started = (event.data for event in events if event.type == "lictor.run.started.v1")
+    sizes = (data.get("instruction_bytes") for data in started)
+    return next((size for size in sizes if isinstance(size, int)), None)
+
+
+def _skills(accounts: Iterable[Mapping[str, Any]]) -> int:
+    """The most skills of the account one call had."""
+    counts = (account.get("skills") for account in accounts)
+    return max((count for count in counts if isinstance(count, int)), default=0)
+
+
+def _harness(
+    finished: Iterable[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]]
+) -> HarnessDeclaration | None:
+    """The run's first declaration, with the most plugins and servers of the account one call
+    had."""
+    declared = (declaration_from_record(data.get("harness")) for data in finished)
+    first = next(filter(None, declared), None)
+    if first is None:
+        return None
     return replace(
-        harness,
+        first,
         account_plugins=tuple(HarnessPlugin(name) for name in _most(accounts, "plugins")),
         account_mcp_servers=tuple(McpServer(name) for name in _most(accounts, "mcp_servers")),
     )
