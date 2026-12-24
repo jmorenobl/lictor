@@ -1,5 +1,7 @@
 """What a run's journal says of its entry points, folded event by event (ADR-0029)."""
 
+import pytest
+
 from lictor.domain.entry_journal import EntryJournal, ScenarioTold, StepTold
 from lictor.domain.model import Event
 
@@ -138,3 +140,35 @@ def test_a_record_that_isnt_one_tells_no_step() -> None:
     assert journal.outcomes() == {"A": "sin_nombrar", "B": "entra"}
     assert journal.scenarios()["B"].steps[0] == StepTold(0, "None", 0, (), "entra", observed="end")
     assert _journal(_event("run.entries", scenarios=None)).outcomes() == {}
+
+
+def test_a_second_seal_adds_to_what_the_first_left() -> None:
+    first = _record(_step(0, "sin_medir"))
+    journal = _journal(
+        _measured(1, A=first),
+        _sealed(1, outside=["C"], phases={"entry": {"runs": 1}}),
+        _measured(2, B=first),
+        _sealed(2, outside=["D"], phases={}),
+    )
+
+    assert journal.blind == {"A", "B"}
+    assert journal.outcomes() == {"A": "sin_medir", "B": "sin_medir", "C": "fuera", "D": "fuera"}
+    assert journal.watched is True
+
+
+@pytest.mark.parametrize("phases", [None, {}, {"red": {}}])
+def test_a_red_without_its_phase_didnt_observe_the_entries(phases: object) -> None:
+    assert _journal(_measured(1), _sealed(1, phases=phases)).watched is False
+
+
+def test_an_end_without_a_problem_has_none() -> None:
+    for end in (_event("run.entries", problem=None), _event("run.entries")):
+        journal = _journal(end)
+        assert (journal.declared, journal.end_ran, journal.problem) == (True, True, "")
+
+
+def test_a_step_of_the_end_the_red_didnt_have_is_the_end_s() -> None:
+    red, end = _record(_step(0, "entra")), _record(_step(0, "entra"), _step(1, "entra"))
+    journal = _journal(_measured(1, A=red), _sealed(1), _event("run.entries", scenarios={"A": end}))
+
+    assert _findings(journal, "A") == [("entra", "red"), ("entra", "end")]

@@ -26,11 +26,10 @@ ACCEPTED = {"verdict": "accepted", "kind": "red"}
 NO_SEAL = "- *Sin medir: este run no selló ningún driver.*"
 TABLE = "| Escenario | Paso | Nombra | Resultado | Entró por | Observado |"
 RULE = (
-    "*El test de un escenario que nombra un punto de entrada en proceso entró por él en el paso "
-    "que lo nombra, o antes si es un Entonces. Los pasos que el rojo no alcanzó se observaron al "
-    "final del run: están en la tabla."
+    "*Un paso que nombra un punto de entrada en proceso tiene que entrar por él o, si es un "
+    "Entonces, leer lo que obtuvo un paso anterior que entró. La tabla dice lo que se vio de cada "
+    "paso: en el rojo del driver o, lo que el rojo no alcanzó, al final del run.*"
 )
-EXCEPT = " Hay excepciones: los pasos que la tabla marca «no entra», «sin observar» o «sin medir».*"
 STARTED: dict[str, object] = {"profile": "generic", "entry_points": {"points": [], "below": []}}
 
 
@@ -63,6 +62,7 @@ def _red(*, awaited: bool = True, stubs: int = 1, **outcomes: EntryOutcome) -> l
             attempt=1,
             stub_impostors=stubs,
             scenarios=dict.fromkeys(outcomes, ACCEPTED),
+            phases={"entry": {"runs": 1}} if awaited else {},
             **entries_record(outcomes, awaited=awaited),
         ),
     ]
@@ -89,9 +89,9 @@ def _entry_lines(*events: Event) -> list[str]:
 
 def test_a_scenario_that_enters_has_the_rule_the_count_and_a_row_per_step() -> None:
     assert _entry_lines(*_red(A=_outcome(WHEN, THEN))) == [
-        f"{RULE}*",
+        RULE,
         "",
-        "1 escenario nombra un punto de entrada: 1 entra antes del Entonces que lo nombra.",
+        "1 escenario nombra un punto de entrada: 1 entra por él.",
         "",
         TABLE,
         "|---|---|---|---|---|---|",
@@ -100,16 +100,16 @@ def test_a_scenario_that_enters_has_the_rule_the_count_and_a_row_per_step() -> N
     ]
 
 
-def test_a_step_observed_at_the_end_says_so_and_one_beneath_breaks_the_rule() -> None:
+def test_a_step_observed_at_the_end_says_so_and_one_beneath_too() -> None:
     red = _red(A=_outcome(WHEN, THEN, last=0), B=_outcome(WHEN, THEN, last=0))
     end = _end(A=_outcome(WHEN, THEN), B=_outcome(WHEN, THEN, entered=()))
 
     lines = _entry_lines(*red, end)
 
-    assert lines[0] == RULE + EXCEPT
+    assert lines[0] == RULE
     assert "| A | Entonces, línea 6 | `cli` | entró antes, en la línea 5 | - | al final |" in lines
     assert "| B | Entonces, línea 6 | `cli` | no entra | - | al final |" in lines
-    assert "1 entra antes del Entonces que lo nombra, 1 no entra por él." in lines[2]
+    assert "1 entra por él, 1 no entra por él." in lines[2]
 
 
 @pytest.mark.parametrize(
@@ -152,20 +152,33 @@ def test_a_profile_that_cant_observe_is_unmeasured_and_promises_nothing() -> Non
     )
 
 
-def test_with_no_scenario_that_names_a_point_there_is_none_and_the_driver_s_word() -> None:
+def test_with_no_scenario_that_names_a_point_there_is_none_and_where_each_went_in() -> None:
     plain = ScenarioStep(0, "when", 9, "crea")
-    unseen = _outcome(plain, entered=())
-    report = _report(*_red(A=_outcome(plain), **{"A-1": unseen}))
-    driver = CallDecisions((Decision("A-1 entra por la función", ""), Decision("otra", "")))
-
-    assert report.entry_lines(driver) == [
+    report = _report(*_red(A=_outcome(plain), B=_outcome(plain, entered=())))
+    told = [
         "- *Ninguno: ningún escenario que este run comprobó nombra un punto de entrada.*",
-        "Los que no nombran ningún punto de entrada, con lo que el driver declaró de cada uno "
-        "(«sin declarar»: ninguna de sus decisiones escribe su ID):",
         "",
-        "- **A**: entró por `cli`; sin declarar",
-        "- **A-1**: no se le vio entrar; el driver declaró «A-1 entra por la función»",
+        "Los que no nombran ningún punto de entrada, y por dónde entró su test:",
+        "",
+        "- **A**: entró por `cli`",
+        "- **B**: no entró por ningún punto de entrada declarado",
     ]
+    where = (
+        "Lo que el driver declaró al elegir por dónde entrar está en «Decisiones del agente donde "
+        "la especificación calla»."
+    )
+
+    decision = (Decision("A entra por la función", ""),)
+    assert report.entry_lines(CallDecisions()) == told
+    assert report.entry_lines(CallDecisions(decision)) == [*told, "", where]
+    assert report.entry_lines(CallDecisions(inherited=decision)) == [*told, "", where]
+
+
+def test_a_test_nobody_observed_isnt_said_to_enter_nowhere() -> None:
+    plain = ScenarioStep(0, "when", 9, "crea")
+    lines = _entry_lines(*_red(awaited=False, A=_outcome(plain, seen=False)))
+
+    assert lines[-1] == "- **A**: sin medir"
 
 
 def test_those_that_name_none_go_after_the_table() -> None:
@@ -176,7 +189,7 @@ def test_those_that_name_none_go_after_the_table() -> None:
 
     assert one[2].endswith("1 entra por él. Otro no nombra ninguno.")
     assert two[2].endswith("1 entra por él. Otros 2 no nombran ninguno.")
-    assert one[-1] == "- **B**: entró por `cli`; sin declarar"
+    assert one[-1] == "- **B**: entró por `cli`"
 
 
 def test_without_a_seal_or_without_new_tests_it_is_unmeasured() -> None:

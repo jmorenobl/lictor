@@ -62,6 +62,7 @@ class EntryJournal:
 
     declared: bool = False  # the project has entry points
     sealed: bool = False  # a red check closed, so what it observed counts
+    watched: bool = False  # the red check of the sealed driver ran its tests observed
     # The greens of HEAD that went in beneath their point when the run started.
     below_at_start: list[str] = field(default_factory=list)
     end_ran: bool = False
@@ -115,6 +116,8 @@ class EntryJournal:
         if event.type == "lictor.driver.sealed.v1" and event.data.get("attempt") == self._attempt:
             red = {str(sid): _scenario(raw, "red") for sid, raw in self._measured.items()}
             self._red.update(red)
+            phases = event.data.get("phases")
+            self.watched |= isinstance(phases, Mapping) and "entry" in phases
             self.blind |= {
                 sid for sid, told in red.items() if sid not in waiting and _unmeasured(told)
             }

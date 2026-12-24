@@ -7,11 +7,11 @@ project without entry points has only the third, and without a base not the four
 green is never listed as unproved: the sections of the assertions tell it (D-6).
 """
 
-import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from lictor.application.decisions_report import TITLE as DECISIONS_TITLE
 from lictor.domain.assertion import SCENARIO_ASSERTED
 from lictor.domain.base_proof import cost, some_cases
 from lictor.domain.declared_decisions import CallDecisions
@@ -25,11 +25,10 @@ UNMOVED_TITLE = "Verdes que ninguna constante movió"
 BASE_TITLE = "Base de pruebas"
 
 _RULE = (
-    "El test de un escenario que nombra un punto de entrada en proceso entró por él en el paso "
-    "que lo nombra, o antes si es un Entonces. Los pasos que el rojo no alcanzó se observaron al "
-    "final del run: están en la tabla."
+    "*Un paso que nombra un punto de entrada en proceso tiene que entrar por él o, si es un "
+    "Entonces, leer lo que obtuvo un paso anterior que entró. La tabla dice lo que se vio de cada "
+    "paso: en el rojo del driver o, lo que el rojo no alcanzó, al final del run.*"
 )
-_EXCEPT = "Hay excepciones: los pasos que la tabla marca «no entra», «sin observar» o «sin medir»."
 _NO_SEAL = "- *Sin medir: este run no selló ningún driver.*"
 _KEYWORDS = {"when": "Cuando", "then": "Entonces"}
 _OBSERVED = {"red": "en el rojo", "end": "al final", "never": "-"}
@@ -40,13 +39,10 @@ _FINDINGS = {
     "sin_medir": "sin medir",
     "fuera": "corre fuera del proceso: no se observa",
 }
-# How the summary counts each scenario by its worst step: of one, and of several.
+# How the summary counts each scenario by its worst step: of one, and of several. One whose Then
+# reads what an earlier step got went in as well (`entra_antes`).
 _COUNTED = {
     "entra": ("entra por él", "entran por él"),
-    "entra_antes": (
-        "entra antes del Entonces que lo nombra",
-        "entran antes del Entonces que lo nombra",
-    ),
     "por_debajo": ("no entra por él", "no entran por él"),
     "sin_observar": ("sin observar", "sin observar"),
     "sin_medir": ("sin medir", "sin medir"),
@@ -101,10 +97,10 @@ class EntryReport:
             return [self._nothing_observed()]
         naming = {sid: told for sid, told in found.items() if told.outcome != "sin_nombrar"}
         unnamed = {sid: told for sid, told in found.items() if sid not in naming}
-        choices = _unnamed_lines(unnamed, driver)
+        choices = self._unnamed_lines(unnamed, declared=bool(driver.handed_on()))
         if not naming:
             none = "- *Ninguno: ningún escenario que este run comprobó nombra un punto de entrada.*"
-            return [none, *choices]
+            return [none, *(["", *choices] if choices else [])]
         rows = [row for sid, told in naming.items() for row in _rows(sid, told)]
         return [
             *self._rule(naming),
@@ -117,19 +113,37 @@ class EntryReport:
             *(["", *choices] if choices else []),
         ]
 
+    def _unnamed_lines(self, unnamed: Mapping[str, ScenarioTold], *, declared: bool) -> list[str]:
+        """Each scenario that names no point and by which its test went in, a fact of the run; what
+        the driver declared of it is in its own section, never matched by its text."""
+        if not unnamed:
+            return []
+        nowhere = (
+            "no entró por ningún punto de entrada declarado"
+            if self.journal.watched
+            else "sin medir"
+        )
+        lines = [
+            f"- **{sid}**: {f'entró por {_ticked(told.entered)}' if told.entered else nowhere}"
+            for sid, told in unnamed.items()
+        ]
+        where = f"Lo que el driver declaró al elegir por dónde entrar está en «{DECISIONS_TITLE}»."
+        return [
+            "Los que no nombran ningún punto de entrada, y por dónde entró su test:",
+            "",
+            *lines,
+            *(["", where] if declared else []),
+        ]
+
     def _nothing_observed(self) -> str:
         if self.journal.sealed:
             return "- *Sin medir: este run no tenía tests nuevos que observar.*"
         return _NO_SEAL
 
     def _rule(self, naming: Mapping[str, ScenarioTold]) -> list[str]:
-        """What a scenario of the table fulfils, with the exceptions the table has; nothing when
-        no step was observed, since then nobody saw it."""
+        """What a step that names a point has to do; nothing when no step was observed."""
         steps = [step for told in naming.values() for step in told.steps]
-        if all(step.observed == "never" for step in steps):
-            return []
-        broken = any(step.untold or step.finding == "por_debajo" for step in steps)
-        return [f"*{_RULE}{f' {_EXCEPT}' if broken else ''}*", ""]
+        return [] if all(step.observed == "never" for step in steps) else [_RULE, ""]
 
     def _untold_notes(self, naming: Mapping[str, ScenarioTold]) -> list[str]:
         """Why some steps are still untold, once per cause."""
@@ -251,7 +265,8 @@ def _asserted_before(scenarios: object) -> set[str]:
 
 
 def _summary(naming: Mapping[str, ScenarioTold], unnamed: int) -> str:
-    counts = Counter(told.outcome for told in naming.values())
+    outcomes = (told.outcome for told in naming.values())
+    counts = Counter("entra" if found == "entra_antes" else found for found in outcomes)
     parts = [
         f"{counts[outcome]} {one if counts[outcome] == 1 else many}"
         for outcome, (one, many) in _COUNTED.items()
@@ -308,29 +323,6 @@ def _step_unproved(step: StepTold, late: str | None) -> list[str]:
     elif step.untold and late is not None:
         told.append(f"{where}, que nombra {_ticked(step.inside)}, sigue sin observar: {late}")
     return told
-
-
-def _unnamed_lines(unnamed: Mapping[str, ScenarioTold], driver: CallDecisions) -> list[str]:
-    """Each scenario that names no point, by which its test went in, and what the driver declared
-    of it: the decisions that write its ID, since Lictor doesn't read what they mean."""
-    if not unnamed:
-        return []
-    lines = []
-    for sid, told in unnamed.items():
-        entered = f"entró por {_ticked(told.entered)}" if told.entered else "no se le vio entrar"
-        lines.append(f"- **{sid}**: {entered}; {_declared(sid, driver)}")
-    return [
-        "Los que no nombran ningún punto de entrada, con lo que el driver declaró de cada uno "
-        "(«sin declarar»: ninguna de sus decisiones escribe su ID):",
-        "",
-        *lines,
-    ]
-
-
-def _declared(sid: str, driver: CallDecisions) -> str:
-    written = re.compile(rf"(?<![\w-]){re.escape(sid)}(?![\w-])")
-    said = [d.what for d in driver.handed_on() if written.search(d.what)]
-    return "el driver declaró " + " ".join(f"«{what}»" for what in said) if said else "sin declarar"
 
 
 _PIECES = {
