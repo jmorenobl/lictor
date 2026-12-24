@@ -432,7 +432,7 @@ ejecutar, y el run lo salta.
    apaga. Sin hallazgos no se llama («omitido» en el informe); un perfil sin controles que midan el
    código solo refactoriza por un nombre provisional, salvo que el proyecto declare uno: las
    reglas de refactor del proyecto (en `hints` o en sus instrucciones) solo llegan al agente junto a un
-   hallazgo. La última línea del run dice lo que queda por cerrar del diseño del trabajo, que
+   hallazgo. La última línea del run dice lo que sigue abierto del diseño del trabajo, que
    nunca bloquea un verde, o que no se midió. Al acabar, la persona integra la rama (un merge o una pull request) y
    `lictor retire <nombre>` retira el worktree. Retira antes de borrar la rama: una pull
    request integrada con `--delete-branch` puede llevarse el worktree. La evidencia del run queda
@@ -453,7 +453,7 @@ ejecutar, y el run lo salta.
   «Cuarentenas», «Drivers rechazados», «Denegaciones» (órdenes que el agente intentó y no podía),
   «Contexto de partida» (con qué empezó cada llamada además del prompt de Lictor),
   «Verdes colaterales», «Refactors» (cómo acabó cada uno, dónde falló el descartado y qué dejó
-  abierto, con el motivo que dio), «Diseño» (lo que queda por cerrar en lo que escribió el
+  abierto, con el motivo que dio), «Diseño» (lo que sigue abierto en lo que escribió el
   trabajo, o por qué no se midió) y
   «Verdes registrados a mano» (afirmados en un terminal, en un run o con `lictor register`, con
   la identidad de git de quien respondió; o commits a mano) y, aparte, «Afirmados sin terminal»

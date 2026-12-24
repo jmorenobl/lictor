@@ -496,11 +496,11 @@ def test_the_report_tells_each_services_starts_per_verification_and_its_troubles
     lines = services_report(verifications, red)
 
     assert lines == [
-        "- **db**: 2 verificaciones; arranques por verificación 1.5 de media, 2 como máximo; "
-        "limpiezas por verificación 1.0 de media, 2 como máximo; arranque medio 1.5 s; "
+        "- **db**: 2 verificaciones; arranques por verificación 1,5 de media, 2 como máximo; "
+        "limpiezas por verificación 1,0 de media, 2 como máximo; arranque medio 1,5 s; "
         "arranques en el rojo 3; muertes 1; paradas forzadas 1",
-        "- **api**: 1 verificaciones; arranques por verificación 1.0 de media, 1 como máximo; "
-        "arranque medio 0.0 s",
+        "- **api**: 1 verificaciones; arranques por verificación 1,0 de media, 1 como máximo; "
+        "arranque medio 0,0 s",
     ]
 
 
@@ -508,7 +508,7 @@ def test_a_service_only_the_red_started_is_told_by_its_red() -> None:
     lines = services_report([], [ServiceUse("db", starts=2, start_ms=1000, guard_lost=1)])
 
     assert lines == [
-        "- **db**: arranque medio 0.5 s; arranques en el rojo 2; guardianes perdidos 1"
+        "- **db**: arranque medio 0,5 s; arranques en el rojo 2; guardianes perdidos 1"
     ]
 
 
@@ -528,3 +528,16 @@ def test_a_person_hears_at_once_a_death_a_forced_stop_or_a_lost_guard() -> None:
         "El servicio 'api': muertes 1, paradas forzadas 2",
         "El servicio 'cola': guardianes perdidos 1",
     ]
+
+
+def test_a_stop_that_left_processes_alive_is_counted_for_the_report_alone() -> None:
+    """F2 (0.38.3): a measure, never an alarm: the SIGTERM's grace is only the leader's."""
+    use = ServiceUse("api", starts=1, survivor_stops=2)
+
+    assert service_uses_record([use]) == {"api": {"starts": 1, "survivor_stops": 2}}
+    assert uses_from_record(service_uses_record([use])) == (use,)
+    assert merge_uses([use], [use]) == (ServiceUse("api", starts=2, survivor_stops=4),)
+    [line] = services_report([[use]], [])
+    assert line.endswith("; paradas con procesos vivos al final 2")
+    assert not use.troubled
+    assert service_troubles([use]) == []

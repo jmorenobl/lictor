@@ -31,7 +31,7 @@ from lictor.application.usecases.preconditions import (
     PreconditionsReport,
     PreconditionsRequest,
 )
-from lictor.application.verification_env import VerificationEnvironment
+from lictor.application.verification_env import VerificationEnvironment, VerificationEnvSpec
 from lictor.cli import _echo_checks
 from lictor.domain.api import ApiBase
 from lictor.domain.assertion import UNATTENDED_CHECK, unattended_check
@@ -58,7 +58,7 @@ from lictor.domain.proof_level import ProofDefences
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import ApiReport, ApiSymbol, JUnitReport, ReportFormat
 from lictor.domain.rules import NO_COMMITS, precondition_exit_code
-from lictor.domain.services import Consumer, Service
+from lictor.domain.services import Consumer, Service, ServiceUse
 from lictor.domain.start_context import (
     NO_MEASURE_YET,
     REMEDY_TITLE,
@@ -120,6 +120,7 @@ class _Parts:
         self.executor.health.return_value = HEALTHY
         self.environment = MagicMock(spec=VerificationEnvironment)
         self.environment.search_path.return_value = str(bin_dir)
+        self.environment.spec = VerificationEnvSpec()
         self.use_case = CheckPreconditions(
             self.vcs,
             self.executor,
@@ -2095,6 +2096,7 @@ def test_without_services_doctor_has_no_check_of_them(tmp_path: Path, bin_dir: P
 
     assert preconditions.SERVICES not in [check.name for check in report.checks]
     parts.environment.services.assert_not_called()
+    assert report.services == ()
 
 
 def test_a_service_whose_program_is_missing_cant_start(tmp_path: Path, bin_dir: Path) -> None:
@@ -2134,6 +2136,7 @@ def test_a_service_only_the_acceptance_needs_starts_once_on_head(
     assert plain.host.calls == [("start", "db"), ("alive", "db"), ("alive", "db"), ("stop", "db")]
     assert plain.host.running == 0
     assert (tmp_path / "s" / "servicios").is_dir()
+    assert report.services == (ServiceUse("db", starts=1),)
 
 
 def test_a_service_that_doesnt_start_on_head_stops_the_run_before_any_call(
@@ -2170,6 +2173,31 @@ def test_a_service_the_controls_on_head_started_isnt_started_again(
     assert checks[preconditions.SERVICES].problems == ()
     assert [call for call in plain.host.calls if call[0] == "start"] == [("start", "db")]
     assert not (tmp_path / "s" / "servicios").exists()
+    assert report.services == (ServiceUse("db", starts=1),)
+
+
+def test_the_start_tells_what_its_controls_and_its_probe_used(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """F1b (0.38.3): both open a session on HEAD, and each service's stop counts in its own."""
+    parts, plain = _with_services(tmp_path, bin_dir)
+    cola = replace(_DB, id="cola")
+    plain.declared = parts.use_case.services = (_DB, cola)
+    parts.use_case.head_controls = [replace(_blocking("lint"), needs=("db",))]
+    parts.use_case.service_consumers = (
+        Consumer("lint", ("db",)),
+        Consumer(ACCEPTANCE_ID, ("db", "cola")),
+    )
+    parts.use_case.readers = MagicMock(spec=ReportReaders)
+    parts.environment.run.return_value = CommandOutput(returncode=0, stdout="", stderr="")
+    plain.host.forced.add("cola")
+
+    report = parts.use_case.execute(PreconditionsRequest(run_id="r1", survey_dir=tmp_path / "s"))
+
+    assert report.services == (
+        ServiceUse("db", starts=1),
+        ServiceUse("cola", starts=1, forced_stops=1),
+    )
 
 
 # 0.38.2: `doctor` tells what `acceptance.parallel` gives on this machine.
@@ -2298,3 +2326,58 @@ def test_doctor_without_commits_reads_no_delegation(tmp_path: Path, bin_dir: Pat
     report = parts.use_case.execute(PreconditionsRequest(run_id="r1", config_advice=True))
 
     assert UNATTENDED_CHECK not in [check.name for check in report.checks]
+
+
+INHERITED = "Variables heredadas"
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [VerificationEnvSpec(asked_inherit=("A",)), VerificationEnvSpec(asked_prepare_inherit=("A",))],
+    ids=["inherit", "prepare_inherit"],
+)
+def test_what_the_person_asks_to_inherit_and_is_there_passes(
+    tmp_path: Path, bin_dir: Path, asked: VerificationEnvSpec
+) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.environment.spec = asked
+    parts.environment.missing_inherit.return_value = {}
+
+    report = parts.use_case.execute(RUN)
+
+    names = [check.name for check in report.checks]
+    assert names.index(INHERITED) == names.index("Entorno de verificación") - 1
+    [found] = [check for check in report.checks if check.name == INHERITED]
+    assert found == PreconditionCheck(INHERITED)
+    assert report.inherit_warnings == ()
+
+
+def test_a_variable_nobody_exported_is_a_warning_and_never_a_problem(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    """E4 of encina: told too when the environment isn't built, with the same exit code."""
+    parts = _parts(tmp_path, bin_dir)
+    parts.environment.spec = VerificationEnvSpec(asked_inherit=("A", "B"))
+    parts.environment.missing_inherit.return_value = {"verification.inherit": ("A", "B")}
+
+    report = parts.use_case.execute(
+        PreconditionsRequest(run_id="r1", environment="none", skip_reason="x")
+    )
+
+    assert report.problems == []
+    assert report.checks[-1].skipped is not None
+    assert report.inherit_warnings == (
+        "Falta en el entorno lo que lictor.json pide heredar (`verification.inherit`): A, B. "
+        "Los comandos de verificación correrán sin ello: expórtalo antes de lanzar, o quítalo de "
+        "lictor.json.",
+    )
+
+
+def test_what_only_the_profile_inherits_has_no_check(tmp_path: Path, bin_dir: Path) -> None:
+    parts = _parts(tmp_path, bin_dir)
+    parts.environment.spec = VerificationEnvSpec(inherit=("A",), prepare_inherit=("B",))
+
+    report = parts.use_case.execute(RUN)
+
+    assert INHERITED not in [check.name for check in report.checks]
+    parts.environment.missing_inherit.assert_not_called()

@@ -127,6 +127,8 @@ class AbandonedError(LictorError):
     """A run given up because its batch failed elsewhere (0.38.2): never a conclusion of its own.
 
     Only raised once something else already failed: whoever reads the batch raises that instead.
+    Seen coming out of a batch (outside `RedBatches`), it is an internal defect of Lictor, not a
+    result.
     """
 
 

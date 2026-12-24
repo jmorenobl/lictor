@@ -2707,21 +2707,36 @@ def report(
                 typer.echo(f"Error: {note}{where}", err=True)
                 return int(ExitCode.PRECONDITION)
             resolved_cwd, target_run = Path(found.worktree), target_run or found.run_id
-        lictor_dir = resolved_cwd / ".lictor"
-
-        if not target_run:
-            current_run_file = lictor_dir / "current_run"
-            if current_run_file.is_file():
-                target_run = current_run_file.read_text(encoding="utf-8").strip()
+        chosen = target_run or _current_run(resolved_cwd)
+        if isinstance(chosen, int):
+            return chosen
 
         runtime = bootstrap_runtime(resolved_cwd)
         res = runtime.build_report.execute(
-            BuildReportRequest(project_root=resolved_cwd, run_id=target_run)
+            BuildReportRequest(project_root=resolved_cwd, run_id=chosen)
         )
         typer.echo(f"Informe generado en: {res.report_path}")
         return 0
 
     _safe_run(_execute)
+
+
+def _current_run(project_root: Path) -> str | int:
+    """The run that works in this directory, or the exit code of not knowing which to report: a
+    checkout only starts them, and none is guessed, not even an only one (0.38.3)."""
+    current_run_file = project_root / ".lictor" / "current_run"
+    current = current_run_file.read_text("utf-8").strip() if current_run_file.is_file() else ""
+    if current:
+        return current
+    runs = _indexed_runs(project_root)
+    if runs:
+        names = [run.branch.removeprefix(RUN_BRANCH_PREFIX) for run in runs]
+        commands = ", ".join(f"`lictor report --branch {name}`" for name in names)
+        message = f"desde este checkout hay que decir de qué ejecución: {commands}."
+    else:
+        message = "no hay ninguna ejecución registrada en el proyecto."
+    typer.echo(f"Error: {message}", err=True)
+    return int(ExitCode.PRECONDITION)
 
 
 if __name__ == "__main__":

@@ -286,6 +286,12 @@ def _count(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
+def _cost(value: float) -> str:
+    """A cost with two decimals and a decimal comma, apart from the model's name, which may
+    hold a point of its own."""
+    return f"{value:.2f}".replace(".", ",")
+
+
 def harness_summary(decl: HarnessDeclaration, account: Mapping[str, Any] | None = None) -> str:
     """The harness in one line: what a file configures, and the account's part apart (D2)."""
     memory = "encendida" if decl.memory else "apagada"
@@ -560,7 +566,9 @@ class HarnessReport:
                 turns = ", ".join(f"{m} {n}" for m, n in sorted(held.subagent_turns.items()))
                 parts.append(f"turnos de subagentes: {turns}")
             if held.cost_by_model:
-                costs = ", ".join(f"{m} {c:.2f} $" for m, c in sorted(held.cost_by_model.items()))
+                costs = ", ".join(
+                    f"{m} {_cost(c)} $" for m, c in sorted(held.cost_by_model.items())
+                )
                 parts.append(f"coste por modelo: {costs}")
             if held.hooks:
                 hooks = ", ".join(

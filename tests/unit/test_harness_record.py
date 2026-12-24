@@ -549,7 +549,7 @@ def test_the_section_gives_the_changes_each_roles_extras_and_the_warnings() -> N
         "",
         "Por papel:",
         "- implementación: turnos de subagentes: claude-sonnet-5-5 5; coste por modelo: "
-        "claude-sonnet-5-5 0.75 $; hooks: PreToolUse:Bash 3 (1 reescrituras)",
+        "claude-sonnet-5-5 0,75 $; hooks: PreToolUse:Bash 3 (1 reescrituras)",
         "- Los tokens de los subagentes están en el coste por modelo, no en los de la llamada.",
         "",
         "- ⚠ El agente cargó la skill de Lictor `lictor`.",
@@ -692,7 +692,7 @@ def test_the_report_reads_memory_one_skill_of_the_account_and_each_role_whole() 
     at = found.index("Cambios entre llamadas:")
     assert found[at - 1] == ""
     assert found[at + 4] == (
-        "- implementación: turnos de subagentes: a 1, b 2; coste por modelo: a 0.10 $, b 0.20 $; "
+        "- implementación: turnos de subagentes: a 1, b 2; coste por modelo: a 0,10 $, b 0,20 $; "
         "hooks: h1 0 (1 reescrituras), h2 2 (0 reescrituras)"
     )
 
