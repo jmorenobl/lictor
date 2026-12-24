@@ -9,6 +9,7 @@ time to act.
 """
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 PROMPT_CHECK = "Prompt del driver"
@@ -34,13 +35,45 @@ def estimated_tokens(size_bytes: int) -> int:
     return math.ceil(size_bytes / BYTES_PER_TOKEN)
 
 
+@dataclass(frozen=True)
+class PromptMeasure:
+    """What a new run measured of its driver's prompt at its worst, before any call (0.38.2):
+    its bytes, the project's instructions included, the tokens they take, and the context it was
+    measured against. `run.started` keeps it, and the report sets it beside the context the
+    first call read."""
+
+    size_bytes: int
+    tokens: int
+    window: int
+
+    def record(self) -> dict[str, int]:
+        """The journal's form."""
+        return {"bytes": self.size_bytes, "tokens": self.tokens, "window": self.window}
+
+    @classmethod
+    def of(cls, raw: object) -> "PromptMeasure | None":
+        """The measure a journal kept; None without one, or with one that doesn't read."""
+        if not isinstance(raw, Mapping):
+            return None
+        size_bytes, tokens, window = raw.get("bytes"), raw.get("tokens"), raw.get("window")
+        if isinstance(size_bytes, int) and isinstance(tokens, int) and isinstance(window, int):
+            return cls(size_bytes, tokens, window)
+        return None
+
+
+def prompt_measure(size_bytes: int, budget: PromptBudget) -> PromptMeasure:
+    """The measure of a prompt of this size against what bounds it."""
+    return PromptMeasure(size_bytes, estimated_tokens(size_bytes), budget.context_tokens)
+
+
 def prompt_detail(size_bytes: int, budget: PromptBudget) -> str:
     """What `doctor` tells of a prompt that fits: its size against the model's context."""
     tokens = estimated_tokens(size_bytes)
     share = round(100 * tokens / budget.context_tokens)
     return (
         f"en el peor caso, {size_bytes} bytes (unos {tokens} tokens, el {share} % de los "
-        f"{budget.context_tokens} de contexto de {budget.model}), por {budget.medium}"
+        f"{budget.context_tokens} de contexto que el backend da por defecto a {budget.model}), "
+        f"por {budget.medium}"
     )
 
 
@@ -52,7 +85,8 @@ def prompt_warning(size_bytes: int, budget: PromptBudget) -> str | None:
     return (
         f"El prompt del próximo driver ocupa, en el peor caso (el error de un rechazo con "
         f"`limits.error_max_chars` caracteres), {size_bytes} bytes: unos {tokens} tokens, más "
-        f"de la mitad de los {budget.context_tokens} de contexto de {budget.model}. Al agente le "
+        f"de la mitad de los {budget.context_tokens} de contexto que el backend da por defecto a "
+        f"{budget.model}. Al agente le "
         "queda poco sitio para trabajar. Lo integrado va en una línea por fichero: pesan los "
         "escenarios nuevos, `hints` y las `scoped_hints` de lo pendiente. Confirma los .feature "
         "del hito en varias tandas, reparte `hints` en `scoped_hints` con las rutas a las que "

@@ -97,6 +97,11 @@ solo lo ve:
   Lo propio es `--import-mode=importlib` en `addopts` (Preparar, paso 5); lo pone la persona, Lictor
   no cambia `pyproject.toml`. Si prefiere paquetes, un `__init__.py` en cada carpeta de tests que
   no sea de `paths.driver`: uno ahí cuenta como fichero del driver.
+- **«No se puede saber qué ejecuta el comando».** El análisis no lee un comando que lanza otro
+  programa (`uv run python tools/mutar.py`), y mientras haya uno así calla tres avisos para todo el
+  proyecto. Si la persona sabe qué tests ejecuta, lo declara en ese control: `"executes":
+  ["tests/unit"]` (`[]` si no ejecuta tests). `doctor` lo dice con ✓ como declarado, no leído; en
+  un comando que el análisis sí lee es un error (10).
 - **Lo que la persona acepta** va en `lictor.json`: `"blind_spots": {"accepted":
   ["tests/integration/"]}`. Deja de repetirse y solo se cuenta. Lo que el código ya cumple lo
   prueba el run, o se lo pregunta a la persona al final.
@@ -139,7 +144,8 @@ la configuración de ruff (`docs/`, `scripts/`).
 en cada intento, y su código es de stubs que lanzan `NotImplementedError`. Un control de la persona
 que comprueba esas funciones tiene que tolerarlos, o llevar `"driver": false`: entonces no comprueba
 nada del commit del driver (tampoco sus datos), y los intentos lo siguen pasando. `doctor` avisa de
-los controles añadidos que corren sobre el driver. Un test unitario que fija la lista exacta de
+los controles añadidos que corren sobre el driver, salvo los que llevan `"driver": true`
+escrito. Un test unitario que fija la lista exacta de
 nombres públicos de un módulo rompe el commit del driver del hito que la amplíe: fija lo que no
 debe ser público, no la lista entera.
 
@@ -465,8 +471,8 @@ def test_exceptions_live_in_errors_and_end_in_error() -> None:
 - Mutación: `--ignore=tests/architecture` en la configuración de mutmut; un test que lee el
   código fuente lee también los mutantes.
 - El control sin `"driver": false`: una regla siempre vigente juzga también los stubs del driver
-  (un stub que importa `subprocess` en el núcleo). El aviso de `doctor` de que el control corre
-  sobre el commit del driver es por eso, y se queda.
+  (un stub que importa `subprocess` en el núcleo). Escribe `"driver": true` en el control: es lo
+  que decides, y `doctor` lo dice con ✓ en lugar de avisar.
 - Dos carpetas de tests con módulos del mismo nombre: nombres únicos o `--import-mode=importlib`.
 
 **Un workspace de uv (varios paquetes en un repositorio):**

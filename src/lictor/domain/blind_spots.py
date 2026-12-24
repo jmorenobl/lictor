@@ -30,6 +30,7 @@ from lictor.domain.rules import (
 )
 from lictor.domain.survey import (
     CoverageGate,
+    DeclaredCommand,
     LoadedFile,
     ProjectImport,
     ProjectMetadata,
@@ -137,6 +138,9 @@ class BlindSpots:
     lines: tuple[str, ...] = field(default=(), compare=False)
     # The tests no control runs and the CI does: told, never a blind spot (S58).
     in_ci: CiOnly | None = None
+    # What `lictor.json` declares a command executes (`executes`, 0.38.2): told always, with ✓,
+    # so what is declared never passes for what was read.
+    declared: tuple[str, ...] = ()
 
 
 def _label(cid: str) -> str:
@@ -561,7 +565,7 @@ def blind_spots(report: SurveyReport, rules: StartRules) -> BlindSpots:
     spots = tuple(found.spots)
     notes = tuple(_notes(report))
     accepted, accepted_ci = len(found.accepted_paths), len(found.accepted_steps)
-    told = _told(spots, unknown_lines, notes, _ci_notes(report))
+    told = _told(spots, [*unknown_lines, *_empty_lines(report)], notes, _ci_notes(report))
     lines = told + _accepted_line(accepted, accepted_ci)
     return BlindSpots(
         spots,
@@ -571,7 +575,51 @@ def blind_spots(report: SurveyReport, rules: StartRules) -> BlindSpots:
         lines=lines,
         accepted_ci=accepted_ci,
         in_ci=found.in_ci,
+        declared=tuple(_declared_line(command) for command in report.declared),
     )
+
+
+def _declared_line(command: DeclaredCommand) -> str:
+    """«El control 'mutation' ejecuta tests/unit según lictor.json…»: what is declared, said."""
+    what = (
+        f"ejecuta {', '.join(command.paths)} según lictor.json (`executes`)"
+        if command.paths
+        else "no ejecuta tests según lictor.json (`executes`: [])"
+    )
+    return f"El control '{command.id}' {what}: Lictor no lo lee de su comando."
+
+
+def _empty_lines(report: SurveyReport) -> list[str]:
+    return [_empty_line(command) for command in report.declared if command.empty]
+
+
+def _empty_line(command: DeclaredCommand) -> str:
+    """A declaration that counts no test: always a warning, never an error (0.38.2)."""
+    paths = ", ".join(command.empty)
+    return (
+        f"'{command.id}' declara en lictor.json que ejecuta {paths} (`executes`), y en HEAD no "
+        "hay tests ahí: no cuenta ningún test. Corrige la ruta, o quítala si aún no hay tests."
+    )
+
+
+def contradiction_problems(report: SurveyReport) -> list[PreconditionProblem]:
+    """`executes` on a command the survey reads: it can't contradict what is read (0.38.2)."""
+    commands = {command.id: command for command in report.commands}
+    return [
+        PreconditionProblem(
+            "config",
+            f"El análisis del perfil lee que '{cid}' {_reading(commands[cid])}: quita `executes` "
+            "de ese control en lictor.json, que solo vale para un comando que el perfil no lee.",
+        )
+        for cid in report.contradicted
+        if cid in commands
+    ]
+
+
+def _reading(command: SurveyedCommand) -> str:
+    if not command.tests:
+        return "no ejecuta tests"
+    return f"ejecuta {', '.join(command.paths)}" if command.paths else "ejecuta tests"
 
 
 def _unknown_lines(
@@ -579,10 +627,21 @@ def _unknown_lines(
 ) -> list[str]:
     """What can't be known, and how many files of tests that leaves without a judgment."""
     lines = [
-        f"No se puede saber qué ejecuta el comando {_label(c.id)}: {c.reason}." for c in unknown
+        f"No se puede saber qué ejecuta el comando {_label(c.id)}: {c.reason}.{_declare_hint(c)}"
+        for c in unknown
     ]
     unjudged = _unjudged(tests, rules) if unknown else ""
     return [*lines, unjudged] if unjudged else lines
+
+
+def _declare_hint(command: SurveyedCommand) -> str:
+    """How a person declares it (0.38.2); the acceptance's command is the profile's to read."""
+    if command.id == ACCEPTANCE_ID:
+        return ""
+    return (
+        ' Si sabes qué tests ejecuta, decláralo en lictor.json con `"executes": [rutas]` en '
+        "ese control."
+    )
 
 
 def _told(
@@ -653,13 +712,15 @@ def blind_spots_record(spots: BlindSpots | None) -> dict[str, object] | None:
     """What `run.started` keeps of the blind spots: None when they weren't looked at."""
     if spots is None:
         return None
-    return {
+    record: dict[str, object] = {
         "skipped": spots.skipped,
         "spots": [{"kind": s.kind, "paths": list(s.paths)} for s in spots.spots],
         "lines": list(spots.lines),
         "accepted": spots.accepted,
         "accepted_ci": spots.accepted_ci,
     }
+    # Only with something declared: without `executes`, the journal is the one of before.
+    return {**record, "declared": list(spots.declared)} if spots.declared else record
 
 
 def blind_spot_lines(record: object) -> list[str] | None:
@@ -673,3 +734,13 @@ def blind_spot_lines(record: object) -> list[str] | None:
     if not isinstance(lines, list):
         return None
     return [line for line in lines if isinstance(line, str)]
+
+
+def declared_lines(record: object) -> list[str]:
+    """What a recorded blind spots told `lictor.json` declares (0.38.2); none before it."""
+    if not isinstance(record, Mapping):
+        return []
+    declared = record.get("declared")
+    if not isinstance(declared, list):
+        return []
+    return [line for line in declared if isinstance(line, str)]

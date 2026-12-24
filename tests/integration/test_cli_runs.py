@@ -781,6 +781,32 @@ def test_register_registers_what_the_interface_proved_without_asking(
     assert "IVA-001" not in message
 
 
+def test_register_reads_the_delegation_once_before_what_is_proved_moves_head(
+    project: Path, probed: list[ProbedTest], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P3 of 0.38.2 and the inverse of mutant 7: the commit `register` reads, and names, is HEAD
+    before the commit of what the interface proved."""
+    probed.append(ProbedTest("IVA-002", "proved", "proved", "test_iva_002"))
+    (project / "features" / "iva.feature").write_text(
+        FEATURE + "  @IVA-002\n  Scenario: Reducido\n    Given un importe de 100\n", "utf-8"
+    )
+    (project / "lictor.json").write_text(
+        json.dumps({**CONFIG, "assertion": {"unattended": True}}), encoding="utf-8"
+    )
+    git(project, "commit", "-qam", "feat: IVA-002, afirmar sin terminal")
+    allowing = git(project, "rev-parse", "HEAD")
+    _answered(monkeypatch, None)
+
+    result = _register(project, "IVA-001", "IVA-002", "--yes")
+
+    assert result.exit_code == 0, result.output
+    proved = git(project, "rev-parse", "HEAD^")
+    assert git(project, "rev-parse", "HEAD~2") == allowing
+    assert proved != allowing
+    assert f"lo permite `lictor.json` del commit `{allowing[:12]}`." in result.stdout
+    assert "Lictor-Asserted-Via: unattended" in git(project, "log", "-1", "--format=%B")
+
+
 @pytest.mark.usefixtures("probed")
 def test_register_at_a_terminal_registers_only_on_yes(
     project: Path, monkeypatch: pytest.MonkeyPatch
@@ -854,16 +880,16 @@ def probe(self, request):
     return AssertionProbe(self.vcs.get_head_sha(), {"IVA-001": found})
 
 AssertScenarios.probe = probe
-cli.app(["register", "IVA-001", "--cwd", sys.argv[1]])
+cli.app(["register", "IVA-001", "--cwd", sys.argv[1], *sys.argv[2:]])
 """
 
 
-def _register_process(project: Path, stdin: int) -> subprocess.CompletedProcess[str]:
+def _register_process(project: Path, stdin: int, *args: str) -> subprocess.CompletedProcess[str]:
     # The verification environment doesn't install Lictor: the process imports it from where
     # this one does.
     source = str(Path(cli.__file__).resolve().parents[1])
     return subprocess.run(
-        [sys.executable, "-c", _REGISTER_PROCESS, str(project)],
+        [sys.executable, "-c", _REGISTER_PROCESS, str(project), *args],
         env={**os.environ, "PYTHONPATH": source},
         stdin=stdin,
         capture_output=True,
@@ -900,6 +926,41 @@ def test_register_asserts_only_answered_at_a_real_terminal(project: Path) -> Non
     message = git(project, "log", "-1", "--format=%B")
     assert "Lictor-Asserted-Via: terminal" in message
     assert "Lictor-Asserted-By: Test User <test@example.com>" in message
+
+
+def test_register_without_a_terminal_asserts_only_where_heads_commit_allows_it(
+    project: Path,
+) -> None:
+    """0.38.2 (P7-B), end to end, no pseudo-terminal: `register --yes` exits 10 and writes
+    nothing until HEAD's `lictor.json` allows it; then it asserts, marked `unattended`, and
+    nobody is asked."""
+    head = git(project, "rev-parse", "HEAD")
+
+    refused = _register_process(project, subprocess.DEVNULL, "--yes")
+
+    assert refused.returncode == 10, refused.stderr
+    assert f"Error: {YES_REFUSED}" in refused.stderr
+    assert git(project, "rev-parse", "HEAD") == head
+
+    (project / "lictor.json").write_text(
+        json.dumps({**CONFIG, "assertion": {"unattended": True}}), encoding="utf-8"
+    )
+    git(project, "commit", "-q", "-am", "chore: afirmar sin terminal")
+    allowing = git(project, "rev-parse", "HEAD")
+
+    answered = _register_process(project, subprocess.DEVNULL, "--yes")
+
+    assert answered.returncode == 0, answered.stderr
+    assert "¿Lo afirmas?" not in answered.stderr
+    assert git(project, "rev-parse", "HEAD^") == allowing
+    message = git(project, "log", "-1", "--format=%B")
+    assert message.startswith("test(IVA-001): afirmado sin terminal\n")
+    assert "Lictor-Asserted-Via: unattended" in message
+    assert "Lictor-Asserted-By: Test User <test@example.com>" in message
+    assert (
+        "como afirmados sin terminal, con tu identidad de git; lo permite `lictor.json` del "
+        f"commit `{allowing[:12]}`."
+    ) in answered.stdout
 
 
 def test_a_run_can_be_resumed_while_its_checkpoint_has_not_finished(tmp_path: Path) -> None:

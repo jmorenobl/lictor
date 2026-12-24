@@ -8,6 +8,7 @@ from lictor.domain.errors import AmbiguousMappingError, DriverError, ExitCode
 from lictor.domain.model import (
     AgentSignal,
     AgentStatus,
+    CoverageScore,
     MutationScore,
     PreconditionProblem,
     ScenarioId,
@@ -45,8 +46,10 @@ from lictor.domain.rules import (
     condense_error,
     control_path_status,
     count_agent_failures,
+    coverage_score,
     describe_score,
     describe_suppressions,
+    driver_value,
     error_for_agent,
     forbidden_paths,
     guarded_quarantine_note,
@@ -71,6 +74,7 @@ from lictor.domain.rules import (
     pause_reason,
     person_only_reason,
     person_stop_reason,
+    plugin_skip_reason,
     precondition_exit_code,
     present_scenarios,
     project_unstarted,
@@ -90,6 +94,7 @@ from lictor.domain.rules import (
     runs_to_prune,
     same_as_red_text,
     same_error_groups,
+    score_from_record,
     score_meets,
     sealed_driver_cases,
     sealed_driver_reason,
@@ -2902,3 +2907,229 @@ def test_a_failure_of_the_runs_end_turns_only_the_0_into_20(
     assert blocked[0] == code
     assert blocked[1] == passed[1]
     assert passed[0] == (0 if code == 20 else code)
+
+
+def test_a_scenario_id_with_punctuation_at_its_ends_is_matched_without_it() -> None:
+    case = TestCaseResult(name="test_iva_001")
+
+    assert map_test_cases_to_scenarios([case], ["IVA-001."]) == {"IVA-001.": case}
+    with pytest.raises(DriverError) as missing:
+        map_test_cases_to_scenarios([TestCaseResult(name="test_x")], ["IVA-001."])
+    assert str(missing.value) == (
+        "No se encontró caso de test para el escenario 'IVA-001.': el nombre del test debe "
+        "contener 'iva_001'"
+    )
+
+
+@pytest.mark.parametrize(
+    ("cases", "told"),
+    [
+        (
+            [_linked("test_iva_001"), _linked("test_iva_002")],
+            "2 tests llevan el ID de un escenario en el nombre, pero no ejecutan ningún escenario "
+            "del Gherkin; enlaza cada uno con su escenario: test_iva_001 (IVA-001), test_iva_002 "
+            "(IVA-002)",
+        ),
+        (
+            [_linked("t1", "IVA-001 IVA-002"), _linked("t2", "IVA-001 IVA-002")],
+            "2 tests ejecutan varios escenarios: t1 (IVA-001, IVA-002), t2 (IVA-001, IVA-002)",
+        ),
+        (
+            [_linked("test_iva_001", "IVA-002"), _linked("test_iva_002", "IVA-001")],
+            "2 tests llevan en el nombre el ID de un escenario y ejecutan otro: test_iva_001 "
+            "(nombre IVA-001, ejecuta IVA-002), test_iva_002 (nombre IVA-002, ejecuta IVA-001)",
+        ),
+    ],
+)
+def test_tests_with_the_same_link_problem_are_listed_with_what_each_one_does(
+    cases: list[TestCaseResult], told: str
+) -> None:
+    with pytest.raises(DriverError) as raised:
+        map_test_cases_to_scenarios(cases, IDS, link="scenario", files=FILES)
+
+    assert str(raised.value) == told
+
+
+def test_undefined_steps_name_every_folder_of_the_driver() -> None:
+    case = _undefined('["Cuando", 47, "a"]', '["Entonces", 48, "b"]')
+    oracle = RedOracle(red_kinds=("not_implemented",), driver=("tests/a", "tests/b"))
+
+    verdict = judge_red({"G": case}, {"G": "new"}, oracle, driver_fresh=True)
+
+    assert verdict.problems[0].endswith(": defínelos en tests/a, tests/b")
+
+
+def test_breaking_a_test_left_to_assert_is_told_in_full() -> None:
+    assert guarded_regression("IVA-003") == (
+        "Regresión: el test de IVA-003, que el código ya cumplía, deja de pasar (espera que una "
+        "persona lo afirme: no es un verde, pero no lo rompas)"
+    )
+
+
+def _alike(name: str) -> TestCaseResult:
+    return TestCaseResult(
+        name,
+        status="error",
+        message="collection failure",
+        details="Traceback\n  x\nE   PackageNotFoundError: agentix\n",
+    )
+
+
+def _lone(name: str, lines: int = 30) -> TestCaseResult:
+    details = "\n".join([f"linea {i} de {name}" for i in range(lines)] + ["E   assert 1 == 2"])
+    return TestCaseResult(name, status="failure", message=f"fallo de {name}", details=details)
+
+
+_GROUP = "\n  Mensaje: collection failure\n  Causa: E   PackageNotFoundError: agentix"
+
+
+@pytest.mark.parametrize(
+    ("cases", "max_chars", "condensed"),
+    [
+        (
+            [_alike(f"tests.unit.test_mod_{i}") for i in range(8)],
+            293,
+            "Falló unit\n\nmotivo del fallo\n\n- 8 casos con el mismo error: "
+            "tests.unit.test_mod_0, tests.unit.test_mod_1, tests.unit.test_mod_2, "
+            "tests.unit.test_mod_3 y 4 más" + _GROUP,
+        ),
+        (
+            [_alike(f"tests.unit.test_mod_{i}") for i in range(12)],
+            271,
+            "Falló unit\n\nmotivo del fallo\n\n- 12 casos con el mismo error: "
+            "tests.unit.test_mod_0, tests.unit.test_mod_1, tests.unit.test_mod_2 y 9 más" + _GROUP,
+        ),
+        (
+            [*(_alike(f"tests.unit.test_mod_{i}") for i in range(5)), _lone("test_solo")],
+            316,
+            "Falló unit\n\nmotivo del fallo\n\n- 5 casos con el mismo error: "
+            "tests.unit.test_mod_0, tests.unit.test_mod_1, tests.unit.test_mod_2, "
+            "tests.unit.test_mod_3, "
+            "tests.unit.test_mod_4" + _GROUP + "\n\n… y 1 casos fallidos más",
+        ),
+        (
+            [_lone("test_a", 40)],
+            123,
+            "Falló unit\n\nmotivo del fallo\n\n… y 1 casos fallidos más",
+        ),
+        (
+            [_lone("test_a", 40)],
+            134,
+            "Falló unit\n\nmotivo del fallo\n\n- test_a\n  Mensaje: fallo de test_a\n  […] ",
+        ),
+    ],
+)
+def test_condense_error_fills_its_room_to_the_character(
+    cases: list[TestCaseResult], max_chars: int, condensed: str
+) -> None:
+    assert condense_error("unit", "motivo del fallo", cases, max_chars=max_chars) == condensed
+
+
+def test_condense_error_shares_what_a_bounded_reason_leaves_among_the_cases() -> None:
+    cases = [_lone("test_a"), _lone("test_b"), _lone("test_c")]
+
+    condensed = condense_error("unit", "m" * 300, cases, max_chars=489, bounded=True)
+
+    assert condensed == (
+        f"Falló unit\n\n{'m' * 300}\n\n- test_a\n  Mensaje: fallo de test_a\n\n- test_b\n  "
+        "Mensaje: fallo de test_b\n \n\n- test_c\n  Mensaje: fallo de test_c\n "
+    )
+
+
+def test_condense_error_keeps_every_line_of_a_bounded_reason_and_4000_characters() -> None:
+    reason = "\n".join(f"línea {i}" for i in range(50))
+
+    assert condense_error("x", reason, bounded=True) == f"Falló x\n\n{reason}"
+    assert len(condense_error("x", "y" * 5000)) == 4000
+
+
+def test_a_run_that_ends_with_everything_green_says_only_that() -> None:
+    assert run_outcome({"IVA-001": "green", "IVA-002": "green"}, {}) == (
+        0,
+        "Ejecución completada: 2 escenarios en verde",
+    )
+
+
+def test_a_run_that_ends_with_held_scenarios_names_the_quarantines_too() -> None:
+    status = {"A-1": "quarantined", "B-1": "quarantined", "C-1": "pending"}
+
+    assert run_outcome(status, {"A-1": "x", "B-1": "y"}, {"C-1": "held"}) == (
+        11,
+        "Retenido por la persona: C-1. Un run nuevo lo implementará tal como está: corrige su "
+        ".feature antes. Escenarios en cuarentena: A-1, B-1. Detalle en .lictor/report.md",
+    )
+
+
+def test_a_run_whose_implementers_blame_the_driver_names_every_one() -> None:
+    status = {"A-1": "quarantined", "B-1": "quarantined"}
+
+    assert run_outcome(status, {"A-1": DECLARED_DRIVER, "B-1": DECLARED_DRIVER}) == (
+        30,
+        "Escenarios en cuarentena: A-1, B-1. El agente dice que el driver sellado le impide "
+        "cumplir A-1, B-1: integra la rama del run, corrige el driver en el checkout sin tocar el "
+        "escenario y lanza `lictor run --new`. Detalle en .lictor/report.md",
+    )
+
+
+def test_a_missing_plugin_says_only_a_person_adds_it() -> None:
+    assert plugin_skip_reason("pytest_cov.plugin") == (
+        "El entorno de verificación no tiene el plugin pytest_cov.plugin: es una dependencia de "
+        "desarrollo que solo puede añadir una persona"
+    )
+
+
+def test_the_driver_variable_joins_its_paths_with_colons() -> None:
+    assert driver_value(["tests/acc", "tests/b"]) == "tests/acc:tests/b"
+
+
+@pytest.mark.parametrize(
+    ("hint", "suppressions", "patterns", "named"),
+    [
+        ("usa # NOQA", [], [r"#\s*noqa"], r"`#\s*noqa`"),
+        (
+            "a # noqa  # type: ignore",
+            ["# noqa"],
+            [r"#\s*type:\s*ignore"],
+            r"`# noqa`, `#\s*type:\s*ignore`",
+        ),
+        ("pragma# noqa", ["# noqa"], ["pragma"], "`# noqa`, `pragma`"),
+        ("# noqapragma", ["# noqa"], ["pragma"], "`# noqa`, `pragma`"),
+    ],
+)
+def test_guidance_names_a_pattern_wherever_no_literal_covers_its_match(
+    hint: str, suppressions: list[str], patterns: list[str], named: str
+) -> None:
+    (found,) = guidance_conflicts({"hints": hint}, suppressions, patterns)
+
+    assert f"({named}):" in found
+
+
+def test_a_suppression_is_keyed_from_its_first_place_in_the_line_whatever_its_case() -> None:
+    added = ["x = 1  # noqa: E1  # noqa: E2"]
+
+    assert suppressions_not_moved(added, ["x = 1  # noqa: E2"], ["# noqa"], []) == [
+        "# noqa: E1 # noqa: E2"
+    ]
+    assert suppressions_not_moved(["x = 1  # NOQA"], [], [], [r"#\s*noqa"]) == ["# NOQA"]
+
+
+def test_a_protected_path_equal_to_a_writable_one_is_no_carve_out() -> None:
+    assert carved_out(("genX",), ("genX",)) == ()
+
+
+def test_a_coverage_score_counts_what_its_totals_dont_name_as_zero() -> None:
+    assert coverage_score({"num_statements": 10}) == CoverageScore(0, 10, 0, 0, 0.0)
+    assert coverage_score({"covered_lines": 0, "num_statements": 1}).percent == 0.0
+
+
+def test_a_recorded_score_reads_back_without_its_kind() -> None:
+    score = coverage_score({"covered_lines": 3, "num_statements": 4})
+    record = {"kind": "coverage", **vars(score)}
+
+    assert score_from_record(record) == score
+
+
+def test_the_proved_commit_may_name_exactly_what_was_left_to_assert() -> None:
+    left = CheckpointNames(to_assert=("B",))
+    assert _baseline(pending_node="assert_scenarios", trailers=_PROVED, names=left) is True
+    assert _baseline(pending_node="implement", trailers=_PROVED, names=left) is False

@@ -645,3 +645,105 @@ def test_without_the_variable_every_mark_fails_for_that_even_one_features_doesnt
     assert [case.overdue for case in found.cases] == [
         "saltó cuando ya le tocaba: espera a MAX-002, y sin LICTOR_DUE todo test tiene que correr"
     ]
+
+
+def test_a_due_list_too_large_says_how_big_it_is_and_what_to_do() -> None:
+    over = ["A-" + "1" * (DUE_MAX_BYTES - 1)]
+
+    assert due_size_problem(over) == (
+        f"Los ID de los escenarios ocupan {DUE_MAX_BYTES + 1} bytes y LICTOR_DUE, que los lleva a "
+        f"cada control, admite {DUE_MAX_BYTES}: el sistema no deja pasar una variable mayor. "
+        "Reparte los escenarios en proyectos más pequeños o acorta sus ID."
+    )
+
+
+def test_the_rules_keep_the_retired_scenarios_and_none_by_default() -> None:
+    assert WaitRules.of([], ["A-1"]).retired == frozenset()
+    assert WaitRules.of([], ["A-1"], ["OLD-1", "OLD-1"]).retired == frozenset({"OLD-1"})
+
+
+def test_the_reason_of_a_module_skip_keeps_an_id_that_ends_in_a_letter() -> None:
+    module = _skip("collection skipped", "('/c/x.py', 3, 'Skipped: lictor: espera a MAX-X')")
+
+    assert skip_reason(module) == "lictor: espera a MAX-X"
+
+
+def test_each_overdue_case_says_why_in_whole_sentences() -> None:
+    unset = WaitRules.of(None, ["MAX-002"])
+
+    assert overdue_why("MAX-002", unset) == (
+        "saltó cuando ya le tocaba: espera a MAX-002, y sin LICTOR_DUE todo test tiene que correr"
+    )
+    assert overdue_why("MAX-001", RULES) == (
+        "saltó cuando ya le tocaba: espera a MAX-001, que ya debe cumplirse, y tiene que correr. "
+        "Un test que espera salta solo si su escenario no está en LICTOR_DUE; este saltó sin "
+        "mirarla, y eso se arregla en el test, no en el código"
+    )
+    assert overdue_why("OLD-001", RULES) == (
+        "espera a OLD-001, que se retiró de features/: átalo a otro escenario o quítale el salto"
+    )
+
+
+def test_exactly_as_many_overdue_cases_as_are_kept_names_them_all_without_more() -> None:
+    cases = [_skip("lictor: espera a MAX-001", name=f"t{n}") for n in range(PERSON_CASES_KEPT)]
+
+    reason = overdue_reason(judge_person_tests(cases, RULES))
+
+    assert reason is not None
+    assert reason.splitlines()[0] == (
+        f"{PERSON_CASES_KEPT} casos de tests de la persona saltaron cuando no debían:"
+    )
+    assert len(reason.splitlines()) == PERSON_CASES_KEPT + 1
+    assert "más" not in reason
+
+
+def test_a_record_of_what_waits_skips_what_is_out_of_shape_and_reads_the_rest() -> None:
+    case = {"control": "unit", "classname": "tests.a", "name": "t"}
+
+    found = waits_from_record({"MAX-001": "x", 3: [case], "MAX-002": [case]})
+
+    assert found == (WaitingTest("MAX-002", "unit", "tests.a", "t"),)
+
+
+def test_the_end_of_a_run_skips_a_green_scenario_and_tells_the_ones_after_it() -> None:
+    waits = [
+        WaitingTest("MAX-001", "unit", "tests.a", "t"),
+        WaitingTest("MAX-002", "unit", "tests.b", "t"),
+    ]
+
+    lines = waiting_at_end({"MAX-001": "green", "MAX-002": "pending"}, waits)
+
+    assert lines == ["MAX-002 no está en verde, y lo esperan tests.b."]
+
+
+def test_a_quarantine_note_of_a_second_run_reads_whole() -> None:
+    assert unproved_note("MAX-002", HELD_AGAIN) == (
+        "El árbol ya cumplía la aceptación de MAX-002, pero la segunda pasada de los controles no "
+        "pudo probarlo (un test que lo espera volvió a saltar), así que no se dio por verde sin su "
+        "implementador; su intento no cambió nada. Mira los tests de la persona que lo esperan."
+    )
+    assert never_ran_note("MAX-002", ["tests.a"]) == (
+        "Los tests de la persona tests.a esperaban a MAX-002 y nunca habían corrido antes de este "
+        "escenario: pueden estar rotos por algo que no es la pieza."
+    )
+    assert never_ran_note("MAX-002", ["tests.a"], HELD_FAILED) == (
+        "Los tests de la persona tests.a esperaban a MAX-002 y antes de este escenario solo "
+        "habían corrido en la segunda pasada, donde fallaron: pueden estar rotos por algo que no "
+        "es la pieza."
+    )
+
+
+def test_the_record_of_a_case_with_the_mark_keeps_every_field_by_its_name() -> None:
+    judged = judge_person_tests([_skip("lictor: espera a MAX-001", name="due")], RULES)
+
+    cases = person_tests_record(judged)["cases"]
+
+    assert cases == [
+        {
+            "classname": "tests.architecture.test_x",
+            "name": "due",
+            "scenario": "MAX-001",
+            "reason": "lictor: espera a MAX-001",
+            "overdue": overdue_why("MAX-001", RULES),
+        }
+    ]

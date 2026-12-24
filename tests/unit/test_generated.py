@@ -149,3 +149,52 @@ def test_a_generator_is_granted_with_what_follows_it() -> None:
     assert granted == ("Read", "Bash(make test)", f"Bash({generator}:*)")
     assert generator_tools(granted, (generator,)) == granted
     assert generator_tools(tools, ()) == tools
+
+
+@pytest.mark.parametrize(
+    ("path", "patterns", "expected"),
+    [
+        ("/gen/a.py", ("gen",), True),
+        ("gen/fileX", ("gen/fileX",), True),
+        ("genX/a.py", ("genX",), True),
+    ],
+)
+def test_a_path_and_a_pattern_are_read_without_their_slashes(
+    path: str, patterns: tuple[str, ...], expected: bool
+) -> None:
+    assert is_generated(path, patterns) is expected
+
+
+def test_a_file_left_in_no_clone_keeps_no_runs() -> None:
+    models, views, one = "src/models.py", "src/vistas.py", "src/app/migrations/0001.py"
+    report = DuplicationReport(
+        40,
+        (CodeFile(models, 300, ((0, 60),)), CodeFile(views, 80, ()), CodeFile(one, 90, ((0, 60),))),
+        (Clone((_at(models, 0, 60), _at(one, 0, 60))),),
+    )
+
+    measured = without_generated(report, _MIGRATIONS)
+
+    assert measured.files == (CodeFile(models, 300, ()), CodeFile(views, 80, ()))
+
+
+@pytest.mark.parametrize(
+    ("patterns", "writable"),
+    [
+        (("gen",), ("gen",)),
+        (("/out/*",), ("out",)),
+        (("outX",), ("outX",)),
+        (("a/b/*",), ("a/b",)),
+    ],
+)
+def test_a_generated_path_is_judged_by_its_folders_before_the_first_wildcard(
+    patterns: tuple[str, ...], writable: tuple[str, ...]
+) -> None:
+    assert generated_problem(patterns, writable) is None
+
+
+def test_a_writable_path_with_a_wildcard_holds_no_generated_folder() -> None:
+    assert generated_problem(("gen/*/x",), ("gen/*",)) == (
+        "paths.generated incluye 'gen/*/x', que no está dentro de paths.writable: ningún agente "
+        "podría añadir un fichero ahí."
+    )

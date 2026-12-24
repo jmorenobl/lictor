@@ -9,15 +9,15 @@ of Lictor mustn't stop a project that is fine.
 import dataclasses
 import json
 import shlex
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from lictor.application.ports import CiReader, ReportReader, Vcs, VerificationCommands
 from lictor.application.run_files import save_output, verification_tree, write_text
 from lictor.domain.ci import CiStep, CiSteps
 from lictor.domain.reports import InvalidReport, MissingReport
-from lictor.domain.survey import SurveyReport
+from lictor.domain.survey import SurveyReport, declared_reach
 
 SURVEY_TIMEOUT_S = 120
 INPUT_NAME = "survey-in.json"
@@ -52,6 +52,9 @@ class StartSurvey:
     With `ci`, the steps of the project's CI are read from the same clone and handed to the
     survey too, which recognises them with the rules it uses for the controls (F76). `driver` is
     `paths.driver`, where the driver's tests go before any exists (F11 of the 0.34.0's review).
+    `declared` is what `lictor.json` says each control executes (`executes`, 0.38.2), laid over
+    what the survey read, so `survey.json` stays the survey's own and every reader of the report
+    (`doctor`, a run's start and its end, `check --base`) sees the same.
     """
 
     run: str
@@ -60,6 +63,7 @@ class StartSurvey:
     reader: ReportReader[SurveyReport]
     ci: CiReader | None = None
     driver: Sequence[str] = ()
+    declared: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     def execute(
         self,
@@ -103,4 +107,4 @@ class StartSurvey:
             return "el análisis no dejó informe"
         if isinstance(read, InvalidReport):
             return f"el informe del análisis no es válido: {read.reason}"
-        return dataclasses.replace(read, ci_unreadable=ci.unreadable)
+        return declared_reach(dataclasses.replace(read, ci_unreadable=ci.unreadable), self.declared)

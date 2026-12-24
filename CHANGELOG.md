@@ -19,8 +19,9 @@ prueba se responde en un terminal: `--yes` ya no afirma.
   retíralo antes de actualizar.
 - Sin `services` en `lictor.json` nada más cambia: ningún proceso, fichero ni evento nuevo.
 - **Afirmar pide un terminal:** `run --assert` y `register` preguntan en el terminal y solo
-  afirman con un «sí» escrito allí. Con `--yes`, o sin terminal en la entrada, salen con el código
-  10 y no escriben nada. Un agente que orquesta ya no puede afirmar por la persona: prepara la
+  afirman con un «sí» escrito allí. Donde la orden afirmaría, con `--yes`, o sin terminal en la
+  entrada, salen con el código 10 y no escriben nada; con `--no-assert`, o sin nada que afirmar,
+  `--yes` no hace nada. Un agente que orquesta ya no puede afirmar por la persona: prepara la
   orden y la persona la lanza.
 
 ### Añadido

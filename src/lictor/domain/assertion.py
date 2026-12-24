@@ -50,11 +50,19 @@ WAITED: Final = "waited"
 ProbeOutcome = Literal["proved", "unproved", "invalid", "failing", "no_test", "ambiguous", "waited"]
 Moment = Literal["pause", "register"]
 # How an assertion's answer reached Lictor, the only thing it knows of who gave it (0.38.1): someone
-# answered the question at a terminal. Lictor can't authenticate a person, and says no more.
-Via = Literal["terminal"]
-_VIAS: Final[tuple[Via, ...]] = ("terminal",)
-# What a command that would assert does before taking the answer: ask at a terminal, or refuse.
-Confirmation = Literal["ask", "refused_yes", "refused_no_terminal"]
+# answered the question at a terminal, or nobody did, where the run's commit allows it (0.38.2).
+# Lictor can't authenticate a person, and says no more.
+Via = Literal["terminal", "unattended"]
+_VIAS: Final[tuple[Via, ...]] = ("terminal", "unattended")
+# The ways an answer counts without a delegation: only at a terminal.
+ANSWERED: Final[tuple[Via, ...]] = ("terminal",)
+# What a command that would assert does before taking the answer: ask at a terminal, assert
+# without asking where the commit allows it (0.38.2), or refuse.
+Confirmation = Literal["ask", "unattended", "refused_yes", "refused_no_terminal"]
+# Whether an assertion without a terminal counts here (0.38.2, ADR-0025): `lictor.json` of the
+# commit allows it (`allowed`); the tree says so and the commit the run started from doesn't
+# (`not_counted`); a commit the run didn't start from says so (`later`); or nothing says so.
+DelegationKind = Literal["none", "allowed", "not_counted", "later"]
 # What a resume does with `--assert` or `--no-assert`, as `decision_verdict` does with
 # `--conflict`: ask (11), apply, go on, or refuse with 10 writing nothing.
 AssertionVerdict = Literal["ask", "apply", "go_on", "conflict_pause", "not_waiting", "not_yet"]
@@ -311,12 +319,13 @@ class AssertionDecision:
         """The same decision, answered the way `via` says."""
         return replace(self, via=via)
 
-    def against(self, waiting: Sequence[str]) -> "AssertionDecision | None":
+    def against(self, waiting: Sequence[str], vias: Sequence[Via]) -> "AssertionDecision | None":
         """The decision over what waits: every other one declined; None if it names another, or
-        asserts something without saying with whose identity and how it was answered."""
+        asserts something without saying with whose identity, or answered in a way that doesn't
+        count here (`vias`: without a terminal only where the run's commit allows it, 0.38.2)."""
         if not set(self.asserted) <= set(waiting):
             return None
-        if self.asserted and not (self.by and self.via):
+        if self.asserted and not (self.by and self.via in vias):
             return None
         declined = tuple(sid for sid in waiting if sid not in self.asserted)
         return AssertionDecision(self.asserted, declined, self.by, self.via)
@@ -337,10 +346,10 @@ class AssertionDecision:
             return None
         return AssertionDecision(asserted, declined, by, how)
 
-    def asserter(self) -> "Asserter | None":
-        """With whose identity and how it was answered; None for a decision that asserts nothing
-        or says nothing of how."""
-        if self.via == "" or not self.asserted:
+    def asserter(self, vias: Sequence[Via]) -> "Asserter | None":
+        """With whose identity and how it was answered; None for a decision that asserts nothing,
+        says nothing of how, or was answered in a way that doesn't count here (0.38.2)."""
+        if not self.via or self.via not in vias or not self.asserted:
             return None
         return Asserter(self.by, self.via)
 
@@ -357,7 +366,10 @@ class Asserter:
         return _SUBJECT_VIA[self.via]
 
 
-_SUBJECT_VIA: Final[Mapping[Via, str]] = {"terminal": "afirmado en un terminal"}
+_SUBJECT_VIA: Final[Mapping[Via, str]] = {
+    "terminal": "afirmado en un terminal",
+    "unattended": "afirmado sin terminal",
+}
 
 
 # What a green asserted before 0.38.1 says: `Lictor-Asserted-By` and no `Lictor-Asserted-Via`.
@@ -368,8 +380,9 @@ def asserted_how(by: object, via: object) -> str:
     """How a green was asserted, as far as Lictor knows: how the answer arrived and with whose
     git identity, never who gave it (0.38.1). Without `via`, only the identity."""
     who = f"con la identidad {by}" if by else "sin identidad"
-    if via == "terminal":
-        return f"afirmado en un terminal, {who}"
+    how = _via(via)
+    if how:
+        return f"{_SUBJECT_VIA[how]}, {who}"
     return f"afirmado {who}"
 
 
@@ -380,14 +393,105 @@ def how_note(via: object) -> str:
     return "" if via in _VIAS else f"; {NO_VIA_NOTE}"
 
 
-def confirmation(*, terminal: bool, yes: bool) -> Confirmation:
-    """Whether an assertion is asked at a terminal or refused (0.38.1, ADR-0025).
+@dataclass(frozen=True)
+class Delegation:
+    """Whether an assertion without a terminal counts here, and the commit that says why
+    (0.38.2): the one whose `lictor.json` allows it, or, when it doesn't count, the run's start
+    (`not_counted`) or the commit the run didn't start from (`later`)."""
 
-    `yes`, the option that once confirmed without asking, no longer asserts, with a terminal or
-    without one: an assertion is the answer to a question someone saw. Without a terminal there
-    is no one to ask."""
+    kind: DelegationKind = "none"
+    sha: str = ""
+
+    @property
+    def allowed(self) -> bool:
+        return self.kind == "allowed"
+
+    def vias(self) -> tuple[Via, ...]:
+        """The ways an answer counts: without a terminal too, only where the commit allows it."""
+        return _VIAS if self.allowed else ANSWERED
+
+
+NO_DELEGATION: Final = Delegation()
+
+
+def unattended_start(raw: object) -> str:
+    """The commit the run started from, when `run.started` says its `lictor.json` allows an
+    assertion without a terminal (0.38.2); "" when it doesn't say so."""
+    if not isinstance(raw, Mapping) or raw.get("unattended") is not True:
+        return ""
+    commit = raw.get("commit")
+    return commit if isinstance(commit, str) else ""
+
+
+def unattended_line(start: str) -> str:
+    """What the run's start, its report and `status` say of a start that allows an assertion
+    without a terminal, beside the level of proof (0.38.2)."""
+    return (
+        f"Este run salió de `{start[:12]}`, cuyo `lictor.json` permite afirmar sin terminal: lo "
+        "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta; esos "
+        "verdes quedan marcados «afirmados sin terminal»."
+    )
+
+
+# What the report says after the greens asserted without a terminal (0.38.2).
+UNATTENDED_NOTE: Final = (
+    "- *Un verde «afirmado sin terminal» no lo respondió nadie: vale lo que valga la delegación "
+    "que la persona escribió en `lictor.json`, no una prueba de Lictor.*"
+)
+
+
+# What `doctor` says of a `lictor.json` that allows an assertion without a terminal (0.38.2). It
+# names no option: the pause and the refusal without a terminal say the command where it works.
+UNATTENDED_CHECK: Final = "Afirmación sin terminal"
+
+
+def unattended_check(*, at_head: bool, in_tree: bool) -> str | None:
+    """What `doctor` tells of an assertion without a terminal: HEAD's `lictor.json` allows it,
+    or only the tree's says so and it doesn't count; None when neither says so."""
+    if at_head:
+        return (
+            "`lictor.json` de HEAD permite afirmar sin terminal; esos verdes quedan marcados "
+            "«afirmados sin terminal»."
+        )
+    if in_tree:
+        return (
+            "`lictor.json` de este árbol permite afirmar sin terminal, y el de HEAD no: no cuenta "
+            "hasta que esté en un commit de la persona. Si eres un agente, no lo escribas ni lo "
+            "commitees."
+        )
+    return None
+
+
+def allows_nothing(rev: str) -> bool:
+    """What reads no commit: no assertion without a terminal anywhere (0.38.2)."""
+    return False
+
+
+def delegation(start: str, *, at_start: bool, in_tree: bool = False, later: str = "") -> Delegation:
+    """Whether the commit an assertion is read from allows one without a terminal (0.38.2).
+
+    Only a commit counts: `start` is the commit the run started from, or `register`'s HEAD, and
+    `at_start` whether its `lictor.json` allows it. Neither the tree (`in_tree`) nor a commit the
+    run didn't start from (`later`, its SHA) allows anything: they are only named. Without a
+    commit to read, nothing is said."""
+    if not start:
+        return NO_DELEGATION
+    if at_start:
+        return Delegation("allowed", start)
+    if later:
+        return Delegation("later", later)
+    return Delegation("not_counted", start) if in_tree else NO_DELEGATION
+
+
+def confirmation(*, terminal: bool, yes: bool, unattended: bool) -> Confirmation:
+    """Whether an assertion is asked at a terminal, taken without asking, or refused (0.38.1,
+    0.38.2, ADR-0025).
+
+    The key allows; the option asks: only `yes` where the commit allows it (`unattended`)
+    asserts without a question, with a terminal or without one. `yes` elsewhere no longer
+    asserts. Without a terminal there is no one to ask."""
     if yes:
-        return "refused_yes"
+        return "unattended" if unattended else "refused_yes"
     return "ask" if terminal else "refused_no_terminal"
 
 
@@ -401,11 +505,53 @@ NO_TERMINAL_REFUSED: Final = (
     "entrada. Lanza la misma orden en tu terminal. Si eres un agente, no afirmes: díselo a la "
     "persona y espera."
 )
+# The only other Lictor text that names the option: where the run's commit allows it (0.38.2).
+UNATTENDED_YES: Final = (
+    "con `--yes` en la misma orden se afirma sin pregunta, y esos verdes quedan marcados "
+    "«afirmados sin terminal» (`Lictor-Asserted-Via: unattended`), nunca como respondidos en un "
+    "terminal."
+)
+# What an assertion's pause and its refusal say to an agent where the commit allows it.
+DELEGATED_AGENT_NOTE: Final = (
+    "Si eres un agente: afirma solo si la persona te lo delegó a ti; si no, o si no lo sabes, no "
+    "afirmes: enséñale esto y espera. Antes de afirmar comprueba cada test: cambia lo que espera, "
+    "míralo fallar y déjalo como estaba, sin ningún cambio en el árbol."
+)
 
 
-def confirmation_refusal(kind: Confirmation) -> str:
-    """Why an assertion was refused, and what to do: never a way around the question."""
-    return YES_REFUSED if kind == "refused_yes" else NO_TERMINAL_REFUSED
+def confirmation_refusal(kind: Confirmation, delegation: Delegation = NO_DELEGATION) -> str:
+    """Why an assertion was refused, and what to do: never a way around the question, except
+    the one the run's commit allows (0.38.2)."""
+    if kind == "refused_yes":
+        return f"{YES_REFUSED}{_uncounted(delegation)}"
+    if delegation.allowed:
+        return (
+            "Una afirmación la responde una persona en un terminal, y esta orden no tiene uno en "
+            f"la entrada. `lictor.json` del commit `{delegation.sha[:12]}` permite afirmar sin "
+            f"terminal: {UNATTENDED_YES} {DELEGATED_AGENT_NOTE}"
+        )
+    return f"{NO_TERMINAL_REFUSED}{_uncounted(delegation)}"
+
+
+def _uncounted(delegation: Delegation) -> str:
+    """The sentence that names a delegation that doesn't count here, after a space; "" else.
+
+    It never says to write the key or to commit it: allowing it is the person's (O3)."""
+    sha = delegation.sha[:12]
+    if delegation.kind == "not_counted":
+        return (
+            f" `lictor.json` de este árbol permite afirmar sin terminal, pero el commit del que "
+            f"salió este run (`{sha}`) no: en este run no cuenta. Permitirlo es de la persona, y "
+            "cuenta en un run que salga de un commit suyo que lo diga. Si eres un agente, no lo "
+            "escribas ni lo commitees."
+        )
+    if delegation.kind == "later":
+        return (
+            f" `lictor.json` en `{sha}` permite afirmar sin terminal, pero este run no salió de "
+            "ese commit: aquí no cuenta. Responde en un terminal, o empieza otro run desde ese "
+            "commit."
+        )
+    return ""
 
 
 def _via(raw: object) -> Via | Literal[""] | None:
@@ -430,17 +576,21 @@ def decided_record(
 
 
 def last_asserted(
-    decided: Iterable[Mapping[str, object]], head: str, waiting: Sequence[str]
+    decided: Iterable[Mapping[str, object]],
+    head: str,
+    waiting: Sequence[str],
+    vias: Sequence[Via],
 ) -> AssertionDecision | None:
     """The last decision the journal recorded on this pause, matched by HEAD and what waited.
 
     Only one `against` accepts counts: a decision that asserts without saying how (0.38.0's) is
-    no decision, and the pause asks as if there were none (review of P7-A, C3)."""
+    no decision, and the pause asks as if there were none (review of P7-A, C3); nor is one
+    without a terminal where the run's commit doesn't allow it (0.38.2)."""
     found: AssertionDecision | None = None
     for data in decided:
         decision = AssertionDecision.of(data)
         answers = data.get("head") == head and data.get("waiting") == sorted(waiting)
-        if decision is not None and answers and decision.against(waiting) is not None:
+        if decision is not None and answers and decision.against(waiting, vias) is not None:
             found = decision
     return found
 
@@ -576,12 +726,15 @@ def pause_text(
     name: str | None,
     report: str,
     unfinished: Mapping[str, Sequence[str]] | None = None,
+    delegation: Delegation = NO_DELEGATION,
 ) -> str:
     """What the assertion's pause says: what a person asserts, and the two ways on.
 
     Each line is what the person would assert, never a fact (N8). `unfinished` names what the
     run leaves undone besides, by why («en cuarentena», «retenidos»): the answer doesn't change
-    them, and the run ends by them after it (N7).
+    them, and the run ends by them after it (N7). Where the run's commit allows an assertion
+    without a terminal, it says so, with the command and the mark it leaves (0.38.2); without
+    that, the text is 0.38.1's.
     """
     ids = [test.sid for test in waiting]
     branch = f" --branch {name}" if name else ""
@@ -589,15 +742,24 @@ def pause_text(
         f"- {test.sid}: afirmarías que {assertion_text(test.sid, test.test, test.kind)}."
         for test in waiting
     )
+    allowed = delegation.allowed
+    who = (
+        f"o quien ella delegó: `lictor.json` en `{delegation.sha[:12]}` permite afirmar sin "
+        "terminal"
+        if allowed
+        else "nunca el agente que orquesta"
+    )
+    ways = f"; {UNATTENDED_YES} O deja " if allowed else ", o deja "
+    note = DELEGATED_AGENT_NOTE if allowed else f"{AGENT_NOTE}{_uncounted(delegation)}"
     return (
         f"Ejecución pausada al final, {_besides(unfinished or {})}: Lictor no pudo probar que "
         f"{_plural(ids, 'el test de', 'los tests de')} {', '.join(ids)} "
-        f"{_plural(ids, 'compruebe', 'comprueben')} el resultado, y lo decide una persona, nunca "
-        f"el agente que orquesta.\n{each}\n"
+        f"{_plural(ids, 'compruebe', 'comprueben')} el resultado, y lo decide una persona, "
+        f"{who}.\n{each}\n"
         f"La persona afirma en su terminal con `lictor run{branch} --assert {','.join(ids)}`, "
-        "y responde a la pregunta, o deja "
+        f"y responde a la pregunta{ways}"
         f"{_plural(ids, 'el escenario pendiente', 'los escenarios pendientes')} con "
-        f"`lictor run{branch} --no-assert`. {AGENT_NOTE} Detalle en {report}"
+        f"`lictor run{branch} --no-assert`. {note} Detalle en {report}"
     )
 
 

@@ -510,3 +510,114 @@ def test_a_placeholder_out_of_place_says_why_by_what_the_profile_resolves() -> N
         "aceptación, en paths (writable, protected, generated), en code_paths, en hints y en el "
         "texto de scoped_hints"
     )
+
+
+# What the mutation found unsaid (0.38.2): each message whole, and the edges of the walk.
+
+
+def test_a_table_without_members_names_none() -> None:
+    assert workspace_table({}, WHERE) == WorkspaceTable(())
+    assert workspace_table({"exclude": ["x"]}, WHERE) == WorkspaceTable((), ("x",))
+
+
+def test_a_pattern_outside_the_project_is_told_where_it_was_written() -> None:
+    with pytest.raises(ConfigError) as refused:
+        workspace_table({"members": ["../other"]}, WHERE)
+
+    assert str(refused.value) == (
+        f"{WHERE}.members: '../other' sale del proyecto, y Lictor solo verifica lo que hay en él"
+    )
+
+
+def test_the_project_owns_its_root_and_each_member_its_own() -> None:
+    project = WorkspaceRoot(file="pyproject.toml", root="src", is_project=True, has_src=True)
+
+    sources = _resolve(("cli",), [_member("cli")], project=project)
+
+    assert sources.roots == (Root("src", PROJECT_OWNER), Root("cli/src", "cli"))
+
+
+def test_each_refusal_of_the_workspace_reads_whole() -> None:
+    nested = Candidate(path="cli", has_file=True, has_src=True, has_workspace=True)
+    build = Candidate(path="build", has_file=False, has_files=True)
+    refused = []
+    for members, candidates in (
+        (("cli",), [nested]),
+        (("*",), [build]),
+        (("*",), [_member("mi cli")]),
+        (("docs",), [_member("docs", src=False)]),
+    ):
+        with pytest.raises(ConfigError) as error:
+            _resolve(members, candidates)
+        refused.append(str(error.value))
+
+    assert refused == [
+        "cli declara un workspace propio dentro del de pyproject.toml, y los workspaces anidados "
+        "no se admiten: quita su tabla, o sácalo de members",
+        "build casa con members de pyproject.toml y tiene ficheros, pero no pyproject.toml: el "
+        "gestor del workspace lo rechaza. Añádele uno, o sácalo con exclude",
+        "La raíz 'mi cli/src' del workspace de pyproject.toml tiene caracteres que Lictor no puede "
+        "escribir sin comillas en una orden: usa solo letras, cifras, '.', '_', '-' y '/'",
+        "Ningún miembro del workspace de pyproject.toml tiene código en src/, así que no hay nada "
+        "que verificar: confirma el primer fichero del paquete de un miembro "
+        "(<miembro>/src/<paquete>/__init__.py)",
+    ]
+
+
+def test_a_workspace_file_in_a_folder_is_named_by_its_file_alone() -> None:
+    deep = WorkspaceRoot(file="a/b/pyproject.toml", root="src", is_project=False, has_src=False)
+    build = Candidate(path="build", has_file=False, has_files=True)
+
+    with pytest.raises(ConfigError, match=r"tiene ficheros, pero no pyproject\.toml: el gestor"):
+        _resolve(("*",), [build], project=deep)
+
+
+def test_a_hidden_folder_is_told_by_its_last_name() -> None:
+    hidden = Candidate(path="packages/x/.cache", has_file=False, has_files=True)
+
+    sources = _resolve(("packages/*/*",), [hidden, _member("packages/x/a")])
+
+    assert sources.paths == ("packages/x/a/src",)
+
+
+def test_a_path_without_the_placeholder_stays_even_without_roots() -> None:
+    assert expand_paths(["tests", "{source}/x"], []) == ["tests"]
+
+
+@pytest.mark.parametrize("root_requires", [["requests", "encina-cli"], ["encina-cli", "requests"]])
+def test_a_requirement_that_is_no_member_is_passed_over(root_requires: list[str]) -> None:
+    members = (Member("cli", "encina-cli"),)
+
+    assert unreached_members(root_requires, members) == ()
+
+
+def test_two_roots_with_one_module_are_told_whole() -> None:
+    facts = _facts(modules={"cli/src": (TopModule("acme"),), "portal/src": (TopModule("acme"),)})
+
+    assert sources_check(facts)[2] == (
+        "acme está en varias raíces (cli/src, portal/src): en el path, la primera esconde a las "
+        "demás. Cambia el nombre de uno, o hazlo un paquete de espacio de nombres (sin "
+        "__init__.py) en todas",
+    )
+
+
+def test_a_project_root_without_src_is_warned_of_whole() -> None:
+    sources = Sources(roots=(Root("cli/src", "cli"),), without_root=(PROJECT_OWNER,))
+
+    _, warnings, _ = sources_check(SourcesFacts(sources, {}))
+
+    assert warnings == (
+        "La raíz es un proyecto sin código en src/: no tiene raíz hasta que lo tenga.",
+    )
+
+
+@pytest.mark.timeout(10)
+def test_a_cycle_of_members_ends_and_reaches_both() -> None:
+    """Each member is followed once: two members that require each other don't loop."""
+    members = (
+        Member("cli", "encina-cli", ("encina-portal",)),
+        Member("portal", "encina-portal", ("encina-cli>=1",)),
+        Member("docs", "encina-docs"),
+    )
+
+    assert unreached_members(("encina-cli",), members) == ("docs",)
