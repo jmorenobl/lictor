@@ -9,6 +9,7 @@
 │   ├── domain/                 # Pure domain: model.py, rules.py, routing.py, errors.py
 │   │                           # driver_verdict.py: the fresh driver judged test by test
 │   │                           # driver_repair.py: what the driver's retry repairs, and its block
+│   │                           # attempt_repair.py: what the implementer's retry repairs
 │   │                           # driver_head.py: whether HEAD's driver is judged first (attempt 0)
 │   │                           # excluded.py: what a run leaves out (held, to_assert)
 │   │                           # scenario_tests.py: each asked scenario's test, by its ID
@@ -20,6 +21,7 @@
 │   │   ├── anchor.py           # What the checkpoint records for a resume to compare
 │   │   ├── interface_check.py  # The interface impostor's proof, shared by red check and probe
 │   │   ├── service_session.py  # One clone's services around its commands (0.38.1)
+│   │   ├── repair_start.py     # What a retry's copy starts from: its attempt's tree, or HEAD
 │   │   ├── run_files.py        # Evidence paths under runs/, the agent's copy and the clean tree
 │   │   ├── spec_history.py     # Green commits and the spec hash of each in its own tree
 │   │   ├── verification_env.py # Verification environment: build, hash, rebuild

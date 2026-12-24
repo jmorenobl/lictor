@@ -17,9 +17,11 @@ from lictor.domain.model import (
 from lictor.domain.rules import (
     AGENT_FAILURE_LIMIT,
     ANCHOR_FORMAT,
+    CONFIG_GUIDANCE,
     DECLARED_DRIVER,
     DRIVER_DECLARED_REMEDY,
     PERSON_ONLY_STREAK,
+    ROUTES_GUIDANCE,
     STATE_CHANGED_OUTSIDE_COPY,
     SUSPICIOUS_DRIVER,
     SYNTHETIC_MODEL,
@@ -27,11 +29,13 @@ from lictor.domain.rules import (
     HarnessRoutes,
     HeadCommit,
     RedOracle,
+    RejectedAttempt,
     ScenarioClass,
     acceptance_failure,
     acceptance_pending,
     agent_may_write,
     also_ambiguous,
+    always_a_persons,
     ambiguous_with_sealed_driver,
     anchor_from_older_version,
     anchor_problems,
@@ -44,6 +48,9 @@ from lictor.domain.rules import (
     collateral_candidates,
     collateral_greens,
     condense_error,
+    config_changed,
+    config_exempt_message,
+    config_paths_message,
     control_path_status,
     count_agent_failures,
     coverage_score,
@@ -2140,11 +2147,105 @@ def test_person_only_reason_on_the_harness_gives_the_remedy() -> None:
 def test_person_stop_reason_tells_the_harness_apart() -> None:
     harness = HarnessRoutes((), ("docs/reglas.md",))
 
-    reason = person_stop_reason("B-002", ["docs/reglas.md"], [], None, harness)
+    reason = person_stop_reason("B-002", ["docs/reglas.md"], [], None, RejectedAttempt(harness))
 
     assert reason == person_only_reason("B-002", ["docs/reglas.md"], harness)
     assert reason is not None
     assert "gitignore" in reason
+
+
+@pytest.mark.parametrize(
+    ("paths", "found"),
+    [
+        (["lictor.json"], ["lictor.json"]),
+        (["src/a.py", "./lictor.json"], ["./lictor.json"]),
+        # A folder in its place deletes it.
+        (["lictor.json/x"], ["lictor.json/x"]),
+        (["examples/iva/lictor.json", "src/lictor.json", "lictor.json.bak", "lictor.jso"], []),
+        # Exact on purpose, unlike `config_exempt_message`: where the filesystem ignores case the
+        # tree still names it `lictor.json`, as HEAD's index does; elsewhere it is another file.
+        (["Lictor.json"], []),
+        ([], []),
+    ],
+)
+def test_the_configuration_is_the_one_at_the_root(paths: list[str], found: list[str]) -> None:
+    assert config_changed(paths) == found
+
+
+def test_what_configures_the_agent_and_lictor_is_always_a_persons() -> None:
+    harness = HarnessRoutes(_ROOTS, ("docs/reglas.md",))
+    paths = ["src/a.py", "lictor.json", "src/CLAUDE.md", "docs/reglas.md", "x/lictor.json"]
+
+    assert always_a_persons(paths, harness) == {"lictor.json", "src/CLAUDE.md", "docs/reglas.md"}
+
+
+def test_routes_rejected_on_the_configuration_never_invites_to_repeat_the_change() -> None:
+    """0.39.0, P2-1: what an agent wants of it is a lower threshold; the way out is the conflict."""
+    message = routes_rejected(["lictor.json"], ["tests/acceptance"], (), HarnessRoutes(_ROOTS))
+
+    assert message == (
+        "Archivos modificados fuera de las rutas permitidas: lictor.json. `lictor.json` dice qué "
+        "verifica Lictor y solo lo cambia una persona: no lo toques. Si un control, un umbral o "
+        "una ruta te impide cumplir el escenario, declara el conflicto como se indica al final, "
+        "con qué lo impide."
+    )
+    # A path of the driver that holds it doesn't make it the oracle's.
+    assert routes_rejected(["lictor.json"], [""]) == message
+
+
+def test_routes_rejected_on_the_configuration_and_another_path_says_both() -> None:
+    message = routes_rejected(["lictor.json", "uv.lock"])
+
+    assert message.endswith(f"{ROUTES_GUIDANCE} {CONFIG_GUIDANCE}")
+
+
+@pytest.mark.parametrize("driver", [["tests/acceptance"], [""]])
+def test_insisting_on_the_configuration_is_a_persons_even_under_the_driver(
+    driver: list[str],
+) -> None:
+    rejected: list[list[str] | None] = [["lictor.json", "features/a"]] * 2
+
+    assert paths_only_a_person_can_change(rejected, driver) == ["lictor.json"]
+
+
+_CONFIG_REASON = (
+    "ROM-007 insistió en cambiar `lictor.json`, que decide qué verifica Lictor. Mira qué cambiaba "
+    "el intento (`git diff HEAD t1 -- lictor.json`) antes de hacer nada: si rebaja un control o "
+    "un umbral, lo que hay que revisar es el escenario o el código, no la configuración."
+)
+
+
+def test_person_only_reason_on_the_configuration_never_asks_for_the_change() -> None:
+    assert person_only_reason("ROM-007", ["lictor.json"], tree="t1") == _CONFIG_REASON
+    without_tree = person_only_reason("ROM-007", ["lictor.json"])
+    assert "Mira qué cambiaba el intento antes de hacer nada" in without_tree
+
+
+def test_person_only_reason_tells_the_configuration_apart_from_another_path() -> None:
+    reason = person_stop_reason(
+        "ROM-007", ["lictor.json", "uv.lock"], [], None, RejectedAttempt(tree="t1")
+    )
+
+    assert reason == f"{person_only_reason('ROM-007', ['uv.lock'])} {_CONFIG_REASON}"
+
+
+@pytest.mark.parametrize("named", ["lictor.json", "./lictor.json", "/lictor.json", "lictor.json/"])
+def test_a_configuration_that_names_itself_among_the_agents_paths_is_refused(named: str) -> None:
+    assert config_paths_message("writable", ["src/", named]) == (
+        "paths.writable nombra 'lictor.json': ese fichero solo lo cambia una persona, en "
+        "cualquier perfil. Quítalo."
+    )
+    assert config_paths_message("driver", ["", "examples/lictor.json"]) is None
+
+
+@pytest.mark.parametrize("exempt", ["lictor.json", "Lictor.json", "*.json"])
+def test_a_driver_exemption_over_the_configuration_is_refused(exempt: str) -> None:
+    assert config_exempt_message(["conftest.py", exempt]) == (
+        f"El perfil exime al driver de {exempt} en `driver_exempt_paths`, que incluye "
+        "`lictor.json`: ese fichero solo lo cambia una persona, en cualquier perfil. Quítalo de "
+        "`driver_exempt_paths`."
+    )
+    assert config_exempt_message(["conftest.py"]) is None
 
 
 def test_insisting_on_a_harness_root_is_a_persons_change() -> None:

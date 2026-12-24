@@ -106,6 +106,13 @@ from lictor.domain.assertion import (
     unasked_note,
     waiting_tests,
 )
+from lictor.domain.attempt_repair import (
+    IMPLEMENT_BASE,
+    base_after_verify,
+    implement_base,
+    implement_record,
+    with_status,
+)
 from lictor.domain.blind_spots import blind_spots_record, ci_only_rule
 from lictor.domain.budget import Budget, budget_exceeded
 from lictor.domain.complexity import OverLimit
@@ -163,6 +170,7 @@ from lictor.domain.driver_rejections import (
 from lictor.domain.driver_repair import (
     FROM_HEAD,
     IDS_MAX_CHARS,
+    RepairBase,
     base_after_call,
     base_after_red,
     base_from_record,
@@ -296,6 +304,7 @@ from lictor.domain.rules import (
     Impostors,
     MapLink,
     RedOracle,
+    RejectedAttempt,
     ScenarioClass,
     broken_guarded,
     collateral_candidates,
@@ -400,6 +409,14 @@ class GraphState(TypedDict, total=False):
     driver_discarded: list[str]
     # What the driver's last call started from (None: HEAD), for the red check to measure.
     driver_from: str | None
+    # What the implementer's next attempt repairs (0.39.0), as the driver's: written by every
+    # verification that fails, None after any gate but `KEPT_GATES`, and gone with the scenario.
+    implement_base_tree: str | None
+    implement_head_reason: str | None
+    implement_base_discarded: list[str]
+    # Whether that attempt was cut, and the tree of the HEAD it was made over.
+    implement_base_cut: bool
+    implement_base_head: str | None
     current: str | None
     attempt: int
     attempt_slot: int
@@ -1461,7 +1478,7 @@ class _GraphNodes:
         rejected: dict[str, Any] = {
             "driver_from": res.base.tree,
             "driver_discarded": list(res.reverted_files),
-            **_lost_base(state, res),
+            **_lost_base(state, res.base),
         }
         if res.agent_signal == "rejected":
             rejected.update(base_after_call(res.failed_at).record())
@@ -1676,6 +1693,8 @@ class _GraphNodes:
                     "last_agent_status": None,
                     "refactor_of": None,
                     "refactor_outcome": None,
+                    # What another scenario's attempt left is never this one's to repair.
+                    **implement_record(FROM_HEAD),
                 }
         return {"current": None}
 
@@ -1740,6 +1759,7 @@ class _GraphNodes:
                     agent_files=self.ctx.agent_files,
                     due=attempt_due(green_ids, current_id),
                     person_tests=waits_for(_person_waits(state), current_id),
+                    base=implement_base(state),
                 )
             )
         except SealTamperedError as exc:
@@ -1750,6 +1770,7 @@ class _GraphNodes:
             rejected = self._reject_attempt(state, res.attempt, res.failed_at, res.error)
 
         return {
+            **_lost_base(state, res.base, IMPLEMENT_BASE),
             **rejected,
             **_harness_update(res.agent_result, res.blocked),
             "attempt_tree": res.tree,
@@ -1798,7 +1819,28 @@ class _GraphNodes:
             "failures": [*state.get("failures", []), None],
             "attempt_signs": [*state.get("attempt_signs", []), None],
             "rejected_paths": [*state.get("rejected_paths", []), None],
+            **implement_record(FROM_HEAD),  # tampered or unreadable: nothing to repair
         }
+
+    def _left_to_repair(self, state: GraphState, res: VerifyResult) -> RepairBase:
+        """What a verified attempt leaves for the next one (0.39.0): its tree after a gate that
+        ran nothing of it, really without the paths `L0-rutas` discarded, so that only an agent
+        that makes the change again insists on it."""
+        tree = state.get("attempt_tree")
+        # With a fix of the profile's (S71) the gates judged another tree, the fixed one, after the
+        # attempt's own had run.
+        if res.ok or tree is None or res.fixed is not None:
+            return FROM_HEAD
+        if res.reverted_files:
+            tree = self.ctx.vcs.tree_without(tree, res.reverted_files)
+        base = base_after_verify(
+            res.failed_at,
+            tree,
+            self.ctx.vcs.get_tree("HEAD"),
+            res.reverted_files,
+            started_from=state.get("implement_base_tree"),
+        )
+        return with_status(base, state.get("agent_status"))
 
     def verify(self, state: GraphState) -> dict[str, Any]:
         current_id = state.get("current")
@@ -1846,7 +1888,11 @@ class _GraphNodes:
             state.get("ambiguous_scenarios", []), res.ambiguous, mapped=bool(res.scenario_results)
         )
         reason = person_stop_reason(
-            current_id, needed, ambiguous, res.ambiguous, self._harness_routes()
+            current_id,
+            needed,
+            ambiguous,
+            res.ambiguous,
+            RejectedAttempt(self._harness_routes(), state.get("attempt_tree")),
         )
         stop = self._finish(state, int(ExitCode.PRECONDITION), reason) if reason else {}
         return {
@@ -1866,6 +1912,7 @@ class _GraphNodes:
             },
             "last_error": res.condensed_error,
             "last_failed_at": res.failed_at,
+            **implement_record(self._left_to_repair(state, res)),
             "idle_attempts": idle,
             "failures": [*state.get("failures", []), list(res.failure) if res.failure else None],
             "attempt_signs": [*state.get("attempt_signs", []), res.failure_sign],
@@ -2981,12 +3028,12 @@ def _scenario_of(state: GraphState, sid: str) -> Scenario | None:
     )
 
 
-def _lost_base(state: GraphState, res: PrepareDriverResult) -> dict[str, Any]:
+def _lost_base(state: GraphState, used: RepairBase, prefix: str = "driver") -> dict[str, Any]:
     """The base the state drops when the call had to start from HEAD: git no longer has the
     attempt's tree, or HEAD is that tree. A call that spends no attempt keeps it otherwise."""
-    if state.get("driver_base_tree") is None or res.base.tree is not None:
+    if state.get(f"{prefix}_base_tree") is None or used.tree is not None:
         return {}
-    return res.base.record()
+    return used.record(prefix)
 
 
 def _agent_totals(result: AgentResult) -> dict[str, Any]:

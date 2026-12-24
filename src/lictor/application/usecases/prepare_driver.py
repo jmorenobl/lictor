@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lictor.application.harness import LocalHarness
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
+from lictor.application.repair_start import start_of
 from lictor.application.run_files import (
     DRIVER_OWNER,
     attempt_prefix,
@@ -32,7 +33,7 @@ from lictor.domain.controls import AgentFix, agent_command_lines, call_tools
 from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, judged_answer
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
-from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, RepairBase, repair_block
+from lictor.domain.driver_repair import FROM_HEAD, RepairBase, repair_block
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.harness import HarnessRefusal, blocking_refusal
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
@@ -57,6 +58,7 @@ from lictor.domain.prompt_lists import (
 from lictor.domain.rules import (
     HarnessRoutes,
     agent_may_write,
+    always_a_persons,
     count_agent_failures,
     error_for_agent,
     forbidden_paths,
@@ -166,11 +168,6 @@ class PrepareDriverResult:
     base: RepairBase = FROM_HEAD
 
 
-# The loose commit a repair's copy is exported from. It moves no branch and not HEAD; the
-# export points its private ref (`refs/worktree/lictor/verified`) at it, as every export does.
-REPAIR_COMMIT_MESSAGE = "lictor: intento anterior del driver"
-
-
 def already_met_line(interface_impostor: bool) -> str:
     """What the driver hears of a scenario the code already meets: how Lictor will judge it.
 
@@ -252,14 +249,15 @@ def _discarded_paths(changes: Sequence[TreeChange], request: PrepareDriverReques
     needs (`driver_exempt_paths`); nothing else that `forbidden_paths` names, since it is sealed
     and committed with the rest: instructions or settings for the next tool that opens the project
     would be as much a plant there as anywhere. Nor a generated file HEAD had (ADR-0024), nor a
-    path the agent's harness names, which no exemption reaches (0.37.0, P3).
+    path the agent's harness names (0.37.0, P3) or `lictor.json` (0.39.0), which no exemption
+    reaches.
     """
     changed = [change.path for change in changes]
     forbidden = set(forbidden_paths(changed, request.forbidden_paths))
     forbidden.update(changed_generated(changes, request.generated.paths))
     exempt = set(request.driver_exempt_paths)
     never = set(forbidden_paths(changed, [p for p in request.forbidden_paths if p not in exempt]))
-    never.update(HarnessRoutes(named=request.harness_named).configures(changed))
+    never.update(always_a_persons(changed, HarnessRoutes(named=request.harness_named)))
     discarded: list[str] = []
     for change in changes:
         in_driver = path_within(change.path, request.paths_driver)
@@ -305,8 +303,8 @@ class PrepareDriver:
         snapshot, and keep what L0 allows."""
         raw_template = _template(request)
         prompt_sha = f"sha256:{hashlib.sha256(raw_template.encode('utf-8')).hexdigest()}"
-        base, rev = self._start(request.base)
-        prompt = self.prompt(request, base)
+        start = start_of(self.vcs, request.base)
+        prompt = self.prompt(request, start.base)
 
         prefix = attempt_prefix(
             request.project_root, request.run_id, DRIVER_OWNER, request.driver_attempts + 1
@@ -326,14 +324,11 @@ class PrepareDriver:
         )
         prompt_file = save_prompt(raw_path, prompt, request.project_root)
         started = started_call(request, task, None, request.driver_attempts + 1, prompt_file)
-        repairs = {
-            "repairs": request.driver_attempts if base.tree is not None else None,
-            "from": base.tree or "HEAD",
-        }
+        repairs = start.started_data(request.driver_attempts)
         self.event_log.append(
             agent_started_event(self.clock, started, request.max_driver_attempts, repairs)
         )
-        outcome = self._run_in_copy(task, request, rev)
+        outcome = self._run_in_copy(task, request, start.rev)
         agent_result = outcome.agent_result
         reverted = list(outcome.reverted)
 
@@ -380,24 +375,9 @@ class PrepareDriver:
             error=outcome.error if agent_signal == "rejected" else None,
             failed_at=outcome.failed_at if agent_signal == "rejected" else None,
             conflict=conflict,
-            base=base,
+            base=start.base,
             blocked=(blocking_refusal(harness.refusals) if agent_signal == "unavailable" else None),
         )
-
-    def _start(self, wanted: RepairBase) -> tuple[RepairBase, str]:
-        """What the call starts from, and the commit its copy is exported from.
-
-        The attempt's tree, through a loose commit that moves no branch and not HEAD; HEAD if
-        there is none, if git no longer has the whole of it (a `gc` may prune what only the state
-        names), or if it is HEAD's own (HEAD moved after the attempt).
-        """
-        if wanted.tree is None:
-            return wanted, "HEAD"
-        if not self.vcs.has_tree(wanted.tree):
-            return RepairBase(reason=GONE), "HEAD"
-        if self.vcs.get_tree("HEAD") == wanted.tree:
-            return RepairBase(reason=UNCHANGED), "HEAD"
-        return wanted, self.vcs.commit_tree(wanted.tree, REPAIR_COMMIT_MESSAGE).sha
 
     @staticmethod
     def prompt(request: PrepareDriverRequest, base: RepairBase | None = None) -> str:

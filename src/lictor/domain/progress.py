@@ -21,6 +21,7 @@ from lictor.domain.assertion import (
 )
 from lictor.domain.assertion import decided_line as assertion_decided_line
 from lictor.domain.assertion import paused_line as assertion_paused_line
+from lictor.domain.attempt_repair import RepairsTold
 from lictor.domain.basic_stub_proof import seal_warning
 from lictor.domain.blind_spots import blind_spot_lines
 from lictor.domain.conflict_pause import (
@@ -468,6 +469,8 @@ class RunProgress:
     _api_known: set[str] = field(default_factory=set)
     # What the person's harness declared and refused, told as it comes (0.37.0).
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
+    # Which attempts repair the one before, and the gate that rejected it (0.39.0).
+    _repairs: RepairsTold = field(default_factory=RepairsTold)
     # The controls already told above their suite budget: once each per run (0.38.0).
     _over_budget: set[str] = field(default_factory=set)
     # What the agents decided where the specification is silent, counted at the end (0.39.0).
@@ -588,7 +591,9 @@ class RunProgress:
             attempt = f"{attempt} de {event.data['max_attempts']}"
         if event.scenarioid is None:
             return [f"driver: escribiendo el driver, {attempt}…"]
-        return [f"{event.scenarioid}: implementando, {attempt}…"]
+        self._repairs.started(event.scenarioid, event.data)
+        repairs = self._repairs.note(event.scenarioid, event.data)
+        return [f"{event.scenarioid}: implementando, {attempt}{repairs}…"]
 
     def _agent_finished(self, event: Event) -> list[str]:
         spend = self._owner(event)
@@ -638,6 +643,7 @@ class RunProgress:
         controls = recorded_controls(event.data.get("controls"))
         acceptance = acceptance_from_record(event.data.get("acceptance"))
         self._owner(event).verify_ms += recorded_duration(controls, acceptance)
+        self._repairs.verified(event.scenarioid, event.data)
         over = self._over_budget_lines(controls, acceptance)
         return [*over, *self._verify_outcome(event, controls)]
 

@@ -161,7 +161,12 @@ MECHANISMS: dict[str, str] = {
     "isolation/copy-without-git-or-state": (
         "The agent and the driver work in a copy without git or state."
     ),
-    "isolation/attempt-from-head": "Every implement attempt starts from HEAD in a new copy.",
+    "isolation/attempt-from-head": (
+        "An implement attempt starts from HEAD in a new copy after any gate that ran its tree."
+    ),
+    "isolation/implement-repair": (
+        "After L0-supresiones or L0-rutas the implementer's retry repairs a copy of its attempt."
+    ),
     "isolation/result-enters-whole": "The agent's result enters exactly as it left it.",
     "isolation/copy-contents-checked": (
         "A nested repository or a gitignore in the copy can't smuggle files."

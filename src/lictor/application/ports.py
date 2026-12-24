@@ -197,6 +197,10 @@ class Vcs(Protocol):
         """Return the tree of HEAD with what `workdir` holds, leaving the paths in `skip` alone."""
         ...
 
+    def tree_without(self, tree: str, paths: Sequence[str]) -> str:
+        """Return `tree` with those literal paths as HEAD has them: one HEAD lacks leaves it."""
+        ...
+
     def changes(self, tree: str) -> list[TreeChange]:
         """Return every path of `tree` that differs from HEAD, deleted ones included."""
         ...
