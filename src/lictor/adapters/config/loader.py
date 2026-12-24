@@ -14,6 +14,7 @@ from lictor.adapters.config.models import (
     PERSON_ONLY_ACCEPTANCE,
     AcceptanceConfig,
     AssertionConfig,
+    BaseConfig,
     CommandControlConfig,
     ControlChange,
     LictorConfig,
@@ -46,7 +47,9 @@ from lictor.adapters.config.models import (
 from lictor.adapters.config.sources import read_sources
 from lictor.application.ports import ConfigInitializer, ProfileInitConfig
 from lictor.application.verification_env import VerificationEnvSpec
+from lictor.domain.base_proof import Base
 from lictor.domain.controls import complexity_limit_message
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.errors import ConfigError
 from lictor.domain.generated import generator_tools
 from lictor.domain.interface_proof import InterfaceImpostor
@@ -58,6 +61,7 @@ from lictor.domain.rules import (
     MapLink,
     StubConstant,
     driver_value,
+    forbidden_paths,
     path_within,
 )
 from lictor.domain.sources import (
@@ -813,8 +817,86 @@ def load_config(path_or_dir: Path, profiles_dir: Path | None = None) -> LictorCo
         msg = f"Configuración inválida en '{config_path}': {_validation_text(exc)}"
         raise ConfigError(msg) from exc
     _reject_unrunnable_agent_runs(config, written, config_path)
-    _reject_stale_agent_commands(config, written, load_profile(config.profile, profiles_dir))
+    profile = load_profile(config.profile, profiles_dir)
+    _reject_stale_agent_commands(config, written, profile)
+    _reject_entries(config, profile)
     return config
+
+
+def _reject_entries(config: LictorConfig, profile: Profile) -> None:
+    """Refuse the entry points and the test base that name what isn't there, all at once (0.39.0).
+
+    It reads the resolved configuration: the services and controls the profile brings, and every
+    path that ends up protected, whoever protects it.
+    """
+    services = {service.id for service in config.services}
+    problems = [
+        f"El punto de entrada '{point.id}' necesita el servicio '{need}', que `services` no declara"
+        for point in config.entry_points
+        for need in point.needs
+        if need not in services
+    ]
+    if config.base is not None:
+        problems += _base_control_problems(config, config.base)
+        problems += _base_path_problems(config, config.base, profile)
+        pieces = services | {point.id for point in config.entry_points}
+        problems += [
+            f"base.uncovered nombra '{left.piece}', que no es un servicio ni un punto de entrada"
+            for left in config.base.uncovered
+            if left.piece not in pieces
+        ]
+    if problems:
+        raise ConfigError("\n".join(problems))
+
+
+def _base_control_problems(config: LictorConfig, base: BaseConfig) -> list[str]:
+    """Why the control `base` names can't prove a test base: it needs a command whose cases are
+    read, that blocks, and that a run executes."""
+    control = next((c for c in config.controls if c.id == base.control), None)
+    if control is None:
+        why = "no existe"
+    elif isinstance(control, ReaderControlConfig):
+        why = f"lee la ejecución de '{control.reads}' y no ejecuta nada"
+    elif control.report != "junit":
+        why = f'no deja un informe JUnit (report: "{control.report}")'
+    elif control.mode != "block":
+        why = f'no bloquea (mode: "{control.mode}")'
+    elif control.stage == "check":
+        why = 'solo corre en `lictor check` (stage: "check")'
+    else:
+        return []
+    return [f"La base de pruebas nombra el control '{base.control}', que {why}"]
+
+
+def _base_path_problems(config: LictorConfig, base: BaseConfig, profile: Profile) -> list[str]:
+    forbidden = _union(profile.forbidden_paths, config.forbidden_paths)
+    problems = (_base_path_problem(path, config.paths, forbidden) for path in base.paths)
+    return [problem for problem in problems if problem is not None]
+
+
+def _base_path_problem(path: str, paths: PathsConfig, forbidden: Sequence[str]) -> str | None:
+    """Why a path of the test base isn't only the person's, if it isn't.
+
+    The driver's paths are usually protected too, from the implementer: the driver writes them.
+    """
+    if any(path_within(path, (own,)) or path_within(own, (path,)) for own in paths.driver):
+        return f"'{path}' es de la base de pruebas y la escribe el driver: sácala de `paths.driver`"
+    if path_within(path, paths.protected) or forbidden_paths([path], forbidden):
+        return None
+    return (
+        f"'{path}' es de la base de pruebas y el agente puede escribirla: añádela a "
+        "`paths.protected`"
+    )
+
+
+def domain_entry_points(config: LictorConfig) -> tuple[EntryPoint, ...]:
+    """The project's entry points as the domain sees them, in the order they are declared."""
+    return tuple(point.domain() for point in config.entry_points)
+
+
+def domain_base(config: LictorConfig) -> Base | None:
+    """The project's test base as the domain sees it, or None if it declares none."""
+    return config.base.domain() if config.base is not None else None
 
 
 def _written_file(
@@ -1298,6 +1380,9 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # stays out because it is never read from the tree a resume compares, only from the commit the
     # run started from, which can't change under the run; inside, it would also change every
     # project's fingerprint, with the key or without it.
+    # `entry_points` and `base` are in, since a driver's verdict depends on them (0.39.0), but
+    # only when written: a project without them keeps its fingerprint. What the person accepts
+    # that the base doesn't cover stays out, as the blind spots do.
     project = config.model_dump(
         mode="json",
         exclude={
@@ -1306,11 +1391,15 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "backend": {"max_turns"},
             "retention": True,
             "blind_spots": True,
+            "base": {"uncovered"},
             "limits": {"budget"},
             "acceptance": {"agent_select", "agent_whole", "budget_s", "parallel"},
             "controls": {"__all__": {"budget_s", "executes"}},
         },
     )
+    for name in ("entry_points", "base"):
+        if not project[name]:
+            del project[name]
     return {"config": project, "defences": resolved}
 
 
