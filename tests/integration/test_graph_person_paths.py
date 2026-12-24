@@ -207,5 +207,66 @@ def test_a_run_started_from_the_runs_head_doesnt_get_what_an_attempt_granted(
     assert final.get("status") == {"IVA-001": "green", "IVA-002": "green"}
     assert len(agent.prompts["IVA-001"]) == 2, "el primer intento se rechaza"
     vcs = GitCli(tmp_path)
+    # What the retry repaired never held the change either, only the attempt's other work.
+    journal = (tmp_path / ".lictor" / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+    events = [json.loads(line)["data"] for line in journal]
+    [base] = [data["from"] for data in events if data.get("repairs") == 1]
+    assert vcs.read_file(base, "lictor.json") == CONFIG
+    assert "IVA-001: OK" in vcs.read_file(base, "src/iva.py")
     assert vcs.read_file("HEAD", "lictor.json") == CONFIG
     assert not unattended_reader(vcs)("HEAD")
+
+
+def test_what_l0_discarded_really_leaves_the_copy_of_the_repair(tmp_path: Path) -> None:
+    """0.39.0: the retry repairs its attempt, but a path only a person may change isn't in its
+    copy, so finding it again is the agent insisting and never what it inherited."""
+    seen: list[tuple[str, bool, bool]] = []
+
+    class Repairing(_Agent):
+        def __call__(
+            self, task: AgentTask, scenario_id: str | None, calls: int
+        ) -> AgentStatus | None:
+            if scenario_id == "IVA-001" and task.role == "implement":
+                if calls == 1:
+                    (task.cwd / "src" / "ayuda.py").write_text("# ayuda\n", encoding="utf-8")
+                seen.append(
+                    (
+                        (task.cwd / "pyproject.toml").read_text(encoding="utf-8"),
+                        (task.cwd / "uv.lock").exists(),
+                        (task.cwd / "src" / "ayuda.py").exists(),
+                    )
+                )
+                if calls == 1:
+                    (task.cwd / "uv.lock").write_text("nuevo", encoding="utf-8")
+            return super().__call__(task, scenario_id, calls)
+
+    agent = Repairing({1: ("pyproject.toml", DEPENDENCY)})
+    context, executor = _context(tmp_path, agent)
+    head = (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+
+    final = _run_to_the_end(context, "run-discarded")
+
+    assert final.get("exit_code") == 0, final.get("exit_reason")
+    assert executor.calls.count("IVA-001") == 2
+    assert seen == [(head, False, True), (head, False, True)]
+    retry = agent.prompts["IVA-001"][1]
+    assert "sin lo que Lictor descartó porque no puedes escribirlo (pyproject.toml, uv.lock)" in (
+        retry
+    )
+    assert "Lo que queda puede depender de lo descartado" in retry
+    assert (tmp_path / "src" / "ayuda.py").is_file(), "the green is the repaired tree"
+    assert (tmp_path / "pyproject.toml").read_text(encoding="utf-8") == head
+
+
+def test_an_attempt_that_only_wrote_what_it_may_not_leaves_nothing_to_repair(
+    tmp_path: Path,
+) -> None:
+    agent = _Agent({1: ("README.md", "x\n")})
+    files = {**GOOD_FILES, "IVA-001": {}}
+    context, _ = _context(tmp_path, agent, files)
+
+    _run_to_the_end(context, "run-only-forbidden")
+
+    retry = agent.prompts["IVA-001"][1]
+    assert "porque todo lo que cambió eran rutas que no puedes escribir" in retry
+    assert "no cambió nada" not in retry
