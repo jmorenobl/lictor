@@ -355,6 +355,7 @@ def test_the_record_names_the_first_twenty_commits_and_counts_the_rest() -> None
     assert (read.unowned, read.unowned_more) == (commits[:20], 2)
     assert Rewritten.of(read.record()) == read
     assert read.owners_text() == many.owners_text() == ", de 22 commits sin escenario"
+    assert read.unowned_text().startswith("22 commits sin escenario: `000000000000` «c0»; ")
     assert read.unowned_text().endswith("`000000000000` «c19» y 2 más")
 
 
@@ -387,5 +388,17 @@ def test_the_report_names_the_commits_without_a_scenario_after_the_owners() -> N
 
     assert rewrites.section_lines()[2:] == [
         "  - Lo escribieron por última vez: ORG-002 (de cada línea solo se sabe su último commit)",
-        "  - Y commits sin escenario: `777777777777` «fix: a mano»; `333333333333` «Merge x»",
+        "  - 2 commits sin escenario: `777777777777` «fix: a mano»; `333333333333` «Merge x»",
+    ]
+
+
+def test_the_report_names_a_single_commit_without_a_scenario_and_no_owner() -> None:
+    found = Rewritten(
+        prior={"a.py": (LineSpan(1, 1),)}, base=_BASE, unowned=((_HAND, "fix: a mano"),)
+    )
+    rewrites = GreenRewrites()
+    rewrites.green("ORG-009", {"commit": "c" * 40, "rewritten": found.record()})
+
+    assert rewrites.section_lines()[2:] == [
+        "  - 1 commit sin escenario: `777777777777` «fix: a mano»"
     ]

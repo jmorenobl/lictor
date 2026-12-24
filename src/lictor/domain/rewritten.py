@@ -138,16 +138,21 @@ class Rewritten:
     def owners_text(self) -> str:
         """Whose that code was, by the scenarios of the commits that last wrote it, and how many
         of those commits name none."""
-        count = len(self.unowned) + self.unowned_more
-        commits = f"de {count} {'commit' if count == 1 else 'commits'} sin escenario"
-        named = [f"de {', '.join(self.owners)}"] if self.owners else []
-        told = [*named, commits] if count else named
+        told = [f"de {', '.join(self.owners)}"] if self.owners else []
+        if self.unowned:
+            told.append(f"de {self._unowned_count()}")
         return f", {' y '.join(told)}" if told else ""
 
     def unowned_text(self) -> str:
-        """The commits without a scenario, each with its subject, as `report.md` says them."""
+        """The commits without a scenario, counted and each with its subject, as `report.md`
+        says them."""
         told = "; ".join(f"`{commit[:_SHORT_SHA]}` «{subject}»" for commit, subject in self.unowned)
-        return f"{told} y {self.unowned_more} más" if self.unowned_more else told
+        more = f" y {self.unowned_more} más" if self.unowned_more else ""
+        return f"{self._unowned_count()}: {told}{more}"
+
+    def _unowned_count(self) -> str:
+        count = len(self.unowned) + self.unowned_more
+        return f"{count} {'commit' if count == 1 else 'commits'} sin escenario"
 
     def _prior_driver_text(self) -> str:
         if self.ref is not None:
@@ -400,7 +405,7 @@ class GreenRewrites:
                     "solo se sabe su último commit)"
                 )
             if found.unowned:
-                lines.append(f"  - Y commits sin escenario: {found.unowned_text()}")
+                lines.append(f"  - {found.unowned_text()}")
             if named:
                 lines.append(
                     f"  - {', '.join(named)}: {_with_which(named)} el driver declaró el conflicto"
