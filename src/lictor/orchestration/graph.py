@@ -3614,7 +3614,8 @@ def _start_measures(report: PreconditionsReport) -> dict[str, object]:
         measures["driver_prompt_measure"] = report.prompt_measure.record()
     if report.instruction_bytes is not None:
         measures["instruction_bytes"] = report.instruction_bytes
-    return measures
+    # The entry points and the test base, each only when it is declared (0.39.0).
+    return {**measures, **report.foundations}
 
 
 def _inherit_record(warnings: Sequence[str]) -> dict[str, object]:

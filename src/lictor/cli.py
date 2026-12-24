@@ -540,7 +540,8 @@ def doctor(
         bool,
         typer.Option(
             "--fresh",
-            help="Rehace el entorno de verificación de doctor en vez de reutilizar el anterior",
+            help="Rehace el entorno de verificación de doctor y vuelve a observar los puntos de "
+            "entrada, en vez de reutilizar lo anterior",
         ),
     ] = False,
     as_json: Annotated[
@@ -577,6 +578,7 @@ def doctor(
                 check_stage=True,
                 survey_dir=log_dir / "survey",
                 config_advice=True,
+                fresh=fresh,
             )
             report = preconditions.execute(request)
         return _checks_json(report) if as_json else _echo_checks(report)

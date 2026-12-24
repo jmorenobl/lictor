@@ -212,6 +212,33 @@ def test_only_declared_variables_are_inherited_and_fixed_ones_win(
     assert environment.command_env(COMMAND_HOME) == {"DECLARADA": "x", "FIJADA": "1"}
 
 
+def test_the_same_environment_can_withhold_variables_from_its_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test base without a service Lictor doesn't start (ADR-0030): inherited or fixed, its
+    variables aren't there; what is built is the same, and the first keeps them."""
+    monkeypatch.setenv("DECLARADA", "x")
+    monkeypatch.setenv("APP_URL", "x")
+    spec = replace(SPEC, inherit=("DECLARADA", "APP_URL"), env={"FIJADA": "1", "OTRA": "2"})
+    spec = replace(spec, plugin_variable="CARGA")
+    runner = _Builder()
+    environment, _ = _environment(tmp_path, runner, spec)
+    environment.ensure("R")
+    environment._installed_plugins = ["plugin_a"]
+
+    without = environment.withholding(("APP_URL", "FIJADA"))
+
+    assert without.command_env(COMMAND_HOME) == {
+        "DECLARADA": "x",
+        "OTRA": "2",
+        "CARGA": "plugin_a",
+    }
+    assert {"APP_URL", "FIJADA"} <= set(environment.command_env(COMMAND_HOME))
+    assert (without.env_dir, without.manifest) == (environment.env_dir, environment.manifest)
+    assert without.installed_plugins == environment.installed_plugins == ("plugin_a",)
+    assert runner.builds == 1
+
+
 def test_inherit_names_are_exact_not_patterns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

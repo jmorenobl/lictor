@@ -158,6 +158,11 @@ class CheckProjectRequest:
     # What is due where the controls run (ADR-0026): every control command gets it in its
     # environment, the acceptance never; without it nothing says what is due, nor is judged.
     waits: WaitRules | None = None
+    # What only Lictor sets for its controls: the impostor's variable, to observe where the test
+    # base enters. And the variables they don't get: those of a service withdrawn from it
+    # (0.39.0), which `run_on_head` gives the runner.
+    extra_env: Mapping[str, str] = field(default_factory=dict)
+    withheld_env: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -353,7 +358,7 @@ class CheckProject:
         ) -> tuple[CommandOutput, tuple[str, ...]]:
             # `check` keeps no snapshot: nothing it runs is trusted to leave the state alone.
             due = dict(req.waits.env) if req.waits is not None else {}
-            env = {**due, **told} or None
+            env = {**due, **told, **req.extra_env} or None
             # A second run by its budget starts from the commit too.
             place.turns.before()
             output = self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s, env=env)
