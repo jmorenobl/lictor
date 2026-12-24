@@ -141,7 +141,7 @@ class SubprocessServiceHost:
 
     def start(self, launch: ServiceLaunch) -> ServiceHandle | NotStarted:
         launch.log.parent.mkdir(parents=True, exist_ok=True)
-        err_path = launch.log.with_name(f"{launch.log.stem}.guard.err")
+        err_path = _guard_err(launch)
         try:
             with err_path.open("wb") as err:
                 proc = subprocess.Popen(
@@ -170,7 +170,9 @@ class SubprocessServiceHost:
         reason = instance.said("not_started")
         if isinstance(reason, str):
             return NotStarted(reason)
-        told = err_path.read_text(encoding="utf-8", errors="replace").strip()
+        told = ""
+        with contextlib.suppress(OSError):  # an empty one went with its guard
+            told = err_path.read_text(encoding="utf-8", errors="replace").strip()
         raise EnvironmentUnavailableError(
             f"El guardián del servicio no dijo que arrancara en {self.hello_s:.0f} s: {told}"
         )
@@ -250,6 +252,11 @@ class SubprocessServiceHost:
             with contextlib.suppress(OSError):
                 if pipe is not None:
                     pipe.close()
+        # What the guard wrote on its error output stays next to the log; nothing, nothing stays.
+        err_path = _guard_err(instance.launch)
+        with contextlib.suppress(OSError):
+            if err_path.stat().st_size == 0:
+                err_path.unlink()
         self._release(instance.launch)
 
     def _report(self, instance: _Instance) -> StopReport:
@@ -288,6 +295,11 @@ class SubprocessServiceHost:
     def _release(self, launch: ServiceLaunch) -> None:
         with self._lock:
             self._handed.difference_update(launch.ports)
+
+
+def _guard_err(launch: ServiceLaunch) -> Path:
+    """Where the guard's error output goes: next to the instance's log."""
+    return launch.log.with_name(f"{launch.log.stem}.guard.err")
 
 
 def _bound_ports(count: int) -> tuple[int, ...]:

@@ -25,10 +25,17 @@ from lictor.application.usecases.assert_scenarios import (
 )
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.assertion import Asserter, ProbedTest
-from lictor.domain.driver_measures import PROBE_CROWDED, Crowded, crowded_from_record
+from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
+    PROBE_CROWDED,
+    Crowded,
+    crowded_from_record,
+)
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, CommandOutput
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
+from lictor.domain.progress import red_interference_text
+from lictor.domain.red_batches import PhaseBatch, batch_record
 from lictor.domain.services import ServiceDown
 from lictor.domain.waited_proof import WaitedOutcome
 from tests.readers import all_readers
@@ -365,4 +372,36 @@ def test_a_probe_whose_runs_were_alone_tells_nothing(tmp_path: Path) -> None:
     assert probe.crowded == ()
     assert not [
         e for e in [c.args[0] for c in event_log.append.call_args_list] if e.type == PROBE_CROWDED
+    ]
+
+
+def test_the_probe_tells_its_batches_and_an_interference_among_them(tmp_path: Path) -> None:
+    """0.38.2, invariant 9: an interference the probe saw turned parallel off; it is told, and
+    a batch of an earlier step is never among them."""
+    use_case, _, event_log, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.batch_facts = [PhaseBatch("stubs", 3)]
+
+    def prove(_proving: Any) -> InterfaceRuns:
+        interface.batch_facts.append(PhaseBatch("interface", 3, interfered=True))
+        return InterfaceRuns({"IVA-001": InterfaceProof("probado")}, {}, {})
+
+    interface.prove.side_effect = prove
+
+    _probe(use_case, **{"IVA-001": "new"})
+
+    events = [c.args[0] for c in event_log.append.call_args_list]
+    [told] = [e for e in events if e.type == PROBE_BATCHES]
+    assert told.data["phases"] == batch_record([PhaseBatch("interface", 3, interfered=True)])
+    assert str(told.data["step"]).startswith(".lictor/runs/")
+    assert "se pisaron (interfaz)" in (red_interference_text(told.data) or "")
+
+
+def test_a_probe_without_batches_tells_none(tmp_path: Path) -> None:
+    use_case, _, event_log, interface = _use_case(tmp_path, _report(iva_001=PASSED))
+    interface.batch_facts = [PhaseBatch("stubs", 3)]
+
+    _probe(use_case, **{"IVA-001": "new"})
+
+    assert not [
+        e for e in [c.args[0] for c in event_log.append.call_args_list] if e.type == PROBE_BATCHES
     ]

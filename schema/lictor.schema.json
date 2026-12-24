@@ -78,6 +78,14 @@
           "default": true,
           "title": "Agent Whole",
           "type": "boolean"
+        },
+        "parallel": {
+          "default": 1,
+          "description": "Cuántas ejecuciones de la aceptación pueden correr a la vez en las pruebas de los impostores del driver (por defecto 1, una a una). Con más de 1 afirmas que tus tests de aceptación no comparten nada fuera de su clon y su TMPDIR (una base de datos del sistema, un puerto fijo, un fichero en otra ruta, un contenedor con nombre) y que no dependen del tiempo. Lictor nunca usa más que las CPU del proceso, y vuelve a 1 en cuanto ve que las ejecuciones se pisan. Los ports de cada servicio deben nombrar todos los puertos que abre: uno que Lictor no le dio (el 3000 fijo de un servidor de desarrollo) lo comparten las ejecuciones fuera de su clon, y Lictor no lo ve.",
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Parallel",
+          "type": "integer"
         }
       },
       "title": "AcceptanceChange",
@@ -108,6 +116,19 @@
         }
       },
       "title": "ApiConfig",
+      "type": "object"
+    },
+    "AssertionConfig": {
+      "additionalProperties": false,
+      "description": "Whether an assertion may be taken without a terminal (0.38.2, ADR-0025).\n\nThe only model for both readings: the tree's `lictor.json` at load and a commit's\n(`unattended_in`), with a strict boolean, so `\"yes\"` or `1` neither loads nor allows.",
+      "properties": {
+        "unattended": {
+          "default": false,
+          "title": "Unattended",
+          "type": "boolean"
+        }
+      },
+      "title": "AssertionConfig",
       "type": "object"
     },
     "BackendConfig": {
@@ -432,6 +453,14 @@
           "default": null,
           "description": "El presupuesto de la suite: los segundos que esta orden debería tardar. Un run nunca falla por él: cada ejecución por encima queda en el journal, la terminal avisa la primera vez y el informe lo cuenta. Solo `lictor check`, con el trabajo cerrado, ejecuta otra vez lo que pasa de él y falla si las dos ejecuciones pasan. Menor que timeout_s, que es lo único que corta: al menos el doble de la mediana que da report.md.",
           "title": "Budget S"
+        },
+        "executes": {
+          "description": "Las rutas de los tests que ejecuta el comando de este control, cuando el análisis del perfil no sabe leerlo: con ellas, lo que los controles no ven se juzga también para esos tests. Lista vacía: no ejecuta tests. Solo en un control que ejecuta y cuyo comando el perfil no lee.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Executes",
+          "type": "array"
         }
       },
       "required": [
@@ -1042,6 +1071,10 @@
       },
       "title": "Services",
       "type": "array"
+    },
+    "assertion": {
+      "$ref": "#/$defs/AssertionConfig",
+      "description": "Si se puede afirmar sin terminal (`unattended`): solo cuenta en el lictor.json del commit del que sale el run, o del HEAD de `lictor register`, y esos verdes quedan marcados «afirmados sin terminal», nunca como respondidos en un terminal."
     }
   },
   "required": [

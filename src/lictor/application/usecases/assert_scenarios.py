@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
+from lictor.application.batches import RedBatches
 from lictor.application.events import new_event
 from lictor.application.integrity import describe_tampering
 from lictor.application.interface_check import (
@@ -34,6 +35,7 @@ from lictor.application.run_files import (
     describe_crash,
     format_output,
     new_step_dir,
+    relative_to_project,
     save_output,
     verification_tree,
     write_text,
@@ -54,7 +56,7 @@ from lictor.domain.assertion import (
     why_text,
 )
 from lictor.domain.controls import Control
-from lictor.domain.driver_measures import PROBE_CROWDED, Crowded, crowded_record
+from lictor.domain.driver_measures import PROBE_BATCHES, PROBE_CROWDED, Crowded, crowded_record
 from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof
 from lictor.domain.model import Candidate, TestCaseResult
 from lictor.domain.person_tests import (
@@ -63,6 +65,7 @@ from lictor.domain.person_tests import (
     WaitRules,
     waited_from_record,
 )
+from lictor.domain.red_batches import batch_record
 from lictor.domain.rules import (
     INTERFACE_PROOF_VALUE,
     MapLink,
@@ -178,6 +181,8 @@ class AssertScenarios:
         readers: ReportReaders,
         audit: AuditSink,
         acceptance: AssertionAcceptance,
+        *,
+        batches: RedBatches | None = None,
     ) -> None:
         self.environment = environment
         self.vcs = vcs
@@ -185,7 +190,8 @@ class AssertScenarios:
         self.audit = audit
         self.project_root = acceptance.project_root
         self.acceptance = acceptance
-        self.interface = InterfaceCheck(environment, vcs, readers.junit)
+        # The red check's `RedBatches`: an interference it saw keeps the probe in serial (C1).
+        self.interface = InterfaceCheck(environment, vcs, readers.junit, batches=batches)
         self.waited = WaitedRun(environment, readers, vcs, acceptance.project_root)
 
     def probe(self, request: ProbeRequest) -> AssertionProbe:
@@ -197,11 +203,13 @@ class AssertScenarios:
         setup = self._setup(request)
         step_dir = new_step_dir(self.project_root / ".lictor" / "runs" / request.run_id / "assert")
         self.interface.crowded = []
+        self.interface.batch_facts = []
         found = self._acceptance(setup, request, step_dir, rev)
         if isinstance(found, ProbeError):
             return AssertionProbe(rev, error=found)
         proofs = self._proofs(setup, request, step_dir, rev, found)
         self._tell_crowded(request.run_id)
+        self._tell_batches(request.run_id, step_dir)
         if isinstance(proofs, ProbeError):
             return AssertionProbe(rev, error=proofs)
         tests = {
@@ -217,6 +225,18 @@ class AssertScenarios:
         if self.interface.crowded:
             data: dict[str, object] = {"crowded": crowded_record(self.interface.crowded)}
             event = new_event(self.audit.clock, PROBE_CROWDED, run_id, data=data)
+            self.audit.event_log.append(event)
+
+    def _tell_batches(self, run_id: str, step_dir: Path) -> None:
+        """The journal hears of the probe's runs side by side, if any, and of an interference
+        among them, which left the rest of the invocation in serial (0.38.2, invariant 9). Its
+        step tells two probes of one run apart."""
+        if self.interface.batch_facts:
+            data: dict[str, object] = {
+                "step": relative_to_project(step_dir, self.project_root),
+                "phases": batch_record(self.interface.batch_facts),
+            }
+            event = new_event(self.audit.clock, PROBE_BATCHES, run_id, data=data)
             self.audit.event_log.append(event)
 
     def _waited(

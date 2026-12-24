@@ -32,6 +32,7 @@ from lictor.domain.results import (
     ControlEntry,
     Executed,
     Judged,
+    Leftovers,
     Ran,
     Read,
     ReaderEntry,
@@ -221,3 +222,20 @@ def test_check_warns_only_of_a_stop_it_had_to_force() -> None:
         "⚠ El servicio 'db' no paró con SIGTERM y hubo que matar su grupo."
     ]
     assert _service_notes(CheckWorkingTreeResult("HEAD", CheckProjectResult(ok=True))) == []
+
+
+def test_check_warns_of_a_command_that_changed_versioned_files() -> None:
+    """0.38.2, C5 of P7-C: the next command didn't see that change, so a control that checked it
+    passes; never silently. What the commit lacks is no warning."""
+    gen = replace(_RAN, left=Leftovers(left_behind=(".cache/",), restored=("api.py",)))
+    cache = replace(_RAN, left=Leftovers(left_behind=(".cache/",)))
+    passed = Judged(JUnitReport(()), Passed())
+    entries = (CommandEntry(_UNIT, Executed(gen, passed)),)
+
+    assert _check_output(CheckProjectResult(ok=True, controls=entries), set()) == [
+        "✓ unit (7ms)",
+        "  ⚠ La orden unit cambió ficheros versionados (api.py): la siguiente no los ve. Si otro "
+        "control comprobaba ese cambio, únelos en una orden.",
+    ]
+    quiet = (CommandEntry(_UNIT, Executed(cache, passed)),)
+    assert _check_output(CheckProjectResult(ok=True, controls=quiet), set()) == ["✓ unit (7ms)"]

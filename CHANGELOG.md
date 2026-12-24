@@ -7,6 +7,75 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.38.2] - 2026-12-24
+
+Cada orden de una verificación arranca del commit; los impostores del rojo pueden correr a la vez
+(`acceptance.parallel`); un proyecto puede permitir en un commit una afirmación sin terminal; y
+`doctor` da por decidido lo que `lictor.json` escribe.
+
+### Al actualizar desde la 0.38.1
+
+- **Cada orden de una verificación arranca del commit:** lo que dejó la anterior y el commit no
+  tiene se quita antes de la siguiente, y un fichero versionado que cambió vuelve al del commit.
+  Un control que necesitaba lo que generaba otro (un `.coverage`, un directorio de la mutación)
+  pasa a rojo: genéralo en la misma orden o en `prepare`. Un control que comprobaba lo que otro
+  cambió (`git diff --exit-code` tras un generador) deja de ver ese cambio: únelos en una orden.
+- Con `acceptance.parallel` en 1, que es lo que vale sin escribirlo, el rojo corre como antes.
+
+### Añadido
+
+- **Los impostores del rojo pueden correr a la vez** (`acceptance.parallel`, 1 por omisión). Las
+  ejecuciones de cada fase van a la vez, cada una en su clon y su `TMPDIR`, no más que las CPU que
+  el proceso puede usar, con un control en cada tanda; el veredicto es el de correrlas de una en
+  una. Las que se pisan se repiten de una en una, con un ⚠ en el terminal y en el informe, y el
+  resto de la invocación va en serie. `doctor` dice cuántas van a la vez. Déjalo en 1 cuando la
+  aceptación usa algo fuera de su clon (una base por nombre, un puerto que elige el test, ficheros
+  del home). Con más de 1, los `ports` de un servicio deben listar todos los puertos que abre: uno
+  que Lictor no le dio (el 3000 fijo de un servidor de desarrollo) lo comparten las ejecuciones
+  fuera de sus clones, y Lictor no lo ve. Una interferencia en la sonda del final del run se dice
+  como una del rojo.
+- **Una afirmación sin terminal, si el proyecto la permite:** `"assertion": {"unattended": true}`
+  en `lictor.json`, contado solo desde el commit del que arrancó el run (o HEAD para `register`).
+  Esos verdes se marcan «afirmados sin terminal» (`Lictor-Asserted-Via: unattended`) en el
+  informe, el estado y el diario, y `doctor` dice cuándo HEAD lo permite. Quitar la clave no
+  afecta a un run ya empezado: lo retira `lictor retire` o un run nuevo.
+- **`"executes": [rutas]`** en un control cuya orden el perfil no sabe leer declara qué tests
+  corre: `doctor` deja de avisar de que no puede saberlo, y se juzgan otra vez los tests que
+  ningún control corre, los que solo corre `lictor check` y el código que ningún control lee. Se
+  dice siempre como declarado, nunca como leído; una ruta sin tests es un aviso, y declararlo en
+  una orden que el perfil lee sale con el código 10. Al final de un run, una orden declarada sin
+  JUnit no cuenta como que corrió sus tests.
+- El diario dice qué quitó cada orden de una verificación (`left_behind`) y qué devolvió al commit
+  (`restored`, con un ⚠ en `lictor check` y en el informe). Una restauración que falla sale con el
+  código 40, nunca en verde.
+- `run.started` guarda `driver_prompt_measure` (bytes, tokens y la ventana con la que se midió) y
+  cada `agent.finished` la ventana de contexto que declara el backend (`context_window`). «Arnés
+  del agente» pone juntos el contexto de la primera llamada contra esa ventana, la medida del
+  prompt del driver y lo que es del backend y de tu arnés.
+- El diario dice siempre cómo acabó la consolidación (`run.consolidated` con su causa, también sin
+  ningún intento) y `run.finished` lo resume en `consolidation`: la causa, `done`, `off` o
+  `not_reached`. El terminal y el informe dicen lo mismo que antes.
+
+### Cambiado
+
+- `doctor` dice «Momento de los controles» con ✓: los controles de `check` son los del perfil o
+  los que `lictor.json` escribe con `"stage": "check"`, y nombra de quién es cada uno. El aviso
+  al final de cada run no cambia.
+- `doctor` da con ✓ un control que pasa el commit del driver cuando `lictor.json` escribe su
+  `"driver"`; sin escribirlo, el aviso sigue y dice que `"driver": true` es como se escribe esa
+  decisión.
+- `doctor` no ofrece `"stage": "run"` al control de la API, que no puede correr al final del run.
+- `doctor` avisa del `TMPDIR` propio de una ejecución solo cuando deja menos de la mitad de la
+  ruta de un socket para un test; un aviso que se puede quitar acortándolo.
+
+### Corregido
+
+- Un servicio que escribe mucho al apagarse, o mientras corre su `stop`, ya no se queda bloqueado
+  en la tubería ni acaba con parada forzada (⚠ falso): el guardián lee su salida durante `stop` y
+  la gracia, con las mismas cotas. Ya no queda un `<id>-<n>.guard.err` vacío junto al log.
+- La restauración de un fichero entre órdenes vuelve siempre del commit del que se hizo el clon,
+  aunque HEAD se mueva durante la verificación.
+
 ## [0.38.1] - 2026-12-16
 
 Los servicios que necesitan algunas órdenes de verificación: `services` y `needs`, con un guardián
@@ -19,8 +88,9 @@ prueba se responde en un terminal: `--yes` ya no afirma.
   retíralo antes de actualizar.
 - Sin `services` en `lictor.json` nada más cambia: ningún proceso, fichero ni evento nuevo.
 - **Afirmar pide un terminal:** `run --assert` y `register` preguntan en el terminal y solo
-  afirman con un «sí» escrito allí. Con `--yes`, o sin terminal en la entrada, salen con el código
-  10 y no escriben nada. Un agente que orquesta ya no puede afirmar por la persona: prepara la
+  afirman con un «sí» escrito allí. Donde la orden afirmaría, con `--yes`, o sin terminal en la
+  entrada, salen con el código 10 y no escriben nada; con `--no-assert`, o sin nada que afirmar,
+  `--yes` no hace nada. Un agente que orquesta ya no puede afirmar por la persona: prepara la
   orden y la persona la lanza.
 
 ### Añadido

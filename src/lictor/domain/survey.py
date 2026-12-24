@@ -7,11 +7,12 @@ facts is a problem is `blind_spots`'s to say.
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Literal
 
 from lictor.domain.reports import InvalidReport
+from lictor.domain.rules import path_within
 
 LoadedKind = Literal["conftest", "module"]
 # Where the profile's advice on module names takes the folders that share one.
@@ -160,6 +161,16 @@ class ProjectMetadata:
 
 
 @dataclass(frozen=True)
+class DeclaredCommand:
+    """A command whose tests `lictor.json` declares (`executes`, 0.38.2), because the survey
+    couldn't read it: its paths, and those no test file of the surveyed tree is under."""
+
+    id: str
+    paths: tuple[str, ...]
+    empty: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class SurveyReport:
     """Everything the survey saw of HEAD, and what it skipped."""
 
@@ -180,6 +191,10 @@ class SurveyReport:
     # The folders of tests whose files the project's own run of its tests would import with one
     # name when two are called alike, in groups (F11 of the 0.34.0's review).
     module_names: tuple[tuple[str, ...], ...] = ()
+    # What `lictor.json` declares of the commands the survey couldn't read (`declared_reach`),
+    # and the ids it declares of commands the survey did read, which the survey wins (0.38.2).
+    declared: tuple[DeclaredCommand, ...] = ()
+    contradicted: tuple[str, ...] = ()
 
 
 class _BadSurveyError(Exception):
@@ -507,3 +522,58 @@ def survey_report(data: object) -> SurveyReport | InvalidReport:
         )
     except _BadSurveyError as bad:
         return InvalidReport(str(bad))
+
+
+def declared_reach(report: SurveyReport, declared: Mapping[str, Sequence[str]]) -> SurveyReport:
+    """The survey with what `lictor.json` declares a command executes (`executes`, 0.38.2).
+
+    Only a command the survey couldn't read takes it: it becomes understood, running the tests
+    under its paths, and each of those files names it in `run_by`. Nothing else changes: a test
+    command reads no `CodeUser` in the survey either, and what its tests load isn't known. A
+    command the survey did read keeps its reading, and its id goes to `contradicted`; an id the
+    survey wasn't asked about is ignored.
+    """
+    understood = {command.id: command.understood for command in report.commands}
+    taken = {cid: tuple(paths) for cid, paths in declared.items() if understood.get(cid) is False}
+    contradicted = tuple(cid for cid in declared if understood.get(cid) is True)
+    if not taken and not contradicted:
+        return report
+    return replace(
+        report,
+        commands=tuple(_declared_command(command, taken) for command in report.commands),
+        tests=tuple(_run_by_declared(test, taken) for test in report.tests),
+        declared=_declared_facts(taken, report.tests),
+        contradicted=contradicted,
+    )
+
+
+def _declared_facts(
+    taken: Mapping[str, tuple[str, ...]], tests: Sequence[SurveyedTests]
+) -> tuple[DeclaredCommand, ...]:
+    return tuple(
+        DeclaredCommand(cid, paths, _without_tests(paths, tests)) for cid, paths in taken.items()
+    )
+
+
+def _declared_command(
+    command: SurveyedCommand, taken: Mapping[str, tuple[str, ...]]
+) -> SurveyedCommand:
+    """The command as `lictor.json` declares it, if it does: understood, running its paths."""
+    if command.id not in taken:
+        return command
+    paths = taken[command.id]
+    return replace(command, understood=True, reason="", tests=bool(paths), paths=paths)
+
+
+def _run_by_declared(test: SurveyedTests, taken: Mapping[str, Sequence[str]]) -> SurveyedTests:
+    added = tuple(
+        cid
+        for cid, paths in taken.items()
+        if cid not in test.run_by and path_within(test.path, paths)
+    )
+    return replace(test, run_by=(*test.run_by, *added))
+
+
+def _without_tests(paths: Sequence[str], tests: Sequence[SurveyedTests]) -> tuple[str, ...]:
+    """The declared paths no test file is under: a declaration that does nothing."""
+    return tuple(p for p in paths if not any(path_within(t.path, [p]) for t in tests))

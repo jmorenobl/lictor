@@ -1,6 +1,7 @@
 """Composition root for Lictor runtime and dependency injection."""
 
 import json
+import os
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -12,6 +13,7 @@ from lictor.adapters.agents.claude_project import project_harness
 from lictor.adapters.agents.fake import FakeExecutor
 from lictor.adapters.ci.yaml_ci import YamlCiReader
 from lictor.adapters.config.loader import (
+    CONFIG_AT_COMMIT,
     Defences,
     PackagedProfiles,
     ProfileConfigInitializer,
@@ -21,8 +23,10 @@ from lictor.adapters.config.loader import (
     load_profile,
     project_root_of,
     resolve_defences,
+    unattended_in,
 )
 from lictor.adapters.config.models import (
+    CommandControlConfig,
     LictorConfig,
     RetentionConfig,
     domain_controls,
@@ -46,6 +50,7 @@ from lictor.adapters.store.clock import SystemClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.batches import RedBatches
 from lictor.application.control_reports import measuring_without
 from lictor.application.events import ObservedEventLog
 from lictor.application.harness import HarnessClosure, LocalHarness
@@ -92,9 +97,16 @@ from lictor.application.verification_env import (
     VerificationEnvironment,
     VerificationEnvSpec,
 )
+from lictor.domain.assertion import allows_nothing
 from lictor.domain.blind_spots import StartRules
 from lictor.domain.budget import Budget
-from lictor.domain.controls import ACCEPTANCE_ID, Control, command_controls, controls_of_stage
+from lictor.domain.controls import (
+    ACCEPTANCE_ID,
+    Control,
+    command_controls,
+    controls_of_stage,
+    run_stage_refused,
+)
 from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.generated import Generated
 from lictor.domain.head_controls import driver_controls
@@ -142,6 +154,24 @@ class BootstrapResult:
     graph_context: GraphContext
     # How mature the profile is: `doctor` says it beside its name when it isn't stable.
     profile_status: str = "stable"
+    # Whether the `lictor.json` of a commit allows an assertion without a terminal (0.38.2).
+    unattended_at: Callable[[str], bool] = allows_nothing
+
+
+def unattended_reader(vcs: Vcs) -> Callable[[str], bool]:
+    """Whether the `lictor.json` of a commit allows an assertion without a terminal (0.38.2).
+
+    Read from the commit, never from the tree; a commit without one, or a revision git can't
+    read, allows nothing."""
+
+    def allows(rev: str) -> bool:
+        try:
+            text = vcs.read_file(rev, CONFIG_AT_COMMIT)
+        except subprocess.CalledProcessError:
+            return False
+        return unattended_in(text)
+
+    return allows
 
 
 def bootstrap_init(project_root: Path) -> InitProject:
@@ -269,6 +299,11 @@ def _start_survey(config: LictorConfig, defences: Defences) -> StartSurvey | Non
         reader=SurveyReader(),
         ci=YamlCiReader(defences.ci_hooks),
         driver=tuple(config.paths.driver),
+        declared={
+            c.id: tuple(c.executes)
+            for c in config.controls
+            if isinstance(c, CommandControlConfig) and c.executes is not None
+        },
     )
 
 
@@ -419,6 +454,14 @@ def _configured_executor(
     raise ConfigError(f"Tipo de backend no soportado: '{config.backend.kind}'")
 
 
+def process_cpus() -> int:
+    """The CPUs this process may use, where the system says (`sched_getaffinity`), or the
+    machine's elsewhere (macOS). A cgroup's quota isn't seen: `doctor` says the number used."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0)) or 1
+    return os.cpu_count() or 1
+
+
 def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
     """The profile's defences with the backend's harness roots among its `forbidden_paths`.
 
@@ -529,12 +572,16 @@ def bootstrap_runtime(
     )
 
     spec_history = SpecHistory(vcs, spec_source)
+    # The only source of how many of the red's runs go at once (0.38.2, C1): one object for the
+    # red check and the probe at the end, so an interference one sees keeps both in serial.
+    red_batches = RedBatches(active_config.acceptance.parallel, process_cpus())
     check_red_uc = CheckRed(
         environment=environment,
         readers=readers,
         vcs=vcs,
         history=spec_history,
         audit=audit_sink,
+        batches=red_batches,
     )
 
     implement_uc = ImplementScenario(
@@ -595,6 +642,7 @@ def bootstrap_runtime(
     doctor_audit = AuditSink(
         JsonlEventLog(aside_dir(resolved_root, DOCTOR_DIR) / "journal.jsonl"), active_clock
     )
+    unattended_at = unattended_reader(vcs)
     preconditions_uc = CheckPreconditions(
         vcs=vcs,
         executor=executor,
@@ -604,6 +652,7 @@ def bootstrap_runtime(
         check_stage_ids=[c.id for c in check_controls],
         check_stage_commands={c.id: c.run for c in command_controls(check_controls)},
         profile_check_ids=_profile_check_ids(active_config),
+        run_refused_ids=run_stage_refused(check_controls),
         aside=VerificationEnvironment(
             vcs, runner, doctor_audit, resolved_root, defences.verification
         ),
@@ -631,12 +680,15 @@ def bootstrap_runtime(
             context_tokens(active_config.backend.model.driver), active_config.backend.model.driver
         ),
         stub_checked_controls=_added_driver_controls(active_config, attempt_controls),
+        driver_written=frozenset(active_config.driver_written),
         hints=active_config.hints,
         scoped_hints=domain_scoped_hints(active_config),
         guidance=guidance_texts(active_config.hints, domain_scoped_hints(active_config)),
         suppressions=defences.suppressions,
         banned_patterns=defences.banned_patterns,
         generated=_generated(active_config),
+        unattended_at=unattended_at,
+        unattended_in_tree=active_config.assertion.unattended,
         sources=_source_facts(active_config, resolved_root),
         turn_limits=active_config.backend.max_turns.limits(),
         # What HEAD holds of the person's harness, in Claude Code's own files (0.37.0).
@@ -647,6 +699,7 @@ def bootstrap_runtime(
         driver_exempt_paths=defences.driver_exempt_paths,
         services=defences.verification.services.declared,
         service_consumers=consumers_of(controls, active_config.acceptance.needs),
+        red_batches=red_batches,
         interface_impostor=defences.interface_impostor is not None,
     )
 
@@ -703,6 +756,7 @@ def bootstrap_runtime(
             readers,
             audit_sink,
             _assertion_acceptance(resolved_root, active_config, defences, attempt_controls),
+            batches=red_batches,
         ),
         profile_name=active_config.profile,
         result=_result_branch(vcs, resolved_root),
@@ -750,6 +804,7 @@ def bootstrap_runtime(
         harness=harness_closure,
         readers=readers,
         acceptance_budget_s=active_config.acceptance.budget_s,
+        unattended_at=unattended_at,
     )
 
     return BootstrapResult(
@@ -780,4 +835,5 @@ def bootstrap_runtime(
         verification=defences.verification,
         graph_context=graph_context,
         profile_status=load_profile(active_config.profile).status,
+        unattended_at=graph_context.unattended_at,
     )

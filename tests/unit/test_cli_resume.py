@@ -130,6 +130,18 @@ class _Runtime:
         )
     )
 
+    # The commits whose `lictor.json` allows an assertion without a terminal, and whether the
+    # tree's says so (0.38.2).
+    allowing: frozenset[str] = frozenset()
+    in_tree: bool = False
+
+    @property
+    def config(self) -> SimpleNamespace:
+        return SimpleNamespace(assertion=SimpleNamespace(unattended=self.in_tree))
+
+    def unattended_at(self, rev: str) -> bool:
+        return rev in self.allowing
+
     def as_bootstrap(self) -> BootstrapResult:
         return cast(BootstrapResult, self)
 

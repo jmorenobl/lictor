@@ -2,14 +2,22 @@
 starts lazily, resets or restarts between commands, stops everything when it closes, retries a
 start once with new ports, and tells a command why its service isn't there."""
 
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 
 from lictor.adapters.runner.fake import FakeRunner
-from lictor.application.service_session import NO_SERVICES, ServiceSession, SessionPlan
+from lictor.application.service_session import (
+    NO_SERVICES,
+    READY_POLL_S,
+    ServiceSession,
+    SessionPlan,
+)
 from lictor.domain.controls import ACCEPTANCE_ID
+from lictor.domain.errors import AbandonedError
 from lictor.domain.model import CommandOutput
 from lictor.domain.services import Consumer, Service, ServiceDown, ServiceUse
 from tests.environments import PlainEnvironment
@@ -301,3 +309,102 @@ def test_a_reset_is_measured_by_what_it_took(tmp_path: Path) -> None:
     session.close()
 
     assert session.uses == (ServiceUse("api", starts=1, resets=1, reset_ms=750),)
+
+
+# 0.38.2: a session whose batch was given up leaves `ready` and `reset` at once, by
+# `AbandonedError`, and still stops what it started.
+
+
+def _abandoned_output() -> CommandOutput:
+    return CommandOutput(returncode=-9, stdout="", stderr="", duration_ms=0, abandoned=True)
+
+
+def test_without_a_cancel_the_commands_of_a_service_get_none(tmp_path: Path) -> None:
+    env = _env(API_RESET)
+
+    _run_plan(env, tmp_path, PLAN)
+
+    assert env.cancels
+    assert set(env.cancels) == {None}
+
+
+def test_an_abandoned_ready_leaves_by_abandoned_and_stops_the_service(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    runner.set_response("ready", _abandoned_output())
+    env = _env(API, runner=runner)
+    cancel = threading.Event()
+
+    with (
+        pytest.raises(AbandonedError),
+        env.services(tmp_path, PLAN, tmp_path / "step", cancel=cancel) as gate,
+    ):
+        gate.before("db")
+
+    assert env.cancels == [cancel]
+    assert ("stop", "api") in env.host.calls
+    assert env.host.running == 0
+
+
+def test_an_abandoned_reset_leaves_by_abandoned_and_stops_the_service(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    runner.set_response("reset", _abandoned_output())
+    env = _env(API_RESET, runner=runner)
+
+    with env.services(tmp_path, PLAN, tmp_path / "step", cancel=threading.Event()) as gate:
+        gate.before("db")
+        gate.after("db")
+        with pytest.raises(AbandonedError):
+            gate.before(ACCEPTANCE_ID)
+
+    assert env.host.calls[-1] == ("stop", "api")
+    assert env.host.running == 0
+
+
+def test_a_cancel_already_set_stops_after_the_ready_it_cut(tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    runner = FakeRunner(CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0))
+    env = _env(API, runner=runner)
+
+    with (
+        pytest.raises(AbandonedError),
+        env.services(tmp_path, PLAN, tmp_path / "step", cancel=cancel) as gate,
+    ):
+        gate.before("db")
+
+    assert [call["cmd"] for call in runner.calls] == [["ready", "40000"]]
+    assert env.host.running == 0
+
+
+def test_a_cancel_set_while_ready_keeps_failing_ends_the_wait_at_once(tmp_path: Path) -> None:
+    """`ready` never passes and the test's clock never moves, so only the cancel can end the
+    session: it does, well before a single wait between tries would."""
+    cancel = threading.Event()
+    runner = FakeRunner(CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0))
+    env = _env(API, runner=runner)
+    timer = threading.Timer(0.05, cancel.set)
+    began = time.monotonic()
+    timer.start()
+
+    with (
+        pytest.raises(AbandonedError),
+        env.services(tmp_path, PLAN, tmp_path / "step", cancel=cancel) as gate,
+    ):
+        gate.before("db")
+
+    assert time.monotonic() - began < 0.05 + READY_POLL_S
+    assert env.host.running == 0
+
+
+def test_a_ready_that_fails_with_a_cancel_unset_waits_by_the_event(tmp_path: Path) -> None:
+    """With a cancel that nobody sets, the pause waits on the event, not the session's sleep:
+    the second try of `ready` still comes."""
+    cancel = threading.Event()
+    runner = FakeRunner()
+    runner.queue_response(CommandOutput(returncode=1, stdout="", stderr="", duration_ms=0))
+    env = _env(API, runner=runner)
+
+    with env.services(tmp_path, PLAN, tmp_path / "step", cancel=cancel) as gate:
+        gate.before("db")
+
+    assert [call["cmd"] for call in runner.calls] == [["ready", "40000"], ["ready", "40000"]]

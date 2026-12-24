@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from lictor import cli
+from lictor.domain.assertion import unattended_line
 from lictor.domain.declared_conflict import conflict_record, judge_declaration
 from lictor.domain.driver_measures import Crowded, DriverMeasures, measures_record
 from lictor.domain.line_span import LineSpan
@@ -13,6 +14,7 @@ from lictor.domain.model import ConflictDeclaration, Event
 from lictor.domain.progress import (
     RunProgress,
     StatusView,
+    api_start_record,
     calls_by_role,
     calls_text,
     cost_text,
@@ -21,7 +23,11 @@ from lictor.domain.progress import (
     fix_line,
     id_ranges,
     node_text,
+    pending_detail,
     person_tests_of,
+    red_interference_text,
+    red_timing_text,
+    released_how,
     status_text,
     to_assert_line,
 )
@@ -1872,3 +1878,389 @@ def test_a_control_of_the_runs_end_skipped_or_failing_in_measure_is_no_plain_pas
 def test_without_a_budget_the_terminal_says_what_it_said() -> None:
     progress = RunProgress()
     assert _lines(progress, _verified("A-1", 1, ok=True, duration_ms=10**9)) == []
+
+
+# 0.38.2: a phase whose runs went side by side says how many at once, and an interference warns.
+_BATCHED = {
+    "duration_ms": 75_000,
+    "phases": {
+        "red": {"runs": 1, "duration_ms": 9_000},
+        "interface": {"runs": 3, "duration_ms": 30_000, "workers": 3, "repeated": 1},
+    },
+}
+
+
+def test_a_phase_side_by_side_says_how_many_went_at_once() -> None:
+    lines = _lines(RunProgress(), _finished(None, 0.03, 1000), _event("driver.sealed", **_BATCHED))
+
+    assert lines == [
+        "driver: sellado (1 llamada, 0,03 $, rojo en 1 min 15 s: aceptación 9 s; "
+        "interfaz 30 s en 3 ejecuciones, 3 a la vez, 1 repetidas solas)."
+    ]
+
+
+def test_an_interference_warns_and_names_the_service_that_didnt_start() -> None:
+    phases = {"interface": {"runs": 3, "duration_ms": 30_000, "workers": 3, "interfered": True}}
+    phases["interface"]["service_down"] = "db"
+    event = _event("driver.rejected", attempt=1, reason="sobrevive", duration_ms=1, phases=phases)
+
+    lines = RunProgress().observe(event)
+
+    assert lines[1] == (
+        "⚠ las ejecuciones de los impostores a la vez se pisaron (interfaz); el servicio 'db' no "
+        "arrancó en una de ellas: se repitieron una a una, y el resto de la invocación va en serie."
+    )
+
+
+def test_without_an_interference_nothing_warns() -> None:
+    assert red_interference_text(_BATCHED) is None
+    assert red_interference_text({"duration_ms": 1}) is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "told"),
+    [
+        ({"workers": 2}, "interfaz 1 s en 3 ejecuciones, 2 a la vez"),
+        ({"workers": 2, "repeated": 0}, "interfaz 1 s en 3 ejecuciones, 2 a la vez"),
+        ({"workers": 1, "repeated": 1}, "interfaz 1 s en 3 ejecuciones"),
+    ],
+    ids=["two-at-once", "none-repeated", "one-at-a-time"],
+)
+def test_a_phase_says_at_once_only_above_one(entry: dict[str, int], told: str) -> None:
+    data = {
+        "duration_ms": 1_000,
+        "phases": {"interface": {"runs": 3, "duration_ms": 1_000, **entry}},
+    }
+
+    assert red_timing_text(data) == f"rojo en 1 s: {told}"
+
+
+def test_an_interference_in_two_phases_names_both_and_each_service() -> None:
+    hit = {"runs": 2, "duration_ms": 1, "workers": 2, "interfered": True}
+    phases = {
+        "stubs": {**hit, "service_down": "db"},
+        "interface": {**hit, "service_down": "api"},
+    }
+
+    assert red_interference_text({"phases": phases}) == (
+        "las ejecuciones de los impostores a la vez se pisaron (stubs, interfaz); el servicio "
+        "'db' no arrancó en una de ellas; el servicio 'api' no arrancó en una de ellas: se "
+        "repitieron una a una, y el resto de la invocación va en serie"
+    )
+
+
+def test_the_probe_at_the_end_warns_of_an_interference_and_nothing_else() -> None:
+    hit = {"runs": 3, "duration_ms": 1, "workers": 3, "interfered": True}
+    calm = {"runs": 3, "duration_ms": 1, "workers": 3, "interfered": False}
+
+    assert RunProgress().observe(_event("assertion.batches", phases={"interface": hit})) == [
+        "⚠ prueba del final: las ejecuciones de los impostores a la vez se pisaron (interfaz): "
+        "se repitieron una a una, y el resto de la invocación va en serie."
+    ]
+    assert RunProgress().observe(_event("assertion.batches", phases={"interface": calm})) == []
+
+
+# --- 0.38.2 (P7-B): an assertion without a terminal, told apart ------------------------------
+
+
+def test_a_green_asserted_without_a_terminal_is_told_and_counted_apart() -> None:
+    """O1 and mutant 4: the terminal's line, the kind `status` counts and its label."""
+    progress = _folded(_spec("A", "B", "C"))
+
+    lines = _lines(
+        progress,
+        _event("scenario.asserted", "B", by="Ana", via="unattended", commit="c"),
+        _event("scenario.asserted", "C", by="Ana", via="terminal", commit="d"),
+    )
+
+    assert (
+        lines[0]
+        == "B: verde, afirmado sin terminal, con la identidad Ana; Lictor no lo ha probado."
+    )
+    assert progress.asserted == ["B", "C"]
+    assert progress.unattended == ["B"]
+    view = StatusView(
+        run_id="R1",
+        next_nodes=[],
+        values={"status": {"A": "pending", "B": "green", "C": "green"}, "exit_code": 0},
+        progress=progress,
+        by_hand=frozenset(),
+        asserted=frozenset({"B", "C"}),
+        unattended=frozenset({"B"}),
+        max_attempts=3,
+        max_driver_attempts=2,
+    )
+    told = describe_status(view)
+    assert (
+        "Verdes: 2 de 3 (1 afirmado, 1 afirmado sin terminal). En cuarentena: 0. Pendientes: 1."
+        in told
+    )
+    assert "  - B: verde (afirmado sin terminal)" in told
+    assert "  - C: verde (afirmado)" in told
+
+
+def test_a_start_that_allows_it_is_told_at_the_start_and_by_status() -> None:
+    """O6: one line at the run's start; the paused run's line says the way it allows."""
+    progress = RunProgress()
+
+    started = _lines(
+        progress, _event("run.started", assertion={"unattended": True, "commit": "abcdef1234567"})
+    )
+    plain = _lines(RunProgress(), _event("run.started"))
+
+    assert unattended_line("abcdef1234567") in started
+    assert [line for line in started if line not in plain] == [unattended_line("abcdef1234567")]
+    view = StatusView(
+        run_id="R1",
+        next_nodes=["pause"],
+        values={
+            "status": {"A": "green", "B": "pending"},
+            "agent_signal": "awaiting_assertion",
+            "assertion_probe": _PROBED,
+        },
+        progress=progress,
+        by_hand=frozenset(),
+        max_attempts=3,
+        max_driver_attempts=2,
+        resumption=Resumption("goes_on", awaiting="assertion"),
+        name="f10",
+    )
+    assert (
+        "Pausada al final: Lictor no pudo probar B, y lo afirma una persona en su terminal o, como "
+        "permite `lictor.json` de `abcdef123456`, se afirma sin terminal."
+    ) in describe_status(view)
+
+
+# Margin for the mutation of `progress` (0.38.2): what each line says at its edges.
+
+
+def test_a_red_check_skips_a_phase_it_cant_read_and_tells_the_next() -> None:
+    phases = {"red": {"runs": 1}, "stubs": {"runs": 2, "duration_ms": 2000}}
+
+    assert red_timing_text({"duration_ms": 3000, "phases": phases}) == (
+        "rojo en 3 s: stubs 2 s en 2 ejecuciones"
+    )
+    assert red_timing_text({"duration_ms": 1000}) == "rojo en 1 s"
+    assert red_timing_text({"duration_ms": 1000, "phases": {"red": {"duration_ms": 5}}}) == (
+        "rojo en 1 s"
+    )
+
+
+def test_the_pending_detail_names_both_kinds_of_waiting() -> None:
+    assert pending_detail(["A", "B"], ["B"]) == " (1 sin probar, 1 sin afirmar)"
+
+
+def test_a_release_without_its_origin_names_a_later_green() -> None:
+    assert released_how({}) == "pasa con el código de un verde posterior"
+
+
+def test_lictors_fix_names_every_control_and_command() -> None:
+    fixed = {
+        "controls": ["format", "lint"],
+        "commands": ["fmt", "fix"],
+        "files": ["a.py"],
+        "discarded": None,
+    }
+    event = replace(_verified("A-001", 1, ok=True), data={"attempt": 1, "ok": True, "fixed": fixed})
+
+    assert fix_line(event) == [
+        "A-001: intento 1: Lictor aplicó `fmt` y `fix` (format, lint, 1 fichero) y verificó "
+        "de nuevo."
+    ]
+
+
+def test_a_green_names_every_owner_of_the_conflict_it_rewrote() -> None:
+    rewritten = Rewritten(
+        prior={"services.py": (LineSpan(840, 840),)}, base="2" * 40, owners=("CON-006",)
+    ).record()
+
+    lines = _lines(
+        RunProgress(),
+        _event(
+            "scenario.green",
+            "RIT-003",
+            attempt=1,
+            rewritten=rewritten,
+            conflict_owners=["CON-006", "CON-007"],
+        ),
+    )
+
+    assert lines[-1] == (
+        "⚠ RIT-003: CON-006, CON-007 son los escenarios con los que el driver declaró el conflicto."
+    )
+
+
+def test_a_green_that_isnt_collateral_tells_the_collaterals_held_before_it() -> None:
+    progress = RunProgress()
+
+    held = progress.observe(_event("scenario.green", "A-003", collateral=True))
+    lines = progress.observe(_event("scenario.green", "A-002", attempt=1))
+
+    assert held == []
+    assert lines[0] == "A-003: verde colateral, sin llamar al agente."
+
+
+def test_a_resume_without_its_node_names_none() -> None:
+    assert RunProgress().observe(_event("run.resumed")) == ["Reanudando la ejecución: ."]
+
+
+def test_a_spec_without_scenarios_or_ids_still_counts() -> None:
+    empty = RunProgress()
+    unnamed = RunProgress()
+
+    assert empty.observe(_event("spec.loaded", scenario_count=0)) == [
+        "Escenarios: 0 (0 en verde, 0 pendientes)."
+    ]
+    unnamed.observe(_event("spec.loaded", scenarios=[{"green": {"commit": "c"}}, {}]))
+    assert (unnamed.scenario_ids, unnamed.previous) == (["", ""], [""])
+
+
+def test_a_level_without_the_environments_gap_has_its_environment_ready() -> None:
+    proof = {"level": "basico", "gaps": [{"code": "sin_controles"}]}
+
+    lines = _lines(RunProgress(), _event("run.started", proof=proof))
+
+    assert lines[0] == "Entorno de verificación listo."
+
+
+def _accepted(duration_ms: int, budget_s: int | None) -> dict[str, object]:
+    return {
+        "judgement": "reported",
+        "exit_code": 0,
+        "duration_ms": duration_ms,
+        "timed_out": False,
+        "output_path": "r/acceptance.xml",
+        "budget_s": budget_s,
+        "cases": {"passed": 1},
+    }
+
+
+def test_the_acceptance_counts_in_the_verification_and_warns_above_its_budget() -> None:
+    progress = RunProgress()
+    event = _verified("A-001", 1, ok=True, duration_ms=1000)
+    event = replace(event, data={**event.data, "acceptance": _accepted(41_000, 30)})
+
+    lines = progress.observe(event)
+
+    assert lines[0] == (
+        "⚠ acceptance pasó de su presupuesto de la suite: 41 s de 30 s. El run sigue; con el "
+        "trabajo cerrado, lictor check fallaría."
+    )
+    assert progress.spend("A-001").verify_ms == 42_000
+
+
+def test_the_consolidations_time_adds_its_verifications() -> None:
+    progress = RunProgress()
+    progress.observe(_consolidation_call("agent.finished", cost_usd=0.0, duration_ms=1000))
+    verified = replace(
+        _verified("A-001", 1, ok=False, failed_at="unit", duration_ms=2000),
+        scenarioid=None,
+    )
+    progress.observe(
+        replace(verified, data={**verified.data, "role": "refactor", "phase": "consolidation"})
+    )
+
+    lines = progress.observe(_event("run.consolidated", attempt=1, outcome="discarded"))
+
+    assert lines == ["consolidación: intento 1 descartado; llevaba 3 s, 0,00 $."]
+
+
+def test_an_applied_consolidation_warns_of_what_it_rewrote_before_the_base() -> None:
+    rewritten = Rewritten(prior={"a.py": (LineSpan(1, 2),)}, base="2" * 40).record()
+
+    lines = RunProgress().observe(
+        _event("run.consolidated", attempt=1, outcome="applied", asked=[], rewritten=rewritten)
+    )
+
+    assert lines[1:] == [
+        "⚠ consolidación: el refactor reescribió código anterior a este run (base `222222222222`)."
+    ]
+
+
+def test_the_total_counts_the_quarantined_and_more_than_one_held() -> None:
+    lines = _lines(
+        RunProgress(),
+        _spec("A-001", "A-002", "A-003", "A-004"),
+        _event("scenario.quarantined", "A-001", reason="spec_conflict"),
+        _event("conflict.decided", decision="hold", held=["A-003", "A-004"]),
+        _event("run.finished", exit_code=11),
+    )
+
+    assert lines[-1].endswith("0 en verde, 1 en cuarentena, 2 retenidos, 1 pendiente.")
+
+
+def test_status_counts_asserted_and_several_implemented_greens() -> None:
+    progress = RunProgress(implemented=["A", "B"], asserted=["C"])
+
+    lines = _status([], {"status": {"A": "green", "B": "green", "C": "green"}}, progress)
+
+    assert "Verdes: 3 de 3 (2 implementados, 1 afirmado). En cuarentena: 0. Pendientes: 0." in (
+        lines
+    )
+
+
+def test_status_reads_a_malformed_exclusion_or_resume_as_none() -> None:
+    lines = _status(
+        ["pause"],
+        {"excluded": ["A"], "resume_to": ["implement"], "current": "A", "status": {"A": "pending"}},
+    )
+
+    assert not any(line.startswith("Escenario en curso") for line in lines)
+    assert "  - A: pendiente (en curso)" in lines
+
+
+def test_status_after_a_verification_counts_its_first_attempt() -> None:
+    lines = _status(["verify"], {"current": "A", "attempt": 0, "status": {"A": "pending"}})
+
+    assert "Escenario en curso: A, intento 1 de 3." in lines
+
+
+@pytest.mark.parametrize(("done", "text"), [(None, "0 intentos hechos"), (2, "2 intentos hechos")])
+def test_status_says_how_many_consolidation_attempts_it_made(done: int | None, text: str) -> None:
+    lines = _status(["consolidate"], {"consolidation_attempt": done})
+
+    assert f"Consolidando el diseño del trabajo: {text}." in lines
+
+
+def test_an_id_without_a_number_goes_before_its_numbered_siblings() -> None:
+    assert id_ranges(["A0", "A"]) == "A, A0"
+
+
+def test_status_puts_two_greens_from_before_on_one_line() -> None:
+    progress = RunProgress(scenario_ids=["A-001", "A-005"], previous=["A-001", "A-005"])
+
+    lines = _status([], {"status": {"A-001": "green", "A-005": "green"}}, progress)
+
+    assert lines[-1] == "  - A-001, A-005: verdes (de antes)"
+
+
+def test_status_says_which_persons_tests_wait() -> None:
+    waits = {"B": [{"control": "people", "classname": "tests.b", "name": "test_b"}]}
+
+    lines = _status([], {"person_waits": waits, "status": {"A": "green", "B": "pending"}})
+
+    assert "Tests de la persona: 1 módulo esperan a B" in lines
+
+
+def test_the_api_at_the_start_keeps_its_base_and_what_it_broke_in_order() -> None:
+    assert api_start_record("abc", ["b", "a"]) == {"base": "abc", "broken": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    ("stopped", "attempt", "said"),
+    [
+        ("nothing", 0, []),
+        ("no_measures", 0, []),
+        ("unmeasured", 0, []),
+        ("budget", 0, ["consolidación: terminada, detenida por presupuesto."]),
+        ("spent", 2, ["consolidación: terminada, intentos agotados."]),
+    ],
+)
+def test_a_stop_the_run_never_needed_is_recorded_but_not_told(
+    stopped: str, attempt: int, said: list[str]
+) -> None:
+    """0.38.2, H8 of P7: the journal keeps every stop; the terminal keeps quiet about a
+    consolidation that never had anything to do, as before."""
+    event = _event("run.consolidated", attempt=attempt, outcome="stopped", stopped=stopped)
+
+    assert RunProgress().observe(event) == said

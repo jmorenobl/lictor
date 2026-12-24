@@ -18,6 +18,7 @@ aside (D5 of the review).
 
 import contextlib
 import math
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -26,6 +27,7 @@ from typing import Protocol
 
 from lictor.application.ports import ServiceHandle
 from lictor.application.run_files import save_output
+from lictor.domain.errors import AbandonedError
 from lictor.domain.model import CommandOutput
 from lictor.domain.services import (
     DOWN,
@@ -53,6 +55,7 @@ from lictor.domain.services import (
     start_ended,
 )
 
+ABANDONED_SERVICE = "servicio abandonado: su lote se dejó por un fallo en otra ejecución"
 # Each try of `ready` is bounded by this, and by what is left of `ready_timeout_s`.
 READY_TRY_S = 10
 READY_POLL_S = 0.5
@@ -88,7 +91,12 @@ class ServiceRunner(Protocol):
     ) -> RunningService | NotStarted: ...
 
     def service_command(
-        self, running: RunningService, command: str, timeout_s: int
+        self,
+        running: RunningService,
+        command: str,
+        timeout_s: int,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput: ...
 
     def service_alive(self, running: RunningService) -> bool: ...
@@ -157,6 +165,9 @@ class SessionPlan:
     tree: Path
     log_dir: Path
     extra_env: Mapping[str, str] | None = None
+    # Set when the batch this session's run is in was given up (0.38.2): `ready` and `reset`
+    # stop at once, and the session leaves by `AbandonedError`. `stop` always runs whole.
+    cancel: threading.Event | None = None
 
 
 class ServiceSession:
@@ -175,6 +186,7 @@ class ServiceSession:
         self.tree = plan.tree
         self.log_dir = plan.log_dir
         self.extra_env = plan.extra_env
+        self.cancel = plan.cancel
         self.clock = clock
         self.sleep = sleep
         self._states: dict[str, ServiceState] = {}
@@ -323,10 +335,10 @@ class ServiceSession:
                     return "timeout"
                 tries += 1
                 bound = max(1, math.ceil(min(READY_TRY_S, left)))
-                last = self.runner.service_command(running, service.ready, bound)
+                last = self._command(running, service.ready, bound)
                 if last.returncode == 0 and not last.timed_out:
                     return None
-                self.sleep(READY_POLL_S)
+                self._pause()
         finally:
             if last is not None:
                 note = replace(last, stderr=f"{last.stderr}\n[intentos de ready: {tries}]")
@@ -341,7 +353,7 @@ class ServiceSession:
         reset = service.reset or ""
         running.resets += 1
         began = self.clock()
-        output = self.runner.service_command(running, reset, service.reset_timeout_s)
+        output = self._command(running, reset, service.reset_timeout_s)
         log = running.log.with_name(f"{running.log.stem}.reset-{running.resets}.log")
         save_output(log, [reset], output)
         if output.returncode == 0 and not output.timed_out:
@@ -355,6 +367,22 @@ class ServiceSession:
         save_output(log, [reset], replace(output, stderr=f"{output.stderr}\n{output_note}"))
         self._stop(service.id)
         self._start(service)
+
+    def _command(self, running: RunningService, command: str, timeout_s: int) -> CommandOutput:
+        """`ready` or `reset`, abandoned with the session's batch: then no state is read of it."""
+        if self.cancel is None:
+            return self.runner.service_command(running, command, timeout_s)
+        output = self.runner.service_command(running, command, timeout_s, cancel=self.cancel)
+        if output.abandoned or self.cancel.is_set():
+            raise AbandonedError(f"{command}: {ABANDONED_SERVICE}")
+        return output
+
+    def _pause(self) -> None:
+        """The wait between two tries of `ready`, cut short when the batch is given up."""
+        if self.cancel is None:
+            self.sleep(READY_POLL_S)
+        elif self.cancel.wait(READY_POLL_S):
+            raise AbandonedError(ABANDONED_SERVICE)
 
     def _stop(self, name: str) -> StopReport:
         """Stop the instance and let go of what it held, however its stop ended."""

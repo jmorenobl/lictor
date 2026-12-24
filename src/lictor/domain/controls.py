@@ -785,12 +785,22 @@ def stage_problems(controls: Sequence[Control]) -> list[str]:
     The API control compares with the run's base and judges every attempt: the attempt's
     warning, the implementer's mode, the seal's interface and the refactor's comparison read it.
     """
+    stuck = set(run_stage_refused(controls))
     return [
         f"El control '{control.id}' compara la API pública con la base del run y cada intento "
         "se juzga con él: no puede correr al final del run. Déjalo en `attempt`."
         for control in controls
-        if isinstance(control, CommandControl) and control.report == "api" and control.stage == RUN
+        if control.id in stuck and control.stage == RUN
     ]
+
+
+def run_stage_refused(controls: Sequence[Control]) -> tuple[str, ...]:
+    """The controls that can't run at the run's end, whatever their stage: the API's."""
+    return tuple(
+        control.id
+        for control in controls
+        if isinstance(control, CommandControl) and control.report == "api"
+    )
 
 
 def run_selection(controls: Sequence[Control]) -> tuple[str, ...]:

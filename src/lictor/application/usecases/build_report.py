@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
@@ -19,9 +19,12 @@ from lictor.domain.api import break_line, describe_api
 from lictor.domain.assertion import (
     ASSERTION_DECIDED,
     SCENARIO_ASSERTED,
+    UNATTENDED_NOTE,
     AssertionDecision,
     asserted_how,
     how_note,
+    unattended_line,
+    unattended_start,
 )
 from lictor.domain.basic_stub_proof import (
     QUARANTINED_STUBS_NOTE,
@@ -30,7 +33,7 @@ from lictor.domain.basic_stub_proof import (
     driver_exempt_note,
     unchecked_text,
 )
-from lictor.domain.blind_spots import blind_spot_lines
+from lictor.domain.blind_spots import blind_spot_lines, declared_lines
 from lictor.domain.complexity import describe_over
 from lictor.domain.conflict_pause import (
     CONFLICT_DECIDED,
@@ -39,10 +42,16 @@ from lictor.domain.conflict_pause import (
     HeldScenarios,
     decision_clause,
 )
-from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidation_lines
+from lictor.domain.consolidation import (
+    CONSOLIDATED,
+    CONSOLIDATION,
+    consolidation_lines,
+    told_record,
+)
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
     PROBE_CROWDED,
     Crowded,
     DriverMeasures,
@@ -77,6 +86,7 @@ from lictor.domain.progress import (
     cost_text,
     duration_text,
     pending_detail,
+    red_interference_text,
     red_timing_text,
     released_how,
     status_text,
@@ -119,6 +129,7 @@ from lictor.domain.results import (
     RecordedJudged,
     RecordedNotExecuted,
     RecordedRead,
+    RecordedRun,
     RecordedSkipped,
     RecordedUnjudged,
     acceptance_from_record,
@@ -126,6 +137,7 @@ from lictor.domain.results import (
     recorded_controls,
     recorded_duration,
     recorded_from_failed_run,
+    restored_warning,
 )
 from lictor.domain.rewritten import NOTHING_REWRITTEN, GreenRewrites, Rewritten
 from lictor.domain.rules import describe_score, minimum_text, path_within
@@ -294,8 +306,10 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     attempt = ev.data.get("attempt")
     which = f"{attempt_label(attempt)}, " if attempt is not None else ""
     took = ev.data.get("duration_ms")
+    interference = red_interference_text(ev.data)
+    warned = "" if interference is None else f"\n  - ⚠ {interference}."
     info["red_checks"].append(
-        (f"- {which}{outcome}: {timing}", took if isinstance(took, int) else 0)
+        (f"- {which}{outcome}: {timing}{warned}", took if isinstance(took, int) else 0)
     )
 
 
@@ -468,6 +482,13 @@ def _answer_lines(answer: object) -> list[str]:
     longest = max((len(run) for run in re.findall(r"`+", answer)), default=0)
     fence = "  " + "`" * max(4, longest + 1)
     return ["  Lo que respondió el agente, sin que Lictor lo lea:", fence, *body, fence]
+
+
+def _on_probe_batches(ev: Event, info: dict[str, Any]) -> None:
+    """An interference the probe at the end saw goes beside the red checks' (0.38.2)."""
+    interference = red_interference_text(ev.data)
+    if interference is not None:
+        info["red_checks"].append((f"- prueba del final: ⚠ {interference}.", 0))
 
 
 def _red_check_lines(info: dict[str, Any]) -> list[str]:
@@ -760,9 +781,11 @@ def _blind_spot_section(info: dict[str, Any]) -> list[str]:
     spots = info["blind_spots"]
     if spots is None:
         return ["- *No se miró al empezar el run.*"]
-    return [f"- {line}" for line in spots] or [
+    told = [f"- {line}" for line in spots] or [
         "- *Nada: algún control ve cada test y cada fichero que usa el código.*"
     ]
+    # What lictor.json declares a command executes, always, so it never passes for read (0.38.2).
+    return [*told, *(f"- {line}" for line in info.get("declared", []))]
 
 
 def _compared_api(recorded: RecordedControl) -> RecordedApi | None:
@@ -927,6 +950,47 @@ def _note_durations(
         budgets.add(ACCEPTANCE_ID, acceptance.ran.duration_ms, acceptance.ran.budget_s)
 
 
+@dataclass
+class _BetweenCommands:
+    """What the commands of the run's verifications left in their clones, removed before the
+    next command (0.38.2): each path with who left it, and the commands that changed versioned
+    files."""
+
+    removed: dict[str, list[str]] = field(default_factory=dict)
+    warnings: dict[str, None] = field(default_factory=dict)
+
+    def note(self, owner: str, ran: RecordedRun) -> None:
+        for path in ran.left_behind:
+            owners = self.removed.setdefault(path, [])
+            if owner not in owners:
+                owners.append(owner)
+        if ran.restored:
+            self.warnings[restored_warning(owner, ran.restored)] = None
+
+    def lines(self) -> list[str]:
+        """One line with what was removed, and a ⚠ for each command that changed versioned
+        files; nothing if no command left anything."""
+        lines = [f"- ⚠ {warning}." for warning in self.warnings]
+        if self.removed:
+            removed = ", ".join(f"`{p}` ({', '.join(o)})" for p, o in self.removed.items())
+            lines.insert(0, f"- Entre órdenes se quitó: {removed}")
+        return lines
+
+
+def _note_between(
+    info: Mapping[str, Any],
+    controls: Mapping[str, RecordedControl],
+    acceptance: RecordedAcceptance | None,
+) -> None:
+    """What each command of a verification left for the next one, which didn't see it."""
+    between: _BetweenCommands = info["between_commands"]
+    for control_id, recorded in controls.items():
+        if isinstance(recorded, RecordedExecuted):
+            between.note(control_id, recorded.ran)
+    if acceptance is not None:
+        between.note(ACCEPTANCE_ID, acceptance.ran)
+
+
 def _note_trend(info: dict[str, Any], acceptance: RecordedAcceptance | None) -> None:
     """A whole acceptance that reported: how long it took, and how many greens there were."""
     if acceptance is None or acceptance.judgement != "reported":
@@ -983,6 +1047,28 @@ def _registered_line(sid: str, commit: str, green: Mapping[str, Any]) -> str | N
     return None
 
 
+def _asserted_list(via: object) -> str:
+    """Where the report tells an asserted green: apart when nobody answered (0.38.2)."""
+    return "unattended" if via == "unattended" else "by_hand"
+
+
+def _unattended_section(lines: Sequence[str]) -> list[str]:
+    """The greens asserted without a terminal, apart from those answered at one (0.38.2); no
+    section without any, so a report without them is the one before."""
+    if not lines:
+        return []
+    return ["", "## Afirmados sin terminal (lo permite `lictor.json`)", *lines, UNATTENDED_NOTE]
+
+
+def _unattended_summary(info: Mapping[str, Any]) -> list[str]:
+    """How many greens were asserted without a terminal, and how many in this run (0.38.2)."""
+    total, now = len(info["unattended"]), info["unattended_now"]
+    if not total:
+        return []
+    within = f" ({now} en esta ejecución)" if now else ""
+    return [f"- **Afirmados sin terminal**: {total}{within}: nadie respondió a la pregunta"]
+
+
 def _asserted_within(green: Mapping[str, Any]) -> str:
     """Where a person asserted a green: with `lictor register`, at a run's pause, or, without a
     `Lictor-Run`, somewhere the commit doesn't say (N6)."""
@@ -1004,6 +1090,7 @@ def _green_sections(info: Mapping[str, Any]) -> list[str]:
         "",
         "## Verdes registrados a mano",
         *([*by_hand, _BY_HAND_NOTE] if by_hand else ["- *Ningún verde registrado a mano.*"]),
+        *_unattended_section(info["unattended"]),
         "",
         "## Verdes colaterales",
         *(sorted(info["collateral"]) or ["- *Ningún verde colateral.*"]),
@@ -1395,7 +1482,8 @@ def _status_cell(scenario: Mapping[str, Any], marked: bool, left_out: str = "") 
     if scenario["already_met"]:
         status = f"{status} (ya se cumplía)"
     elif scenario.get("asserted"):
-        status = f"{status} (afirmado)"
+        unattended = scenario.get("asserted_via") == "unattended"
+        status = f"{status} (afirmado sin terminal)" if unattended else f"{status} (afirmado)"
     elif scenario["collateral"]:
         status = f"{status} (colateral)"
     return f"{status} (conflicto declarado)" if marked else status
@@ -1591,10 +1679,16 @@ class BuildReport:
             "reopened": [],
             "reregistered": [],
             "by_hand": [],
+            # The greens asserted without a terminal (0.38.2), told apart from those answered at
+            # a terminal; how many of them this run asserted; and the start that allowed it.
+            "unattended": [],
+            "unattended_now": 0,
+            "unattended_start": "",
             "collateral": [],
             "already_met": [],
             "driver_names": [],
             "durations": Durations(),
+            "between_commands": _BetweenCommands(),
             # What the services did (0.38.1): per verification, and in the red's runs.
             "service_verifications": [],
             "service_red": [],
@@ -1664,6 +1758,7 @@ class BuildReport:
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
             PROBE_CROWDED: self._on_probe_crowded,
+            PROBE_BATCHES: _on_probe_batches,
             RUN_VERIFIED: self._on_run_verified,
         }
         handler = handlers.get(ev.type)
@@ -1683,7 +1778,9 @@ class BuildReport:
             if isinstance(c, dict)
         ]
         info["blind_spots"] = blind_spot_lines(ev.data.get("blind_spots"))
+        info["declared"] = declared_lines(ev.data.get("blind_spots"))
         info["proof"] = proof_from_record(ev.data.get("proof"))
+        info["unattended_start"] = unattended_start(ev.data.get("assertion"))
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
         info["run_stage"].started(ev.data, _check_control_line)
@@ -1712,7 +1809,7 @@ class BuildReport:
         info["scenarios"][sid]["commit"] = commit
         line = _registered_line(sid, commit, green)
         if line:
-            info["by_hand"].append(line)
+            info[_asserted_list(green.get("asserted_via"))].append(line)
 
     def _on_scenario_green(self, ev: Event, info: dict[str, Any]) -> None:
         sid = ev.scenarioid
@@ -1743,12 +1840,16 @@ class BuildReport:
         if not sid:
             return
         info["person_tests"].second_run(_registered_where(ev.data), ev.data.get("waited"))
-        if sid in info["scenarios"]:
-            info["scenarios"][sid].update(status="green", commit=commit, asserted=True)
-            info["conflicts"].scenario(sid, "verde")
         via = ev.data.get("via")
+        if sid in info["scenarios"]:
+            info["scenarios"][sid].update(
+                status="green", commit=commit, asserted=True, asserted_via=via
+            )
+            info["conflicts"].scenario(sid, "verde")
+        if via == "unattended":
+            info["unattended_now"] += 1
         how = asserted_how(ev.data.get("by"), via)
-        info["by_hand"].append(
+        info[_asserted_list(via)].append(
             f"- **{sid}**: {how} en esta ejecución en `{commit[:12]}`{how_note(via)}; Lictor no "
             f"lo ha probado: {ev.data.get('interface') or '-'}"
         )
@@ -1865,6 +1966,7 @@ class BuildReport:
             info["service_verifications"].append(used)
         controls = recorded_controls(ev.data.get("controls"))
         _note_durations(info, controls, None)
+        _note_between(info, controls, None)
         for control_id, recorded in controls.items():
             where = f"**{control_id}** (final del run)"
             self._process_control(info, where, recorded, controls)
@@ -1887,7 +1989,10 @@ class BuildReport:
 
     @staticmethod
     def _on_consolidated(ev: Event, info: dict[str, Any]) -> None:
-        """An attempt of the consolidation, or why it stopped (0.36.0)."""
+        """An attempt of the consolidation, or why it stopped (0.36.0); a stop before any
+        attempt only by the budget, as the terminal (0.38.2)."""
+        if not told_record(ev.data):
+            return
         info["consolidation"]["lines"].extend(consolidation_lines(ev.data))
         # The reasons it declared, which «Diseño» tells after the refactors' (0.36.0).
         for finding in findings_of(ev.data.get("open")) or ():
@@ -1966,6 +2071,7 @@ class BuildReport:
         if owner is not None:
             owner["verify_ms"] += recorded_duration(controls, acceptance)
         _note_durations(info, controls, acceptance)
+        _note_between(info, controls, acceptance)
         info["run_stage"].verification(controls)
 
         # A refactor's failure costs no attempt: it is told in its own section.
@@ -2061,7 +2167,8 @@ class BuildReport:
             *info["green_rewrites"].summary_lines(),
             *_fix_summary(info["fixes"]),
             *info["budgets"].summary_lines(),
-            *_proof_summary(info["proof"]),
+            *_unattended_summary(info),
+            *_proof_summary(info["proof"], info["unattended_start"]),
         ]
         lines.extend(_section("Conflictos declarados", info["conflicts"].section_lines()))
         lines.extend(["", "## Escenarios", *_scenario_table(info, owners, totals)])
@@ -2132,7 +2239,14 @@ class BuildReport:
         lines.extend(["", "## Controles omitidos"])
         lines.extend(info["skipped_controls"] or ["- *Ningún control omitido.*"])
 
-        lines.extend(["", "## Casos omitidos", *_skipped_case_lines(info["skipped_cases"])])
+        lines.extend(
+            [
+                "",
+                "## Casos omitidos",
+                *_skipped_case_lines(info["skipped_cases"]),
+                *_section("Entre órdenes", info["between_commands"].lines()),
+            ]
+        )
 
         lines.extend(["", "## Drivers rechazados"])
         lines.extend(info["rejected_drivers"] or ["- *Ningún driver rechazado.*"])
@@ -2221,15 +2335,18 @@ def _has_gap(info: Mapping[str, Any], code: str) -> bool:
     return proof is not None and any(gap.code == code for gap in proof.gaps)
 
 
-def _proof_summary(proof: ProofLevel | None) -> list[str]:
+def _proof_summary(proof: ProofLevel | None, unattended: str = "") -> list[str]:
     """The level of proof in the summary, and what it doesn't check right after (ADR-0020).
+    Beside it, a start whose `lictor.json` allows an assertion without a terminal (0.38.2).
 
     A run from before 0.23.0 kept no level, and none is said.
     """
+    told = [f"- {unattended_line(unattended)}"] if unattended else []
     if proof is None:
-        return []
+        return told
     return [
         f"- **Nivel de prueba**: {level_name(proof.level)}",
+        *told,
         "",
         "## Lo que este nivel no comprueba",
         *(f"- {line}" for line in unchecked_lines(proof)),

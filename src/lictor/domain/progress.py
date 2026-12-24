@@ -15,6 +15,8 @@ from lictor.domain.assertion import (
     SCENARIO_ASSERTED,
     AssertionDecision,
     asserted_how,
+    unattended_line,
+    unattended_start,
     waiting_tests,
 )
 from lictor.domain.assertion import decided_line as assertion_decided_line
@@ -34,6 +36,7 @@ from lictor.domain.consolidation import (
     closed_text,
     outcome_text,
     stop_text,
+    told_record,
 )
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.declared_conflict import (
@@ -43,6 +46,7 @@ from lictor.domain.declared_conflict import (
     sealed_line,
 )
 from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
     PROBE_CROWDED,
     crowded_from_record,
     crowded_text,
@@ -183,9 +187,46 @@ def red_timing_text(data: Mapping[str, object]) -> str | None:
             if not isinstance(runs, int) or not isinstance(took, int):
                 continue
             times = "" if runs == 1 else f" en {runs} ejecuciones"
-            parts.append(f"{label} {duration_text(took)}{times}")
+            parts.append(f"{label} {duration_text(took)}{times}{_batch_text(entry)}")
     detail = f": {'; '.join(parts)}" if parts else ""
     return f"rojo en {duration_text(total)}{detail}"
+
+
+def _batch_text(entry: Mapping[str, object]) -> str:
+    """How many of a phase's runs went at once, and how many ran again alone (0.38.2)."""
+    workers, repeated = entry.get("workers"), entry.get("repeated")
+    if not isinstance(workers, int) or workers <= 1:
+        return ""
+    again = f", {repeated} repetidas solas" if isinstance(repeated, int) and repeated else ""
+    return f", {workers} a la vez{again}"
+
+
+def red_interference_text(data: Mapping[str, object]) -> str | None:
+    """The phases whose runs side by side stepped on each other, from a red check's event: they
+    ran again one at a time, and so does the rest of the invocation (0.38.2). A service that
+    didn't start in one of them is named: it may be the cause (P1). None if nothing interfered."""
+    phases = data.get("phases")
+    if not isinstance(phases, Mapping):
+        return None
+    hit = [
+        (label, entry)
+        for phase, label in _RED_PHASE_TEXT.items()
+        if isinstance(entry := phases.get(phase), Mapping) and entry.get("interfered") is True
+    ]
+    if not hit:
+        return None
+    labels = ", ".join(label for label, _ in hit)
+    down = [str(entry["service_down"]) for _, entry in hit if entry.get("service_down")]
+    cause = "".join(f"; el servicio '{name}' no arrancó en una de ellas" for name in down)
+    return (
+        f"las ejecuciones de los impostores a la vez se pisaron ({labels}){cause}: se repitieron "
+        "una a una, y el resto de la invocación va en serie"
+    )
+
+
+def _interference_lines(data: Mapping[str, object]) -> list[str]:
+    interference = red_interference_text(data)
+    return [] if interference is None else [f"⚠ {interference}."]
 
 
 def duration_text(ms: int) -> str:
@@ -400,6 +441,10 @@ class RunProgress:
     to_assert: list[str] = field(default_factory=list)
     # Those a person asserted at the end of the run (0.33.0).
     asserted: list[str] = field(default_factory=list)
+    # Of those, the ones asserted without a terminal, where the run's commit allowed it (0.38.2).
+    unattended: list[str] = field(default_factory=list)
+    # The commit the run started from when its `lictor.json` allows that, as `run.started` kept it.
+    unattended_start: str = ""
     # Those a person answered without asserting: still pending, «sin afirmar».
     declined: list[str] = field(default_factory=list)
     # How each refactor ended (ADR-0010), by scenario: applied, discarded, unchanged or skipped.
@@ -488,6 +533,7 @@ class RunProgress:
             VERIFY_FINISHED: self._verify_finished,
             "lictor.driver.measured.v1": self._driver_measured,
             PROBE_CROWDED: self._probe_crowded,
+            PROBE_BATCHES: self._probe_batches,
             "lictor.driver.rejected.v1": self._driver_rejected,
             "lictor.driver.sealed.v1": self._driver_sealed,
             "lictor.scenario.reopened.v1": lambda event: [
@@ -565,11 +611,13 @@ class RunProgress:
         self._api_known.update(api_start_names(event.data.get("api_start")))
         dependencies = event.data.get("dependencies")
         proof = self.proof = proof_from_record(event.data.get("proof"))
+        self.unattended_start = unattended_start(event.data.get("assertion"))
         # Without its own environment there is nothing ready: the level's gap says so (ADR-0020).
         unprepared = proof is not None and any(g.code == ENV_UNHASHED for g in proof.gaps)
         return [
             *([] if unprepared else ["Entorno de verificación listo."]),
             *_proof_lines(proof),
+            *_unattended_lines(self.unattended_start),
             *(
                 f"⚠ Dependencias de la verificación: {line}"
                 for line in (dependencies if isinstance(dependencies, list) else [])
@@ -656,6 +704,12 @@ class RunProgress:
         return [f"⚠ prueba del final: {told}"] if told else []
 
     @staticmethod
+    def _probe_batches(event: Event) -> list[str]:
+        """An interference among the runs side by side of the probe at the end (0.38.2)."""
+        told = red_interference_text(event.data)
+        return [f"⚠ prueba del final: {told}."] if told else []
+
+    @staticmethod
     def _driver_planned(event: Event) -> list[str]:
         """HEAD's driver judged first, with no agent call (attempt 0, 0.36.0); nothing else."""
         if not event.data.get("head_first"):
@@ -675,7 +729,8 @@ class RunProgress:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")
         timing = red_timing_text(event.data)
         took = f"; {timing}" if timing else ""
-        return [f"driver: {attempt_name(attempt)} se rechazó ({reason}{took})."]
+        lines = [f"driver: {attempt_name(attempt)} se rechazó ({reason}{took})."]
+        return [*lines, *_interference_lines(event.data)]
 
     def _driver_sealed(self, event: Event) -> list[str]:
         spend = self.spend(DRIVER_OWNER)
@@ -683,6 +738,7 @@ class RunProgress:
         took = f", {timing}" if timing else ""
         what = "el de HEAD, sellado" if event.data.get("attempt") == HEAD_ATTEMPT else "sellado"
         lines = [f"driver: {what} ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
+        lines += _interference_lines(event.data)
         self.to_assert = _strings(event.data.get("to_assert"))
         if self.to_assert:
             lines.append(f"⚠ {to_assert_line(self.to_assert)}")
@@ -713,6 +769,8 @@ class RunProgress:
     def _asserted(self, event: Event) -> list[str]:
         sid = str(event.scenarioid)
         self.asserted.append(sid)
+        if event.data.get("via") == "unattended":
+            self.unattended.append(sid)
         how = asserted_how(event.data.get("by"), event.data.get("via"))
         return [f"{sid}: verde, {how}; Lictor no lo ha probado."]
 
@@ -794,6 +852,8 @@ class RunProgress:
     def _consolidated(self, event: Event) -> list[str]:
         """An attempt of the consolidation at the end of the run, or why it stopped (0.36.0)."""
         outcome, attempt = event.data.get("outcome"), event.data.get("attempt")
+        if not told_record(event.data):
+            return []
         if outcome == "stopped":
             return [f"{CONSOLIDATION_OWNER}: terminada, {stop_text(event.data.get('stopped'))}."]
         spend = self._refactor_spend.get(CONSOLIDATION_OWNER, Spend())
@@ -868,6 +928,8 @@ class StatusView:
     resumption: Resumption | None = None
     name: str | None = None
     asserted: frozenset[str] = frozenset()  # greens a person asserted (0.33.0)
+    # Of those, the ones asserted without a terminal (0.38.2).
+    unattended: frozenset[str] = frozenset()
 
 
 _SCENARIO_NODES: Final[frozenset[str]] = frozenset(
@@ -880,6 +942,7 @@ _KINDS: Final[tuple[tuple[str, str, str], ...]] = (
     ("already_met", "ya se cumplía", "ya se cumplían"),
     ("reregistered", "registrado de nuevo", "registrados de nuevo"),
     ("asserted", "afirmado", "afirmados"),
+    ("unattended", "afirmado sin terminal", "afirmados sin terminal"),
     ("previous", "de antes", "de antes"),
 )
 
@@ -891,6 +954,7 @@ def _green_kind(view: StatusView, sid: str) -> str:
         ("implemented", progress.implemented),
         ("collateral", progress.collateral),
         ("already_met", progress.already_met),
+        ("unattended", progress.unattended),
         ("asserted", progress.asserted),
         ("previous", progress.previous),
     ):
@@ -923,10 +987,16 @@ def _awaiting_line(view: StatusView) -> list[str]:
     the tests it waits a person's assertion on (0.33.0)."""
     if view.resumption is not None and view.resumption.awaiting == "assertion":
         waiting = waiting_tests(view.values.get("assertion_probe"))
+        ids = ", ".join(test.sid for test in waiting)
+        start = view.progress.unattended_start
+        if start:
+            return [
+                f"Pausada al final: Lictor no pudo probar {ids}, y lo afirma una persona en su "
+                f"terminal o, como permite `lictor.json` de `{start[:12]}`, se afirma sin terminal."
+            ]
         return [
-            "Pausada al final: Lictor no pudo probar "
-            f"{', '.join(test.sid for test in waiting)}, y lo afirma una persona en su terminal, "
-            "nunca el agente que orquesta."
+            f"Pausada al final: Lictor no pudo probar {ids}, y lo afirma una persona en su "
+            "terminal, nunca el agente que orquesta."
         ]
     if not awaiting_decision(view.next_nodes, view.values):
         return []
@@ -1104,6 +1174,8 @@ def _green_label(view: StatusView, sid: str, current: object) -> str | None:
     label = _origin_label(view.progress, sid, kind)
     if sid in view.by_hand:
         label = "registrado a mano"
+    elif sid in view.unattended:
+        label = "afirmado sin terminal"
     elif sid in view.asserted:
         label = "afirmado"
     if sid == current and _step(view) in _REFACTOR_NODES:
@@ -1219,6 +1291,12 @@ def api_start_names(record: object) -> frozenset[str]:
 
 def _line(line: str | None) -> list[str]:
     return [line] if line else []
+
+
+def _unattended_lines(start: str) -> list[str]:
+    """The line that says the start's commit allows an assertion without a terminal (0.38.2);
+    none without it."""
+    return [unattended_line(start)] if start else []
 
 
 def _strings(value: object) -> list[str]:

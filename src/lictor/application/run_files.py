@@ -41,6 +41,15 @@ PRIVATE_MODE = 0o700
 VERIFY_ENV_DIR = "verify-env"
 # `doctor`'s environment, kept from one `doctor` to the next; no run nor `check` uses it (G5).
 DOCTOR_ENV_DIR = "doctor-env"
+# The own `TMPDIR` of a run of the red's impostors with `acceptance.parallel` (0.38.2): its
+# prefix, what `tempfile` adds to it, and the shorter root it may live under (D5).
+OWN_TMP_PREFIX = "t-"
+TEMP_NAME_CHARS = 8
+# Where a program writes its temporary files without a `TMPDIR`, and the shorter root.
+SHORT_TMP = Path("/tmp")
+# What else to do with a temporary root someone else could write into.
+MOVE_TMPDIR = "apunta TMPDIR a un directorio solo tuyo"
+SERIAL_AGAIN = "deja acceptance.parallel en 1"
 
 
 def attempt_prefix(project_root: Path, run_id: str, owner: str, attempt: int) -> Path:
@@ -165,7 +174,30 @@ def _scratch_root(project_root: Path) -> Path:
     return Path(tempfile.gettempdir()) / f"lictor-{digest}"
 
 
-def _check_private(root: Path) -> None:
+def _own_tmp_chars(root: Path) -> int:
+    """How long the `TMPDIR` of a run made under `root` is."""
+    return len(str(root)) + len("/") + len(OWN_TMP_PREFIX) + TEMP_NAME_CHARS
+
+
+def _own_tmp_root(project_root: Path) -> Path:
+    """Return where the `TMPDIR` of each run of the red's impostors lives with
+    `acceptance.parallel` (0.38.2, D5): under `/tmp` only when one there is no longer than the
+    temporary directory a run in serial sees, so that it never lengthens a path a test builds
+    (macOS: 49 characters, against a socket's limit of 104). Elsewhere, the usual root: a
+    `TMPDIR` the person chose stays on the file system she chose it on."""
+    usual = _scratch_root(project_root)
+    short = SHORT_TMP / usual.name
+    if _own_tmp_chars(short) <= len(tempfile.gettempdir()) and SHORT_TMP.is_dir():
+        return short
+    return usual
+
+
+def _temp_roots(project_root: Path) -> tuple[Path, ...]:
+    """Every root of this project's temporary directories, once each."""
+    return tuple(dict.fromkeys((_scratch_root(project_root), _own_tmp_root(project_root))))
+
+
+def _check_private(root: Path, elsewhere: str = MOVE_TMPDIR) -> None:
     """Refuse a directory someone else could have prepared or written into, and close the rest.
 
     Its name is predictable and the temporary directory may be shared, as `/tmp` is on Linux:
@@ -177,49 +209,58 @@ def _check_private(root: Path) -> None:
     try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as err:
-        _why_unopenable(root, err)
+        _why_unopenable(root, err, elsewhere)
     try:
         info = os.fstat(fd)
         mode = stat.S_IMODE(info.st_mode)
         if info.st_uid != os.getuid():
-            _refuse(root, "pertenece a otro usuario")
+            _refuse(root, "pertenece a otro usuario", elsewhere)
         if mode & 0o022:
-            _refuse(root, f"tiene escritura para el grupo u otros ({oct(mode)})")
+            _refuse(root, f"tiene escritura para el grupo u otros ({oct(mode)})", elsewhere)
         if mode != PRIVATE_MODE:
             os.fchmod(fd, PRIVATE_MODE)
     finally:
         os.close(fd)
 
 
-def _why_unopenable(root: Path, err: OSError) -> NoReturn:
+def _why_unopenable(root: Path, err: OSError, elsewhere: str) -> NoReturn:
     with contextlib.suppress(OSError):
         mode = os.lstat(root).st_mode
         if stat.S_ISLNK(mode):
-            _refuse(root, "es un enlace simbólico")
+            _refuse(root, "es un enlace simbólico", elsewhere)
         if not stat.S_ISDIR(mode):
-            _refuse(root, "no es un directorio")
+            _refuse(root, "no es un directorio", elsewhere)
     # A directory of one's own without permissions: nobody else is involved, only its owner.
     raise EnvironmentUnavailableError(
         f"el directorio temporal {root} no se puede abrir ({err.strerror}), así que Lictor no "
         "puede comprobar quién más lo usa. Si es tuyo, devuélvele los permisos con `chmod 700` "
-        "o bórralo, y vuelve a lanzar; si no, apunta TMPDIR a un directorio solo tuyo."
+        f"o bórralo, y vuelve a lanzar; si no, {elsewhere}."
     )
 
 
-def _refuse(root: Path, problem: str) -> NoReturn:
+def _refuse(root: Path, problem: str, elsewhere: str) -> NoReturn:
     raise EnvironmentUnavailableError(
         f"el directorio temporal {root} {problem}, así que otro usuario podría cambiar lo que "
-        "se verifica. Si es tuyo y nadie más lo usa, bórralo y vuelve a lanzar; si no, apunta "
-        "TMPDIR a un directorio solo tuyo y vuelve a lanzar."
+        f"se verifica. Si es tuyo y nadie más lo usa, bórralo y vuelve a lanzar; si no, "
+        f"{elsewhere} y vuelve a lanzar."
     )
+
+
+def _private(root: Path, elsewhere: str = MOVE_TMPDIR) -> Path:
+    with contextlib.suppress(FileExistsError):
+        root.mkdir(mode=PRIVATE_MODE)
+    _check_private(root, elsewhere)
+    return root
 
 
 def _private_root(project_root: Path) -> Path:
-    root = _scratch_root(project_root)
-    with contextlib.suppress(FileExistsError):
-        root.mkdir(mode=PRIVATE_MODE)
-    _check_private(root)
-    return root
+    return _private(_scratch_root(project_root))
+
+
+def _remedy(root: Path, project_root: Path) -> str:
+    """What else to do about a root someone else could write into: for the root of the own
+    `TMPDIR`s under `/tmp`, moving `TMPDIR` changes nothing."""
+    return MOVE_TMPDIR if root == _scratch_root(project_root) else SERIAL_AGAIN
 
 
 @contextlib.contextmanager
@@ -230,17 +271,40 @@ def scratch_dir(project_root: Path, prefix: str) -> Iterator[Path]:
         yield Path(tmp)
 
 
+@contextlib.contextmanager
+def own_tmp_dir(project_root: Path) -> Iterator[Path]:
+    """Yield the `TMPDIR` of one run of the red's impostors (0.38.2, D4), private, empty, and
+    gone afterwards: under the root `_own_tmp_root` picks."""
+    root = _own_tmp_root(project_root)
+    _private(root, _remedy(root, project_root))
+    with tempfile.TemporaryDirectory(
+        prefix=OWN_TMP_PREFIX, dir=root, ignore_cleanup_errors=True
+    ) as tmp:
+        yield Path(tmp)
+
+
+def own_tmp_root(project_root: Path) -> Path | None:
+    """The root of the own `TMPDIR`s when it isn't the usual one, for `doctor` to name it."""
+    root = _own_tmp_root(project_root)
+    return None if root == _scratch_root(project_root) else root
+
+
+def own_tmp_lengths(project_root: Path) -> tuple[int, int]:
+    """How long a run's own `TMPDIR` is, and the temporary directory it is weighed against."""
+    return _own_tmp_chars(_own_tmp_root(project_root)), len(tempfile.gettempdir())
+
+
 def sweep_scratch(project_root: Path) -> None:
     """Remove what a killed run left behind, which nothing else would ever clean.
 
     A courtesy: what can't go, as a file an orphaned process still writes, stays for the next one.
     """
-    root = _scratch_root(project_root)
-    if not os.path.lexists(root):
-        return
-    _check_private(root)
-    with contextlib.suppress(CleanupError):
-        remove_tree(root)
+    for root in _temp_roots(project_root):
+        if not os.path.lexists(root):
+            continue
+        _check_private(root, _remedy(root, project_root))
+        with contextlib.suppress(CleanupError):
+            remove_tree(root)
 
 
 def remove_tree(root: Path) -> None:
@@ -401,8 +465,8 @@ def clone_roots(tree: Path) -> tuple[str, ...]:
 def scratch_roots(project_root: Path) -> tuple[str, ...]:
     """The paths a report may give the root of the per-command directories by, a command's home
     among them: as `scratch_dir` makes it, and resolved (S69)."""
-    root = _scratch_root(project_root)
-    return tuple(dict.fromkeys((str(root), str(root.resolve()))))
+    paths = [(str(root), str(root.resolve())) for root in _temp_roots(project_root)]
+    return tuple(dict.fromkeys(path for pair in paths for path in pair))
 
 
 @contextlib.contextmanager

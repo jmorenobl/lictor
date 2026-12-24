@@ -2,18 +2,21 @@
 
 import errno
 import json
+import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lictor.adapters.runner import subprocess_runner
 from lictor.adapters.runner.capture import HEAD_BYTES, TAIL_BYTES
 from lictor.adapters.runner.fake import FakeRunner
-from lictor.adapters.runner.subprocess_runner import LEFT_OPEN, SubprocessRunner
+from lictor.adapters.runner.subprocess_runner import ABANDONED, LEFT_OPEN, SubprocessRunner
 from lictor.domain.model import CommandOutput
 from tests.conftest import DETACHED_LIFE_S, Detached
 
@@ -317,3 +320,85 @@ def test_subprocess_runner_waits_for_a_command_that_closed_its_pipes_without_spi
     # duration, plus the last one.
     most = out.duration_ms / 1000 / subprocess_runner._POLL_S + 2
     assert len(waits.timed) <= most, "sin bucle activo"
+
+
+# --- an order abandoned with its batch (0.38.2, D7) ----------------------------------------------
+
+
+def _group_alive(pid_file: Path) -> bool:
+    """Whether the process whose pid the command wrote is still alive."""
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_set_cancel_kills_the_command_and_its_group_and_says_so(tmp_path: Path) -> None:
+    marker = tmp_path / "terminó"
+    child = tmp_path / "hijo.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(child)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n"
+        f"open({str(marker)!r}, 'w').write('x')\n"
+    )
+    cancel = threading.Event()
+    threading.Timer(0.5, cancel.set).start()
+
+    out = SubprocessRunner().run(
+        [sys.executable, "-c", code], cwd=tmp_path, timeout_s=600, cancel=cancel
+    )
+
+    assert out.abandoned is True
+    assert out.timed_out is False
+    assert out.returncode != 0
+    assert ABANDONED in out.stderr
+    assert not marker.exists()
+    deadline = time.monotonic() + 10
+    while _group_alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _group_alive(child), "el grupo de la orden abandonada sigue vivo"
+
+
+def test_an_unset_cancel_changes_nothing(tmp_path: Path) -> None:
+    out = SubprocessRunner().run(
+        [sys.executable, "-c", "print('hecho')"],
+        cwd=tmp_path,
+        timeout_s=60,
+        cancel=threading.Event(),
+    )
+
+    assert (out.returncode, out.stdout.strip(), out.abandoned) == (0, "hecho", False)
+
+
+def test_an_exception_while_waiting_kills_the_commands_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Ctrl-C used to leave the command orphaned in its session, with nobody to bound it."""
+    child = tmp_path / "hijo.pid"
+    code = f"import os, time\nopen({str(child)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+    real = subprocess_runner._read_ready
+
+    def interrupted(*args: Any) -> None:
+        if child.exists() and child.read_text(encoding="utf-8"):
+            raise KeyboardInterrupt
+        real(*args)
+
+    monkeypatch.setattr(subprocess_runner, "_read_ready", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        SubprocessRunner().run([sys.executable, "-c", code], cwd=tmp_path, timeout_s=600)
+
+    deadline = time.monotonic() + 10
+    while _group_alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _group_alive(child)
+
+
+def test_the_fake_runner_takes_cancel_and_ignores_it(tmp_path: Path) -> None:
+    out = FakeRunner().run(["x"], cwd=tmp_path, cancel=threading.Event())
+
+    assert out.abandoned is False

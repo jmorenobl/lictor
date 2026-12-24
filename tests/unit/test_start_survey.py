@@ -143,3 +143,19 @@ def test_the_steps_of_the_ci_are_read_from_the_same_clone_and_handed_to_the_surv
     # What Lictor couldn't read of the CI goes with the survey's facts.
     assert isinstance(result, SurveyReport)
     assert result.ci_unreadable == ("bad.yml: no es YAML válido",)
+
+
+def test_what_lictor_json_declares_goes_over_what_the_survey_read(tmp_path: Path) -> None:
+    """0.38.2: `survey.json` stays the survey's own; every reader of the report sees the same."""
+    survey = dataclasses.replace(_survey(), declared={"unit": ("tests/unit",)})
+    evidence = tmp_path / "evidence"
+
+    result = survey.execute(_environment(REPORT), _vcs(), tmp_path, evidence)
+
+    assert isinstance(result, SurveyReport)
+    (unit,) = result.commands
+    assert unit.understood
+    assert unit.paths == ("tests/unit",)
+    assert [d.id for d in result.declared] == ["unit"]
+    written = json.loads((evidence / "survey.json").read_text(encoding="utf-8"))
+    assert written["commands"][0]["status"] == "unknown"

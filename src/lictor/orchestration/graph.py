@@ -94,7 +94,10 @@ from lictor.domain.assertion import (
     AWAITING_ASSERTION,
     STOPPING,
     AssertionDecision,
+    Delegation,
+    allows_nothing,
     decided_record,
+    delegation,
     gap_reason,
     held_at_end,
     moved_reason,
@@ -122,9 +125,9 @@ from lictor.domain.consolidation import (
     RefactorTarget,
     consolidation_stop,
     green_target,
+    run_consolidation,
     run_target,
     stop_line,
-    told_stop,
 )
 from lictor.domain.controls import (
     ACCEPTANCE_ID,
@@ -660,6 +663,9 @@ class GraphContext:
     # and the acceptance's suite budget, kept with each run of it (0.38.0).
     readers: ReportReaders | None = None
     acceptance_budget_s: int | None = None
+    # Whether the `lictor.json` of a commit allows an assertion without a terminal (0.38.2): read
+    # from the commit the run started from, never from the tree.
+    unattended_at: Callable[[str], bool] = allows_nothing
 
     @property
     def refactor(self) -> bool:
@@ -1000,6 +1006,10 @@ class _GraphNodes:
                 # What still waits, and what the probe's second run held (ADR-0026).
                 "person_waits": state.get("person_waits") or {},
                 "waited_at_end": held_at_end(state.get("assertion_probe")),
+                # How the consolidation ended, or why it never did (0.38.2).
+                "consolidation": run_consolidation(
+                    state.get("consolidation_outcome"), on=self.ctx.consolidate
+                ),
                 # The layers of the last verification that passed, measured (0.38.0).
                 **self._pyramid(state),
                 **self._unchecked_record(told),
@@ -1135,6 +1145,13 @@ class _GraphNodes:
                 "blind_spots": blind_spots_record(report.blind_spots),
                 "dependencies": list(report.dependency_warnings),
                 "driver_prompt": list(report.prompt_warnings),
+                # What the driver's prompt measured at its worst, against the default context
+                # (0.38.2): only when it was measured.
+                **(
+                    {"driver_prompt_measure": report.prompt_measure.record()}
+                    if report.prompt_measure is not None
+                    else {}
+                ),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).
@@ -1143,6 +1160,13 @@ class _GraphNodes:
                 "ignored_allow": dict(report.ignored_allow),
                 # What only a person changes of the agent's harness, and the local files (P3).
                 **_harness_paths_record(report.harness_paths),
+                # Only when the start's commit allows an assertion without a terminal (0.38.2):
+                # without it the journal is the one before.
+                **(
+                    {"assertion": {"unattended": True, "commit": head}}
+                    if self._unattended(head)
+                    else {}
+                ),
             },
         )
         self.ctx.event_log.append(event)
@@ -1153,6 +1177,16 @@ class _GraphNodes:
             "ci_only_rule": ci_only_rule(report.blind_spots),
             "person_waits": waits_record(report.person_waits),
         }
+
+    def _unattended(self, commit: str) -> bool:
+        """Whether the `lictor.json` of `commit` allows an assertion without a terminal."""
+        return bool(commit) and self.ctx.unattended_at(commit)
+
+    def _delegation(self, state: GraphState) -> Delegation:
+        """Whether the commit the run started from allows an assertion without a terminal: the
+        graph's own check, apart from the command line's (0.38.2)."""
+        start = state.get("started_at") or ""
+        return delegation(start, at_start=self._unattended(start))
 
     def _anchor(self) -> dict[str, str]:
         return observe_anchor(self.ctx.vcs, self.ctx.project_root)
@@ -2249,12 +2283,10 @@ class _GraphNodes:
         attempt: int,
         left: tuple[OpenFinding, ...] | None,
     ) -> dict[str, Any]:
-        """End the consolidation, told after an attempt or by the budget; the run goes on to its
-        end, and never with another exit for it."""
-        if told_stop(stop, attempt):
-            self._consolidated(
-                state, ConsolidationRecord(attempt, "stopped", stopped=stop, open=left)
-            )
+        """End the consolidation, always recorded with its cause (0.38.2, H8 of P7): the
+        terminal and the report tell it after an attempt or by the budget (`told_stop`). The run
+        goes on to its end, and never with another exit for it."""
+        self._consolidated(state, ConsolidationRecord(attempt, "stopped", stopped=stop, open=left))
         return {"consolidation_outcome": stop, "attempt_tree": None, "agent_signal": None}
 
     def verify_consolidation(self, state: GraphState) -> dict[str, Any]:
@@ -2649,7 +2681,8 @@ class _GraphNodes:
         probe = state.get("assertion_probe") or {}
         waiting = [test.sid for test in waiting_tests(probe)]
         given = AssertionDecision.of(answer)
-        decision = given.against(waiting) if given is not None else None
+        vias = self._delegation(state).vias()
+        decision = given.against(waiting, vias) if given is not None else None
         if decision is None:
             return None
         self.ctx.event_log.append(
@@ -2671,7 +2704,8 @@ class _GraphNodes:
         nobody judged: 10.
         """
         decision = AssertionDecision.of(state.get("assertion_decision"))
-        asserter = decision.asserter() if decision is not None else None
+        vias = self._delegation(state).vias()
+        asserter = decision.asserter(vias) if decision is not None else None
         if decision is None or asserter is None:
             return {}
         asserted = list(decision.asserted)

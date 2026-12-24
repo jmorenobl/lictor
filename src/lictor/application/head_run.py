@@ -9,9 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from lictor.application.clean_turns import ExportedClone, verification_clone
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import ReportReaders, Vcs
-from lictor.application.run_files import verification_tree
 from lictor.application.usecases.check_project import (
     CheckProject,
     CheckProjectRequest,
@@ -41,20 +41,23 @@ class HeadPlace:
 
 
 def run_on_head(
-    place: HeadPlace, env_id: str, request: Callable[[Path], CheckProjectRequest | None]
+    place: HeadPlace, env_id: str, request: Callable[[ExportedClone], CheckProjectRequest | None]
 ) -> HeadRun | None:
     """Run on a clean clone of HEAD what `request` builds for it; None when it builds nothing.
 
-    `request` gets the clone, so what depends on HEAD's files (what is due, whether anything was
-    ever specified) is read from there. The environment is checked once everything ran.
+    `request` gets the clone, which each command starts from (0.38.2), so what depends on HEAD's
+    files (what is due, whether anything was ever specified) is read from there.
+    The environment is checked once everything ran.
     """
     snapshot = IntegritySnapshot(place.project_root / ".lictor", place.project_root, place.vcs)
-    with verification_tree(place.vcs, "HEAD", place.project_root) as tree:
-        built = request(tree)
+    with verification_clone(place.vcs, "HEAD", place.project_root) as clone:
+        built = request(clone)
         if built is None:
             return None
         runner = EnvironmentRunner(place.environment)
         # The environment opens the services those commands need, inside the snapshot (0.38.1).
-        result = CheckProject(runner, place.readers, place.environment).execute(built)
+        result = CheckProject(runner, place.readers, place.environment, vcs=place.vcs).execute(
+            built
+        )
     snapshot.verify_and_restore()
     return HeadRun(result, tuple(snapshot.changes), place.environment.ensure(env_id))

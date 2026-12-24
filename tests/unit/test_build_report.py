@@ -10,6 +10,7 @@ from lictor.application.usecases.build_report import (
     BuildReport,
     BuildReportRequest,
 )
+from lictor.domain.assertion import UNATTENDED_NOTE, unattended_line
 from lictor.domain.controls import CommandControl
 from lictor.domain.declared_conflict import conflict_record, judge_declaration, read_declaration
 from lictor.domain.driver_measures import (
@@ -249,6 +250,42 @@ def test_report_says_how_long_each_red_check_took(tmp_path: Path) -> None:
     assert "## Comprobaciones del rojo" in report
     assert "- intento 1, rechazado (no_llama): rojo en 12 s: aceptación 9 s" in report
     assert "- sellado: rojo en 12 s: aceptación 9 s" in report
+
+
+def test_report_tells_an_interference_of_the_probe_at_the_end(tmp_path: Path) -> None:
+    hit = {"runs": 3, "duration_ms": 1, "workers": 3, "interfered": True}
+    calm = {**hit, "interfered": False}
+    events = [
+        _event("lictor.run.started.v1", {}),
+        _event("lictor.assertion.batches.v1", {"step": "a/001", "phases": {"stubs": hit}}),
+        _event("lictor.assertion.batches.v1", {"step": "a/002", "phases": {"interface": hit}}),
+        _event("lictor.assertion.batches.v1", {"step": "a/003", "phases": {"stubs": calm}}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert report.count("- prueba del final: ⚠ las ejecuciones de los impostores") == 2
+    assert "se pisaron (stubs)" in report
+    assert "se pisaron (interfaz)" in report
+
+
+def test_report_warns_of_the_runs_that_stepped_on_each_other(tmp_path: Path) -> None:
+    """0.38.2: how many runs went at once, and an interference with the service it names."""
+    interface = {"runs": 3, "duration_ms": 6_000, "workers": 3, "interfered": True}
+    timing = {"duration_ms": 12_000, "phases": {"interface": {**interface, "service_down": "db"}}}
+    events = [
+        _event("lictor.run.started.v1", {}),
+        _event("lictor.driver.sealed.v1", {"commit": "abc", **timing}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- sellado: rojo en 12 s: interfaz 6 s en 3 ejecuciones, 3 a la vez\n" in report
+    assert (
+        "  - ⚠ las ejecuciones de los impostores a la vez se pisaron (interfaz); el servicio 'db' "
+        "no arrancó en una de ellas: se repitieron una a una, y el resto de la invocación va en "
+        "serie." in report
+    )
 
 
 def test_a_report_without_timed_red_checks_says_so(tmp_path: Path) -> None:
@@ -1894,6 +1931,18 @@ def test_report_shows_how_many_modules_are_dead(tmp_path: Path) -> None:
             {"blind_spots": {"skipped": None, "spots": [], "lines": ["Uno.", "Dos."]}},
             ["- Uno.", "- Dos."],
         ),
+        # 0.38.2: what lictor.json declares a command executes, always, after the rest.
+        (
+            {"blind_spots": {"skipped": None, "lines": [], "declared": ["Declarado."]}},
+            [
+                "- *Nada: algún control ve cada test y cada fichero que usa el código.*",
+                "- Declarado.",
+            ],
+        ),
+        (
+            {"blind_spots": {"skipped": None, "lines": ["Uno."], "declared": ["Declarado."]}},
+            ["- Uno.", "- Declarado."],
+        ),
     ],
 )
 def test_report_says_what_the_controls_didnt_see_at_the_start(
@@ -2695,6 +2744,54 @@ def test_the_report_records_the_agents_harness_and_says_it_doesnt_verify_it(
     assert "- implementación: turnos de subagentes: claude-sonnet-5-5 2" in section
 
 
+def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_declared(
+    tmp_path: Path,
+) -> None:
+    """0.38.2, H4c and H5 of P7: what the run's start measured of the driver's prompt, the
+    context its first call read against the window the backend declared, and the rest."""
+    decl = HarnessDeclaration(cli_version="2.1.346", model="claude-haiku-5-5")
+    measure = {"bytes": 147_276, "tokens": 49_092, "window": 200_000}
+    events = [
+        _event("lictor.run.started.v1", {"driver_prompt_measure": measure}),
+        _turned(
+            _call(None, 1, 0.5, {"input": 1, "output": 1}),
+            harness=declaration_record(decl),
+            harness_sha="a",
+            context_at_start=83_859,
+            context_window=1_000_000,
+        ),
+    ]
+
+    section = _report(tmp_path, events).split("## Arnés del agente\n")[1].split("\n## ")[0]
+
+    assert (
+        "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)\n"
+        "- El prompt del driver, medido al empezar el run en su peor caso y con las "
+        "instrucciones del proyecto: unos 49092 tokens\n"
+        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
+        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
+        "los esquemas de los MCP\n"
+    ) in section
+
+
+def test_a_consolidation_stopped_before_any_attempt_has_no_section(tmp_path: Path) -> None:
+    """0.38.2, H8 of P7: the journal keeps the stop; the report says nothing of a consolidation
+    the run never needed, as before. One stopped by the budget is told."""
+    quiet = _event(
+        "lictor.run.consolidated.v1",
+        {"phase": "consolidation", "attempt": 0, "outcome": "stopped", "stopped": "nothing"},
+    )
+    budget = _event(
+        "lictor.run.consolidated.v1",
+        {"phase": "consolidation", "attempt": 0, "outcome": "stopped", "stopped": "budget"},
+    )
+    run = _summary_run()
+
+    assert "## Consolidación" not in _report(tmp_path, [*run[:-1], quiet, run[-1]])
+    told = _report(tmp_path, [*run[:-1], budget, run[-1]])
+    assert "- Terminada: detenida por presupuesto." in told.split("## Consolidación")[1]
+
+
 # The controls of the run's end (0.38.0, amendment of ADR-0007).
 
 _RUN_CONTROLS = [{"id": "unit", "level": "L2", "mode": "block", "min_score": None}]
@@ -2873,3 +2970,111 @@ def test_the_services_of_the_runs_end_count_as_one_more_verification(tmp_path: P
 
     assert "- **db**: 2 verificaciones; arranques por verificación 2.0 de media" in report
     assert "- **db**: 1 verificaciones" in without
+
+
+def test_report_tells_what_commands_left_for_the_next_one(tmp_path: Path) -> None:
+    """0.38.2: what the commit lacks, with who left it, in one line; a ⚠ for each command that
+    changed versioned files (C5 of P7-C)."""
+    events = [
+        _verify_event(
+            {
+                "lint": _executed(left_behind=[".ruff_cache/"]),
+                "gen": _executed(left_behind=[".ruff_cache/", "out/"], restored=["api.py"]),
+            }
+        ),
+        _verify_event({"lint": _executed(left_behind=[".ruff_cache/"])}, attempt=2),
+    ]
+
+    section = _report(tmp_path, events).split("## Entre órdenes")[1].split("\n## ")[0]
+
+    assert section.strip().splitlines() == [
+        "- Entre órdenes se quitó: `.ruff_cache/` (lint, gen), `out/` (gen)",
+        "- ⚠ La orden gen cambió ficheros versionados (api.py): la siguiente no los ve. Si otro "
+        "control comprobaba ese cambio, únelos en una orden.",
+    ]
+
+
+def test_report_has_no_between_commands_section_when_nothing_was_left(tmp_path: Path) -> None:
+    report = _report(tmp_path, [_verify_event({"lint": _executed()})])
+
+    assert "## Entre órdenes" not in report
+
+
+# --- 0.38.2 (P7-B): greens asserted without a terminal, apart --------------------------------
+
+_UNATTENDED_START = "abcdef1234567890"
+
+
+def test_a_green_asserted_without_a_terminal_is_told_apart_everywhere(tmp_path: Path) -> None:
+    """O1 and mutant 4: the scenarios' table, its own list (from this run and from the trailers
+    of an earlier one) and the summary; never among those answered at a terminal."""
+
+    def green(sid: str, via: str) -> dict[str, object]:
+        marks = {"commit": sid[-1] * 40, "by_lictor": True, "run": "r-0"}
+        return {
+            "id": sid,
+            "name": sid,
+            "green": {**marks, "asserted_by": "Bea <b@x>", "asserted_via": via},
+        }
+
+    scenarios = [
+        {"id": "A-001", "name": "A-001"},
+        {"id": "A-002", "name": "A-002"},
+        green("B-003", "unattended"),
+        green("B-004", "terminal"),
+    ]
+    asserted = {"commit": "a" * 40, "by": "Ana <ana@x>", "interface": "sin impostor"}
+    events = [
+        _event("lictor.spec.loaded.v1", {"scenarios": scenarios}),
+        _event("lictor.scenario.asserted.v1", {**asserted, "via": "unattended"}, "A-001"),
+        _event("lictor.scenario.asserted.v1", {**asserted, "via": "terminal"}, "A-002"),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "| A-001 | A-001 | verde (afirmado sin terminal) |" in report
+    assert "| A-002 | A-002 | verde (afirmado) |" in report
+    by_hand = _section(report, "Verdes registrados a mano")
+    apart = _section(report, "Afirmados sin terminal (lo permite `lictor.json`)")
+    assert "A-002" in by_hand
+    assert "B-004" in by_hand
+    assert "A-001" not in by_hand
+    assert "B-003" not in by_hand
+    assert (
+        "- **A-001**: afirmado sin terminal, con la identidad Ana <ana@x> en esta ejecución en "
+        f"`{'a' * 12}`; Lictor no lo ha probado: sin impostor"
+    ) in apart
+    assert (
+        "- **B-003**: afirmado sin terminal, con la identidad Bea <b@x> en un run en "
+        f"`{'3' * 12}`; Lictor no lo ha probado"
+    ) in apart
+    assert "terminal," not in apart.replace("sin terminal,", "")
+    assert UNATTENDED_NOTE in apart
+    assert (
+        "- **Afirmados sin terminal**: 2 (1 en esta ejecución): nadie respondió a la pregunta"
+    ) in report
+
+
+def test_without_greens_asserted_without_a_terminal_the_report_is_the_one_before(
+    tmp_path: Path,
+) -> None:
+    events = _asserted_run({"asserted": ["A-001"], "declined": ["A-002"]}, "A-001")
+
+    report = _report(tmp_path, events)
+
+    assert "sin terminal" not in report
+    assert "## Afirmados" not in report
+
+
+def test_a_start_that_allows_it_is_told_beside_the_level_of_proof(tmp_path: Path) -> None:
+    """O6: said whether or not any green was asserted so; a start without it says nothing."""
+    proof = {"level": "basico", "gaps": [{"code": "sin_controles"}]}
+    allowing = {"proof": proof, "assertion": {"unattended": True, "commit": _UNATTENDED_START}}
+
+    report = _report(tmp_path, [_event("lictor.run.started.v1", allowing)])
+    plain = _report(tmp_path, [_event("lictor.run.started.v1", {"proof": proof})])
+
+    _, told = report.split("- **Nivel de prueba**: ")[1].splitlines()[:2]
+    assert told == f"- {unattended_line(_UNATTENDED_START)}"
+    assert "sin terminal" not in plain
+    assert report.replace(f"{told}\n", "") == plain
