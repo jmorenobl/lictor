@@ -126,21 +126,22 @@ def test_an_environment_that_changed_before_it_ends_the_run_with_40(tmp_path: Pa
     assert runner.end_calls == []
 
 
-def test_a_silent_service_from_outside_ends_the_run_with_40(
+def test_a_silent_service_from_outside_stops_neither_the_run_nor_its_last_controls(
     tmp_path: Path,
 ) -> None:
+    """It only informs: a green's test that takes it down each time would never let it end."""
     context, runner, interface = _observing(tmp_path, {"IVA-001": [0]})
     down = ServiceDown("app", "el servicio 'app' no responde", external=True)
     interface.observing_run.side_effect = ExternalServiceDownError([down])
 
     final = _run(context, "20261224-100000-0007")
 
-    assert final["exit_code"] == int(ExitCode.ENVIRONMENT_UNAVAILABLE)
-    assert "'app' no responde" in final["exit_reason"]
-    assert final["status"] == {"IVA-001": "green", "IVA-002": "green"}
-    assert "entries_observed" not in final
-    assert _events(tmp_path, RUN_ENTRIES) == []
-    assert runner.end_calls == []
+    assert final["exit_code"] == 0, final["exit_reason"]
+    assert final["entries_observed"] == _git(tmp_path, "rev-parse", "HEAD")
+    [observed] = _events(tmp_path, RUN_ENTRIES)
+    assert observed["problem"] == "el servicio 'app' no responde"
+    assert observed["still_unobserved"] == ["IVA-001"]
+    assert len(runner.end_calls) == 1
 
 
 def test_a_quarantined_scenario_with_a_step_untold_is_not_observed(tmp_path: Path) -> None:
