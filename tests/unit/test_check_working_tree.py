@@ -563,3 +563,30 @@ def test_s20_a_shallow_clone_runs_the_acceptance_and_says_why(
     result, ran = _acceptance_check(shallow)
 
     assert (result.acceptance_pending, result.acceptance_note, ran) == (None, SHALLOW_HISTORY, True)
+
+
+class _LeavingRunner(_SeeingRunner):
+    """Each command leaves a cache in the clone, as a tool would."""
+
+    def run(
+        self,
+        cmd: list[str] | tuple[str, ...],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        output = super().run(cmd, cwd, timeout_s, env)
+        (cwd / ".cache").write_text("x", encoding="utf-8")
+        return output
+
+
+def test_each_command_of_check_starts_from_the_commit(project: Path) -> None:
+    """H3 of P7: what `lint` left, `unit` doesn't see (0.38.2)."""
+    runner = _LeavingRunner()
+
+    result = _use_case(project, runner).execute(_request())
+
+    assert [".cache" in seen for seen in runner.seen] == [False, False]
+    lint = result.check.controls[0].outcome
+    assert isinstance(lint, Executed)
+    assert lint.ran.left.left_behind == (".cache",)

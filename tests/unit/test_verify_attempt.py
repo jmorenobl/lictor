@@ -47,7 +47,7 @@ from lictor.domain.person_tests import (
 from lictor.domain.refactor import Measure
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.reports import CoverageReport, FunctionComplexity
-from lictor.domain.results import NotExecuted
+from lictor.domain.results import NotExecuted, VerifyResult
 from lictor.domain.rules import ACCEPTANCE_ENV, map_test_cases_to_scenarios
 from lictor.domain.services import Service, ServiceUse, StopReport
 from lictor.domain.waited_proof import WaitedOutcome
@@ -2962,3 +2962,90 @@ def test_without_needs_no_session_starts_and_the_result_has_no_services(tmp_path
     assert result.services == ()
     (acceptance,) = [call for call in runner.calls if call["cmd"][0] == "pytest"]
     assert acceptance["env"] == ACCEPTANCE_ENV
+
+
+class _LeavingRunner(_PlantingRunner):
+    """`lint` leaves what the commit lacks and changes an exported file, `unit` changes that
+    file again; every command notes what it found in the clone, and when it ran, beside the
+    snapshots' pins."""
+
+    def __init__(self, events: list[str]) -> None:
+        super().__init__({"suite": (_GREEN_REPORT, 0)})
+        self.events = events
+        self.found: dict[str, tuple[bool, str]] = {}
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        tree = Path(cwd)
+        self.events.append(f"run:{cmd[0]}")
+        self.found[cmd[0]] = (
+            (tree / "mutants").exists(),
+            (tree / "src" / "code.py").read_text(encoding="utf-8"),
+        )
+        if cmd[0] == "lint":
+            (tree / "mutants" / "tests").mkdir(parents=True)
+            (tree / "mutants" / "tests" / "test_roto.py").write_text("x", encoding="utf-8")
+            (tree / "src" / "code.py").write_text("cambiado", encoding="utf-8")
+        if cmd[0] == "unit":
+            (tree / "src" / "code.py").write_text("otra vez", encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+class _OrderedVcs(FakeVcs):
+    """Notes each pin of a snapshot and each export, in order with the commands."""
+
+    def __init__(self, events: list[str]) -> None:
+        super().__init__(changed_files=["src/code.py"])
+        self.events = events
+        self.exported = ["src/code.py"]
+
+    def pin(self) -> RepoPin:
+        self.events.append("pin")
+        return super().pin()
+
+    def export_tree(self, rev: str, dest: Path) -> None:
+        self.events.append("export")
+        super().export_tree(rev, dest)
+
+
+def _leaving_attempt(tmp_path: Path) -> tuple[VerifyResult, _LeavingRunner, list[str]]:
+    events: list[str] = []
+    runner = _LeavingRunner(events)
+    controls = (
+        CommandControl(id="lint", level="L1", run="lint", report="exit-code"),
+        CommandControl(id="unit", level="L2", run="unit", report="exit-code"),
+    )
+    verifier, req = _verify(tmp_path, runner, controls=controls)
+    verifier.vcs = _OrderedVcs(events)
+    return verifier.execute(req), runner, events
+
+
+def test_each_command_of_an_attempt_starts_from_the_candidate(tmp_path: Path) -> None:
+    """What `lint` left the commit doesn't have goes, and the file it changed comes back, before
+    `unit` and before the acceptance; the journal names both under `lint` (0.38.2)."""
+    result, runner, _ = _leaving_attempt(tmp_path)
+
+    assert result.ok is True
+    assert runner.found["unit"] == (False, "x")
+    assert runner.found["suite"] == (False, "x")
+    record = control_summaries(result)
+    assert record["lint"]["left_behind"] == ["mutants/"]
+    assert record["lint"]["restored"] == ["src/code.py"]
+    assert "left_behind" not in record["unit"]
+    assert record["unit"]["restored"] == ["src/code.py"]
+
+
+def test_the_restore_runs_outside_the_window_of_the_next_command(tmp_path: Path) -> None:
+    """Lictor's own restore comes before the snapshot of the next untrusted command, the
+    acceptance's included."""
+    _, _, events = _leaving_attempt(tmp_path)
+
+    for before, after in (("run:lint", "run:unit"), ("run:unit", "run:suite")):
+        restore = events.index("export", events.index(before))
+        assert restore < events.index(after)
+        assert events[restore + 1 : events.index(after)] == ["pin"]

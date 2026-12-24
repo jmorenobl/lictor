@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import assert_never
 
+from lictor.application.clean_turns import CleanTurns, ExportedClone
 from lictor.application.control_reports import (
     ControlEvidence,
     ControlRun,
@@ -21,7 +22,13 @@ from lictor.application.control_reports import (
     take_turn,
 )
 from lictor.application.integrity import describe_tampering
-from lictor.application.ports import CommandRunner, ReportReaders, ServiceGate, ServiceOpener
+from lictor.application.ports import (
+    CommandRunner,
+    ReportReaders,
+    ServiceGate,
+    ServiceOpener,
+    Vcs,
+)
 from lictor.application.run_files import (
     CHECK_DIR,
     aside_dir,
@@ -122,19 +129,20 @@ class CheckAcceptanceSpec:
 class CheckProjectRequest:
     """Request payload for CheckProject use case.
 
-    The commands run in `tree`, the project unless said otherwise, and leave their reports and
-    logs in `evidence_dir`. `deleted` are the paths the checked tree removed from HEAD: a control
-    whose `when_exists` path is among them fails instead of being skipped. `installed_plugins`
+    The commands run in `clone`, a clean clone of a commit that each of them starts from
+    (0.38.2), and leave their reports and logs in `evidence_dir`. `deleted` are the paths the
+    checked tree removed from HEAD: a control whose `when_exists` path is among them fails
+    instead of being skipped. `installed_plugins`
     are what the environment loads: a control whose `when_plugin` isn't among them is skipped.
     """
 
     project_root: Path
     controls: Sequence[Control]  # all of them, of both stages, in their order
     installed_plugins: Sequence[str] = field(kw_only=True)
+    clone: ExportedClone = field(kw_only=True)
     acceptance: CheckAcceptanceSpec | None = None
     levels: Sequence[str] | None = None
     error_max_chars: int = 4000
-    tree: Path | None = None
     evidence_dir: Path | None = None
     keep_going: bool = False
     control_ids: Sequence[str] | None = None
@@ -195,9 +203,13 @@ class CheckProject:
         runner: CommandRunner,
         readers: ReportReaders,
         services: ServiceOpener = NO_OPENER,
+        *,
+        vcs: Vcs,
     ) -> None:
         self.runner = runner
         self.readers = readers
+        # What brings the clone back to its commit between two commands (0.38.2).
+        self.vcs = vcs
         # Who opens the services the selected commands need, in the tree they run in (0.38.1).
         self.services = services
 
@@ -211,9 +223,14 @@ class CheckProject:
         selection = check_selection(req.controls, req.levels, req.control_ids, installed)
         steps = verification_steps(selection.controls, req.controls, installed)
         plan = _consumers(steps, req.acceptance if selection.acceptance else None)
-        tree = req.tree or req.project_root
-        with self.services.services(tree, plan, self._evidence_dir(req)) as session:
-            done = self._execute(req, steps, selection, session)
+        turns = CleanTurns(self.vcs, req.clone)
+        with self.services.services(req.clone.tree, plan, self._evidence_dir(req)) as session:
+            done = self._execute(req, steps, selection, (session, turns))
+        done = replace(
+            done,
+            controls=turns.told(done.controls),
+            acceptance=turns.told_acceptance(done.acceptance),
+        )
         return replace(done, services=session.uses) if session.uses else done
 
     def _execute(
@@ -221,8 +238,9 @@ class CheckProject:
         req: CheckProjectRequest,
         steps: Sequence[Step],
         selection: CheckSelection,
-        session: ServiceGate,
+        place: "_Place",
     ) -> CheckProjectResult:
+        turns = place[1]
         entries: list[ControlEntry] = []
         overs: list[OverBudget] = []
         readings = Readings()
@@ -231,8 +249,10 @@ class CheckProject:
         failures: list[ControlFailure] = []
 
         for step in steps:
+            # Each turn starts from the commit: before its path is looked at, or a service reset.
+            turns.before()
             ctrl_run = take_turn(
-                step, readings, lambda run: self._control(req, run, readings, session)
+                step, readings, lambda run: self._control(req, run, readings, place)
             )
             entries.append(ctrl_run.entry)
             overs.extend(_told(ctrl_run.over_budget))
@@ -251,7 +271,8 @@ class CheckProject:
             and selection.acceptance
             and (first_failure is None or req.keep_going)
         ):
-            accepted, over, failure = self._acceptance_turn(req, req.acceptance, session)
+            turns.before()
+            accepted, over, failure = self._acceptance_turn(req, req.acceptance, place)
             overs.extend(over)
             if failure is not None:
                 first_failure = first_failure or (ACCEPTANCE_ID, failure)
@@ -291,12 +312,13 @@ class CheckProject:
         path.write_text(render_full_error(failed_at, reason, cases), encoding="utf-8")
 
     def _control(
-        self, req: CheckProjectRequest, step: RunStep, readings: Readings, session: ServiceGate
+        self, req: CheckProjectRequest, step: RunStep, readings: Readings, place: "_Place"
     ) -> ControlRun:
         """Skip a control whose path the tree lacks and HEAD never had; fail one it removed; leave
         unrun, with why, one whose service isn't there."""
+        session, turns = place
         ctrl = step.control
-        tree = req.tree or req.project_root
+        tree = req.clone.tree
         if step.missing is not None:
             return not_run(step, Skipped(plugin_skip_reason(step.missing)), readings)
         if ctrl.when_exists:
@@ -321,7 +343,11 @@ class CheckProject:
             # `check` keeps no snapshot: nothing it runs is trusted to leave the state alone.
             due = dict(req.waits.env) if req.waits is not None else {}
             env = {**due, **told} or None
-            return self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s, env=env), ()
+            # A second run by its budget starts from the commit too.
+            turns.before()
+            output = self.runner.run(cmd=command, cwd=tree, timeout_s=timeout_s, env=env)
+            turns.ran(ctrl.id)
+            return output, ()
 
         evidence = partial(self._evidence, req)
         judging = Judging(self.readers, req.api_base, closed_work=req.closed_work, waits=req.waits)
@@ -386,20 +412,21 @@ class CheckProject:
         )
 
     def _acceptance_turn(
-        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, session: ServiceGate
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, place: "_Place"
     ) -> tuple[AcceptanceRun | None, tuple[OverBudget, ...], Block | None]:
         """The acceptance, how it went against its budget, and what of it fails `check`: a case
         that failed, a report it can't trust, or two runs above its budget. A service it needs
         that isn't there leaves it unrun (0.38.1). A failure is left whole beside its log."""
+        session, turns = place
         told = session.before(ACCEPTANCE_ID)
         if isinstance(told, ServiceDown):
             failure = Block(service_unavailable(ACCEPTANCE_ID, told.service, told.reason))
             self._write_error(req, ACCEPTANCE_ID, failure.reason, failure.cases)
             return None, (), failure
-        accepted = self._run_acceptance(req, acceptance, told)
+        accepted = self._run_acceptance(req, acceptance, (told, turns))
         verdict = CheckProjectResult(ok=True, acceptance=accepted).acceptance_verdict
         # The second run against the budget uses the services of the first, before they stop.
-        over = self._acceptance_budget(req, acceptance, accepted, verdict, told)
+        over = self._acceptance_budget(req, acceptance, accepted, verdict, (told, turns))
         session.after(ACCEPTANCE_ID)
         overs = _told(over)
         if isinstance(verdict, Failed):
@@ -418,7 +445,7 @@ class CheckProject:
         acceptance: CheckAcceptanceSpec,
         accepted: AcceptanceRun,
         verdict: Verdict | None,
-        told: Mapping[str, str],
+        told: "_Told",
     ) -> OverBudget | None:
         """The acceptance against its budget, as a control's (`run_control`): told with work
         open; with it closed, run once more, timed and never read, failed if both were above.
@@ -442,20 +469,24 @@ class CheckProject:
         req: CheckProjectRequest,
         acceptance: CheckAcceptanceSpec,
         report: Path,
-        told: Mapping[str, str],
+        told: "_Told",
     ) -> tuple[list[str], CommandOutput]:
-        """One run of the acceptance, its report to `report`, with what its services tell it."""
+        """One run of the acceptance, its report to `report`, with what its services tell it,
+        from the commit."""
+        env, turns = told
         command = fill_report_paths([(acceptance.run, report)])
+        turns.before()
         output = self.runner.run(
             cmd=command,
-            cwd=req.tree or req.project_root,
+            cwd=req.clone.tree,
             timeout_s=acceptance.timeout_s,
-            env={**ACCEPTANCE_ENV, **told},
+            env={**ACCEPTANCE_ENV, **env},
         )
+        turns.ran(ACCEPTANCE_ID)
         return command, output
 
     def _run_acceptance(
-        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, told: Mapping[str, str]
+        self, req: CheckProjectRequest, acceptance: CheckAcceptanceSpec, told: "_Told"
     ) -> AcceptanceRun:
         """The acceptance is judged as in a run: a report it can trust, then its cases. `told` is
         what its services give it (0.38.1)."""
@@ -466,6 +497,12 @@ class CheckProject:
         execution = Execution.of(cmd_out, acceptance.timeout_s)
         ran = Ran(tuple(command), execution, relative_to_project(evidence.log, req.project_root))
         return AcceptanceRun(ran, trust(junit, execution, acceptance.failure_exit_codes))
+
+
+# Where the commands run: the services they need, and the clone that each starts from.
+type _Place = tuple[ServiceGate, CleanTurns]
+# What the acceptance is told by its services, and the clone it starts from.
+type _Told = tuple[Mapping[str, str], CleanTurns]
 
 
 def _consumers(steps: Sequence[Step], acceptance: CheckAcceptanceSpec | None) -> list[Consumer]:

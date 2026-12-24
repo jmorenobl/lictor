@@ -18,6 +18,7 @@ from lictor.domain.controls import CommandControl, Control, ReaderControl
 from lictor.domain.errors import EnvironmentUnavailableError
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import WaitRules
+from lictor.domain.results import Executed
 from lictor.domain.run_stage import ENVIRONMENT_REASON, TAMPERED_REASON
 from lictor.domain.services import Service
 from tests.environments import PlainEnvironment
@@ -250,3 +251,34 @@ def test_a_run_control_whose_service_does_not_start_blocks_without_running(
     assert "db" in res.verdict.reasons["e2e"]
     assert [call for call in runner.calls if call["cmd"] == ["e2e-runner"]] == []
     assert [use.broken is not None for use in res.services] == [True]
+
+
+class _LeavingEnvironment(_Environment):
+    """Each command notes whether it found what the one before it left in the clone."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+        self.found: list[bool] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> CommandOutput:
+        left = Path(cwd) / ".dejado"
+        self.found.append(left.exists())
+        left.write_text("x", encoding="utf-8")
+        return super().run(cmd, cwd, timeout_s, extra_env)
+
+
+def test_each_command_at_the_runs_end_starts_from_head(tmp_path: Path) -> None:
+    environment = _LeavingEnvironment()
+
+    res, _ = _verify(tmp_path, [UNIT, LINT], environment)
+
+    assert environment.found == [False, False]
+    unit = res.entries[0].outcome
+    assert isinstance(unit, Executed)
+    assert unit.ran.left.left_behind == (".dejado",)

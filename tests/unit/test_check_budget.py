@@ -23,6 +23,7 @@ from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import WaitRules
 from lictor.domain.results import Executed, Judged
 from lictor.domain.verdicts import Failed, Passed, budget_reason
+from tests.clones import NO_EXPORT, a_clone
 from tests.readers import all_readers
 
 _S = 1000
@@ -63,9 +64,15 @@ def _lint(budget_s: int | None = 30) -> CommandControl:
 def _check(tmp_path: Path, runner: FakeRunner, **changes: Any) -> CheckProjectResult:
     """`check` with the work closed and `lint`, but what `changes` says."""
     req = CheckProjectRequest(
-        project_root=tmp_path, controls=[_lint()], installed_plugins=(), closed_work=True
+        project_root=tmp_path,
+        controls=[_lint()],
+        installed_plugins=(),
+        closed_work=True,
+        clone=a_clone(tmp_path),
     )
-    return CheckProject(runner=runner, readers=all_readers()).execute(replace(req, **changes))
+    return CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT).execute(
+        replace(req, **changes)
+    )
 
 
 def test_a_control_above_its_budget_twice_with_the_work_closed_fails_with_both_times(
@@ -239,3 +246,37 @@ def test_a_second_run_that_changed_the_state_fails_the_control(tmp_path: Path) -
     assert isinstance(outcome.judgement, Judged)
     assert isinstance(outcome.judgement.verdict, Failed)
     assert "src/x.py" in outcome.judgement.verdict.reason
+
+
+class _LeavingTimedRunner(_TimedRunner):
+    """Its first run leaves a cache in the clone; each run notes whether it found one."""
+
+    def __init__(self, *durations_s: int) -> None:
+        super().__init__(*durations_s)
+        self.found: list[bool] = []
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> CommandOutput:
+        cache = Path(cwd) / ".cache"
+        self.found.append(cache.exists())
+        cache.mkdir(exist_ok=True)
+        return super().run(cmd, cwd, timeout_s, env, stdin)
+
+
+def test_the_second_run_by_the_budget_starts_from_the_commit_too(tmp_path: Path) -> None:
+    """Both runs compared with the budget start from the same tree (0.38.2): the second doesn't
+    get the caches the first left."""
+    runner = _LeavingTimedRunner(41, 39)
+
+    result = _check(tmp_path, runner)
+
+    assert runner.found == [False, False]
+    lint = result.controls[0].outcome
+    assert isinstance(lint, Executed)
+    assert lint.ran.left.left_behind == (".cache/",)

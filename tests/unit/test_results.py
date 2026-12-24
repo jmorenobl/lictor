@@ -17,6 +17,7 @@ from lictor.domain.reports import (
     Report,
 )
 from lictor.domain.results import (
+    LEFT_KEPT,
     OLDER_EVENTS,
     SKIPPED_KEPT,
     VERIFY_FINISHED,
@@ -28,6 +29,7 @@ from lictor.domain.results import (
     Executed,
     FixRecord,
     Judged,
+    Leftovers,
     NotExecuted,
     Outcome,
     Proceed,
@@ -59,6 +61,7 @@ from lictor.domain.results import (
     failure_of,
     fix_failed_reason,
     from_failed_run,
+    leftovers_record,
     nothing_to_measure,
     passed,
     reader_outcome,
@@ -66,6 +69,7 @@ from lictor.domain.results import (
     recorded_duration,
     recorded_failed,
     recorded_from_failed_run,
+    restored_warning,
     verification_duration,
     whole_acceptance_ms,
 )
@@ -774,3 +778,67 @@ def test_a_recorded_control_failed_unless_it_passed_or_was_skipped(
 def test_a_recorded_reader_failed_by_its_own_verdict() -> None:
     assert recorded_failed(RecordedRead("block", "unit", False, "Sin informe", None)) is True
     assert recorded_failed(RecordedRead("measure", "unit", True, None, None)) is False
+
+
+# 0.38.2: what a command left in its clone, removed or brought back before the next one.
+_MANY = tuple(f"p{n:02d}" for n in range(LEFT_KEPT + 3))
+
+
+@pytest.mark.parametrize(
+    ("left", "record"),
+    [
+        (Leftovers(), {}),
+        (Leftovers(left_behind=("mutants/",)), {"left_behind": ["mutants/"]}),
+        (Leftovers(restored=("README.md",)), {"restored": ["README.md"]}),
+        (
+            Leftovers(left_behind=_MANY, restored=_MANY[: LEFT_KEPT + 1]),
+            {
+                "left_behind": list(_MANY[:LEFT_KEPT]),
+                "left_behind_more": 3,
+                "restored": list(_MANY[:LEFT_KEPT]),
+                "restored_more": 1,
+            },
+        ),
+        (Leftovers(left_behind=_MANY[:LEFT_KEPT]), {"left_behind": list(_MANY[:LEFT_KEPT])}),
+    ],
+    ids=["nothing", "left", "restored", "bounded", "exactly-the-bound"],
+)
+def test_what_a_command_left_is_kept_bounded_and_reads_back(
+    left: Leftovers, record: dict[str, object]
+) -> None:
+    assert leftovers_record(left) == record
+    entry = _entry(Executed(replace(_RAN, left=left), Judged(None, Passed())))
+    kept = control_record(entry)
+    assert {k: v for k, v in kept.items() if k in record} == record
+    recorded = control_from_record(json.loads(json.dumps(kept)))
+    assert isinstance(recorded, RecordedExecuted)
+    assert recorded.ran.left_behind == left.left_behind[:LEFT_KEPT]
+    assert recorded.ran.left_behind_more == max(0, len(left.left_behind) - LEFT_KEPT)
+    assert recorded.ran.restored == left.restored[:LEFT_KEPT]
+    assert recorded.ran.restored_more == max(0, len(left.restored) - LEFT_KEPT)
+
+
+def test_without_leftovers_a_record_is_the_one_before() -> None:
+    record = control_record(_entry(_judged(None, Passed())))
+
+    assert not {"left_behind", "left_behind_more", "restored", "restored_more"} & set(record)
+
+
+def test_leftovers_merge_each_path_once_in_order() -> None:
+    first = Leftovers(("b/", "a"), ("x",))
+
+    assert first.merged(Leftovers(("a", "c"), ("w", "x"))) == Leftovers(
+        ("a", "b/", "c"), ("w", "x")
+    )
+
+
+def test_a_command_that_changed_versioned_files_is_told_with_its_paths() -> None:
+    assert restored_warning("gen", ["a.py", "b.py"]) == (
+        "La orden gen cambió ficheros versionados (a.py, b.py): la siguiente no los ve. "
+        "Si otro control comprobaba ese cambio, únelos en una orden"
+    )
+    assert restored_warning("gen", _MANY).endswith(
+        f"{_MANY[LEFT_KEPT - 1]} y 3 más): la siguiente no los ve. "
+        "Si otro control comprobaba ese cambio, únelos en una orden"
+    )
+    assert f"{_MANY[LEFT_KEPT]}," not in restored_warning("gen", _MANY)

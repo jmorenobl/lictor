@@ -1,10 +1,16 @@
-from collections.abc import Mapping, Sequence
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from lictor.adapters.runner.fake import FakeRunner
+from lictor.adapters.runner.subprocess_runner import SubprocessRunner
+from lictor.adapters.vcs.git_cli import GitCli
+from lictor.application.clean_turns import ExportedClone, verification_clone
 from lictor.application.usecases.check_project import (
     CheckAcceptanceSpec,
     CheckProject,
@@ -12,13 +18,14 @@ from lictor.application.usecases.check_project import (
     CheckProjectResult,
 )
 from lictor.domain.controls import CommandControl, Control, ReaderControl
-from lictor.domain.errors import ConfigError
+from lictor.domain.errors import ConfigError, EnvironmentUnavailableError
 from lictor.domain.model import CommandOutput
 from lictor.domain.person_tests import DUE_VARIABLE, PersonTests, WaitRules
 from lictor.domain.reports import CoverageReport
 from lictor.domain.results import Executed, Judged, Read, from_failed_run
 from lictor.domain.services import Service
 from lictor.domain.stages import CHECK
+from tests.clones import NO_EXPORT, ExportingVcs, a_clone
 from tests.environments import PlainEnvironment
 from tests.readers import FlagRunner, Leaves, ReportingRunner, all_readers, coverage_json
 from tests.results import ids, seen
@@ -30,7 +37,7 @@ def test_check_project_all_controls_and_acceptance_pass(tmp_path: Path) -> None:
     junit_xml = '<testsuites><testsuite name="s"><testcase name="test_1"/></testsuite></testsuites>'
     runner.set_report("echo test", CommandOutput(returncode=0, stdout="", stderr=""), junit_xml)
     readers = all_readers()
-    use_case = CheckProject(runner=runner, readers=readers)
+    use_case = CheckProject(runner=runner, readers=readers, vcs=NO_EXPORT)
 
     controls = [
         CommandControl(id="lint", level="L1", run="echo lint", report="exit-code"),
@@ -42,6 +49,7 @@ def test_check_project_all_controls_and_acceptance_pass(tmp_path: Path) -> None:
         controls=controls,
         acceptance=acceptance,
         installed_plugins=(),
+        clone=a_clone(tmp_path),
     )
     res = use_case.execute(req)
 
@@ -60,14 +68,16 @@ def test_check_project_blocking_control_fails_and_stops_early(tmp_path: Path) ->
     runner.set_response("echo fail", CommandOutput(returncode=1, stdout="lint error", stderr=""))
     runner.set_response("echo pass", CommandOutput(returncode=0, stdout="ok", stderr=""))
     readers = all_readers()
-    use_case = CheckProject(runner=runner, readers=readers)
+    use_case = CheckProject(runner=runner, readers=readers, vcs=NO_EXPORT)
 
     controls = [
         CommandControl(id="lint", level="L1", run="echo fail", report="exit-code", mode="block"),
         CommandControl(id="types", level="L1", run="echo pass", report="exit-code", mode="block"),
     ]
 
-    req = CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    req = CheckProjectRequest(
+        project_root=tmp_path, controls=controls, installed_plugins=(), clone=a_clone(tmp_path)
+    )
     res = use_case.execute(req)
 
     assert res.ok is False
@@ -83,7 +93,7 @@ def test_check_project_measure_mode_does_not_block(tmp_path: Path) -> None:
     )
     runner.set_response("echo types", CommandOutput(returncode=0, stdout="types ok", stderr=""))
     readers = all_readers()
-    use_case = CheckProject(runner=runner, readers=readers)
+    use_case = CheckProject(runner=runner, readers=readers, vcs=NO_EXPORT)
 
     controls = [
         CommandControl(
@@ -92,7 +102,9 @@ def test_check_project_measure_mode_does_not_block(tmp_path: Path) -> None:
         CommandControl(id="types", level="L1", run="echo types", report="exit-code", mode="block"),
     ]
 
-    req = CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    req = CheckProjectRequest(
+        project_root=tmp_path, controls=controls, installed_plugins=(), clone=a_clone(tmp_path)
+    )
     res = use_case.execute(req)
 
     assert res.ok is True
@@ -105,7 +117,7 @@ def test_check_project_level_filter(tmp_path: Path) -> None:
     runner = FakeRunner()
     runner.set_response("echo l1", CommandOutput(returncode=0, stdout="l1 ok", stderr=""))
     readers = all_readers()
-    use_case = CheckProject(runner=runner, readers=readers)
+    use_case = CheckProject(runner=runner, readers=readers, vcs=NO_EXPORT)
 
     controls = [
         CommandControl(id="l1_ctrl", level="L1", run="echo l1", report="exit-code"),
@@ -119,6 +131,7 @@ def test_check_project_level_filter(tmp_path: Path) -> None:
         acceptance=acceptance,
         levels=["L1"],
         installed_plugins=(),
+        clone=a_clone(tmp_path),
     )
     res = use_case.execute(req)
 
@@ -145,10 +158,14 @@ def test_check_applies_the_skipped_cases_a_control_admits(
         id="person", level="L2", run="suite {out}", report="junit", max_skipped=max_skipped
     )
     request = CheckProjectRequest(
-        project_root=tmp_path, controls=[control], installed_plugins=(), closed_work=True
+        project_root=tmp_path,
+        controls=[control],
+        installed_plugins=(),
+        closed_work=True,
+        clone=a_clone(tmp_path),
     )
 
-    result = CheckProject(runner=runner, readers=all_readers()).execute(request)
+    result = CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT).execute(request)
 
     assert result.ok is ok
     if not ok:
@@ -163,9 +180,14 @@ def test_the_skipped_cases_dont_block_work_still_open(tmp_path: Path) -> None:
     control = CommandControl(
         id="person", level="L2", run="suite {out}", report="junit", max_skipped=0
     )
-    request = CheckProjectRequest(project_root=tmp_path, controls=[control], installed_plugins=())
+    request = CheckProjectRequest(
+        project_root=tmp_path, controls=[control], installed_plugins=(), clone=a_clone(tmp_path)
+    )
 
-    assert CheckProject(runner=runner, readers=all_readers()).execute(request).ok is True
+    assert (
+        CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT).execute(request).ok
+        is True
+    )
 
 
 # ADR-0026: every control command is told what is due; a case that waits is judged with it.
@@ -192,8 +214,11 @@ def _waiting(
         installed_plugins=(),
         closed_work=True,
         waits=waits,
+        clone=a_clone(tmp_path),
     )
-    return CheckProject(runner=runner, readers=all_readers()).execute(request), runner
+    return CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT).execute(
+        request
+    ), runner
 
 
 def test_every_control_is_told_what_is_due_and_the_acceptance_never(tmp_path: Path) -> None:
@@ -254,11 +279,14 @@ def _project(tmp_path: Path, stdout: str, code: int) -> tuple[CheckProject, Chec
     runner = FakeRunner()
     runner.set_response("suite", CommandOutput(returncode=code, stdout=stdout, stderr="fallo"))
     readers = all_readers()
-    use_case = CheckProject(runner=runner, readers=readers)
+    use_case = CheckProject(runner=runner, readers=readers, vcs=NO_EXPORT)
     control = CommandControl(id="mut", level="L5", run="suite", report="exit-code", mode="measure")
     junit = CommandControl(id="unit", level="L2", run="suite --out {out}", report="junit")
     return use_case, CheckProjectRequest(
-        project_root=tmp_path, controls=[control, junit], installed_plugins=()
+        project_root=tmp_path,
+        controls=[control, junit],
+        installed_plugins=(),
+        clone=a_clone(tmp_path),
     )
 
 
@@ -288,7 +316,7 @@ def test_check_project_records_the_output_of_a_measure_control(tmp_path: Path) -
 
 def test_check_project_skips_a_control_whose_path_the_working_tree_lacks(tmp_path: Path) -> None:
     runner = FakeRunner()
-    use_case = CheckProject(runner=runner, readers=all_readers())
+    use_case = CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT)
     unit = CommandControl(
         id="unit",
         level="L2",
@@ -298,7 +326,9 @@ def test_check_project_skips_a_control_whose_path_the_working_tree_lacks(tmp_pat
     )
 
     res = use_case.execute(
-        CheckProjectRequest(project_root=tmp_path, controls=[unit], installed_plugins=())
+        CheckProjectRequest(
+            project_root=tmp_path, controls=[unit], installed_plugins=(), clone=a_clone(tmp_path)
+        )
     )
 
     assert res.ok is True
@@ -307,16 +337,19 @@ def test_check_project_skips_a_control_whose_path_the_working_tree_lacks(tmp_pat
 
 
 def test_check_project_runs_a_control_whose_path_the_working_tree_has(tmp_path: Path) -> None:
-    (tmp_path / "tests" / "unit").mkdir(parents=True)
+    clone = a_clone(tmp_path)
+    (clone.tree / "tests" / "unit").mkdir(parents=True)
     runner = FakeRunner()
     runner.set_response("lint", CommandOutput(returncode=0, stdout="", stderr=""))
-    use_case = CheckProject(runner=runner, readers=all_readers())
+    use_case = CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT)
     lint = CommandControl(
         id="lint", level="L1", run="lint tests/unit", report="exit-code", when_exists="tests/unit"
     )
 
     res = use_case.execute(
-        CheckProjectRequest(project_root=tmp_path, controls=[lint], installed_plugins=())
+        CheckProjectRequest(
+            project_root=tmp_path, controls=[lint], installed_plugins=(), clone=clone
+        )
     )
 
     assert res.ok is True
@@ -333,7 +366,7 @@ def test_check_project_skips_a_control_whose_plugin_the_environment_lacks(
 ) -> None:
     runner = FakeRunner()
     runner.set_response("cov", CommandOutput(returncode=0, stdout="", stderr=""))
-    use_case = CheckProject(runner=runner, readers=all_readers())
+    use_case = CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT)
     cov = CommandControl(
         id="coverage",
         level="L2",
@@ -344,7 +377,12 @@ def test_check_project_skips_a_control_whose_plugin_the_environment_lacks(
     )
 
     res = use_case.execute(
-        CheckProjectRequest(project_root=tmp_path, controls=[cov], installed_plugins=installed)
+        CheckProjectRequest(
+            project_root=tmp_path,
+            controls=[cov],
+            installed_plugins=installed,
+            clone=a_clone(tmp_path),
+        )
     )
 
     assert res.ok is True
@@ -360,7 +398,7 @@ JUNIT_OK = '<testsuite><testcase name="test_1"/></testsuite>'
 
 
 def _three(runner: FakeRunner) -> tuple[CheckProject, list[CommandControl], CheckAcceptanceSpec]:
-    use_case = CheckProject(runner, all_readers())
+    use_case = CheckProject(runner, all_readers(), vcs=NO_EXPORT)
     controls = [
         CommandControl("lint", "L1", "lint", report="exit-code"),
         CommandControl("types", "L1", "types", report="exit-code"),
@@ -378,7 +416,14 @@ def test_keep_going_runs_everything_and_reports_the_first_failure(tmp_path: Path
     use_case, controls, acceptance = _three(runner)
 
     res = use_case.execute(
-        CheckProjectRequest(tmp_path, controls, acceptance, keep_going=True, installed_plugins=())
+        CheckProjectRequest(
+            tmp_path,
+            controls,
+            acceptance,
+            keep_going=True,
+            installed_plugins=(),
+            clone=a_clone(tmp_path),
+        )
     )
 
     assert res.ok is False
@@ -393,7 +438,9 @@ def test_without_keep_going_acceptance_doesnt_run_after_a_failure(tmp_path: Path
     use_case, controls, acceptance = _three(runner)
 
     res = use_case.execute(
-        CheckProjectRequest(tmp_path, controls, acceptance, installed_plugins=())
+        CheckProjectRequest(
+            tmp_path, controls, acceptance, installed_plugins=(), clone=a_clone(tmp_path)
+        )
     )
 
     assert ids(res) == ["lint"]
@@ -409,7 +456,9 @@ def test_a_failing_acceptance_is_reported_after_passing_controls(tmp_path: Path)
     use_case, controls, acceptance = _three(runner)
 
     res = use_case.execute(
-        CheckProjectRequest(tmp_path, controls, acceptance, installed_plugins=())
+        CheckProjectRequest(
+            tmp_path, controls, acceptance, installed_plugins=(), clone=a_clone(tmp_path)
+        )
     )
 
     assert (res.ok, res.failed_at) == (False, "acceptance")
@@ -423,7 +472,12 @@ def test_controls_are_chosen_by_id_and_level_together(tmp_path: Path) -> None:
 
     by_id = use_case.execute(
         CheckProjectRequest(
-            tmp_path, controls, acceptance, control_ids=["unit", "lint"], installed_plugins=()
+            tmp_path,
+            controls,
+            acceptance,
+            control_ids=["unit", "lint"],
+            installed_plugins=(),
+            clone=a_clone(tmp_path),
         )
     )
     both = use_case.execute(
@@ -434,6 +488,7 @@ def test_controls_are_chosen_by_id_and_level_together(tmp_path: Path) -> None:
             levels=["L1"],
             control_ids=["unit", "lint"],
             installed_plugins=(),
+            clone=a_clone(tmp_path),
         )
     )
 
@@ -448,7 +503,12 @@ def test_acceptance_is_chosen_by_its_id(tmp_path: Path) -> None:
 
     res = use_case.execute(
         CheckProjectRequest(
-            tmp_path, controls, acceptance, control_ids=["acceptance"], installed_plugins=()
+            tmp_path,
+            controls,
+            acceptance,
+            control_ids=["acceptance"],
+            installed_plugins=(),
+            clone=a_clone(tmp_path),
         )
     )
 
@@ -461,14 +521,19 @@ def test_an_id_that_names_nothing_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="No hay ningún control mutacion"):
         use_case.execute(
             CheckProjectRequest(
-                tmp_path, controls, acceptance, control_ids=["mutacion"], installed_plugins=()
+                tmp_path,
+                controls,
+                acceptance,
+                control_ids=["mutacion"],
+                installed_plugins=(),
+                clone=a_clone(tmp_path),
             )
         )
 
 
 def test_commands_run_in_the_tree_and_leave_evidence_apart(tmp_path: Path) -> None:
-    tree, evidence = tmp_path / "clon", tmp_path / "proyecto" / ".lictor" / "check"
-    tree.mkdir()
+    clone, evidence = a_clone(tmp_path), tmp_path / "proyecto" / ".lictor" / "check"
+    tree = clone.tree
     runner = FakeRunner()
     runner.set_response("lint", BAD)
     use_case, controls, _ = _three(runner)
@@ -477,9 +542,9 @@ def test_commands_run_in_the_tree_and_leave_evidence_apart(tmp_path: Path) -> No
         CheckProjectRequest(
             tmp_path / "proyecto",
             controls[:1],
-            tree=tree,
             evidence_dir=evidence,
             installed_plugins=(),
+            clone=clone,
         )
     )
 
@@ -489,12 +554,16 @@ def test_commands_run_in_the_tree_and_leave_evidence_apart(tmp_path: Path) -> No
 
 
 def test_a_control_whose_path_the_checked_tree_removed_fails(tmp_path: Path) -> None:
-    use_case = CheckProject(FakeRunner(), all_readers())
+    use_case = CheckProject(FakeRunner(), all_readers(), vcs=NO_EXPORT)
     unit = CommandControl("unit", "L2", "u {out}", "junit", when_exists="tests/unit")
 
     res = use_case.execute(
         CheckProjectRequest(
-            tmp_path, [unit], deleted=["tests/unit/test_a.py"], installed_plugins=()
+            tmp_path,
+            [unit],
+            deleted=["tests/unit/test_a.py"],
+            installed_plugins=(),
+            clone=a_clone(tmp_path),
         )
     )
 
@@ -520,10 +589,12 @@ class _MutationRunner(FakeRunner):
 def test_a_mutation_control_passes_only_from_its_minimum(
     tmp_path: Path, minimum: float | None, ok: bool
 ) -> None:
-    use_case = CheckProject(_MutationRunner(), all_readers())
+    use_case = CheckProject(_MutationRunner(), all_readers(), vcs=NO_EXPORT)
     control = CommandControl("mut", "L5", "mut {out}", "mutation", min_score=minimum)
 
-    res = use_case.execute(CheckProjectRequest(tmp_path, [control], installed_plugins=()))
+    res = use_case.execute(
+        CheckProjectRequest(tmp_path, [control], installed_plugins=(), clone=a_clone(tmp_path))
+    )
 
     assert res.ok is ok
     error = seen(res, "mut").error or ""
@@ -550,9 +621,13 @@ def _check(
 ) -> tuple[CheckProjectResult, FlagRunner]:
     runner = FlagRunner({"pytest": leaves})
     request = CheckProjectRequest(
-        tmp_path, controls, installed_plugins=installed, evidence_dir=tmp_path / "check"
+        tmp_path,
+        controls,
+        installed_plugins=installed,
+        evidence_dir=tmp_path / "check",
+        clone=a_clone(tmp_path),
     )
-    result = CheckProject(runner, all_readers()).execute(replace(request, **fields))
+    result = CheckProject(runner, all_readers(), vcs=NO_EXPORT).execute(replace(request, **fields))
     return result, runner
 
 
@@ -675,10 +750,14 @@ def test_every_control_that_fails_says_why_whatever_its_mode(tmp_path: Path) -> 
         CommandControl(id="lint", level="L1", run="echo fail", report="exit-code", mode="block"),
     ]
     req = CheckProjectRequest(
-        project_root=tmp_path, controls=controls, installed_plugins=(), keep_going=True
+        project_root=tmp_path,
+        controls=controls,
+        installed_plugins=(),
+        keep_going=True,
+        clone=a_clone(tmp_path),
     )
 
-    res = CheckProject(runner=runner, readers=all_readers()).execute(req)
+    res = CheckProject(runner=runner, readers=all_readers(), vcs=NO_EXPORT).execute(req)
 
     assert [(f.id, f.mode) for f in res.failures] == [("mutation", "measure"), ("lint", "block")]
     assert [f.id for f in res.blocked] == ["lint"]
@@ -756,8 +835,10 @@ def test_a_control_that_needs_a_service_hears_its_port(tmp_path: Path) -> None:
         CommandControl(id="api", level="L2", run="echo api", report="exit-code", needs=("db",)),
     ]
 
-    res = CheckProject(runner, all_readers(), environment).execute(
-        CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    res = CheckProject(runner, all_readers(), environment, vcs=NO_EXPORT).execute(
+        CheckProjectRequest(
+            project_root=tmp_path, controls=controls, installed_plugins=(), clone=a_clone(tmp_path)
+        )
     )
 
     assert res.ok is True
@@ -777,8 +858,10 @@ def test_a_service_that_doesnt_start_leaves_its_control_unrun(tmp_path: Path) ->
         CommandControl(id="api", level="L2", run="echo api", report="exit-code", needs=("db",)),
     ]
 
-    res = CheckProject(runner, all_readers(), environment).execute(
-        CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    res = CheckProject(runner, all_readers(), environment, vcs=NO_EXPORT).execute(
+        CheckProjectRequest(
+            project_root=tmp_path, controls=controls, installed_plugins=(), clone=a_clone(tmp_path)
+        )
     )
 
     assert res.ok is False
@@ -793,12 +876,13 @@ def test_an_acceptance_whose_service_doesnt_start_never_runs(tmp_path: Path) -> 
     environment = _served(runner)
     environment.host.refused.add("db")
 
-    res = CheckProject(runner, all_readers(), environment).execute(
+    res = CheckProject(runner, all_readers(), environment, vcs=NO_EXPORT).execute(
         CheckProjectRequest(
             project_root=tmp_path,
             controls=[],
             acceptance=CheckAcceptanceSpec(run="echo test {out}", needs=("db",)),
             installed_plugins=(),
+            clone=a_clone(tmp_path),
         )
     )
 
@@ -812,10 +896,187 @@ def test_without_needs_check_opens_no_service(tmp_path: Path) -> None:
     environment = _served(runner)
     controls = [CommandControl(id="lint", level="L1", run="echo lint", report="exit-code")]
 
-    res = CheckProject(runner, all_readers(), environment).execute(
-        CheckProjectRequest(project_root=tmp_path, controls=controls, installed_plugins=())
+    res = CheckProject(runner, all_readers(), environment, vcs=NO_EXPORT).execute(
+        CheckProjectRequest(
+            project_root=tmp_path, controls=controls, installed_plugins=(), clone=a_clone(tmp_path)
+        )
     )
 
     assert res.ok is True
     assert res.services == ()
     assert environment.host.calls == []
+
+
+class _Leaving(FakeRunner):
+    """Runs nothing; `actions` say what each command does to its clone, and `found` what each
+    saw there when it started."""
+
+    def __init__(self, actions: Mapping[str, Callable[[Path], None]]) -> None:
+        super().__init__()
+        self.actions = actions
+        self.found: dict[str, list[str]] = {}
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> CommandOutput:
+        tree = Path(cwd)
+        self.found.setdefault(cmd[0], []).append(
+            " ".join(sorted(str(p.relative_to(tree)) for p in tree.rglob("*")))
+        )
+        if action := self.actions.get(cmd[0]):
+            action(tree)
+        return super().run(cmd, cwd, timeout_s, env, stdin)
+
+
+def _committed(tmp_path: Path) -> tuple[ExportingVcs, ExportedClone]:
+    """A commit with `tests/unit/test_a.py`, and a clone of it."""
+    commit = tmp_path / "commit"
+    (commit / "tests" / "unit").mkdir(parents=True)
+    (commit / "tests" / "unit" / "test_a.py").write_text("ok\n", encoding="utf-8")
+    clone = a_clone(tmp_path)
+    shutil.copytree(commit, clone.tree, dirs_exist_ok=True)
+    return ExportingVcs(commit), clone
+
+
+def _rm_tests(tree: Path) -> None:
+    shutil.rmtree(tree / "tests")
+
+
+def test_a_path_a_command_removed_is_back_for_the_next_ones_when_exists(tmp_path: Path) -> None:
+    """Without the restore, the second control was skipped: «No existe tests/unit»."""
+    vcs, clone = _committed(tmp_path)
+    runner = _Leaving({"lint": _rm_tests})
+    controls = [
+        CommandControl(id="lint", level="L1", run="lint", report="exit-code"),
+        CommandControl(
+            id="unit", level="L2", run="unit", report="exit-code", when_exists="tests/unit"
+        ),
+    ]
+
+    res = CheckProject(runner, all_readers(), vcs=vcs).execute(
+        CheckProjectRequest(tmp_path, controls, installed_plugins=(), clone=clone)
+    )
+
+    assert seen(res, "unit").skipped is None
+    assert runner.found["unit"] == ["tests tests/unit tests/unit/test_a.py"]
+    lint = res.controls[0].outcome
+    assert isinstance(lint, Executed)
+    assert lint.ran.left.restored == ("tests/unit/test_a.py",)
+
+
+def test_a_restore_that_fails_stops_the_check_before_the_next_command(tmp_path: Path) -> None:
+    """Never a verdict on what the clone no longer is: the check couldn't run (exit 40)."""
+    clone = a_clone(tmp_path)
+    (clone.tree / "f.txt").write_text("versionado\n", encoding="utf-8")
+    vcs = ExportingVcs(tmp_path / "no-existe")
+
+    def change(tree: Path) -> None:
+        (tree / "f.txt").write_text("otro contenido\n", encoding="utf-8")
+
+    runner = _Leaving({"lint": change})
+    controls = [
+        CommandControl(id="lint", level="L1", run="lint", report="exit-code"),
+        CommandControl(id="unit", level="L2", run="unit", report="exit-code"),
+    ]
+
+    with pytest.raises(EnvironmentUnavailableError):
+        CheckProject(runner, all_readers(), vcs=vcs).execute(
+            CheckProjectRequest(tmp_path, controls, installed_plugins=(), clone=clone)
+        )
+    assert list(runner.found) == ["lint"]
+
+
+def test_each_command_of_check_starts_from_the_commit(tmp_path: Path) -> None:
+    """H3 of P7 with real git and real processes: `mutation` leaves `mutants/` (ignored) with a
+    failing test and changes a versioned file; `suite`, pytest with no path, runs after it and
+    is green; what was there before the first command stays."""
+    project = tmp_path / "proyecto"
+    (project / "tests").mkdir(parents=True)
+    (project / "tests" / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    (project / ".gitignore").write_text("mutants/\n", encoding="utf-8")
+    (project / "README.md").write_text("# p\n", encoding="utf-8")
+    (project / "leave.py").write_text(
+        "from pathlib import Path\n"
+        "Path('mutants/tests').mkdir(parents=True)\n"
+        "Path('mutants/tests/test_roto.py').write_text('def test_roto():\\n    assert False\\n')\n"
+        "Path('README.md').write_text('cambiado por la orden\\n')\n",
+        encoding="utf-8",
+    )
+    (project / "probe.py").write_text(
+        "from pathlib import Path\n"
+        "assert Path('prep/marca').is_file()\n"
+        "assert Path('README.md').read_text() == '# p\\n'\n",
+        encoding="utf-8",
+    )
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "."],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"],
+    ):
+        subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+    vcs = GitCli(project)
+    python = sys.executable
+    controls = [
+        CommandControl(id="mutation", level="L4", run=f"{python} leave.py", report="exit-code"),
+        CommandControl(id="probe", level="L4", run=f"{python} probe.py", report="exit-code"),
+        CommandControl(
+            id="suite",
+            level="L2",
+            run=f"{python} -m pytest -q -p no:cacheprovider -p no:randomly --junitxml {{out}}",
+            report="junit",
+        ),
+    ]
+
+    with verification_clone(vcs, "HEAD", project) as clone:
+        (clone.tree / "prep").mkdir()
+        (clone.tree / "prep" / "marca").write_text("de prepare", encoding="utf-8")
+        res = CheckProject(SubprocessRunner(), all_readers(), vcs=vcs).execute(
+            CheckProjectRequest(
+                project,
+                controls,
+                installed_plugins=(),
+                clone=clone,
+                evidence_dir=tmp_path / "evidencia",
+                keep_going=True,
+            )
+        )
+
+    assert res.ok is True, res.condensed_error
+    mutation = res.controls[0].outcome
+    assert isinstance(mutation, Executed)
+    assert mutation.ran.left.left_behind == ("mutants/",)
+    assert mutation.ran.left.restored == ("README.md",)
+
+
+def _db_file(tree: Path) -> None:
+    (tree / "db.sqlite").write_text("estado", encoding="utf-8")
+
+
+def test_the_clone_comes_back_before_a_shared_service_is_reset(tmp_path: Path) -> None:
+    """0.38.2: what appeared in the clone while a command ran, its service's included, goes;
+    then the service's `reset` runs, on the commit's tree, and it stays up for the next one."""
+    runner = _Leaving({"listo": _db_file})
+    db = replace(_DB, reset="limpia")
+    environment = PlainEnvironment(runner, services=(db,))
+    controls = [
+        CommandControl(id="api", level="L2", run="api", report="exit-code", needs=("db",)),
+        CommandControl(id="e2e", level="L2", run="e2e", report="exit-code", needs=("db",)),
+    ]
+
+    res = CheckProject(runner, all_readers(), environment, vcs=NO_EXPORT).execute(
+        CheckProjectRequest(tmp_path, controls, installed_plugins=(), clone=a_clone(tmp_path))
+    )
+
+    assert res.ok is True
+    assert [call["cmd"][0] for call in runner.calls] == ["listo", "api", "limpia", "e2e"]
+    assert runner.found["limpia"] == [""]
+    assert runner.found["e2e"] == [""]
+    api = res.controls[0].outcome
+    assert isinstance(api, Executed)
+    assert api.ran.left.left_behind == ("db.sqlite",)
+    assert environment.host.running == 0
