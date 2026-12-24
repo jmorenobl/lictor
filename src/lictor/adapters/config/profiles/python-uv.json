@@ -100,7 +100,7 @@
         {"code": "\\1return __import__(\"lictor_doubles\").stub(\"EMPTY\")", "name": "un doble vacío de Lictor", "double": true}
       ]
     },
-    "interface_impostor": {"variable": "LICTOR_IMPOSTOR", "gherkin": "LICTOR_GHERKIN", "control": "control", "modes": ["mas", "menos"]},
+    "interface_impostor": {"variable": "LICTOR_IMPOSTOR", "gherkin": "LICTOR_GHERKIN", "control": "control", "modes": ["mas", "menos"], "entries": true},
     "targets": "LICTOR_TARGETS"
   },
   "agent_tools": ["Bash(uv run pytest:*)", "Bash(uv run ruff:*)", "Bash(uv run mypy:*)", "Bash(uv run python -I -B {lictor_files}/lictor_complexity.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_coverage.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_duplication.py:*)", "Bash(uv run python -I -B {lictor_files}/lictor_structure.py:*)"],
