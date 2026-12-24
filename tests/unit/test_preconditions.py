@@ -617,7 +617,7 @@ def test_a_skill_stub_of_another_version_is_a_warning_only_doctor_asks_for(
     tmp_path: Path, bin_dir: Path
 ) -> None:
     parts = _parts(tmp_path, bin_dir)
-    [stub] = install_skill_stubs(tmp_path)
+    stub, _ = install_skill_stubs(tmp_path)
     stub.write_text("---\nname: lictor\n---\nviejo\n", encoding="utf-8")
 
     assert "Skill de Lictor" not in [check.name for check in parts.use_case.execute(RUN).checks]
