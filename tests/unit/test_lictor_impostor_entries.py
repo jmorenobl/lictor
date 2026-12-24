@@ -508,6 +508,20 @@ def test_a_module_something_else_loaded_is_observed_from_the_next_test(
     assert vars(module)["f"]() == 3
 
 
+def test_the_domain_reads_what_the_plugin_writes(runs: Runs) -> None:
+    case = runs["con"]["test_un_hilo_que_sigue_vivo"]
+    facts = case.entry_facts()
+
+    assert facts is not None
+    assert [f"{e.index}:{e.kind}:{e.entry}" for e in facts.entered] == [
+        *_main("1:when"),
+        *_main("-1:"),
+    ]
+    assert facts.last_step == 1
+    assert case.interface_entry_states == STATES
+    assert runs["sin"]["test_un_hilo_que_sigue_vivo"].entry_facts() is None
+
+
 def test_only_the_thread_that_runs_the_step_is_its_thread() -> None:
     """What a later hook asks (E5): an entry counts from any thread, and doesn't ask it."""
     impostor = _Impostor("control", [], [], [], {})

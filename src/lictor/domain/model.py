@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Final, Literal, get_args
 
+from lictor.domain.entry_points import EntryFacts, parse_entered, parse_states
 from lictor.domain.errors import SpecError
 
 _TAG_PATTERN = re.compile(r"^@[A-Z][A-Z0-9]*-[0-9]+$")
@@ -506,6 +507,11 @@ INTERFACE_ALTERED_NONE_PROPERTY = "lictor.interface.altered_none"
 INTERFACE_VIA_PROPERTY = "lictor.interface.via"
 INTERFACE_HANDED_PROPERTY = "lictor.interface.handed"
 INTERFACE_ENTRY_PROPERTY = "lictor.interface.entry"  # by step: the libraries, comma-separated
+# What the control run saw of the declared entry points (ADR-0029): the entries, `index:kind:id`;
+# the index of the last step that began, -1 if none; and each point's state, `id:state`.
+INTERFACE_ENTERED_PROPERTY = "lictor.interface.entered"
+INTERFACE_LAST_STEP_PROPERTY = "lictor.interface.last_step"
+INTERFACE_ENTRIES_PROPERTY = "lictor.interface.entries"
 SCENARIO_PROPERTY = "lictor.scenario"  # tags of the Gherkin scenario the test executed
 FEATURE_PROPERTY = "lictor.feature"  # its feature file, relative to the project
 STEP_PROPERTY = "lictor.step"  # the kind of Gherkin step the failure was raised in
@@ -692,6 +698,11 @@ def undefined_steps_from_text(text: str) -> tuple[UndefinedStep, ...]:
     return tuple(step for step in map(_undefined_step, raw) if step is not None)
 
 
+def _step_index(text: str) -> int:
+    """The index of a step, from 0; -1 if there is none or it can't be read."""
+    return int(text) if text.isascii() and text.isdigit() else -1
+
+
 class _Reported[T]:
     """What a plugin reported of a test case under one name, read as one kind of value."""
 
@@ -804,6 +815,21 @@ class TestCaseResult:
 
     #: Each call of the driver's to the interface, in a run that traced them.
     interface_trace = _Reported(INTERFACE_TRACE_PROPERTY, _entries)
+
+    #: The entry points the driver called, with the step it called each one from (ADR-0029).
+    interface_entered = _Reported(INTERFACE_ENTERED_PROPERTY, parse_entered)
+
+    #: The index of the last step that began, from 0: -1 if none did or the plugin didn't say.
+    interface_last_step = _Reported(INTERFACE_LAST_STEP_PROPERTY, _step_index)
+
+    #: What became of the call of each entry point the plugin was told, by its id.
+    interface_entry_states = _Reported(INTERFACE_ENTRIES_PROPERTY, parse_states)
+
+    def entry_facts(self) -> EntryFacts | None:
+        """What a run that observed the entry points saw of this test; None if none did."""
+        if INTERFACE_LAST_STEP_PROPERTY not in self.properties:
+            return None
+        return EntryFacts(self.interface_entered, self.interface_last_step)
 
     #: How many values the Then steps received from the Gherkin, as its impostor counted.
     gherkin_values = _Reported(GHERKIN_VALUES_PROPERTY, _count)
