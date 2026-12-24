@@ -3247,6 +3247,24 @@ def get_sqlite_saver(db_path: Path) -> SqliteSaver:
     return saver
 
 
+@contextmanager
+def writing_checkpoints(db_path: Path) -> Iterator[SqliteSaver]:
+    """The saver a command writes with, closed before the command lets go of the project.
+
+    Closing the last connection folds the WAL into the main file and deletes `-wal`. The graph and
+    its saver refer to each other, so a connection nobody closes stays open until the collector
+    finds them, whenever that is: inside a later `IntegritySnapshot` of the same process it read as
+    tampering. `saver.conn` is read at the end because `_reconnected` replaces it, and under the
+    saver's lock, so a write in progress ends first.
+    """
+    saver = get_sqlite_saver(db_path)
+    try:
+        yield saver
+    finally:
+        with saver.lock:
+            saver.conn.close()
+
+
 def _database_file(conn: sqlite3.Connection) -> Path | None:
     """The file behind the connection's main database, or None if it lives in memory."""
     row = conn.execute("PRAGMA database_list").fetchone()

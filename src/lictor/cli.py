@@ -201,7 +201,7 @@ from lictor.domain.verdicts import Passed
 from lictor.orchestration.graph import (
     DURABILITY,
     create_graph,
-    get_sqlite_saver,
+    writing_checkpoints,
 )
 from lictor.resumption import current_run_id, resume_refusal
 
@@ -2034,27 +2034,27 @@ def _run_holding_project(
 
     journal = observed_journal(resolved_cwd, progress) if progress is not None else None
     runtime = bootstrap_runtime(resolved_cwd, event_log=journal)
-    saver = get_sqlite_saver(db_path)
     given = budget or _RunBudget()
     context = dataclasses.replace(
         runtime.graph_context, budget=given.over(runtime.graph_context.budget)
     )
     runtime = dataclasses.replace(runtime, graph_context=context)
-    graph = create_graph(context, checkpointer=saver)
-    sweep_scratch(resolved_cwd)
+    with writing_checkpoints(db_path) as saver:
+        graph = create_graph(context, checkpointer=saver)
+        sweep_scratch(resolved_cwd)
 
-    resumable = None if force_new else _resumable_run(graph, current_run_file)
-    if resumable is not None:
-        run_id, state_snapshot = resumable
-        if isinstance(progress, _ProgressPrinter):
-            progress.catch_up(runtime.event_log.events(run_id=run_id))
-        return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, answer)
-    refusal = answer.refusal() if answer is not None else None
-    if refusal is not None:
-        typer.echo(f"Error: {refusal}", err=True)
-        return int(ExitCode.PRECONDITION)
+        resumable = None if force_new else _resumable_run(graph, current_run_file)
+        if resumable is not None:
+            run_id, state_snapshot = resumable
+            if isinstance(progress, _ProgressPrinter):
+                progress.catch_up(runtime.event_log.events(run_id=run_id))
+            return _resume_run(runtime, graph, run_id, resolved_cwd, state_snapshot, answer)
+        refusal = answer.refusal() if answer is not None else None
+        if refusal is not None:
+            typer.echo(f"Error: {refusal}", err=True)
+            return int(ExitCode.PRECONDITION)
 
-    return _start_new_run(runtime, graph, current_run_file, resolved_cwd, run_id)
+        return _start_new_run(runtime, graph, current_run_file, resolved_cwd, run_id)
 
 
 def _resumable_run(graph: Any, current_run_file: Path) -> tuple[str, Any] | None:
@@ -2109,11 +2109,10 @@ def register(
         # It moves the branch, which a run in progress has anchored.
         with exclusive_run(resolved_cwd, "lictor register"):
             runtime = bootstrap_runtime(resolved_cwd)
-            graph = create_graph(
-                runtime.graph_context,
-                checkpointer=get_sqlite_saver(lictor_dir / "checkpoints.sqlite"),
-            )
-            if _resumable_run(graph, lictor_dir / "current_run") is not None:
+            with writing_checkpoints(lictor_dir / "checkpoints.sqlite") as saver:
+                graph = create_graph(runtime.graph_context, checkpointer=saver)
+                resumable = _resumable_run(graph, lictor_dir / "current_run")
+            if resumable is not None:
                 typer.echo(
                     "Error: hay una ejecución a medias y registrar movería la rama que ancló. "
                     "Termínala con `lictor run` o empieza otra con `lictor run --new`.",
