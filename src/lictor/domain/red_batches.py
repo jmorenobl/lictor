@@ -197,30 +197,37 @@ def interfered(runs: Sequence[BatchRun], alone: Mapping[int, Endings | None]) ->
     return any(ended_otherwise(runs[index].endings, again) for index, again in alone.items())
 
 
-def parallel_detail(parallel: int, cpus: int, services: int) -> str:
-    """What `doctor` tells of `acceptance.parallel`: what the person allows, how many runs go at
-    once at most (no more than the CPUs the process may use), and the services the acceptance
-    needs alive at once, one of each per run."""
+# The shortest limit of a Unix socket's path, macOS's (Linux's is 108): the path a test builds
+# most often under its `TMPDIR`, and the one D5 keeps the own `TMPDIR` short for.
+SOCKET_PATH_LIMIT = 104
+
+
+def parallel_detail(parallel: int, cpus: int, services: int, tmpdir: tuple[int, int]) -> str:
+    """What `doctor` tells of `acceptance.parallel`: what the person states by it, how many runs
+    go at once at most (no more than the CPUs the process may use), the services the acceptance
+    needs alive at once, one of each per run, and how long a run's own `TMPDIR` is beside the
+    temporary directory Lictor sees."""
     at_once = max(1, min(parallel, cpus))
+    own, serial = tmpdir
     text = (
-        f"acceptance.parallel {parallel}: hasta {at_once} ejecuciones de los impostores a la vez "
+        f"acceptance.parallel {parallel}: afirmas que los tests de aceptación no comparten nada "
+        f"fuera de su clon y su TMPDIR; hasta {at_once} ejecuciones de los impostores a la vez "
         f"({cpus} CPU para este proceso)"
     )
     if services:
         text += f"; hasta {services * at_once} servicios vivos a la vez"
-    return text
+    return text + f"; el TMPDIR de cada una mide {own} caracteres (el de Lictor, {serial})"
 
 
-def tmpdir_warning(own: int, serial: int) -> str | None:
-    """Why a run's own `TMPDIR` may change what a test does: it is longer than the one it is
-    weighed against, and a path a test builds in it (a socket) may pass its limit."""
-    if own <= serial:
+def tmpdir_warning(own: int) -> str | None:
+    """Why a run's own `TMPDIR` may change what a test does: it leaves less than half of a
+    socket's path limit for what a test adds to it. Shortening `TMPDIR` shortens it."""
+    if own <= SOCKET_PATH_LIMIT // 2:
         return None
     return (
-        f"El TMPDIR propio de cada ejecución de los impostores mide {own} caracteres, más que los "
-        f"{serial} del directorio temporal de Lictor: una ruta que un test construya en él (un "
-        "socket) puede pasar de su límite. Apunta TMPDIR a un directorio más corto o deja "
-        "acceptance.parallel en 1."
+        f"El TMPDIR propio de cada ejecución de los impostores mide {own} caracteres: deja menos "
+        f"de la mitad de los {SOCKET_PATH_LIMIT} que admite la ruta de un socket a lo que un test "
+        "construya en él. Apunta TMPDIR a un directorio más corto o deja acceptance.parallel en 1."
     )
 
 

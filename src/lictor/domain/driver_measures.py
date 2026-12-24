@@ -364,6 +364,9 @@ def _crowded_from(raw: object) -> tuple[Crowded, ...]:
 _CROWDED: Final = ("run", "told", "ran")
 # The probe at the end of a run that ran more than the tests it was told to (0.36.0).
 PROBE_CROWDED: Final = "lictor.assertion.crowded.v1"
+# The batches of the probe at the end of a run, as `driver.measured` keeps a red check's
+# (0.38.2): an interference it saw turns `acceptance.parallel` off, and is told.
+PROBE_BATCHES: Final = "lictor.assertion.batches.v1"
 
 
 def crowded_record(crowded: Sequence[Crowded]) -> list[dict[str, object]]:

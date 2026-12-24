@@ -43,6 +43,7 @@ from lictor.domain.consolidation import CONSOLIDATED, CONSOLIDATION, consolidati
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
     PROBE_CROWDED,
     Crowded,
     DriverMeasures,
@@ -471,6 +472,13 @@ def _answer_lines(answer: object) -> list[str]:
     longest = max((len(run) for run in re.findall(r"`+", answer)), default=0)
     fence = "  " + "`" * max(4, longest + 1)
     return ["  Lo que respondió el agente, sin que Lictor lo lea:", fence, *body, fence]
+
+
+def _on_probe_batches(ev: Event, info: dict[str, Any]) -> None:
+    """An interference the probe at the end saw goes beside the red checks' (0.38.2)."""
+    interference = red_interference_text(ev.data)
+    if interference is not None:
+        info["red_checks"].append((f"- prueba del final: ⚠ {interference}.", 0))
 
 
 def _red_check_lines(info: dict[str, Any]) -> list[str]:
@@ -1667,6 +1675,7 @@ class BuildReport:
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
             PROBE_CROWDED: self._on_probe_crowded,
+            PROBE_BATCHES: _on_probe_batches,
             RUN_VERIFIED: self._on_run_verified,
         }
         handler = handlers.get(ev.type)

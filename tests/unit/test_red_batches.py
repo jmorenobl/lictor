@@ -4,6 +4,7 @@ import pytest
 
 from lictor.domain.errors import InternalLictorError
 from lictor.domain.red_batches import (
+    SOCKET_PATH_LIMIT,
     SUSPECT_ENDINGS,
     BatchRun,
     Endings,
@@ -376,32 +377,37 @@ def test_an_interference_once_stays_in_the_phase() -> None:
 # --- what doctor tells ---------------------------------------------------------------------------
 
 
-def test_the_detail_says_the_runs_at_once_bounded_by_the_cpus() -> None:
-    assert parallel_detail(8, 3, 0) == (
-        "acceptance.parallel 8: hasta 3 ejecuciones de los impostores a la vez "
-        "(3 CPU para este proceso)"
+def test_the_detail_says_the_claim_and_the_runs_at_once_bounded_by_the_cpus() -> None:
+    assert parallel_detail(8, 3, 0, (35, 4)) == (
+        "acceptance.parallel 8: afirmas que los tests de aceptación no comparten nada fuera de "
+        "su clon y su TMPDIR; hasta 3 ejecuciones de los impostores a la vez (3 CPU para este "
+        "proceso); el TMPDIR de cada una mide 35 caracteres (el de Lictor, 4)"
     )
-    assert parallel_detail(2, 8, 0).startswith("acceptance.parallel 2: hasta 2 ejecuciones")
-    assert parallel_detail(4, 0, 0).startswith("acceptance.parallel 4: hasta 1 ejecuciones")
+    assert "hasta 2 ejecuciones" in parallel_detail(2, 8, 0, (1, 1))
+    assert "hasta 1 ejecuciones" in parallel_detail(4, 0, 0, (1, 1))
 
 
 def test_the_detail_counts_one_of_each_service_per_run_at_once() -> None:
-    assert parallel_detail(4, 3, 2) == (
-        "acceptance.parallel 4: hasta 3 ejecuciones de los impostores a la vez "
-        "(3 CPU para este proceso); hasta 6 servicios vivos a la vez"
+    assert "(3 CPU para este proceso); hasta 6 servicios vivos a la vez; el TMPDIR" in (
+        parallel_detail(4, 3, 2, (1, 1))
     )
-    assert "servicios" not in parallel_detail(4, 3, 0)
+    assert "servicios" not in parallel_detail(4, 3, 0, (1, 1))
 
 
-def test_a_tmpdir_no_longer_than_lictors_has_no_warning() -> None:
-    assert tmpdir_warning(49, 49) is None
-    assert tmpdir_warning(20, 49) is None
+@pytest.mark.parametrize(
+    "own",
+    [35, 39, 48, SOCKET_PATH_LIMIT // 2],
+    ids=["linux-tmp", "linux-var-tmp", "linux-home", "half-the-limit"],
+)
+def test_an_own_tmpdir_that_leaves_half_a_sockets_path_has_no_warning(own: int) -> None:
+    assert tmpdir_warning(own) is None
 
 
-def test_a_longer_tmpdir_is_told_with_both_lengths() -> None:
-    assert tmpdir_warning(50, 49) == (
-        "El TMPDIR propio de cada ejecución de los impostores mide 50 caracteres, más que los 49 "
-        "del directorio temporal de Lictor: una ruta que un test construya en él (un socket) "
-        "puede pasar de su límite. Apunta TMPDIR a un directorio más corto o deja "
-        "acceptance.parallel en 1."
+def test_an_own_tmpdir_past_half_a_sockets_path_is_told() -> None:
+    """macOS without a usable `/tmp`: its temporary directory is 49 characters already."""
+    assert tmpdir_warning(80) == (
+        "El TMPDIR propio de cada ejecución de los impostores mide 80 caracteres: deja menos de "
+        "la mitad de los 104 que admite la ruta de un socket a lo que un test construya en él. "
+        "Apunta TMPDIR a un directorio más corto o deja acceptance.parallel en 1."
     )
+    assert tmpdir_warning(SOCKET_PATH_LIMIT // 2 + 1) is not None

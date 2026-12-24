@@ -382,10 +382,12 @@ ejecutar, y el run lo salta.
      de `report.md` dice cuántos tests y segundos tiene cada capa y cuáles cuestan más.
    - **Impostores a la vez** (`acceptance.parallel`, 1 por defecto, hasta 16), si la aceptación
      tarda y la máquina tiene CPU de sobra: las ejecuciones de los impostores de cada fase van a la
-     vez, cada una en su clon y con su `TMPDIR`, y el veredicto es el de una a una. Déjalo en 1 si
-     la aceptación usa algo fuera de su clon (una base de datos por nombre, un puerto que elige el
-     test, ficheros del home): dos ejecuciones podrían pisarse. Si se pisan, Lictor lo ve, lo
-     avisa con ⚠ y sigue una a una. Un servicio que necesita la aceptación debe declarar `ports`.
+     vez, cada una en su clon y con su `TMPDIR`; si no comparten nada más, el veredicto es el de
+     una a una. Déjalo en 1 si la aceptación usa algo fuera de su clon (una base de datos por nombre, un puerto que elige el
+     test, ficheros del home) o depende del tiempo: dos ejecuciones podrían pisarse. Lictor ve
+     lo que deja rastro (una ejecución que no dice nada, un control que no acaba como debía), y
+     entonces avisa con ⚠ y sigue una a una; lo que no deja rastro puede dar por probado un test
+     que no lo está. Un servicio que necesita la aceptación debe declarar `ports`.
      `lictor doctor` dice cuántas van a la vez en «Impostores a la vez».
 2. Pide a la persona que haga el commit: el run parte del último commit, y lo que no esté
    confirmado no entra. Conviene commitear también `.claude/skills/lictor/`: el esbozo lo comparte

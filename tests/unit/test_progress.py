@@ -1943,3 +1943,14 @@ def test_an_interference_in_two_phases_names_both_and_each_service() -> None:
         "'db' no arrancó en una de ellas; el servicio 'api' no arrancó en una de ellas: se "
         "repitieron una a una, y el resto de la invocación va en serie"
     )
+
+
+def test_the_probe_at_the_end_warns_of_an_interference_and_nothing_else() -> None:
+    hit = {"runs": 3, "duration_ms": 1, "workers": 3, "interfered": True}
+    calm = {"runs": 3, "duration_ms": 1, "workers": 3, "interfered": False}
+
+    assert RunProgress().observe(_event("assertion.batches", phases={"interface": hit})) == [
+        "⚠ prueba del final: las ejecuciones de los impostores a la vez se pisaron (interfaz): "
+        "se repitieron una a una, y el resto de la invocación va en serie."
+    ]
+    assert RunProgress().observe(_event("assertion.batches", phases={"interface": calm})) == []

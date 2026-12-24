@@ -1992,26 +1992,26 @@ def test_doctor_tells_the_runs_at_once_the_cpus_and_the_services_alive(
 
     [check] = [c for c in report.checks if c.name == PARALLEL_CHECK]
     assert check.detail == (
-        "acceptance.parallel 8: hasta 2 ejecuciones de los impostores a la vez (2 CPU para este "
-        "proceso); hasta 4 servicios vivos a la vez; el TMPDIR de cada una, bajo /corto/lictor-x"
+        "acceptance.parallel 8: afirmas que los tests de aceptación no comparten nada fuera de su "
+        "clon y su TMPDIR; hasta 2 ejecuciones de los impostores a la vez (2 CPU para este "
+        "proceso); hasta 4 servicios vivos a la vez; el TMPDIR de cada una mide 20 caracteres (el "
+        "de Lictor, 20), bajo /corto/lictor-x"
     )
-    assert check.warnings == ()
+    assert check.warnings == ()  # a short own TMPDIR: nothing to clear
     assert report.problems == []
 
 
-def test_doctor_warns_of_an_own_tmpdir_longer_than_lictors(
+def test_doctor_warns_of_an_own_tmpdir_past_half_a_sockets_path(
     tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     parts = _parts(tmp_path, bin_dir)
     parts.use_case = replace(parts.use_case, red_batches=RedBatches(2, 8))
-    _parallel(monkeypatch, lengths=(61, 49))
+    _parallel(monkeypatch, lengths=(80, 49))
 
     [check] = [c for c in parts.use_case.execute(RUN).checks if c.name == PARALLEL_CHECK]
 
-    assert check.detail == (
-        "acceptance.parallel 2: hasta 2 ejecuciones de los impostores a la vez (8 CPU para este "
-        "proceso)"
-    )
+    assert check.detail is not None
+    assert check.detail.endswith("mide 80 caracteres (el de Lictor, 49)")
     [warning] = check.warnings
-    assert "mide 61 caracteres, más que los 49" in warning
+    assert "mide 80 caracteres: deja menos de la mitad de los 104" in warning
     assert warning.endswith("deja acceptance.parallel en 1.")

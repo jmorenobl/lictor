@@ -43,6 +43,7 @@ from lictor.domain.declared_conflict import (
     sealed_line,
 )
 from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
     PROBE_CROWDED,
     crowded_from_record,
     crowded_text,
@@ -525,6 +526,7 @@ class RunProgress:
             VERIFY_FINISHED: self._verify_finished,
             "lictor.driver.measured.v1": self._driver_measured,
             PROBE_CROWDED: self._probe_crowded,
+            PROBE_BATCHES: self._probe_batches,
             "lictor.driver.rejected.v1": self._driver_rejected,
             "lictor.driver.sealed.v1": self._driver_sealed,
             "lictor.scenario.reopened.v1": lambda event: [
@@ -691,6 +693,12 @@ class RunProgress:
         """The same of the probe at the end of the run (0.36.0)."""
         told = crowded_text(crowded_from_record(event.data.get("crowded")) or ())
         return [f"⚠ prueba del final: {told}"] if told else []
+
+    @staticmethod
+    def _probe_batches(event: Event) -> list[str]:
+        """An interference among the runs side by side of the probe at the end (0.38.2)."""
+        told = red_interference_text(event.data)
+        return [f"⚠ prueba del final: {told}."] if told else []
 
     @staticmethod
     def _driver_planned(event: Event) -> list[str]:

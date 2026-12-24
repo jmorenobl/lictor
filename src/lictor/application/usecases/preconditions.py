@@ -778,10 +778,11 @@ class CheckPreconditions:
             if consumer.id == ACCEPTANCE_ID
             for need in consumer.needs
         }
-        detail = parallel_detail(batches.parallel, batches.cpus, len(needs))
+        lengths = own_tmp_lengths(self.project_root)
+        detail = parallel_detail(batches.parallel, batches.cpus, len(needs), lengths)
         if (root := own_tmp_root(self.project_root)) is not None:
-            detail += f"; el TMPDIR de cada una, bajo {root}"
-        warning = tmpdir_warning(*own_tmp_lengths(self.project_root))
+            detail += f", bajo {root}"
+        warning = tmpdir_warning(lengths[0])
         return PreconditionCheck(
             PARALLEL_CHECK, detail=detail, warnings=() if warning is None else (warning,)
         )
