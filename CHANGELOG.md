@@ -7,6 +7,67 @@ en su significado se anota en «Cambiado».
 
 ## [Sin publicar]
 
+## [0.39.0] - 2026-12-24
+
+Los cimientos de un proyecto: un verde promete la interfaz que nombra su escenario, el arranque
+comprueba lo que un run necesita antes de gastar nada, y una skill nueva lo prepara con la persona.
+
+### Al actualizar desde la 0.38.3
+
+- **`python-uv@0.5` ya no existe:** escribe `python-uv@0.6` en `lictor.json`. Observa por qué punto
+  de entrada entra cada test, y si abre conexiones o lanza procesos desde sus pasos.
+- **`lictor.json` solo lo cambia una persona, en todos los perfiles.** Un intento que lo toca se
+  rechaza en `L0-rutas`, y nombrarlo en `paths.writable` o `paths.driver` sale con 10: quítalo de ahí.
+- **Un test que abre conexiones o lanza procesos desde sus pasos, y no llama al código, ya no se
+  rechaza: se te pregunta.** Si el proyecto permite `--yes` (`assertion.unattended`), se puede afirmar
+  sin que nadie lo mire, también un test vacío que abre una conexión y no tiene valores que Lictor
+  pueda cambiar. Si sigue pasando con otros valores de su escenario, solo se afirma en un terminal.
+- `lictor skill` e `init` escriben además `.claude/skills/lictor-bootstrap/SKILL.md`. Un proyecto ya
+  preparado no la necesita; si la quieres, ejecuta `lictor skill` y confirma la carpeta. Ningún
+  agente de un run la carga.
+- `lictor doctor --json` da en `problems` una lista de `{"kind", "message"}`.
+- Sin `entry_points`, `base` ni un servicio `external` en `lictor.json`, el arranque y el rojo no
+  hacen nada nuevo.
+
+### Añadido
+
+- **Puntos de entrada** (`entry_points`, ADR-0029): por dónde se usa el proyecto (una CLI, una ruta
+  HTTP), con la llamada por la que entra un test (`enters`) y las palabras que lo nombran en un paso
+  (`named_by`). Un test nuevo cuyo paso nombra un punto y no entra por él se rechaza, con el paso, la
+  línea y la llamada que falta. Lo que el rojo no alcanza se observa al final del run, y solo informa.
+  Un punto de fuera del proceso (`needs`) no se puede observar: el sello y el informe lo dicen.
+- **El arranque prueba los cimientos** (ADR-0030): `doctor` y cada run nuevo comprueban que algún
+  test de HEAD entra por cada punto en proceso, y que la base de pruebas (`base`) falla sin cada
+  servicio que usa; si no, paran con 10. Lo observado se recuerda por commit; `lictor doctor --fresh`
+  lo repite. Quitar cada servicio cuesta una ejecución de la base en cada arranque.
+- **Un servicio que no arranca Lictor** (`"external": true` en `services`, ADR-0031): lo sondea con
+  `ready` antes y después de cada orden que lo necesita. Si no responde, el run se pausa con 40 sin
+  gastar el intento, y al reanudar verifica el mismo árbol; si vuelve a caer con ese mismo árbol, el
+  intento lo paga. El informe dice cuántos verdes se verificaron con uno.
+- **El reintento del implementador repara su intento** tras un rechazo en `L0-supresiones` o
+  `L0-rutas`, en vez de volver a empezar desde HEAD. El terminal y el informe dicen cuál repara a cuál.
+- **`LICTOR: DECIDED`:** el driver y el implementador dicen qué decidieron donde la especificación
+  calla. Sale en el informe y al acabar el run; no cambia ningún veredicto.
+- **«Contexto de partida» en `lictor doctor`:** con cuántos tokens empezó cada llamada del último run,
+  cuántos, al menos, no eran del prompt de Lictor, y qué puedes quitar en tu configuración.
+- **El informe** dice por dónde entra cada escenario, qué verdes no prueban la interfaz que nombran,
+  cuáles no movió ninguna constante y qué probó la base. `status --json` añade `entry_points`.
+- **La skill `lictor-bootstrap`**, en su primera versión: prepara un proyecto con la persona antes del
+  primer run, hasta que `lictor doctor` no tiene ningún ✗. Aún no se ha medido con un proyecto real.
+  `lictor skill --show` acepta `--name` y `--part`.
+
+### Cambiado
+
+- El rechazo de un driver dice de una vez todas las causas de cada test.
+- El prompt del driver nombra los servicios que necesita la aceptación, también los que arranca
+  Lictor, y sus variables.
+- «Denegaciones» dice en el informe qué abre una regla `allow` tuya y qué no.
+
+### Interno
+
+- Cada noche, cada celda de macOS corre un tercio de los casos de `repro`, que rota entre las tres
+  versiones de Python. Antes de publicar una versión los corren todos.
+
 ## [0.38.3] - 2026-12-24
 
 Lo que Lictor registra y dice: el informe distingue «ninguno» de «sin medir», los servicios cuentan

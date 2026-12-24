@@ -1,6 +1,6 @@
 [project]
 name = "lictor"
-version = "0.38.3"
+version = "0.39.0"
 description = "Implementa escenarios Gherkin con un agente y los verifica de forma determinista."
 readme = "README.md"
 authors = [
