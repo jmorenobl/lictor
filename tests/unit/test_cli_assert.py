@@ -838,7 +838,7 @@ def _registers_with(
     )
     monkeypatch.setattr(cli, "bootstrap_runtime", lambda cwd: runtime)
     monkeypatch.setattr(cli, "create_graph", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cli, "get_sqlite_saver", lambda path: None)
+    monkeypatch.setattr(cli, "writing_checkpoints", nullcontext)
     monkeypatch.setattr(cli, "exclusive_run", lambda *args: nullcontext())
     monkeypatch.setattr(cli, "_resumable_run", lambda graph, path: None)
     monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: False)))
