@@ -24,7 +24,7 @@ from lictor.domain.driver_measures import (
 )
 from lictor.domain.gherkin_proof import GherkinFacts
 from lictor.domain.given_effect import GivenFacts
-from lictor.domain.harness_record import declaration_record
+from lictor.domain.harness_record import DENIALS_NOTE, declaration_record
 from lictor.domain.line_span import LineSpan
 from lictor.domain.model import Event, HarnessDeclaration, JournalDamage, StepCounts, StepValue
 from lictor.domain.results import FIX_SCOPE_HINT
@@ -1054,10 +1054,15 @@ def test_report_lists_what_the_backend_denied_the_agent(tmp_path: Path) -> None:
         "- **driver, intento 1**: Bash `python3 - <<'E'…`",
         "- **driver, intento 1**: Write",
     ]
+    assert lines[start + 4 : start + 6] == ["", DENIALS_NOTE]
+    assert "no las abre ninguna regla" in DENIALS_NOTE
 
 
 def test_report_says_when_nothing_was_denied(tmp_path: Path) -> None:
-    assert "- *El backend no denegó nada al agente.*" in _report(tmp_path, [])
+    report = _report(tmp_path, [])
+
+    assert "- *El backend no denegó nada al agente.*" in report
+    assert DENIALS_NOTE not in report
 
 
 def test_report_cuts_a_long_denied_command(tmp_path: Path) -> None:
@@ -2934,7 +2939,7 @@ def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_decl
     tmp_path: Path,
 ) -> None:
     """0.38.2, H4c and H5 of P7: what the run's start measured of the driver's prompt, the
-    context its first call read against the window the backend declared, and the rest."""
+    context its first call read against the window the backend declared."""
     decl = HarnessDeclaration(cli_version="2.1.346", model="claude-haiku-5-5")
     measure = {"bytes": 147_276, "tokens": 49_092, "window": 200_000}
     events = [
@@ -2954,10 +2959,30 @@ def test_the_report_sets_the_prompts_measure_beside_the_context_the_backend_decl
         "- Contexto al empezar: 83859 tokens de 1000000 (lo que declara el backend)\n"
         "- El prompt del driver, medido al empezar el run en su peor caso y con las "
         "instrucciones del proyecto: unos 49092 tokens\n"
-        "- El resto, unos 34767 o más, es del backend y de tu arnés: su prompt de sistema y sus "
-        "herramientas, tus instrucciones de usuario, las descripciones de skills y subagentes, y "
-        "los esquemas de los MCP\n"
     ) in section
+
+
+def test_the_report_tells_what_every_call_started_with_whatever_its_role(tmp_path: Path) -> None:
+    """0.39.0, D2: an implementer's call counts as a driver's, from its own prompt's size."""
+    events = [
+        _event("lictor.run.started.v1", {"instruction_bytes": 6_300}),
+        _turned(
+            _call("IVA-001", 1, 0.37, {}), context_at_start=39_379, prompt={"bytes": 9_190}, turns=3
+        ),
+        _turned(
+            _call(None, 1, 1.02, {}), context_at_start=44_340, prompt={"bytes": 20_779}, turns=14
+        ),
+    ]
+
+    section = _report(tmp_path, events).split("## Contexto de partida\n")[1].split("\n## ")[0]
+
+    assert section.startswith(
+        "- En el run `run-1`, 2 llamadas medidas: cada una empezó con entre 39.379 y 44.340 "
+        "tokens, y al menos 36.315 no eran del prompt de Lictor."
+    )
+    assert "las instrucciones del proyecto (unos 2.100)" in section
+    assert "arnés del agente" not in section.lower()
+    assert "- *Sin medir:" in _report(tmp_path, [])
 
 
 def test_a_consolidation_stopped_before_any_attempt_has_no_section(tmp_path: Path) -> None:

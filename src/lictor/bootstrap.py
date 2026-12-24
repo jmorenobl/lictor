@@ -55,6 +55,7 @@ from lictor.application.control_reports import measuring_without
 from lictor.application.events import ObservedEventLog
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.head_run import HeadPlace
+from lictor.application.last_start import last_start_context
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -701,6 +702,9 @@ def bootstrap_runtime(
         service_consumers=consumers_of(controls, active_config.acceptance.needs),
         red_batches=red_batches,
         interface_impostor=defences.interface_impostor is not None,
+        last_start=lambda: last_start_context(
+            vcs.main_checkout(), lambda path, run_id: JsonlEventLog(path).events(run_id)
+        ),
     )
 
     graph_context = GraphContext(

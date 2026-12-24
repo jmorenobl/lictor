@@ -621,6 +621,26 @@ def test_a_quarantine_a_later_green_makes_pass_leaves_it_once_on_a_line_of_its_o
     assert progress.collateral == ["A-001"]
 
 
+def test_the_runs_end_tells_what_its_calls_started_with_over_their_prompts() -> None:
+    """0.39.0, D2: the least of every role's calls, before the total; nothing without a measure."""
+    calls = [
+        _event("agent.finished", "A-001", role="implement", context_at_start=n, prompt=prompt)
+        for n, prompt in ((40_000, {"bytes": 9_000}), (31_000, {"bytes": 3_000}), (5, None))
+    ]
+
+    lines = _lines(RunProgress(), _spec("A-001"), *calls, _event("run.finished", exit_code=0))
+
+    assert lines[-2] == (
+        "Contexto de partida: al menos 30.000 tokens por llamada fuera del prompt de Lictor, "
+        "2 llamadas medidas."
+    )
+    assert lines[-1].startswith("Total: 3 llamadas")
+    unmeasured = _lines(
+        RunProgress(), _spec("A-001"), calls[2], _event("run.finished", exit_code=0)
+    )
+    assert not [line for line in unmeasured if line.startswith("Contexto de partida")]
+
+
 def test_a_quarantine_a_refactor_makes_pass_says_so() -> None:
     progress = RunProgress()
     progress.observe(_event("scenario.quarantined", "A-001", reason="spec_conflict"))
