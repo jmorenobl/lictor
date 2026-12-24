@@ -68,6 +68,11 @@ comprueba lo que un run necesita antes de gastar nada, y una skill nueva lo prep
   Lictor, y sus variables.
 - «Denegaciones» dice en el informe qué abre una regla `allow` tuya y qué no.
 
+### Corregido
+
+- `lictor run` y `lictor register` cierran su base de datos antes de terminar, en vez de dejarlo para
+  más tarde.
+
 ### Interno
 
 - Cada noche, cada celda de macOS corre un tercio de los casos de `repro`, que rota entre las tres
