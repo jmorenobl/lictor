@@ -220,12 +220,12 @@ NO_RUN_TO_DECIDE: Final = (
 def pause_text(sealed: object, pending: Sequence[str], *, name: str | None, report: str) -> str:
     """What the conflict's pause says: what was sealed, and the three ways on (lección 20)."""
     conflict = conflict_from_record(sealed)
-    subject = conflict_subject(conflict) if conflict is not None else ""
+    about = f" {conflict_subject(conflict)}" if conflict is not None else ""
     dismiss, hold = decision_commands(name, pending)
     branch = f" --branch {name}" if name else " --branch <nombre>"
     return (
-        f"Ejecución detenida antes de implementar nada: el driver se selló con un conflicto "
-        f"{subject}. Decide y reanuda: {dismiss} (seguir así), o {hold} (retenerlos; puedes "
+        f"Ejecución detenida antes de implementar nada: el driver se selló con un conflicto"
+        f"{about}. Decide y reanuda: {dismiss} (seguir así), o {hold} (retenerlos; puedes "
         "nombrar cualquier pendiente). Para corregir los .feature: haz un commit con la "
         "corrección en tu checkout sin integrar la rama de la ejecución y empieza de nuevo con "
         f"`lictor run --new{branch} --replace`, que juzga de nuevo el driver: el de HEAD tal "
@@ -237,9 +237,9 @@ def pause_text(sealed: object, pending: Sequence[str], *, name: str | None, repo
 def paused_line(sealed: object) -> str:
     """What the terminal says when the run stops for the conflict."""
     conflict = conflict_from_record(sealed)
-    subject = conflict_subject(conflict) if conflict is not None else ""
+    about = f" {conflict_subject(conflict)}" if conflict is not None else ""
     return (
-        f"⏸ driver: sellado con un conflicto {subject}; se detiene antes de implementar: "
+        f"⏸ driver: sellado con un conflicto{about}; se detiene antes de implementar: "
         "decide al reanudar."
     )
 

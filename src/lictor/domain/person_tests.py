@@ -176,11 +176,10 @@ def read_mark(case: TestCaseResult) -> Mark | None:
         return None
     if _EXPECTED_FAILURE in (case.skip_type or "").lower():
         return InvalidMark(_ON_EXPECTED_FAILURE)
-    named = {_scenario_named(rest) for rest in found}
-    if None in named or len(named) != 1:
+    first, *rest = (_scenario_named(text) for text in found)
+    if first is None or any(other != first for other in rest):
         return InvalidMark(_MALFORMED)
-    (scenario,) = named
-    return Waits(scenario) if scenario is not None else InvalidMark(_MALFORMED)
+    return Waits(first)
 
 
 def _scenario_named(rest: str) -> str | None:

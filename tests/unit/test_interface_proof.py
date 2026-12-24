@@ -10,9 +10,15 @@ from lictor.domain.interface_proof import (
     InterfaceProof,
     interface_proof,
     interface_proofs,
+    libraries_text,
+    only_the_value_note,
+    person_notes,
+    provoked_in,
+    provoked_note,
     through_note,
     unalterable_note,
     unproved_reason,
+    unreadable,
     without_impostor_reason,
 )
 from lictor.domain.model import TestCaseResult
@@ -565,4 +571,65 @@ def test_the_person_is_told_which_library_each_one_went_through() -> None:
         "librería: desde el Cuando y el Entonces su test solo llega a la interfaz a través de esa "
         "librería, que es la que llama al código (una orden que ejecuta un runner, por ejemplo), "
         "y Lictor solo altera lo que la interfaz le devuelve al driver."
+    )
+
+
+# What the mutation found unsaid (0.38.2): each note whole, and which outcomes go to the person.
+
+
+def test_a_mode_without_a_case_provoked_nothing() -> None:
+    assert provoked_in("mas", None, PASSED) == ""
+
+
+def test_the_libraries_are_named_one_after_another() -> None:
+    assert libraries_text(("typer.testing", "click.testing")) == "typer.testing, click.testing"
+
+
+def test_the_person_is_told_whole_what_only_proved_the_value() -> None:
+    note = only_the_value_note(
+        {
+            "CLI-001": InterfaceProof("solo_el_valor", "el Entonces", ("typer.testing",)),
+            "EXP-001": InterfaceProof("solo_el_valor"),
+        }
+    )
+
+    assert note == (
+        "Lictor no pudo comprobar CLI-001, en el Entonces, a través de typer.testing; EXP-001: con "
+        "lo que devuelve la interfaz alterado, su test sigue pasando o falla sin una aserción de "
+        "un Entonces; con otro valor del escenario en su lugar, falla. Lictor no puede probar que "
+        "lo que compara venga del código: léelo ahí."
+    )
+
+
+def test_the_person_is_told_whole_what_a_provoked_raise_hides() -> None:
+    note = provoked_note(
+        {
+            "CLI-001": InterfaceProof("provocada", "en el Cuando (modo mas)"),
+            "EXP-001": InterfaceProof("provocada", "en el Entonces (modo menos)"),
+        }
+    )
+
+    assert note == (
+        "Lictor no pudo comprobar CLI-001, en el Cuando (modo mas); EXP-001, en el Entonces (modo "
+        "menos): el valor que alteró volvió a la interfaz y la hizo lanzar, así que lo que hizo "
+        "el test después no dice si compara el resultado."
+    )
+
+
+def test_the_person_hears_one_note_per_reason_and_none_without_one() -> None:
+    through = {"CLI-001": InterfaceProof("a_traves", libraries=("typer.testing",))}
+
+    assert person_notes({}) == []
+    assert person_notes({**through, "OK-001": InterfaceProof("probado")}) == [through_note(through)]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "unread"),
+    [("solo_el_valor", True), ("provocada", True), ("a_traves", False), ("probado", False)],
+)
+def test_only_what_proved_the_value_or_provoked_a_raise_is_unreadable(
+    outcome: Literal["solo_el_valor", "provocada", "a_traves", "probado"], unread: bool
+) -> None:
+    assert unreadable({"A-001": InterfaceProof("probado"), "B-001": InterfaceProof(outcome)}) is (
+        unread
     )
