@@ -347,7 +347,7 @@ def test_the_pause_and_its_line_without_a_conflict_to_name() -> None:
     text = pause_text(None, ("RIT-003",), name="fase10", report="r")
 
     assert text == (
-        "Ejecución detenida antes de implementar nada: el driver se selló con un conflicto . "
+        "Ejecución detenida antes de implementar nada: el driver se selló con un conflicto. "
         "Decide y reanuda: `lictor run --branch fase10 --conflict dismiss` (seguir así), o "
         "`lictor run --branch fase10 --conflict hold --hold RIT-003` (retenerlos; puedes nombrar "
         "cualquier pendiente). Para corregir los .feature: haz un commit con la corrección en tu "
@@ -356,7 +356,7 @@ def test_the_pause_and_its_line_without_a_conflict_to_name() -> None:
         "tal como esté, si nombra todos los pendientes, o uno que escribe el agente. Detalle en r"
     )
     assert paused_line(None) == (
-        "⏸ driver: sellado con un conflicto ; se detiene antes de implementar: decide al reanudar."
+        "⏸ driver: sellado con un conflicto; se detiene antes de implementar: decide al reanudar."
     )
 
 
