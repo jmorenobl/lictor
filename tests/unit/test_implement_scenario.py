@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
+from lictor.application.repair_start import REPAIR_COMMIT_MESSAGE
 from lictor.application.seal import hash_file
 from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.implement_scenario import (
@@ -15,6 +16,7 @@ from lictor.application.usecases.implement_scenario import (
 )
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
 from lictor.domain.controls import AgentFix, CommandControl, ControlMode, ReaderControl
+from lictor.domain.driver_repair import FROM_HEAD, GONE, UNCHANGED, HeadReason, RepairBase
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
 from lictor.domain.hints import ScopedHint, precedence_block
@@ -23,6 +25,7 @@ from lictor.domain.model import (
     AgentResult,
     AgentStatus,
     AgentTask,
+    Candidate,
     ConflictDeclaration,
     Event,
     PermissionDenial,
@@ -1113,3 +1116,81 @@ def test_without_scoped_hints_the_prompt_has_only_the_common_context(tmp_path: P
     assert "Contexto de estos escenarios" not in prompt
     assert "{contexto_con_alcance}" not in prompt
     assert "Contexto del proyecto: Común.\nSi el contexto de estos escenarios choca" in prompt
+
+
+def _repair(
+    tmp_path: Path, base: RepairBase, *, has_tree: bool = True, **overrides: Any
+) -> tuple[ImplementScenarioResult, str, MagicMock, list[Event]]:
+    """An attempt after a gate that ran nothing of the first, over a HEAD of tree `head-tree`."""
+    vcs = MagicMock(spec=Vcs)
+    vcs.has_tree.return_value = has_tree
+    vcs.get_tree.return_value = "head-tree"
+    vcs.commit_tree.return_value = Candidate("loose", "attempt-tree", "head")
+    fields = {"last_error": "sobra `# noqa`", "failed_at": "L0-supresiones", **overrides}
+    result, executor, event_log = _execute(
+        tmp_path, AgentResult(status="ok"), vcs=vcs, base=base, **fields
+    )
+    return result, executor.run.call_args.args[0].prompt, vcs, _events(event_log)
+
+
+def test_a_repair_works_on_a_copy_of_the_rejected_attempt(tmp_path: Path) -> None:
+    """0.39.0: a retry from HEAD made 67 turns of work again for one comment."""
+    base = RepairBase(tree="attempt-tree")
+    result, prompt, vcs, events = _repair(tmp_path, base)
+
+    vcs.commit_tree.assert_called_once_with("attempt-tree", REPAIR_COMMIT_MESSAGE)
+    vcs.advance_head.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "loose"
+    assert result.base == base
+    started, finished = events
+    assert (started.data["repairs"], started.data["from"]) == (1, "attempt-tree")
+    assert "head_reason" not in finished.data
+    assert "Tu copia tiene tu intento anterior tal como lo dejaste: no lo rehagas." in prompt
+    assert "sobra `# noqa`" in prompt
+    assert "El intento anterior falló" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("tree", "has_tree", "reason", "why"),
+    [
+        ("attempt-tree", False, GONE, "ya no se conserva"),
+        ("head-tree", True, UNCHANGED, "el intento anterior no cambió nada"),
+    ],
+)
+def test_a_repair_whose_tree_cant_be_used_starts_from_head_and_says_so(
+    tmp_path: Path, tree: str, has_tree: bool, reason: HeadReason, why: str
+) -> None:
+    result, prompt, vcs, events = _repair(tmp_path, RepairBase(tree=tree), has_tree=has_tree)
+
+    vcs.commit_tree.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert result.base == RepairBase(reason=reason)
+    started, finished = events
+    assert (started.data["repairs"], started.data["from"]) == (None, "HEAD")
+    assert finished.data["head_reason"] == reason
+    assert why in prompt
+    assert "no lo rehagas" not in prompt
+
+
+def test_an_attempt_with_nothing_to_repair_hears_what_it_always_did(tmp_path: Path) -> None:
+    result, prompt, vcs, events = _repair(
+        tmp_path, FROM_HEAD, last_error="un test falla", failed_at="acceptance"
+    )
+
+    vcs.has_tree.assert_not_called()
+    assert vcs.export_copy.call_args.args[0] == "HEAD"
+    assert result.base == FROM_HEAD
+    assert (events[0].data["repairs"], events[0].data["from"]) == (None, "HEAD")
+    assert "head_reason" not in events[1].data
+    assert "\nEl intento anterior falló en acceptance:\nun test falla\n" in prompt
+    assert "Tu copia" not in prompt
+
+
+@pytest.mark.parametrize("status", ["max_turns", "timeout"])
+def test_a_repair_of_an_attempt_cut_short_is_told_to_finish(
+    tmp_path: Path, status: AgentStatus
+) -> None:
+    _, prompt, _, _ = _repair(tmp_path, RepairBase(tree="attempt-tree"), last_agent_status=status)
+
+    note = prompt.index("antes de terminar.\nTu copia tiene tu intento anterior")
+    assert note < prompt.index("termina el escenario y corrige además lo que se dice arriba.")

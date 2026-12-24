@@ -261,3 +261,38 @@ attempt that changed `lictor.json` where the profile doesn't protect it would ha
 committed). No text of Lictor tells anyone to write the key or to commit it. What such a
 green is worth is the delegation's, not Lictor's proof, and the report says so. The conflict's
 decision (`--conflict`) stays out, as in 0.38.1.
+
+## Amendment for 0.39.0 (2026-12-24): the implementer's retry repairs its attempt after a gate that ran nothing of it
+
+Point 7 gave the driver's retry a copy of its attempt; the implementer's kept starting from HEAD.
+In a real project two attempts of 67 and 34 turns were rejected at `L0-supresiones` for one
+comment each, and doing them again cost 3.78 $ and 3.50 $ of the phase's 58.82 $.
+
+**What it amends.** Point 7 holds for the implementer too, with a narrower rule.
+
+1. **A closed list of gates keeps the attempt**: `L0-supresiones` and `L0-rutas`. Both judge the
+   tree by reading it, and the agent has no command that checks them before it ends. Any other
+   gate, one added later included, starts from HEAD until someone decides otherwise. The driver's
+   rule is the opposite, a list of what doesn't keep it, because its whole attempt is judged by
+   the red check.
+2. **Not after a control or the acceptance.** They ran the tree, and the agent had the command to
+   know: an attempt that didn't converge may have the wrong approach, and starting from it ties
+   the next one to it. The journal measures what repairs cost (`agent.started`, `repairs`), and
+   that decides whether the rule grows. The same holds when the profile's fix ran before the gate
+   (S71): the attempt's code had run by then. After `L0-estado` or `L0-entorno` the tree isn't
+   trusted, as in point 7.
+3. **What `L0-rutas` discarded leaves the base for real**: those paths go back to HEAD. The rule
+   that stops the run when an attempt insists on a path only a person may change keeps its
+   meaning: a base that kept them would turn inertia into insistence.
+4. **A repair that changed nothing isn't repaired.** A tree that, without what was discarded, is
+   HEAD's or the one its copy started from is not handed over again: the next attempt starts from
+   HEAD and hears why.
+5. **No verdict changes.** What the repair leaves is read against HEAD and passes every gate, the
+   clean clone, the controls and the acceptance. The rejected attempt stays spent, and the
+   repair is the next one, with its number.
+6. **Only the implementer.** The refactor and the consolidation keep ADR-0010's rules.
+
+**Why it lowers no defence.** «Every attempt starts from HEAD» kept an attempt from inheriting
+edits nobody judged. Now it may inherit them after two gates that ran none of them, and the tree
+that results is judged whole and from scratch: what changes is where the copy comes from, not
+what is accepted.

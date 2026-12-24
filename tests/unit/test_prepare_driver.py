@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from lictor.application.ports import Clock, EventLog, Executor, Vcs
+from lictor.application.repair_start import REPAIR_COMMIT_MESSAGE
 from lictor.application.skill import LICTOR_SKILLS
 from lictor.application.usecases.prepare_driver import (
-    REPAIR_COMMIT_MESSAGE,
     PrepareDriver,
     PrepareDriverRequest,
     PrepareDriverResult,

@@ -50,11 +50,11 @@ IDS_MAX_CHARS: Final = 600
 
 @dataclass(frozen=True)
 class RepairBase:
-    """What the driver's next call starts from: the attempt's tree, or HEAD and why."""
+    """What a role's next call starts from: the attempt's tree, or HEAD and why."""
 
     tree: str | None = None
     reason: HeadReason | None = None
-    # What Lictor took out of the attempt's tree: paths the driver may not write (N2).
+    # What Lictor took out of the attempt's tree: paths the role may not write (N2).
     discarded: tuple[str, ...] = ()
 
     @property
@@ -62,12 +62,12 @@ class RepairBase:
         """Whether the copy holds the attempt it repairs: its tree, or HEAD's judged driver."""
         return self.tree is not None or self.reason == JUDGED
 
-    def record(self) -> dict[str, object]:
-        """What the graph's state keeps of it."""
+    def record(self, prefix: str = "driver") -> dict[str, object]:
+        """What the graph's state keeps of it, under the keys of the call it is for."""
         return {
-            "driver_base_tree": self.tree,
-            "driver_head_reason": self.reason,
-            "driver_base_discarded": list(self.discarded),
+            f"{prefix}_base_tree": self.tree,
+            f"{prefix}_head_reason": self.reason,
+            f"{prefix}_base_discarded": list(self.discarded),
         }
 
 
@@ -106,10 +106,10 @@ def base_after_call(failed_at: str | None) -> RepairBase:
     return RepairBase(reason=TAMPERED if failed_at == "L0-estado" else UNREADABLE)
 
 
-def base_from_record(state: Mapping[str, object]) -> RepairBase:
+def base_from_record(state: Mapping[str, object], prefix: str = "driver") -> RepairBase:
     """The base the graph's state keeps; anything it can't read starts from HEAD."""
-    tree, reason = state.get("driver_base_tree"), state.get("driver_head_reason")
-    discarded = state.get("driver_base_discarded")
+    tree, reason = state.get(f"{prefix}_base_tree"), state.get(f"{prefix}_head_reason")
+    discarded = state.get(f"{prefix}_base_discarded")
     kept = tree if isinstance(tree, str) and tree else None
     return RepairBase(
         tree=kept,
@@ -124,7 +124,7 @@ def base_from_record(state: Mapping[str, object]) -> RepairBase:
 
 # Why the copy starts over, told without git (the prompt says the copy has none) and without
 # blaming the agent for what it can't do: `error_for_agent` is neutral for the same reason.
-_HEAD_WHY: Final[Mapping[str, str]] = {
+HEAD_WHY: Final[Mapping[str, str]] = {
     TAMPERED: "el estado de la ejecución cambió fuera de tu copia",
     ENVIRONMENT: "el entorno de verificación cambió fuera de tu copia",
     UNCHANGED: "el intento anterior no cambió nada",
@@ -167,7 +167,7 @@ def _from_line(base: RepairBase) -> str:
             "Corrige lo que se dice abajo y conserva lo demás; Lictor vuelve a juzgar el driver "
             "entero."
         )
-    why = _HEAD_WHY.get(base.reason or "")
+    why = HEAD_WHY.get(base.reason or "")
     because = f", porque {why}" if why else ""
     return (
         f"Tu copia parte del proyecto tal como está, sin nada del intento anterior{because}: "

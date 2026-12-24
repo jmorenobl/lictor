@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lictor.application.harness import LocalHarness
 from lictor.application.ports import Clock, EventLog, Executor, SpecSource, Vcs
+from lictor.application.repair_start import start_of
 from lictor.application.run_files import (
     LictorTools,
     agent_files_dir,
@@ -20,6 +21,7 @@ from lictor.application.usecases.agent_events import started_call
 from lictor.application.usecases.agent_task import agent_task
 from lictor.application.usecases.agent_turn import AgentTurns
 from lictor.domain.api import IMPLEMENTER_API, IMPLEMENTER_API_BLOCKS
+from lictor.domain.attempt_repair import repair_lines
 from lictor.domain.complexity import implementer_complexity_text
 from lictor.domain.controls import (
     AGENT_FILES,
@@ -35,6 +37,7 @@ from lictor.domain.controls import (
     runnable_command,
 )
 from lictor.domain.declared_conflict import DeclaredConflict
+from lictor.domain.driver_repair import FROM_HEAD, RepairBase
 from lictor.domain.duplication import implementer_duplication_text
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
@@ -127,6 +130,8 @@ class ImplementScenarioRequest:
     person_tests: Sequence[WaitingTest] = ()
     # The run's last declaration of the harness, which the call's is compared with (0.37.0).
     last_harness: HarnessDeclaration | None = None
+    # The attempt it repairs, after a gate that ran nothing of it, or HEAD and why (0.39.0).
+    base: RepairBase = FROM_HEAD
 
     @property
     def guidance(self) -> Guidance:
@@ -150,6 +155,8 @@ class ImplementScenarioResult:
     conflict: DeclaredConflict | None = None  # what the call declared, judged
     # The command a hook of the person's harness rewrote into a denied one: the run pauses.
     blocked: HarnessRefusal | None = None
+    # What the call started from: the tree it repaired, or HEAD and why (0.39.0).
+    base: RepairBase = FROM_HEAD
 
 
 @dataclass
@@ -164,7 +171,8 @@ class ImplementScenario:
     local: LocalHarness | None = None  # the person's local files of the harness (0.37.0, P3)
 
     def execute(self, request: ImplementScenarioRequest) -> ImplementScenarioResult:
-        """Verify seal, invoke agent on a copy of HEAD with integrity snapshot, read its result."""
+        """Verify the seal, run the agent on a copy of HEAD, or of the attempt it repairs, with an
+        integrity snapshot, and read its result."""
         if not self.spec_source.verify_seal(request.project_root, request.paths_driver):
             raise SealTamperedError(
                 "La especificación o el driver cambiaron fuera de Lictor. "
@@ -180,6 +188,8 @@ class ImplementScenario:
         )
         prompt_sha = f"sha256:{hashlib.sha256(raw_template.encode('utf-8')).hexdigest()}"
 
+        start = start_of(self.vcs, request.base)
+        request = replace(request, base=start.base)
         # Only a control of the code that blocks is the implementer's to meet (ADR-0013, 0014).
         blocking = tuple(c for c in code_controls(request.controls) if c.mode == "block")
         with (
@@ -216,6 +226,7 @@ class ImplementScenario:
                 self.clock,
                 request.paths_driver,
                 self.local,
+                start,
             ).take(
                 task,
                 started,
@@ -238,6 +249,7 @@ class ImplementScenario:
             error=outcome.error if agent_signal == "rejected" else None,
             conflict=turn.conflict,
             blocked=turn.blocked,
+            base=start.base,
         )
 
     def _prompt(
@@ -298,13 +310,16 @@ def _loop(request: ImplementScenarioRequest) -> str:
 
 
 def _error_block(request: ImplementScenarioRequest) -> str:
-    """What the last attempt left the agent: how it stopped early, and why it failed."""
+    """What the last attempt left the agent: how it stopped early, and why it failed; and, after
+    a gate that ran nothing of it, that its copy holds it, or why it doesn't (0.39.0)."""
     block = _STOPPED_EARLY_NOTES.get(request.last_agent_status or "", "")
     if not request.last_error:
         return block
+    failed_at = request.failed_at or "verificación"
+    error = error_for_agent(request.failed_at, request.last_error, idle=request.idle_attempts > 0)
     failure = (
-        f"El intento anterior falló en {request.failed_at or 'verificación'}:\n"
-        f"{error_for_agent(request.failed_at, request.last_error, idle=request.idle_attempts > 0)}"
+        repair_lines(request.base, failed_at, error, cut=bool(block))
+        or f"El intento anterior falló en {failed_at}:\n{error}"
     )
     return f"{block}\n{failure}".strip()
 
