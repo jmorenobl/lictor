@@ -25,8 +25,8 @@ HARNESS = {
     "plugins": [{"name": "p", "source": "p@tienda"}],
     "mcp_servers": [{"name": "s", "source": "project"}],
 }
-UNSEPARABLE = "Lictor no puede separar la base de tu arnés sin una llamada con el arnés vacío."
-BASE = "la base del backend (su prompt de sistema y sus herramientas, que no se quita), "
+BASE = "Ahí van la base del backend (su prompt de sistema y sus herramientas, que no se quita), "
+REST = "tus instrucciones de usuario y tu arnés: Lictor no los separa."
 
 
 def _event(kind: str, **data: Any) -> Event:
@@ -91,12 +91,11 @@ def test_the_data_holds_the_range_the_least_over_a_prompt_and_what_was_declared(
 
 def test_the_text_says_what_was_measured_and_never_that_all_of_it_is_the_harness() -> None:
     assert start_context_text(_measured(*EVENTS)) == (
-        f"en el run `{RUN}` (2 llamadas medidas), cada llamada empezó con entre 39.379 y 44.340 "
-        "tokens. De ellos, al menos 36.315 no eran del prompt de Lictor: unos 2.100 son las "
-        f"instrucciones del proyecto; el resto es {BASE}tus instrucciones de usuario y tu "
-        f"arnés. {UNSEPARABLE} El agente declaró al arrancar 2 skills, 1 plugin y 1 servidor "
-        "MCP, contando lo que trae el propio backend; y de tu cuenta, hasta 16 skills, 1 plugin "
-        "y 2 servidores MCP en una llamada. La llamada más corta del run (implementación con "
+        f"en el run `{RUN}`, 2 llamadas medidas: cada una empezó con entre 39.379 y 44.340 "
+        "tokens, y al menos 36.315 no eran del prompt de Lictor. "
+        f"{BASE}las instrucciones del proyecto (unos 2.100), {REST} Declarado al arrancar: 2 "
+        "skills, 1 plugin y 1 servidor MCP, contando lo que trae el backend; de tu cuenta, hasta "
+        "16 skills, 1 plugin y 2 servidores MCP. La llamada más corta (implementación, "
         "`claude-sonnet-5-5`, 3 turnos) costó 0,37 $."
     )
 
@@ -107,16 +106,15 @@ def test_a_run_of_one_call_gives_one_figure_and_no_shortest() -> None:
     assert found.shortest is None
     assert found.record()["shortest"] is None
     assert start_context_text(found) == (
-        f"en el run `{RUN}` (1 llamada medida), la llamada empezó con 39.379 tokens. De ellos, "
-        f"al menos 36.315 no eran del prompt de Lictor: son {BASE}las instrucciones del "
-        f"proyecto, tus instrucciones de usuario y tu arnés. {UNSEPARABLE}"
+        f"en el run `{RUN}`, 1 llamada medida: empezó con 39.379 tokens, y al menos 36.315 no "
+        f"eran del prompt de Lictor. {BASE}las instrucciones del proyecto, {REST}"
     )
 
 
 def test_calls_that_started_alike_give_one_figure() -> None:
     text = start_context_text(_measured(_call(900, 3), _call(900, 6)))
 
-    assert "(2 llamadas medidas), cada llamada empezó con 900 tokens." in text
+    assert "2 llamadas medidas: cada una empezó con 900 tokens, y" in text
 
 
 def test_a_project_without_instructions_isnt_told_of_them() -> None:
@@ -152,6 +150,10 @@ def test_the_first_start_that_says_its_instructions_is_the_one_kept() -> None:
         # Cut before the model answered: no context was read.
         {"context_at_start": 0, "prompt": {"bytes": 3}},
         {"prompt": {"bytes": 3}},
+        # A journal somebody wrote by hand: neither is a count.
+        {"context_at_start": True, "prompt": {"bytes": 3}},
+        {"context_at_start": 900, "prompt": {"bytes": True}},
+        {"context_at_start": 900, "prompt": {"bytes": -3}},
     ],
 )
 def test_a_call_without_both_facts_measured_nothing(data: dict[str, Any]) -> None:
@@ -182,7 +184,7 @@ def test_a_prompt_estimated_over_the_context_leaves_nothing_over_it() -> None:
 
     assert found.outside_prompt_min == 0
     assert start_context_text(found) == (
-        f"en el run `{RUN}` (1 llamada medida), la llamada empezó con 100 tokens."
+        f"en el run `{RUN}`, 1 llamada medida: empezó con 100 tokens."
     )
     assert _measured(_call(102, 303)).outside_prompt_min == 1
 
@@ -200,13 +202,13 @@ def test_the_shortest_call_has_a_known_cost_and_the_least_of_a_tie() -> None:
     assert StartContext(RUN, calls).shortest == calls[3]
     assert StartContext(RUN, calls[:2]).shortest is None
     one = StartContext(RUN, (calls[0], StartCall(9, 3, "driver", "m", 1, 1.5)))
-    assert "(driver con `m`, 1 turno) costó 1,50 $." in start_context_text(one)
+    assert "(driver, `m`, 1 turno) costó 1,50 $." in start_context_text(one)
 
 
 def test_without_a_declaration_nothing_is_told_of_the_harness() -> None:
     found = _measured(_call(900, 3, harness_account={"skills": 3}))
 
-    assert "declaró" not in start_context_text(found)
+    assert "Declarado" not in start_context_text(found)
     record = found.record()
     assert [record[key] for key in ("skills", "plugins", "mcp_servers", "account")] == [None] * 4
 
@@ -215,18 +217,18 @@ def test_without_a_declaration_nothing_is_told_of_the_harness() -> None:
     ("harness", "skills", "told"),
     [
         (HarnessDeclaration(), 0, None),
-        (HarnessDeclaration(skills=("a",)), 0, "1 skill, contando lo que trae el propio backend."),
+        (HarnessDeclaration(skills=("a",)), 0, "1 skill, contando lo que trae el backend."),
         (
             HarnessDeclaration(plugins=(HarnessPlugin("p"), HarnessPlugin("q")), skills=("a",)),
             0,
-            "1 skill y 2 plugins, contando lo que trae el propio backend.",
+            "1 skill y 2 plugins, contando lo que trae el backend.",
         ),
         (
             HarnessDeclaration(account_mcp_servers=(McpServer("c"),)),
             0,
-            "de tu cuenta, hasta 1 servidor MCP en una llamada.",
+            "de tu cuenta, hasta 1 servidor MCP.",
         ),
-        (HarnessDeclaration(), 2, "de tu cuenta, hasta 2 skills en una llamada."),
+        (HarnessDeclaration(), 2, "de tu cuenta, hasta 2 skills."),
     ],
 )
 def test_only_the_pieces_there_are_get_named(
@@ -236,9 +238,9 @@ def test_only_the_pieces_there_are_get_named(
     text = start_context_text(found)
 
     if told is None:
-        assert "declaró" not in text
+        assert "Declarado" not in text
     else:
-        assert text.endswith(f" El agente declaró al arrancar {told}")
+        assert text.endswith(f" Declarado al arrancar: {told}")
 
 
 def test_the_first_declaration_is_the_one_kept_and_odd_accounts_are_left_out() -> None:
@@ -250,6 +252,16 @@ def test_the_first_declaration_is_the_one_kept_and_odd_accounts_are_left_out() -
 
     assert found.harness == HarnessDeclaration(skills=("a",), account_plugins=(HarnessPlugin("p"),))
     assert found.account_skills == 0
+
+
+@pytest.mark.parametrize("key", ["plugins", "mcp_servers"])
+def test_the_account_counts_the_most_one_call_had_wherever_it_came(key: str) -> None:
+    listed: list[list[str]] = [["a"], ["b", "c", "d"], ["e", "f"]]
+    calls = [_call(900, 3, harness=HARNESS, harness_account={key: names}) for names in listed]
+
+    account = _measured(*calls).record()["account"]
+
+    assert account == {"skills": 0, "plugins": 0, "mcp_servers": 0, key: 3}
 
 
 def test_doctor_tells_the_measure_then_a_line_per_remedy() -> None:

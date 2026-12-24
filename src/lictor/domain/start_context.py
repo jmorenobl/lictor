@@ -29,6 +29,13 @@ DOCTOR_TELLS: Final = (
 REMEDY_TITLE: Final = "Lo que puedes quitar, en tu configuración: Lictor no elige qué se carga."
 
 
+def _count(value: object) -> int | None:
+    """A count as a journal keeps it; None for what isn't one, a boolean or a negative included."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 @dataclass(frozen=True)
 class StartCall:
     """One call that left both facts: the context it started with, and its prompt's size."""
@@ -49,17 +56,17 @@ class StartCall:
     @classmethod
     def of(cls, data: Mapping[str, Any]) -> "StartCall | None":
         """The call an `agent.finished` tells of; None when it lacks either fact."""
-        context, prompt = data.get("context_at_start"), data.get("prompt")
-        size = prompt.get("bytes") if isinstance(prompt, Mapping) else None
-        if not isinstance(context, int) or not isinstance(size, int) or context <= 0:
+        context, prompt = _count(data.get("context_at_start")), data.get("prompt")
+        size = _count(prompt.get("bytes")) if isinstance(prompt, Mapping) else None
+        if not context or size is None:
             return None
-        turns, cost = data.get("turns"), data.get("cost_usd")
+        cost = data.get("cost_usd")
         return cls(
             context,
             size,
             str(data.get("role") or ""),
             str(data.get("model") or ""),
-            turns if isinstance(turns, int) else 0,
+            _count(data.get("turns")) or 0,
             float(cost) if isinstance(cost, int | float) else 0.0,
         )
 
@@ -146,13 +153,12 @@ def _instruction_bytes(events: Iterable[Event]) -> int | None:
     """What the run's first start that says it measured of the project's instructions."""
     started = (event.data for event in events if event.type == "lictor.run.started.v1")
     sizes = (data.get("instruction_bytes") for data in started)
-    return next((size for size in sizes if isinstance(size, int)), None)
+    return next((size for size in map(_count, sizes) if size is not None), None)
 
 
 def _skills(accounts: Iterable[Mapping[str, Any]]) -> int:
     """The most skills of the account one call had."""
-    counts = (account.get("skills") for account in accounts)
-    return max((count for count in counts if isinstance(count, int)), default=0)
+    return max((_count(account.get("skills")) or 0 for account in accounts), default=0)
 
 
 def _harness(
@@ -201,53 +207,52 @@ def start_context_text(found: StartContext) -> str:
     contexts = [call.context for call in found.calls]
     low, high = min(contexts), max(contexts)
     span = _number(low) if low == high else f"entre {_number(low)} y {_number(high)}"
-    each = "la llamada" if len(contexts) == 1 else "cada llamada"
-    parts = [
-        f"en el run `{found.run_id}` ({_measured(found.calls)}), {each} empezó con {span} tokens."
-    ]
-    if found.outside_prompt_min:
-        parts.append(_outside_text(found))
-    if (declared := _declared_text(found)) is not None:
-        parts.append(declared)
-    if (shortest := found.shortest) is not None:
-        turns = "1 turno" if shortest.turns == 1 else f"{shortest.turns} turnos"
-        cost = f"{shortest.cost_usd:.2f}".replace(".", ",")
-        parts.append(
-            f"La llamada más corta del run ({role_text(shortest.role)} con `{shortest.model}`, "
-            f"{turns}) costó {cost} $."
-        )
-    return " ".join(parts)
+    each = "" if len(contexts) == 1 else "cada una "
+    return (
+        f"en el run `{found.run_id}`, {_measured(found.calls)}: {each}empezó con {span} tokens"
+        f"{_outside_text(found)}{_declared_text(found)}{_shortest_text(found.shortest)}"
+    )
 
 
 def _outside_text(found: StartContext) -> str:
-    """What wasn't Lictor's prompt, with the project's instructions apart when the run said."""
+    """The rest of the sentence: what wasn't Lictor's prompt, and what goes in it. The project's
+    instructions carry their size when the run said it, and aren't named when it was zero."""
+    if not found.outside_prompt_min:
+        return "."
     tokens = found.instruction_tokens
-    told = (
-        f"unos {_number(tokens)} son las instrucciones del proyecto; el resto es " if tokens else ""
-    )
-    untold = "las instrucciones del proyecto, " if tokens is None else ""
+    size = f" (unos {_number(tokens)})" if tokens else ""
+    project = "" if tokens == 0 else f"las instrucciones del proyecto{size}, "
     return (
-        f"De ellos, al menos {_number(found.outside_prompt_min)} no eran del prompt de Lictor: "
-        f"{told or 'son '}la base del backend (su prompt de sistema y sus herramientas, que no se "
-        f"quita), {untold}tus instrucciones de usuario y tu arnés. Lictor no puede separar la "
-        "base de tu arnés sin una llamada con el arnés vacío."
+        f", y al menos {_number(found.outside_prompt_min)} no eran del prompt de Lictor. Ahí van "
+        "la base del backend (su prompt de sistema y sus herramientas, que no se quita), "
+        f"{project}tus instrucciones de usuario y tu arnés: Lictor no los separa."
     )
 
 
-def _declared_text(found: StartContext) -> str | None:
-    """The pieces the run's first declaration holds, and the account's; None with neither."""
+def _declared_text(found: StartContext) -> str:
+    """The pieces the run's first declaration holds, and the account's; empty with neither."""
     harness = found.harness
     if harness is None:
-        return None
+        return ""
     files = _pieces(len(harness.skills), len(harness.plugins), len(harness.mcp_servers))
     account = _pieces(
         found.account_skills, len(harness.account_plugins), len(harness.account_mcp_servers)
     )
     told = [
-        *([f"{files}, contando lo que trae el propio backend"] if files else []),
-        *([f"de tu cuenta, hasta {account} en una llamada"] if account else []),
+        *([f"{files}, contando lo que trae el backend"] if files else []),
+        *([f"de tu cuenta, hasta {account}"] if account else []),
     ]
-    return f"El agente declaró al arrancar {'; y '.join(told)}." if told else None
+    return f" Declarado al arrancar: {'; '.join(told)}." if told else ""
+
+
+def _shortest_text(call: StartCall | None) -> str:
+    if call is None:
+        return ""
+    turns = "1 turno" if call.turns == 1 else f"{call.turns} turnos"
+    cost = f"{call.cost_usd:.2f}".replace(".", ",")
+    return (
+        f" La llamada más corta ({role_text(call.role)}, `{call.model}`, {turns}) costó {cost} $."
+    )
 
 
 def start_context_detail(found: StartContext | None, remedies: Sequence[str]) -> str:

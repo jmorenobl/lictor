@@ -2791,10 +2791,10 @@ def test_the_report_tells_what_every_call_started_with_whatever_its_role(tmp_pat
     section = _report(tmp_path, events).split("## Contexto de partida\n")[1].split("\n## ")[0]
 
     assert section.startswith(
-        "- En el run `run-1` (2 llamadas medidas), cada llamada empezó con entre 39.379 y 44.340 "
-        "tokens. De ellos, al menos 36.315 no eran del prompt de Lictor: unos 2.100 son las "
-        "instrucciones del proyecto;"
+        "- En el run `run-1`, 2 llamadas medidas: cada una empezó con entre 39.379 y 44.340 "
+        "tokens, y al menos 36.315 no eran del prompt de Lictor."
     )
+    assert "las instrucciones del proyecto (unos 2.100)" in section
     assert "arnés del agente" not in section.lower()
     assert "- *Sin medir:" in _report(tmp_path, [])
 

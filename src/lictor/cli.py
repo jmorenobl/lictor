@@ -490,7 +490,7 @@ def _checks_json(report: PreconditionsReport) -> int:
         "checks": [
             {
                 "name": check.name,
-                "problems": [problem.message for problem in check.problems],
+                "problems": [{"kind": p.kind, "message": p.message} for p in check.problems],
                 "warnings": list(check.warnings),
                 "skipped": check.skipped,
                 "detail": check.detail,

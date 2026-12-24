@@ -22,6 +22,12 @@ PLUGINS: Final = (
     "están por encima de los de usuario, y apagan uno activado en ellos. Uno que tu organización "
     "exige no se apaga"
 )
+ACCOUNT_PLUGINS: Final = (
+    'plugins de tu cuenta (`<nombre>@synced`): `"enabledPlugins": {"<nombre>@synced": false}` en '
+    "tus ajustes de usuario o en el `.claude/settings.json` del proyecto; todos a la vez, "
+    '`"syncClaudeAiPlugins": false` en tus ajustes de usuario. Uno que tu organización exige no '
+    "se apaga"
+)
 PROJECT_SERVERS: Final = (
     'servidores del `.mcp.json` del proyecto: `"disabledMcpjsonServers": ["<nombre>"]`, en '
     "cualquier fichero de ajustes"
@@ -49,6 +55,7 @@ def remedies(harness: HarnessDeclaration) -> tuple[str, ...]:
     shown = (
         (any(":" not in skill for skill in harness.skills), SKILLS),
         (any(not p.source.endswith(_BUILTIN_SUFFIX) for p in harness.plugins), PLUGINS),
+        (bool(harness.account_plugins), ACCOUNT_PLUGINS),
         ("project" in sources, PROJECT_SERVERS),
         (bool(sources & {"user", "local"}) or bool(harness.account_mcp_servers), OWN_SERVERS),
         (bool(harness.account_mcp_servers), CONNECTORS),

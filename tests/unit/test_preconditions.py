@@ -1701,7 +1701,7 @@ def test_doctor_tells_the_last_measure_with_the_backends_remedies(
 
     check = _by_name(report)[START_CONTEXT_CHECK]
     assert check.detail is not None
-    assert check.detail.startswith("en el run `r0` (1 llamada medida), la llamada empezó con")
+    assert check.detail.startswith("en el run `r0`, 1 llamada medida: empezó con")
     assert check.detail.endswith(f"\n  {REMEDY_TITLE}\n  - quita la skill")
     assert (check.warnings, check.problems) == ((), ())
     assert report.start_context is measured

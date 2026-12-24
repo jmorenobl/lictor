@@ -3,6 +3,7 @@
 import pytest
 
 from lictor.adapters.agents.claude_remedies import (
+    ACCOUNT_PLUGINS,
     CONNECTORS,
     DOCUMENTED,
     OWN_SERVERS,
@@ -23,6 +24,7 @@ from lictor.domain.model import HarnessDeclaration, HarnessPlugin, McpServer
         # A plugin's skill goes with its plugin: `skillOverrides` doesn't reach it.
         (HarnessDeclaration(skills=("p:demo",)), ()),
         (HarnessDeclaration(plugins=(HarnessPlugin("p", "p@tienda"),)), (PLUGINS, WHERE)),
+        (HarnessDeclaration(account_plugins=(HarnessPlugin("q"),)), (ACCOUNT_PLUGINS, WHERE)),
         # The CLI's own plugins aren't the person's to have enabled.
         (HarnessDeclaration(plugins=(HarnessPlugin("cc", "cc@builtin"),)), ()),
         (HarnessDeclaration(mcp_servers=(McpServer("s", "project"),)), (PROJECT_SERVERS, WHERE)),

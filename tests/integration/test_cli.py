@@ -324,6 +324,17 @@ def test_cli_doctor_with_a_config_that_doesnt_load_checks_everything_else(tmp_pa
     assert "- Entorno de verificación: no comprobado: la configuración no carga" in result.output
     assert "Error (10)" not in result.output
 
+    # `--json` is still one document, and each problem says who has to fix it.
+    as_json = runner.invoke(app, ["doctor", "--json", "--cwd", str(tmp_path)])
+    payload = json.loads(as_json.stdout)
+    assert payload["exit_code"] == as_json.exit_code == 10
+    assert payload["start_context"] is None
+    [config_check] = [c for c in payload["checks"] if c["name"] == "Configuración"]
+    assert set(config_check) == {"name", "problems", "warnings", "skipped", "detail"}
+    [problem] = config_check["problems"]
+    assert problem["kind"] == "config"
+    assert problem["message"].startswith("lictor.json no puede declarar acceptance.driver_hints")
+
 
 def test_cli_doctor_gives_the_last_runs_start_context_as_data(tmp_path: Path) -> None:
     """0.39.0, D2: `--json` is one document, with the measure of the last run or null."""
