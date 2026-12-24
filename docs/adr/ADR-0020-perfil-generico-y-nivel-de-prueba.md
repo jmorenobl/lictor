@@ -153,3 +153,13 @@ commits, would run with it.
 
 It isn't in `forbidden_paths`, whose patterns match in any folder and would refuse an example's.
 A commit an agent makes in the person's checkout still counts as the person's (ADR-0025).
+
+## Amendment for 0.39.0 (2026-12-24): the entry points are the project's, and observing them the profile's
+
+Made by [ADR-0029](ADR-0029-entry-points.md):
+
+- **Point 4.** `entry_points` and `base` are only the project's: they are facts of its code and of
+  its tests, so a profile that declares either doesn't load.
+- **Point 4, the table's «only the profile's» row.** `oracle.interface_impostor.entries`, whether
+  the profile's plugin observes them, is only the profile's, as the rest of the oracle. A project
+  under a profile without it may declare its entry points, and nothing is judged with them.
