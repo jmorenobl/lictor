@@ -596,10 +596,11 @@ def test_a_guard_whose_order_is_not_one_starts_nothing(tmp_path: Path) -> None:
 # The process that holds the guard's pipe, as Lictor does: it starts a service and waits.
 HOLDER = textwrap.dedent(
     """
-    import json, sys, time
+    import json, signal, sys, time
     from pathlib import Path
     from lictor.adapters.runner.service_host import SubprocessServiceHost
     from lictor.application.ports import ServiceLaunch
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # as born at a terminal
     here = Path(sys.argv[1]); mode = sys.argv[2]
     host = SubprocessServiceHost(grace_s=1.0)
     handles = []
