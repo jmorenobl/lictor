@@ -187,7 +187,7 @@ def test_each_outcome_is_told_by_what_it_asks_of_the_person() -> None:
         PieceResult("g", "aceptado"),
     ]
 
-    assert base_problems(results) == (
+    assert base_problems(results, []) == (
         "la base pasa sin `b`: ningún test suyo lo usa",
         "la base se salta sin `c`: en un run sería un verde vacío",
         "la base no necesita `d`, que la aceptación sí: añádelo a los `needs` de su control con un "
@@ -198,6 +198,23 @@ def test_each_outcome_is_told_by_what_it_asks_of_the_person() -> None:
         "retirado `e`, la base no dijo nada: no se sabe si lo usa",
         "`f` no se puede retirar: no declara variables",
         "`a` y `b`: retirados juntos (comparten `X`, `Y`)",
+    )
+
+
+def test_a_service_from_outside_is_told_by_the_variables_that_were_withheld() -> None:
+    """It is still up: a test may reach it without them, and Lictor can't know."""
+    results = [
+        PieceResult("a", "pasa_sin"),
+        PieceResult("b", "se_salta", ("t",)),
+        PieceResult("c", "pasa_sin"),
+    ]
+    groups = [WithdrawGroup(("a", "b"), ("X", "Y"), ("X",)), WithdrawGroup(("c",))]
+
+    assert base_problems(results, groups) == (
+        "la base pasa sin las variables de `a` (`X`, `Y`): o ningún test suyo lo usa, o lo alcanza "
+        "sin ellas. Si es lo segundo, dilo en `base.uncovered` con su motivo",
+        "la base se salta sin las variables de `b` (`X`, `Y`): en un run sería un verde vacío",
+        "la base pasa sin `c`: ningún test suyo lo usa",
     )
 
 

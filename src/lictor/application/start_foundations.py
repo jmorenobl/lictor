@@ -37,6 +37,7 @@ from lictor.domain.entry_start import (
     entered_points,
     entry_start_problems,
     point_record,
+    rest_note,
     seen_entering,
 )
 from lictor.domain.errors import SpecError
@@ -147,6 +148,7 @@ class _Looks:
     outcomes: Mapping[str, EntryOutcome]
     seen: Seen
     observed_at: str
+    note: str = ""  # why greens that name no point were observed too, if they were
 
     @property
     def both(self) -> tuple[_Look, _Look]:
@@ -175,7 +177,7 @@ class _Looks:
         """Whether it was seen now or before in this same commit; nothing if no test was."""
         if self.tests:
             tests = f"{self.tests} {'test' if self.tests == 1 else 'tests'}"
-            return f" Observado ahora en {tests}, {round(self.duration_ms / 1000)} s."
+            return f" Observado ahora en {tests}, {round(self.duration_ms / 1000)} s{self.note}."
         if self.remembered_at is None:
             return ""
         day, _, hour = self.remembered_at.partition("T")
@@ -292,24 +294,56 @@ class StartFoundations:
         second = _Look()
         if self.base_runs is not None and base and not first.problems:
             second = self._look_at_base(ground, self.base_runs)
-        states = joined(first.observation, second.observation).states
-        return _Looks(
+        looks = _Looks(
             first,
             second,
             check.judged(first.observation, asked),
-            seen_entering(states, first.entered, second.entered, self.points),
+            self._seen(first, second),
             self.clock.now_iso(),
         )
+        left = [sid for sid in greens if sid not in asked]
+        if looks.problems or not looks.seen.unseen or not left:
+            return looks
+        return self._with_the_rest(looks, self._look_at_greens(ground, check, left, rest=True))
 
-    def _look_at_greens(self, ground: HeadGround, check: EntryCheck, asked: Sequence[str]) -> _Look:
-        """The greens' entries: what is remembered of them, and a run of the rest alone."""
+    def _seen(self, greens: _Look, base: _Look) -> Seen:
+        """Who saw each point enter, between the greens and the base."""
+        states = joined(greens.observation, base.observation).states
+        return seen_entering(states, greens.entered, base.entered, self.points)
+
+    def _with_the_rest(self, looks: _Looks, rest: _Look) -> _Looks:
+        """The greens that name no point, observed only because one wasn't seen: they may enter it
+        with other words. They count for who saw it, and nothing else is judged of them."""
+        first = looks.greens
+        greens = replace(
+            first,
+            observation=joined(first.observation, rest.observation),
+            problems=rest.problems,
+            tests=first.tests + rest.tests,
+            duration_ms=first.duration_ms + rest.duration_ms,
+            # Kept as one, and only if neither run left a test untold.
+            keep=None if first.warnings or rest.warnings else rest.keep or first.keep,
+            remembered_at=first.remembered_at or rest.remembered_at,
+        )
+        return replace(
+            looks,
+            greens=greens,
+            seen=self._seen(greens, looks.base),
+            note=rest_note(rest.tests, tuple(looks.seen.unseen)),
+        )
+
+    def _look_at_greens(
+        self, ground: HeadGround, check: EntryCheck, asked: Sequence[str], *, rest: bool = False
+    ) -> _Look:
+        """The greens' entries: what is remembered of them, and a run of the others alone. `rest`
+        are those that name no point."""
         key = self._key(ground, self.watching.driver, (), self.watching.acceptance_run)
         stored = self._stored(ground, key)
         missing = [sid for sid in asked if sid not in stored.observation.facts]
         if not missing:
             return _Look(stored.observation, remembered_at=stored.observed_at)
         began = time.monotonic()
-        ran = self._observe(ground, check, missing)
+        ran = self._observe(ground, check, missing, rest=rest)
         if isinstance(ran, PreconditionProblem):
             return _Look(problems=(ran,))
         seen = joined(stored.observation, ran)
@@ -322,10 +356,10 @@ class StartFoundations:
         )
 
     def _observe(
-        self, ground: HeadGround, check: EntryCheck, asked: Sequence[str]
+        self, ground: HeadGround, check: EntryCheck, asked: Sequence[str], *, rest: bool
     ) -> Observation | PreconditionProblem:
         """Run these greens alone, observed; or why nothing was read of any of them."""
-        evidence = ground.survey_dir / "entrada"
+        evidence = ground.survey_dir / ("entrada-resto" if rest else "entrada")
         shutil.rmtree(evidence, ignore_errors=True)
         evidence.mkdir(parents=True)
         try:
@@ -344,8 +378,8 @@ class StartFoundations:
         why = f"{ran.untold}. " if ran.untold else ""
         return PreconditionProblem(
             "config",
-            "los tests que nombran un punto de entrada no dijeron nada en HEAD: "
-            f"{', '.join(asked)}. {why}Lo que dejaron está en {shown}/",
+            f"los tests que {'no ' if rest else ''}nombran un punto de entrada no dijeron nada en "
+            f"HEAD: {', '.join(asked)}. {why}Lo que dejaron está en {shown}/",
         )
 
     def _look_at_base(self, ground: HeadGround, base: ProveBase) -> _Look:
@@ -456,7 +490,7 @@ class StartFoundations:
         took = proof.duration_ms + looked.duration_ms
         check = FoundationCheck(
             BASE_CHECK,
-            (*_config(base_problems(proof.results)), *proof.problems),
+            (*_config(base_problems(proof.results, proof.groups)), *proof.problems),
             base_warnings(proof.results, proof.groups),
             base_detail(proof.results, uncovered, runs, took),
         )

@@ -212,19 +212,40 @@ _PROBLEMS: Final = {
         "con un test que lo use, o dilo en `base.uncovered` con su motivo"
     ),
 }
+# One Lictor doesn't start is still up: only how to reach it was withdrawn.
+_PROBLEMS_OUTSIDE: Final = {
+    **_PROBLEMS,
+    "pasa_sin": (
+        "la base pasa sin las variables de `{piece}` ({variables}): o ningún test suyo lo usa, o "
+        "lo alcanza sin ellas. Si es lo segundo, dilo en `base.uncovered` con su motivo"
+    ),
+    "se_salta": (
+        "la base se salta sin las variables de `{piece}` ({variables}): en un run sería un verde "
+        "vacío"
+    ),
+}
 _WARNINGS: Final = {
     "no_dijo_nada": "retirado `{piece}`, la base no dijo nada: no se sabe si lo usa",
     "no_retirable": "`{piece}` no se puede retirar: no declara variables",
 }
 
 
-def base_problems(results: Iterable[PieceResult]) -> tuple[str, ...]:
-    """What of the base proves nothing and stops the run, a sentence each."""
+def base_problems(
+    results: Iterable[PieceResult], groups: Iterable[WithdrawGroup]
+) -> tuple[str, ...]:
+    """What of the base proves nothing and stops the run, a sentence each. Of a service Lictor
+    doesn't start it says what was withdrawn, its variables, and no more."""
+    withheld = {piece: group.variables for group in groups for piece in group.ids}
     return tuple(
-        _PROBLEMS[result.outcome].format(piece=result.piece)
+        _problem(result, withheld.get(result.piece, ()))
         for result in results
         if result.outcome in _PROBLEMS
     )
+
+
+def _problem(result: PieceResult, variables: Sequence[str]) -> str:
+    texts = _PROBLEMS_OUTSIDE if variables else _PROBLEMS
+    return texts[result.outcome].format(piece=result.piece, variables=_ticked(variables, ", "))
 
 
 def base_warnings(

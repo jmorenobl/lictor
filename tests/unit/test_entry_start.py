@@ -20,6 +20,7 @@ from lictor.domain.entry_start import (
     entry_start_problems,
     only_asserts,
     point_record,
+    rest_note,
     seen_entering,
 )
 from lictor.domain.services import Declared, ExternalService, Service
@@ -152,6 +153,16 @@ def test_a_point_several_services_carry_names_them_all() -> None:
 
     assert line.startswith("`p` lo llevan `x` y `y`, que Lictor no arranca")
     assert "Para un verde nuevo" in line, "«Servicios» only spoke of one of them"
+
+
+def test_the_greens_that_name_nothing_say_why_they_were_observed() -> None:
+    assert rest_note(30, ["api"]) == (
+        " (los 30 verdes que no nombran ninguno, porque nadie que nombre `api` entra por él)"
+    )
+    assert rest_note(1, ["api", "cli"]) == (
+        " (el verde que no nombra ninguno, porque nadie que nombre `api` ni `cli` entra por ellos)"
+    )
+    assert rest_note(0, ["api"]) == ""
 
 
 def test_the_greens_beneath_a_point_are_told_once_each_by_their_first_step() -> None:
