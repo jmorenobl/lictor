@@ -17,6 +17,7 @@ test the interface can't prove that reads every value goes to the person (`solo_
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Literal
 
 from lictor.domain.gherkin_proof import GherkinFacts, driver_statements, reads_what_broke
@@ -80,6 +81,7 @@ _ONLY_THE_VALUE: frozenset[ProofOutcome] = frozenset(
 # read the altered result (F85): the same assertion depends on both.
 SAME_READING = "misma_lectura"
 ONLY_FROM_A_GIVEN = "dado"  # the detail of a test that calls the interface only to prepare
+NO_ENTRIES: Mapping[str, str] = MappingProxyType({})  # no entry point was observed
 HANDED = "entrega"  # the detail of one that hands the interface to a library, which calls it
 
 
@@ -91,6 +93,7 @@ class InterfaceImpostor:
     control: str
     modes: tuple[str, ...]
     gherkin: str | None = None  # the variable of the impostor of the Gherkin, told the same modes
+    entries: bool = False  # whether its control observes the declared entry points (ADR-0029)
 
 
 @dataclass(frozen=True)
@@ -118,12 +121,14 @@ def interface_proof(
     control: TestCaseResult | None,
     modes: Mapping[str, TestCaseResult | None],
     driver: Sequence[str],
+    entries: Mapping[str, str] = NO_ENTRIES,
 ) -> InterfaceProof:
     """Judge one scenario's test by the control run and each mode's run.
 
     It must pass in the control having called the interface from a When or a Then, and in every
     mode it must have had a result altered and fail by an assertion of the driver in a Then, or by
-    the impostor's own error from the When on.
+    the impostor's own error from the When on. `entries` holds the call that enters each entry
+    point the control observed, by its id.
     """
     if control is None or control.status != "passed":
         state = "no tiene resultado" if control is None else f"acaba en {control.status}"
@@ -131,7 +136,7 @@ def interface_proof(
             "no_concluyente", f"con la interfaz envuelta y sin alterar, su test {state}"
         )
     if control.interface_by_step("calls").from_when == 0:
-        return _not_called(control)
+        return _not_called(control, entries)
     if not modes:
         return InterfaceProof("no_concluyente", "el perfil no declara ningún modo")
     judged = _worst_objection(modes, driver)
@@ -238,21 +243,31 @@ def unread_text(unread: StepValue) -> str:
     return f"el Entonces «{unread.step}» recibe «{unread.value}» del escenario"
 
 
-def _not_called(control: TestCaseResult) -> InterfaceProof:
+def _not_called(control: TestCaseResult, entries: Mapping[str, str]) -> InterfaceProof:
     """What a test that never called the interface itself from a When or a Then did instead.
 
     A library may have called it for the test, which the impostor never alters: one the test
     handed the function to can be avoided by calling it from the step, so it is retried; one the
     test entered the project through (a runner that invokes a command) can't, so it is final.
+    So is one that entered through a declared entry point where the trace saw no call: the step
+    does what its scenario names, and writing it again wouldn't show more (0.39.0).
     """
     libraries = control.interface_entries(ALTERED_STEPS)
     if control.interface_by_step("handed").from_when:
         return InterfaceProof("no_llama", HANDED, libraries)
     if control.interface_by_step("via").from_when:
         return InterfaceProof("a_traves", libraries=libraries)
+    if through := _entered_by(control, entries):
+        return InterfaceProof("a_traves", libraries=through)
     if control.interface_calls == 0:
         return InterfaceProof("no_llama")
     return InterfaceProof("no_llama", ONLY_FROM_A_GIVEN)
+
+
+def _entered_by(control: TestCaseResult, entries: Mapping[str, str]) -> tuple[str, ...]:
+    """The calls of the entry points a When or a Then of the test went in through."""
+    seen = [e.entry for e in control.interface_entered if e.kind in ALTERED_STEPS]
+    return tuple(dict.fromkeys(entries[entry] for entry in seen if entry in entries))
 
 
 def _objection(
@@ -335,6 +350,7 @@ def interface_proofs(
     control: Mapping[str, TestCaseResult] | str,
     modes: Mapping[str, Mapping[str, TestCaseResult] | str],
     driver: Sequence[str],
+    entries: Mapping[str, str] = NO_ENTRIES,
 ) -> dict[str, InterfaceProof]:
     """Judge every scenario; a run that crashed or didn't map (its reason) proves none of them."""
     if isinstance(control, str):
@@ -345,7 +361,10 @@ def interface_proofs(
     by_mode = {mode: run for mode, run in modes.items() if not isinstance(run, str)}
     return {
         sid: interface_proof(
-            control.get(sid), {mode: run.get(sid) for mode, run in by_mode.items()}, driver
+            control.get(sid),
+            {mode: run.get(sid) for mode, run in by_mode.items()},
+            driver,
+            entries,
         )
         for sid in scenario_ids
     }

@@ -633,3 +633,50 @@ def test_only_what_proved_the_value_or_provoked_a_raise_is_unreadable(
     assert unreadable({"A-001": InterfaceProof("probado"), "B-001": InterfaceProof(outcome)}) is (
         unread
     )
+
+
+ENTERS = {"cli": "typer.testing:CliRunner.invoke", "api": "encina.api:request"}
+
+
+def _entering(entered: str, **calls: dict[str, int]) -> TestCaseResult:
+    case = _case(**{"calls": {}, **calls})
+    return replace(case, properties={**case.properties, "lictor.interface.entered": entered})
+
+
+@pytest.mark.parametrize("entered", ["0:when:cli", "1:then:cli,0:given:api"])
+def test_a_test_that_entered_where_the_trace_saw_no_call_goes_to_the_person(entered: str) -> None:
+    """0.39.0: it does what its scenario names, and no retry would show more (ADR-0029)."""
+    proof = interface_proof(_entering(entered), _modes(PASSED, PASSED), DRIVER, ENTERS)
+
+    assert proof == InterfaceProof("a_traves", libraries=("typer.testing:CliRunner.invoke",))
+    assert proof.fixable is False
+    assert proof.proved is False
+
+
+@pytest.mark.parametrize("entered", ["", "0:given:cli", "-1::cli", "0:when:otro"])
+def test_a_test_that_neither_calls_nor_enters_is_still_the_agent_s(entered: str) -> None:
+    """An entry of a Given, of no step or of no declared point fulfils nothing."""
+    proof = interface_proof(_entering(entered), _modes(PASSED, PASSED), DRIVER, ENTERS)
+
+    assert proof == InterfaceProof("no_llama")
+
+
+def test_an_entry_never_hides_what_the_test_handed_or_called_itself() -> None:
+    handed = _entering("0:when:cli")
+    handed = replace(handed, properties={**handed.properties, "lictor.interface.handed.when": "1"})
+    called = _entering("0:when:cli", calls={"then": 1})
+
+    assert interface_proof(handed, _modes(PASSED, PASSED), DRIVER, ENTERS).detail == "entrega"
+    survives = interface_proof(called, _modes(PASSED, PASSED), DRIVER, ENTERS)
+    assert survives.outcome == "sobrevive"
+
+
+def test_every_scenario_is_judged_with_the_entries_its_control_observed() -> None:
+    control = {"A": _entering("0:when:api"), "B": _entering("")}
+
+    proofs = interface_proofs(["A", "B"], control, {"mas": control}, DRIVER, ENTERS)
+
+    assert proofs == {
+        "A": InterfaceProof("a_traves", libraries=("encina.api:request",)),
+        "B": InterfaceProof("no_llama"),
+    }

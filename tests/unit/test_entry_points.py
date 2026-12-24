@@ -16,10 +16,12 @@ from lictor.domain.entry_points import (
     ScenarioStep,
     StepFinding,
     best_state,
+    entries_record,
     entry_outcome,
     leading_space_literals,
     named_steps,
     names,
+    names_in_process,
     parse_entered,
     parse_states,
     unmatched_literals,
@@ -336,3 +338,32 @@ def test_the_best_state_of_a_point_is_the_first_in_their_order() -> None:
     assert best_state(["sin_cargar", "envuelta"]) == "envuelta"
     assert best_state(["sin_cargar", "sin_nombre"]) == "sin_nombre"
     assert best_state([]) == "sin_cargar"
+
+
+def test_what_the_end_of_a_red_says_of_its_tests() -> None:
+    """By which points each entered, and which went in beneath, are still to be told (their step
+    never began, or nothing observed them) or name a point outside, whatever their outcome."""
+    both = ("then", "en la instalación se ve con la CLI")
+    outcomes = {
+        "A": entry_outcome(_steps(WHEN_CLI, both), _saw(1, (0, "when", "cli")), POINTS),
+        "B": entry_outcome(_steps(WHEN_CLI, THEN_CLI), _saw(0, (0, "when", "cli")), POINTS),
+        "C": entry_outcome(_steps(WHEN_CLI, THEN_CLI), _saw(0), POINTS),
+        "D": entry_outcome(_steps(WHEN, THEN_CLI), None, POINTS),
+        "E": entry_outcome(_steps(WHEN), _saw(0), POINTS),
+    }
+
+    assert entries_record(outcomes) == {
+        "entered": {"A": ["cli"], "B": ["cli"], "C": [], "D": [], "E": []},
+        "below": ["C"],
+        "unobserved": ["B", "C", "D"],
+        "outside": ["A"],
+    }
+    blind = entries_record(outcomes, awaited=False)
+    assert blind == {**entries_record(outcomes), "unobserved": []}
+    assert [outcomes[sid].untold for sid in "ABCDE"] == [(), (1,), (1,), (1,), ()]
+
+
+def test_only_a_when_or_a_then_that_names_a_point_in_process_can_be_observed() -> None:
+    assert names_in_process(_steps(GIVEN, THEN_CLI), POINTS)
+    assert not names_in_process(_steps(("given", "con la CLI"), WHEN), POINTS)
+    assert not names_in_process(_steps(("when", "entra en la instalación")), POINTS)

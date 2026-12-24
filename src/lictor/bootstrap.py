@@ -19,6 +19,7 @@ from lictor.adapters.config.loader import (
     ProfileConfigInitializer,
     config_fingerprint,
     declared_profile,
+    domain_entry_points,
     load_config,
     load_profile,
     project_root_of,
@@ -52,9 +53,11 @@ from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
 from lictor.application.batches import RedBatches
 from lictor.application.control_reports import measuring_without
+from lictor.application.entry_check import EntryCheck, HeadAcceptance, observes
 from lictor.application.events import ObservedEventLog
 from lictor.application.harness import HarnessClosure, LocalHarness
 from lictor.application.head_run import HeadPlace
+from lictor.application.interface_check import InterfaceCheck
 from lictor.application.last_start import last_start_context
 from lictor.application.ports import (
     AuditSink,
@@ -88,6 +91,7 @@ from lictor.application.usecases.commit_refactor import CommitRefactor
 from lictor.application.usecases.consolidate_run import ConsolidateRun
 from lictor.application.usecases.implement_scenario import ImplementScenario
 from lictor.application.usecases.init_project import InitProject
+from lictor.application.usecases.observe_entries import ObserveEntries
 from lictor.application.usecases.preconditions import CheckPreconditions
 from lictor.application.usecases.prepare_driver import PrepareDriver
 from lictor.application.usecases.quarantine import Quarantine
@@ -421,9 +425,31 @@ def _assertion_acceptance(
         oracle=_red_oracle(config, defences),
         link=defences.map_link,
         interface_impostor=defences.interface_impostor,
+        entry_points=domain_entry_points(config),
         targets_variable=defences.targets_variable,
         controls=tuple(controls),
     )
+
+
+def _observe_entries(
+    interface: Callable[[], InterfaceCheck],
+    spec_source: SpecSource,
+    acceptance: AssertionAcceptance,
+    audit: AuditSink,
+) -> ObserveEntries | None:
+    """What observes, at the run's end, the steps no red reached (ADR-0029); None with no entry
+    point in process, or a profile that can't observe them."""
+    face, points = acceptance.interface_impostor, acceptance.entry_points
+    if face is None or not observes(face, points):
+        return None
+
+    def check() -> EntryCheck:
+        features = acceptance.project_root / "features"
+        files = {s.id.value: s.file for s in spec_source.load(features)}
+        head = HeadAcceptance(acceptance.setup("", files), face)
+        return EntryCheck(interface(), spec_source.steps(features), points, head)
+
+    return ObserveEntries(check, audit, acceptance.project_root)
 
 
 def _result_branch(vcs: GitCli, root: Path) -> ResultBranch | None:
@@ -721,6 +747,7 @@ def bootstrap_runtime(
         ),
     )
 
+    acceptance = _assertion_acceptance(resolved_root, active_config, defences, attempt_controls)
     graph_context = GraphContext(
         project_root=resolved_root,
         paths_writable=active_config.paths.writable,
@@ -773,8 +800,16 @@ def bootstrap_runtime(
             vcs,
             readers,
             audit_sink,
-            _assertion_acceptance(resolved_root, active_config, defences, attempt_controls),
+            acceptance,
             batches=red_batches,
+            spec_source=spec_source,
+        ),
+        entry_points=acceptance.entry_points,
+        observe_entries=_observe_entries(
+            lambda: InterfaceCheck(environment, vcs, readers.junit, batches=red_batches),
+            spec_source,
+            acceptance,
+            audit_sink,
         ),
         profile_name=active_config.profile,
         result=_result_branch(vcs, resolved_root),

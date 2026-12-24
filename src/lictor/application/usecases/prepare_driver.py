@@ -34,6 +34,7 @@ from lictor.domain.declared_conflict import DeclaredConflict, conflict_data, jud
 from lictor.domain.declared_stubs import declared_stubs_rule
 from lictor.domain.driver_rejections import DriverRejection
 from lictor.domain.driver_repair import FROM_HEAD, RepairBase, repair_block
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.generated import NO_GENERATED, Generated, changed_generated
 from lictor.domain.harness import HarnessRefusal, blocking_refusal
 from lictor.domain.hints import Guidance, ScopedHint, guidance_placeholders
@@ -50,6 +51,7 @@ from lictor.domain.prompt_lists import (
     driver_greens_rule,
     driver_pending_list,
     driver_person_tests_rule,
+    entry_points_block,
     filled,
     forbidden_rule,
     protected_rule,
@@ -134,6 +136,9 @@ class PrepareDriverRequest:
     # The class names of the person's tests that wait for the scenarios it writes (ADR-0026,
     # point 5). Bounded in the prompt; out of `prompt_budget`'s measure of its worst case.
     person_tests: Sequence[str] = ()
+    # The project's entry points, told in the prompt (ADR-0029).
+    entry_points: Sequence[EntryPoint] = ()
+    entries_observed: bool = False  # whether the profile can check them
     # The run's last declaration of the harness, which the call's is compared with (0.37.0).
     last_harness: HarnessDeclaration | None = None
 
@@ -429,6 +434,9 @@ class PrepareDriver:
             "{regla_verdes}": _greens(request),
             # The reopened and the retired, each on its line; nothing without either (S23).
             "{reabiertos}": _changed_lines(request),
+            "{puntos_de_entrada}": entry_points_block(
+                request.entry_points, "driver", observed=request.entries_observed
+            ),
             "{driver_hints}": request.driver_hints,
             "{bloque_de_reparacion}": repair,
             # The person's texts: `filled` never reads what a replacement brings.

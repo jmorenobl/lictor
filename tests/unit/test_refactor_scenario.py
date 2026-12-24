@@ -18,6 +18,7 @@ from lictor.domain.api import REFACTOR_API
 from lictor.domain.complexity import OverLimit
 from lictor.domain.controls import CODE_REPORTS, GREEN_COVERAGE, CommandControl, ReaderControl
 from lictor.domain.duplication import Duplication
+from lictor.domain.entry_points import EntryPoint, EntryTarget
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.hints import ScopedHint, precedence_block
 from lictor.domain.line_span import LineSpan
@@ -650,3 +651,10 @@ def test_a_scratch_name_outside_what_the_agent_may_write_is_not_asked(tmp_path: 
     prompt = _task(executor).prompt
     assert "nombre provisional" not in prompt
     assert "debug_mode" not in prompt
+
+
+def test_the_refactor_hears_the_entry_points_beside_the_project_s_context(tmp_path: Path) -> None:
+    point = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+    _, executor, _, _ = _execute(tmp_path, AgentResult(status="ok"), entry_points=(point,))
+
+    assert "\nPuntos de entrada: `cli` (`app.main:main`).\n" in _task(executor).prompt

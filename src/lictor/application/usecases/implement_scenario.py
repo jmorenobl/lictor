@@ -39,6 +39,7 @@ from lictor.domain.controls import (
 from lictor.domain.declared_conflict import DeclaredConflict
 from lictor.domain.driver_repair import FROM_HEAD, RepairBase
 from lictor.domain.duplication import implementer_duplication_text
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.harness import HarnessRefusal
@@ -54,6 +55,7 @@ from lictor.domain.model import (
 from lictor.domain.person_tests import WaitingTest
 from lictor.domain.prompt_lists import (
     AcceptanceCost,
+    entry_points_block,
     filled,
     forbidden_rule,
     greens_rule,
@@ -132,6 +134,8 @@ class ImplementScenarioRequest:
     last_harness: HarnessDeclaration | None = None
     # The attempt it repairs, after a gate that ran nothing of it, or HEAD and why (0.39.0).
     base: RepairBase = FROM_HEAD
+    # The project's entry points, told in the prompt (ADR-0029).
+    entry_points: Sequence[EntryPoint] = ()
 
     @property
     def guidance(self) -> Guidance:
@@ -288,6 +292,7 @@ class ImplementScenario:
                 files,
                 [*(m.command for m in measures), *own],
             ),
+            "{puntos_de_entrada}": entry_points_block(request.entry_points, "implement"),
             "{medidas}": _measures_text(measures, blocking, files, _measures_api(request)),
             "{bloque_de_error}": _error_block(request),
             # The person's texts: `filled` never reads what a replacement brings.

@@ -32,6 +32,7 @@ from lictor.application.run_files import (
 from lictor.application.verification_env import VerificationEnvironment
 from lictor.domain.controls import ACCEPTANCE_ID
 from lictor.domain.driver_measures import Crowded, red_check_phase
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.errors import AbandonedError, DriverError
 from lictor.domain.gherkin_proof import GherkinFacts, gherkin_facts, static_facts, to_change
 from lictor.domain.interface_proof import (
@@ -63,6 +64,7 @@ from lictor.domain.rules import (
     map_test_cases_to_scenarios,
     stub_lines,
 )
+from lictor.domain.scenario_tests import map_scenario_tests
 from lictor.domain.services import Consumer, ServiceDown, ServiceUse, service_untold
 from lictor.domain.stub_proof import caught
 from lictor.domain.value_runs import ValueGroup, value_groups
@@ -97,6 +99,7 @@ class RunBroken:
 
     kind: Literal["L0-estado", "L0-entorno"]
     reason: str
+    ran: bool = True  # False: the environment had already changed, and nothing ran
 
 
 @dataclass(frozen=True)
@@ -139,10 +142,30 @@ class Proving:
     rev: str
     impostor: InterfaceImpostor
     judged: ToProve
+    # The project's entry points, which its runs in control observe (ADR-0029): empty, the
+    # impostor is told nothing of them.
+    entries: Sequence[EntryPoint] = ()
 
     def evidence(self, impostor: str, run: str) -> Path:
         prefix = impostor if self.judged.stubs_at is None else f"stubs-{impostor}"
         return self.step_dir / f"{prefix}-{run}"
+
+    @property
+    def calls(self) -> dict[str, str]:
+        """The call that enters each entry point in process, by its id."""
+        return {point.id: str(point.enters) for point in self.entries if point.enters is not None}
+
+    def observed(self, mode: str) -> dict[str, object]:
+        """What a run is told of the entry points: only in control, since a run that alters
+        nothing is the only one that may wrap a library (ADR-0029)."""
+        if mode != self.impostor.control or not self.impostor.entries:
+            return {}
+        told = [
+            {"id": point.id, "module": point.enters.module, "name": point.enters.name}
+            for point in self.entries
+            if point.enters is not None
+        ]
+        return {"entries": told} if told else {}
 
 
 @dataclass(frozen=True)
@@ -344,7 +367,9 @@ class InterfaceCheck:
             return runs
         untold = _untold(runs)
         control_run = runs.pop(impostor.control)
-        proofs = interface_proofs(judged.scenario_ids, control_run, runs, setup.oracle.driver)
+        proofs = interface_proofs(
+            judged.scenario_ids, control_run, runs, setup.oracle.driver, proving.calls
+        )
         control_cases = {} if isinstance(control_run, str) else control_run
         modes = {mode: {} if isinstance(run, str) else run for mode, run in runs.items()}
         if impostor.gherkin is None or not control_cases:
@@ -497,12 +522,38 @@ class InterfaceCheck:
     ) -> Mapping[str, TestCaseResult] | RunBroken:
         """One run of `targets` alone, with the interface in control, tracing, and the Gherkin
         told `gherkin`; a run that told nothing counts for none of them."""
-        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
-        ran = self.impostor_run(proving, run_dir, told)
+        ran = self._control_run(proving, run_dir, gherkin, targets)
         if isinstance(ran, RunBroken):
             return ran
         results = self._interface_results(proving.setup, ran, targets)
         return {} if isinstance(results, str) else results
+
+    def observing_run(
+        self,
+        proving: Proving,
+        run_dir: Path,
+        gherkin: Mapping[str, object],
+        targets: Sequence[str],
+    ) -> Mapping[str, TestCaseResult] | str | RunBroken:
+        """`gherkin_run`, each test of `targets` read on its own: one without a case, or that
+        can't be told from another's, is left out, and the rest still count. Or why the run told
+        nothing."""
+        ran = self._control_run(proving, run_dir, gherkin, targets)
+        if isinstance(ran, RunBroken):
+            return ran
+        setup = proving.setup
+        cases = self._trusted_cases(setup, ran)
+        if isinstance(cases, str):
+            return cases
+        found = map_scenario_tests(cases, targets, proving.ids, setup.link, setup.scenario_files)
+        return {sid: case for sid, case in found.items() if isinstance(case, TestCaseResult)}
+
+    def _control_run(
+        self, proving: Proving, run_dir: Path, gherkin: Mapping[str, object], targets: Sequence[str]
+    ) -> Ran | RunBroken:
+        """A run of `targets` alone in control, tracing, with the Gherkin told `gherkin`."""
+        told = Told(proving.impostor.control, trace=True, gherkin=gherkin, targets=targets)
+        return self.impostor_run(proving, run_dir, told)
 
     def impostor_run(self, proving: Proving, run_dir: Path, told: Told) -> Ran | RunBroken:
         """Run the acceptance in a clean clone of the revision, with the impostors told `told`."""
@@ -526,6 +577,7 @@ class InterfaceCheck:
             "stubs": {str(clone / rel): lines for rel, lines in proving.judged.told(stubs)},
             "trace": told.trace,
             "root": str(clone),
+            **proving.observed(told.mode),
         }
         env = {impostor.variable: json.dumps(face), **targets_env(setup, told.targets)}
         if told.gherkin is not None and impostor.gherkin is not None:
@@ -749,6 +801,16 @@ class InterfaceCheck:
         self, setup: AcceptanceSetup, ran: Ran, ids: Sequence[str]
     ) -> Mapping[str, TestCaseResult] | str:
         """What one run of the impostor reported of each of `ids`, or why it told nothing."""
+        cases = self._trusted_cases(setup, ran)
+        if isinstance(cases, str):
+            return cases
+        try:
+            return map_test_cases_to_scenarios(cases, list(ids), setup.link, setup.scenario_files)
+        except DriverError as exc:
+            return f"la aceptación con el modo {ran.mode} del impostor no se pudo emparejar: {exc}"
+
+    def _trusted_cases(self, setup: AcceptanceSetup, ran: Ran) -> Sequence[TestCaseResult] | str:
+        """The cases of one run of the impostor, or why it told nothing."""
         mode = ran.mode
         untold = ran.suite.untold
         if untold is not None:
@@ -760,12 +822,7 @@ class InterfaceCheck:
             return f"la aceptación con el modo {mode} del impostor no dejó un informe válido: " + (
                 trusted.reason
             )
-        try:
-            return map_test_cases_to_scenarios(
-                trusted.cases, list(ids), setup.link, setup.scenario_files
-            )
-        except DriverError as exc:
-            return f"la aceptación con el modo {mode} del impostor no se pudo emparejar: {exc}"
+        return trusted.cases
 
     def impersonate(
         self, clone: Path, oracle: RedOracle, pattern: str, replacement: str | None
