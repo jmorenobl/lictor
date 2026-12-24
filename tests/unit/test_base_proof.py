@@ -156,6 +156,8 @@ def test_an_accepted_service_goes_with_the_one_it_shares_with_and_is_told_apart(
         ([_case("t"), _case("espera")], [_case("t"), WAITING], ("pasa_sin", ())),
         ([WAITING], [WAITING], ("no_dijo_nada", ())),
         ([_case("t", "skipped")], [_case("t", "failure")], ("no_dijo_nada", ())),
+        ([_case("t"), _case("t", "failure")], [_case("t")], ("no_dijo_nada", ())),
+        ([_case("t"), _case("t", "error")], [_case("t")], ("no_dijo_nada", ())),
         ([_case("t")], None, ("no_dijo_nada", ())),
         ([_case("t")], [], ("no_dijo_nada", ())),
     ],
@@ -211,6 +213,9 @@ def test_the_detail_says_what_failed_without_each_service_and_what_was_left_out(
         "5 ejecuciones, 48 s"
     )
     assert cost(1, 600) == "1 ejecución, 1 s"
+    assert cost(2, 1_000_000) == "2 ejecuciones, 1000 s"
+    three = [PieceResult("a", "demostrado", ("t1", "t2", "t3"))]
+    assert base_detail(three, [], 1, 0).startswith("falla sin `a` (t1, t2 y 1 más); ")
 
 
 def test_the_record_holds_the_result_whole() -> None:

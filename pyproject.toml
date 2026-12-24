@@ -253,4 +253,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_entry_points.py",
     "tests/unit/test_external_service.py",
     "tests/unit/test_entry_texts.py",
+    "tests/unit/test_base_proof.py",
+    "tests/unit/test_entry_start.py",
+    "tests/unit/test_observed_memory.py",
 ]

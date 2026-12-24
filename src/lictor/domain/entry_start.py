@@ -71,8 +71,7 @@ def entry_start_problems(seen: Seen, points: Sequence[EntryPoint]) -> tuple[str,
 
 
 def _unseen(point: EntryPoint, state: str) -> str:
-    target = point.enters
-    module, name = (target.module, target.name) if target is not None else ("", "")
+    module, _, name = str(point.enters).partition(":")
     told = {
         "sin_nombre": f"`{point.id}`: `{module}` se cargó y no tiene `{name}`",
         "sin_cargar": f"`{point.id}`: ningún test importa `{module}`",

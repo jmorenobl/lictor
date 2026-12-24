@@ -27,7 +27,7 @@ from lictor.domain.services import Declared, ExternalService, Service
 CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "App.run"), (), ("con la CLI",), "")
 API = EntryPoint("api", "http", EntryTarget("web", "Client.get"), (), ("la API",), "")
 REMOTE = EntryPoint("instalacion", "http", None, ("instancia",), ("en la instalación",), "")
-POINTS = (CLI, API, REMOTE)
+POINTS = (REMOTE, CLI, API)
 INSTANCE = ExternalService("instancia", "listo", ("URL",))
 
 
@@ -112,9 +112,9 @@ def test_a_point_only_outside_services_carry_can_only_be_asserted(
 
 def test_the_detail_counts_the_scenarios_of_each_point() -> None:
     assert EntryStart(POINTS, STEPS, {"B", "C"}).detail() == (
-        "`cli`: 2 escenarios lo nombran (1 pendiente); `api`: 1 escenario lo nombra (1 pendiente); "
-        "`instalacion` (fuera del proceso): 1 escenario lo nombra (1 pendiente); 1 no nombra "
-        "ninguno. Entonces que casan con un literal: 1."
+        "`instalacion` (fuera del proceso): 1 escenario lo nombra (1 pendiente); `cli`: 2 "
+        "escenarios lo nombran (1 pendiente); `api`: 1 escenario lo nombra (1 pendiente); 1 no "
+        "nombra ninguno. Entonces que casan con un literal: 1."
     )
     assert EntryStart((CLI,), STEPS, {"A", "B"}).detail() == (
         "`cli`: 2 escenarios lo nombran (2 pendientes); 2 no nombran ninguno. Entonces que casan "
