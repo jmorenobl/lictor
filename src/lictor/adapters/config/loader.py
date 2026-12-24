@@ -46,6 +46,7 @@ from lictor.adapters.config.models import (
 )
 from lictor.adapters.config.sources import read_sources
 from lictor.application.ports import ConfigInitializer, ProfileInitConfig
+from lictor.application.skill import skill_body, skill_part, skill_spec
 from lictor.application.verification_env import VerificationEnvSpec
 from lictor.domain.base_proof import Base
 from lictor.domain.controls import complexity_limit_message
@@ -184,10 +185,11 @@ def declared_profile(project_root: Path) -> str | None:
 
 
 class PackagedProfiles:
-    """The profiles that come with Lictor, read once and only as far as the skill asks.
+    """The skills and profiles that come with Lictor, read once and only as far as a skill asks.
 
-    A profile's `<name>.skill.md`, beside its definition, stays out of `config_fingerprint`: it
-    tells a person how to prepare a project, and verification never reads it.
+    A profile's part of a skill (`<name>.skill.md`), beside its definition, stays out of
+    `config_fingerprint`: it tells a person how to prepare a project, and verification never reads
+    it.
     """
 
     def __init__(self, profiles_dir: Path | None = None) -> None:
@@ -202,8 +204,12 @@ class PackagedProfiles:
     def names(self) -> list[str]:
         return [profile.name for profile in self._all()]
 
-    def skill_text(self, name: str) -> str | None:
-        path = self._directory / f"{name}.skill.md"
+    def skill_text(self, name: str, part: str | None = None) -> str:
+        spec = skill_spec(name)
+        return skill_body(spec) if part is None else skill_part(spec, part)
+
+    def profile_text(self, name: str, suffix: str) -> str | None:
+        path = self._directory / f"{name}.{suffix}.md"
         return path.read_text(encoding="utf-8") if path.is_file() else None
 
     def requested(self, name: str) -> str:

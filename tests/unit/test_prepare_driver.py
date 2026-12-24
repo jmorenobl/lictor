@@ -386,6 +386,19 @@ def test_the_driver_hears_the_generic_traps_and_the_shape_of_a_conflict(tmp_path
     assert "si no lo hay, no la escribas" in prompt
 
 
+def test_the_driver_hears_when_a_silence_is_a_conflict_and_when_it_says_what_it_chose(
+    tmp_path: Path,
+) -> None:
+    _, executor, _ = _execute_driver(tmp_path, AgentResult(status="ok"))
+
+    prompt = " ".join(_prompt(executor).split())
+    assert "si dos lecturas razonables darían un Entonces distinto" in prompt
+    assert "no nombra por dónde se entra y lo eliges tú, va siempre en esa línea" in prompt
+    assert 'LICTOR: DECIDED {"decisions": [{"what": "<qué decidiste' in prompt
+    assert "No sustituye al conflicto ni lo evita" in prompt
+    assert "cada marca va en su propia línea" in prompt
+
+
 def test_prepare_driver_tampering_with_the_repository_is_rejected(tmp_path: Path) -> None:
     result, _, event_log = _execute_driver(
         tmp_path, AgentResult(status="ok"), moved=(".git/config",)

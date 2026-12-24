@@ -27,7 +27,7 @@ from lictor.application.run_files import (
     relative_to_project,
     verification_tree,
 )
-from lictor.application.skill import skill_stub_warning
+from lictor.application.skill import skill_stub_warnings
 from lictor.application.spec_history import (
     SpecHistory,
     history_waits,
@@ -555,8 +555,8 @@ class CheckPreconditions:
         """What `doctor` warns of and never stops for: the skill, the `check` stage, the
         configuration."""
         checks: list[PreconditionCheck] = []
-        if req.skill and (warning := skill_stub_warning(self.project_root)):
-            checks.append(PreconditionCheck("Skill de Lictor", warnings=(warning,)))
+        if req.skill and (warnings := skill_stub_warnings(self.project_root)):
+            checks.append(PreconditionCheck("Skill de Lictor", warnings=warnings))
         if req.check_stage and (self.check_stage_ids or self.run_controls):
             checks.append(self._check_stage())
         if req.config_advice:

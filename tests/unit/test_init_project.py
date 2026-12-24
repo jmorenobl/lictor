@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from lictor.application.ports import ConfigInitializer, ProfileInitConfig
-from lictor.application.skill import SKILL_FILE, skill_stub
+from lictor.application.skill import SKILL_FILE, SKILLS, skill_stub
 from lictor.application.usecases.init_project import (
     InitProject,
     InitProjectRequest,
@@ -100,13 +100,15 @@ def test_init_project_existing_gitignore_preserves_content_and_appends_missing(
 
 def test_init_project_installs_the_skill_stub_unless_told_not_to(tmp_path: Path) -> None:
     with_skill = InitProject(FakeConfigInitializer()).execute(InitProjectRequest(tmp_path))
-    assert with_skill.skill_path == tmp_path / SKILL_FILE
-    assert with_skill.skill_path.read_text(encoding="utf-8") == skill_stub()
+    assert with_skill.skill_paths == (tmp_path / SKILL_FILE,)
+    assert (tmp_path / SKILL_FILE).read_text(encoding="utf-8") == skill_stub(SKILLS[0])
+    # Only the skills whose text is packaged: no empty one, and no other.
+    assert [path.name for path in (tmp_path / ".claude/skills").iterdir()] == ["lictor"]
 
     other = tmp_path / "otro"
     other.mkdir()
     without = InitProject(FakeConfigInitializer()).execute(InitProjectRequest(other, skill=False))
-    assert without.skill_path is None
+    assert without.skill_paths == ()
     assert not (other / ".claude").exists()
 
 

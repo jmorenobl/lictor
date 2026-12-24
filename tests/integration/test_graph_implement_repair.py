@@ -147,6 +147,32 @@ def test_an_attempt_with_a_suppression_is_repaired_and_verified_whole(tmp_path: 
     assert "| IVA-001 | 2 | verde; repara el intento 1, rechazado en L0-supresiones |" in report
 
 
+def test_the_report_tells_what_the_repaired_attempt_decided(tmp_path: Path) -> None:
+    """O3 of `LICTOR: DECIDED`: its code went on in the repair, which had nothing to declare."""
+    answers = {"IVA-001": 'LICTOR: DECIDED {"decisions": [{"what": "importe vacío, cero"}]}'}
+
+    def work(task: AgentTask, calls: int) -> None:
+        answers.clear()  # the fake wrote the first answer already: the repair says nothing
+        _whole_then_clean(task, calls)
+
+    context = _setup_test_environment(tmp_path, FakeExecutor(effect=_Agent(work), answers=answers))
+    context = dataclasses.replace(
+        context, max_attempts=3, build_report=BuildReport(context.event_log)
+    )
+
+    final = _run_to_the_end(context, "run-decided")
+
+    assert final.get("exit_code") == 0, final.get("exit_reason")
+    assert _starts(tmp_path, "run-decided") == [(None, True), (1, False)]
+    calls = _run_events(tmp_path, "run-decided", "agent.finished")
+    assert ["decisions" in d for d in calls if d["role"] == "implement"][:2] == [True, False]
+    report = (tmp_path / ".lictor" / "report.md").read_text("utf-8")
+    assert (
+        "  - Declaradas por un intento anterior que este reparó; pueden no seguir en el código:\n"
+        "    - importe vacío, cero\n"
+    ) in report
+
+
 def test_a_suppression_the_repair_inherits_and_keeps_is_rejected_again(tmp_path: Path) -> None:
     """The gates read against HEAD, never against the base: what a copy inherits still counts."""
 

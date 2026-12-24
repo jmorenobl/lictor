@@ -340,3 +340,8 @@ and review by Fable: `.audits/qa/0.39.0/arnes-pendientes.md` and `pequenas-revis
 Discarded: choosing the harness in `lictor.json`, passing `skillOverrides` or
 `--strict-mcp-config` on Lictor's own account, and a Lictor skill that writes
 `.claude/settings.json`: each is deciding the harness for the person.
+
+## Amendment for 0.39.0 (2026-12-24): what is excluded is a list of names
+The skills Lictor keeps out of its calls (`LICTOR_SKILLS`: `lictor` and `lictor-bootstrap`) are a
+list of names, independent of the skills a version packages (`SKILLS`), so no agent of a run loads
+one of Lictor's whether or not this version brings it.

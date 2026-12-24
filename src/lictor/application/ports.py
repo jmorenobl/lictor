@@ -631,14 +631,21 @@ class ConfigInitializer(Protocol):
 
 
 class ProfileCatalog(Protocol):
-    """The profiles of this version, as the skill needs them, read only when asked."""
+    """What this version's skills say, and its profiles as they need them, read when asked."""
 
     def names(self) -> Sequence[str]:
         """Every profile's name, sorted."""
         ...
 
-    def skill_text(self, name: str) -> str | None:
-        """The profile's `<name>.skill.md`, or None if it has none."""
+    def skill_text(self, name: str, part: str | None = None) -> str:
+        """The body of the skill `name`, or one of its parts.
+
+        Raises `ConfigError` for a skill or a part this version doesn't have.
+        """
+        ...
+
+    def profile_text(self, name: str, suffix: str) -> str | None:
+        """The profile's `<name>.<suffix>.md`, its part of a skill, or None if it has none."""
         ...
 
     def requested(self, name: str) -> str:

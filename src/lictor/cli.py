@@ -42,7 +42,7 @@ from lictor.application.run_index import (
     remove_from_run_index,
     run_worktree,
 )
-from lictor.application.skill import SKILL_FILE, install_skill_stub
+from lictor.application.skill import install_skill_stubs
 from lictor.application.spec_history import REGISTER_RUN_PREFIX
 from lictor.application.usecases.build_report import BuildReportRequest
 from lictor.application.usecases.check_project import (
@@ -271,6 +271,13 @@ def _gitignore_line(res: InitProjectResult) -> str:
     return "  .gitignore: sin tocar (.lictor/ se ignora con su propio .gitignore)"
 
 
+def _skill_lines(stubs: Sequence[Path], root: Path) -> list[str]:
+    """Where the project keeps the stub of each of Lictor's skills."""
+    return [
+        f"Skill de Lictor para Claude Code: {stub.relative_to(root).as_posix()}" for stub in stubs
+    ]
+
+
 def describe_init(res: InitProjectResult) -> str:
     """Say what `init` decided for the person, what to review, and what comes next (F08)."""
     status = f" ({res.status}: puede cambiar sin aviso)" if res.status != "stable" else ""
@@ -283,8 +290,8 @@ def describe_init(res: InitProjectResult) -> str:
         _gitignore_line(res),
     ]
     helper = ""
-    if res.skill_path:
-        lines.append(f"  Skill de Lictor para Claude Code: {SKILL_FILE.as_posix()}")
+    if res.skill_paths:
+        lines.extend(f"  {line}" for line in _skill_lines(res.skill_paths, res.config_path.parent))
         helper = " (en Claude Code, la skill de Lictor te ayuda a redactarlos)"
     if res.to_write:
         fields = " y ".join(", ".join(f"`{name}`" for name in res.to_write).rsplit(", ", 1))
@@ -386,6 +393,21 @@ def skill_command(
             help="Imprimir la skill completa de la versión instalada, sin escribir nada",
         ),
     ] = False,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            help="Con --show, la skill que imprimir, con o sin el prefijo «lictor-» "
+            "(por omisión, lictor)",
+        ),
+    ] = None,
+    part: Annotated[
+        str | None,
+        typer.Option(
+            "--part",
+            help="Con --show, imprimir solo esa parte de la skill",
+        ),
+    ] = None,
     profile: Annotated[
         str | None,
         typer.Option(
@@ -409,13 +431,13 @@ def skill_command(
     """
 
     def _execute() -> int:
-        if profile is not None and not show:
-            raise ConfigError("--profile solo vale con --show")
         if show:
-            typer.echo(skill_content(cwd, profile), nl=False)
+            typer.echo(skill_content(cwd, name, part, profile), nl=False)
             return 0
-        install_skill_stub(cwd)
-        typer.echo(f"Skill de Lictor para Claude Code: {SKILL_FILE.as_posix()}")
+        for option, value in (("--name", name), ("--part", part), ("--profile", profile)):
+            if value is not None:
+                raise ConfigError(f"{option} solo vale con --show")
+        typer.echo("\n".join(_skill_lines(install_skill_stubs(cwd), cwd)))
         return 0
 
     _safe_run(_execute)

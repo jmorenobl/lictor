@@ -11,6 +11,7 @@ from lictor.adapters.agents.claude_cli import HARNESS_ROOTS
 from lictor.adapters.agents.claude_project import LOCAL_PATTERNS, harness_names
 from lictor.adapters.agents.claude_remedies import remedies
 from lictor.domain.declared_conflict import CONFLICT_MARK, declaration_in
+from lictor.domain.declared_decisions import decisions_in
 from lictor.domain.declared_open import open_declaration_in
 from lictor.domain.harness_paths import HarnessNames
 from lictor.domain.model import (
@@ -295,6 +296,7 @@ class FakeExecutor:
             status=status,
             conflict=conflict,
             declared_open=open_declaration_in(text),
+            decided=decisions_in(text),
             text=text,
             session_id="fake-session-id",
             turns=int(answered),
