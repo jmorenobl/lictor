@@ -425,3 +425,18 @@ def test_the_fingerprint_has_the_base_and_not_what_it_leaves_out(tmp_path: Path)
     assert fingerprint(control="otra") != before
     assert fingerprint(paths=["tests/base/interna"]) != before
     assert fingerprint(uncovered=[{"piece": "instancia", "why": "fase 5"}]) == before
+
+
+def test_whether_the_profile_observes_them_is_in_the_fingerprint_only_with_one(
+    tmp_path: Path,
+) -> None:
+    """It changes what a verdict proves, but only where there is an entry point to observe."""
+
+    def told(**fields: object) -> object:
+        config = load_config(_project(tmp_path, **fields))
+        defences = fingerprint_payload(config, resolve_defences(config))["defences"]
+        assert isinstance(defences, dict)
+        return defences["interface_impostor"].get("entries")
+
+    assert told() is None
+    assert told(entry_points=[CLI]) is True

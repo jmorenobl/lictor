@@ -2613,7 +2613,7 @@ def test_the_profile_declares_the_impostor_of_the_interface() -> None:
     defences = resolve_defences(load_config(REPO_ROOT))
 
     assert defences.interface_impostor == InterfaceImpostor(
-        "LICTOR_IMPOSTOR", "control", ("mas", "menos"), gherkin="LICTOR_GHERKIN"
+        "LICTOR_IMPOSTOR", "control", ("mas", "menos"), gherkin="LICTOR_GHERKIN", entries=True
     )
     # The plugin reads a fixed name: another would be valid and narrow nothing.
     assert defences.targets_variable == lictor_targets.VARIABLE

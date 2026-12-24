@@ -30,6 +30,8 @@ STUB_IMPOSTOR: Final = "stub_impostor"
 BASIC_IMPOSTOR: Final = "basic_impostor"
 KEPT_STUB: Final = "kept_stub"
 INTERFACE_FIXABLE: Final = "interface_fixable"
+# A step doesn't enter through the entry point it names (0.39.0, ADR-0029).
+ENTRY_POINT: Final = "entry_point"
 INTERFACE_FINAL: Final = "interface_final"  # followed by `:<resultado>`
 NO_INTERFACE_IMPOSTOR: Final = "no_interface_impostor"
 RESPECIFIED: Final = "respecified"
@@ -48,7 +50,15 @@ FINAL_INTERFACE_RESULTS: Final = frozenset(
 )
 
 _TO_FIX: Final = frozenset(
-    {RED_RULE, UNDEFINED_STEP, STUB_IMPOSTOR, BASIC_IMPOSTOR, KEPT_STUB, INTERFACE_FIXABLE}
+    {
+        RED_RULE,
+        UNDEFINED_STEP,
+        STUB_IMPOSTOR,
+        BASIC_IMPOSTOR,
+        KEPT_STUB,
+        INTERFACE_FIXABLE,
+        ENTRY_POINT,
+    }
 )
 _TO_ASSERT: Final = frozenset({NO_INTERFACE_IMPOSTOR, RESPECIFIED, SEALED_WITHOUT})
 
@@ -190,6 +200,7 @@ _KIND_TEXT: Final[Mapping[str, str]] = {
     BASIC_IMPOSTOR: "su test no comprueba lo que devuelven las constantes del driver",
     KEPT_STUB: "su test falla por NotImplementedError y no hay ningún stub que sustituir",
     INTERFACE_FIXABLE: "su test no comprueba lo que devuelve la interfaz",
+    ENTRY_POINT: "su test no entra por el punto de entrada que nombra su escenario",
     NO_INTERFACE_IMPOSTOR: (
         "pasa con un driver nuevo y el perfil no tiene impostor de la interfaz que pruebe que "
         "su test compruebe el resultado"
@@ -260,15 +271,39 @@ def _clipped(facts: str, limit: int) -> str:
     return f"{facts[:head].rstrip()}{_CUT}{facts[len(facts) - tail :].lstrip()}"
 
 
-def _entry(sid: str, kind: str, detail: str, regression: bool, limit: int | None = None) -> str:
+# Every cause the red check found of each test: its kind and the attempt's facts, in order.
+type Causes = Mapping[str, Sequence[tuple[str, str]]]
+
+
+def _causes_told(judgement: DriverJudgement, sid: str, causes: Causes) -> list[tuple[str, str]]:
+    """The cause that stands with its facts, then the rest the agent can fix too: told one by
+    one, each would cost it an attempt. What a person decides has only the one that stands."""
+    judged_as = judgement.scenarios[sid]
+    found = list(causes.get(sid, ()))
+    first = next((cause for cause in found if cause[0] == judged_as.kind), (judged_as.kind, ""))
+    if judged_as.verdict != "to_fix":
+        return [first]
+    rest = [cause for cause in found if cause != first and verdict_of(cause[0]) == "to_fix"]
+    return [first, *rest]
+
+
+def _entry(
+    sid: str, causes: Sequence[tuple[str, str]], regression: bool, limit: int | None = None
+) -> str:
+    (kind, detail), *rest = causes
+    share = None if limit is None else limit // len(causes)
     head = f"- {sid}{_REGRESSION if regression else ''}: {kind_text(kind)}."
+    parts = [head, *_facts(detail, share)]
+    for other, facts in rest:
+        parts += [f"  Además: {kind_text(other)}.", *_facts(facts, share)]
+    return "\n".join(parts)
+
+
+def _facts(detail: str, limit: int | None) -> list[str]:
     facts = detail.strip()
-    if not facts:
-        return head
     if limit is not None:
         facts = _clipped(facts, limit)
-    body = "\n".join(f"  {line}" if line else line for line in facts.splitlines())
-    return f"{head}\n{body}"
+    return [f"  {line}" if line else line for line in facts.splitlines()]
 
 
 def _ordered(judgement: DriverJudgement, regressed: Sequence[str]) -> list[tuple[TestVerdict, str]]:
@@ -284,12 +319,12 @@ def _ordered(judgement: DriverJudgement, regressed: Sequence[str]) -> list[tuple
 
 def judgement_text(
     judgement: DriverJudgement,
-    details: Mapping[str, str],
+    causes: Causes,
     accepted_before: Iterable[str],
     max_chars: int,
 ) -> str:
-    """What the rejection says: the problems of the whole, then each test with its cause, the
-    regressions first. Bounded by `max_chars`: whole if it fits; if not, each test's facts by a
+    """What the rejection says: the problems of the whole, then each test with its causes,
+    the regressions first. Bounded by `max_chars`: whole if it fits; if not, each test's facts by a
     share of it, head and tail, and the tests that still don't fit are named in «y N más».
     """
     regressed = regressions(judgement, accepted_before)
@@ -297,10 +332,10 @@ def judgement_text(
     if len(whole) >= max_chars:  # no room left for a test, not even for «y N más»
         return whole[:max_chars]
     parts = [whole] if whole else []
-    entire = "\n\n".join([*parts, *(p for _, p in _pieces(judgement, details, regressed, None))])
+    entire = "\n\n".join([*parts, *(p for _, p in _pieces(judgement, causes, regressed, None))])
     if len(entire) <= max_chars:
         return entire
-    pieces = _pieces(judgement, details, regressed, max_chars // _TEST_SHARE)
+    pieces = _pieces(judgement, causes, regressed, max_chars // _TEST_SHARE)
     if len("\n\n".join([*parts, *(piece for _, piece in pieces)])) <= max_chars:
         return "\n\n".join([*parts, *(piece for _, piece in pieces)])
     return "\n\n".join([*parts, *_fitting(pieces, len(whole), max_chars)])
@@ -323,7 +358,7 @@ def _fitting(pieces: Sequence[tuple[str, str]], used: int, max_chars: int) -> li
 
 def _pieces(
     judgement: DriverJudgement,
-    details: Mapping[str, str],
+    causes: Causes,
     regressed: Sequence[str],
     per_test: int | None,
 ) -> list[tuple[str, str]]:
@@ -332,16 +367,14 @@ def _pieces(
     pieces: list[tuple[str, str]] = []
     heading: TestVerdict | None = None
     for verdict, sid in _ordered(judgement, regressed):
-        kind = judgement.scenarios[sid].kind
-        line = _entry(sid, kind, details.get(sid, ""), sid in regressed, per_test)
+        line = _entry(sid, _causes_told(judgement, sid, causes), sid in regressed, per_test)
         pieces.append((sid, f"{_HEADINGS[verdict]}\n{line}" if verdict != heading else line))
         heading = verdict
     return pieces
 
 
-def to_assert_text(judgement: DriverJudgement, details: Mapping[str, str]) -> str:
+def to_assert_text(judgement: DriverJudgement, causes: Causes) -> str:
     """What a person reads of the tests a seal left out: each with why Lictor couldn't prove it."""
     return "\n\n".join(
-        _entry(sid, judgement.scenarios[sid].kind, details.get(sid, ""), False)
-        for sid in judgement.to_assert
+        _entry(sid, _causes_told(judgement, sid, causes), False) for sid in judgement.to_assert
     )

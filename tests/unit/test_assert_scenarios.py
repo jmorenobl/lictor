@@ -13,7 +13,7 @@ import pytest
 
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.application.interface_check import InterfaceRuns, RunBroken, SuiteRun
-from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
+from lictor.application.ports import AuditSink, Clock, EventLog, SpecSource, Vcs
 from lictor.application.usecases.assert_scenarios import (
     AssertionAcceptance,
     AssertionProbe,
@@ -31,6 +31,7 @@ from lictor.domain.driver_measures import (
     Crowded,
     crowded_from_record,
 )
+from lictor.domain.entry_points import EntryPoint, EntryTarget, ScenarioStep
 from lictor.domain.interface_proof import (
     HANDED,
     ONLY_FROM_A_GIVEN,
@@ -38,7 +39,7 @@ from lictor.domain.interface_proof import (
     InterfaceProof,
     unproved_reason,
 )
-from lictor.domain.model import Candidate, CommandOutput
+from lictor.domain.model import Candidate, CommandOutput, TestCaseResult
 from lictor.domain.person_tests import HELD_FAILED, WaitedProof, WaitRules
 from lictor.domain.progress import red_interference_text
 from lictor.domain.red_batches import PhaseBatch, batch_record
@@ -481,3 +482,54 @@ def test_the_second_run_keeps_what_the_impostor_saw(
 
     assert waited.prove.called is (len(classes) > 1)
     assert list(probe.reasons) == ["IVA-001"]
+
+
+_CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+
+
+@pytest.mark.parametrize(
+    ("points", "observed", "outcomes"),
+    [
+        ((_CLI,), True, {"IVA-001": "invalid", "IVA-002": "proved", "IVA-003": "unproved"}),
+        ((_CLI,), False, {"IVA-001": "proved", "IVA-002": "proved", "IVA-003": "unproved"}),
+        ((), True, {"IVA-001": "proved", "IVA-002": "proved", "IVA-003": "unproved"}),
+    ],
+    ids=["beneath", "a profile that can't observe", "no points"],
+)
+def test_the_probe_s_control_says_which_new_tests_go_in_beneath_their_point(
+    tmp_path: Path, points: tuple[EntryPoint, ...], observed: bool, outcomes: dict[str, str]
+) -> None:
+    """0.39.0 (ADR-0029): with no run of its own, and never of a reopened one."""
+    report = _report(iva_001=PASSED, iva_002=PASSED, iva_003=PASSED)
+    use_case, _, _, interface = _use_case(tmp_path, report)
+    face = InterfaceImpostor("V", "control", ("cero",), entries=observed)
+    use_case.acceptance = replace(use_case.acceptance, interface_impostor=face, entry_points=points)
+    use_case.spec_source = MagicMock(spec=SpecSource)
+    use_case.spec_source.steps.return_value = {
+        sid: (ScenarioStep(0, "when", 7, "entra con la CLI"),) for sid in IDS
+    }
+    seen = {
+        sid: TestCaseResult(
+            "t",
+            properties={
+                "lictor.interface.entered": entered,
+                "lictor.interface.last_step": "0",
+                "lictor.interface.entries": "cli:envuelta",
+            },
+        )
+        for sid, entered in (("IVA-001", ""), ("IVA-002", "0:when:cli"))
+    }
+    proofs = {sid: InterfaceProof("probado") for sid in seen}
+    interface.prove.return_value = InterfaceRuns(proofs, seen, {})
+
+    probe = _probe(use_case, **{"IVA-001": "new", "IVA-002": "new", "IVA-003": "reopened"})
+
+    assert {sid: test.outcome for sid, test in probe.tests.items()} == outcomes
+    proving = interface.prove.call_args.args[0]
+    assert list(proving.ids) == ["IVA-001", "IVA-002"], "its selection is what it was"
+    assert tuple(proving.entries) == points
+    assert probe.reasons == {}, "the reason of an entry is in its kind"
+    if "invalid" in outcomes.values():
+        assert probe.tests["IVA-001"].kind == "entry_point:cli:7"
+    else:
+        use_case.spec_source.steps.assert_not_called()

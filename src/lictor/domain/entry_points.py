@@ -11,7 +11,7 @@ What a run observed arrives as facts (`EntryFacts`); this module only judges the
 
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -33,6 +33,8 @@ _WORST_FIRST: Final = (
     "entra",
     "fuera",
 )
+# What a run that didn't reach a step, or didn't observe its test, leaves to be told.
+UNTOLD: Final = ("sin_observar", "sin_medir")
 _ENTERED: Final = re.compile(rf"(-1|[0-9]+):(given|when|then|):({ENTRY_ID.pattern})")
 
 
@@ -141,6 +143,26 @@ class EntryOutcome:
     steps: tuple[StepFinding, ...] = ()
     entered: tuple[str, ...] = ()
 
+    def having(self, *findings: str) -> tuple[StepFinding, ...]:
+        """The steps that ended in one of `findings`, in order."""
+        return tuple(step for step in self.steps if step.finding in findings)
+
+    @property
+    def below(self) -> bool:
+        """Whether a step that names a point in process went in beneath it: the only verdict."""
+        return bool(self.having("por_debajo"))
+
+    @property
+    def untold(self) -> tuple[int, ...]:
+        """The steps nothing could tell of yet, by their index: the end of the run observes them."""
+        return tuple(step.named.step.index for step in self.having(*UNTOLD))
+
+    @property
+    def outside(self) -> bool:
+        """Whether a step names a point outside the process, whatever the test's outcome: its
+        green doesn't prove that step."""
+        return any(step.outside for step in self.steps)
+
     def record(self) -> dict[str, object]:
         """The outcome as every event carries it."""
         return {
@@ -188,6 +210,23 @@ def entry_outcome(
     )
     outcome = min((f.finding for f in findings), key=_WORST_FIRST.index, default="sin_nombrar")
     return EntryOutcome(outcome, findings, _entries(_judged(facts)))
+
+
+def names_in_process(steps: Iterable[ScenarioStep], points: Sequence[EntryPoint]) -> bool:
+    """Whether a When or a Then of the scenario names a point a run can observe."""
+    in_process = [point for point in points if point.in_process]
+    return bool(named_steps(steps, in_process))
+
+
+def entries_record(outcomes: Mapping[str, EntryOutcome]) -> dict[str, object]:
+    """What the event that closes a red check says of its tests: by which points each one
+    entered, and which ones went in beneath, are still to be told, or name a point outside."""
+    return {
+        "entered": {sid: list(o.entered) for sid, o in outcomes.items()},
+        "below": [sid for sid, o in outcomes.items() if o.below],
+        "unobserved": [sid for sid, o in outcomes.items() if o.untold],
+        "outside": [sid for sid, o in outcomes.items() if o.outside],
+    }
 
 
 def _judged(facts: EntryFacts | None) -> tuple[Entered, ...]:

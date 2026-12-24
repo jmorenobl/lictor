@@ -24,6 +24,7 @@ from lictor.domain.driver_repair import (
     HeadReason,
     RepairBase,
 )
+from lictor.domain.entry_points import EntryPoint, EntryTarget
 from lictor.domain.errors import CandidateError, SealTamperedError
 from lictor.domain.generated import Generated
 from lictor.domain.hints import ScopedHint, precedence_block
@@ -1211,3 +1212,16 @@ def test_a_repair_of_an_attempt_cut_short_is_told_to_finish(
     assert "termina el escenario y corrige además lo que se dice arriba." in prompt
     noted = "antes de terminar.\nTu copia tiene tu intento anterior" in prompt
     assert noted is (status != "rate_limited")
+
+
+def test_the_implementer_hears_the_entry_points_beside_the_project_s_context(
+    tmp_path: Path,
+) -> None:
+    """0.39.0 (ADR-0029): a line that names each, and nothing without any."""
+    point = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"), entry_points=(point,))
+    prompt = executor.run.call_args.args[0].prompt
+    assert "\nPuntos de entrada: `cli` (`app.main:main`).\n" in prompt
+
+    _, executor, _ = _execute(tmp_path, AgentResult(status="ok"))
+    assert "untos de entrada" not in executor.run.call_args.args[0].prompt

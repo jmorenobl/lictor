@@ -1,5 +1,7 @@
 """What a person asserts at the end of a run or with `register`, and only a person (0.33.0)."""
 
+from dataclasses import replace
+
 import pytest
 
 from lictor.domain.assertion import (
@@ -9,6 +11,7 @@ from lictor.domain.assertion import (
     NO_DELEGATION,
     NO_TERMINAL_REFUSED,
     NO_VIA_NOTE,
+    STOPPING,
     UNATTENDED_YES,
     YES_REFUSED,
     Asserter,
@@ -53,6 +56,15 @@ from lictor.domain.assertion import (
     why_text,
 )
 from lictor.domain.conflict_pause import SEALED_CONFLICT
+from lictor.domain.entry_points import (
+    Entered,
+    EntryFacts,
+    EntryOutcome,
+    EntryPoint,
+    EntryTarget,
+    ScenarioStep,
+    entry_outcome,
+)
 from lictor.domain.excluded import REMEDY
 from lictor.domain.interface_proof import InterfaceProof
 from lictor.domain.model import TestCaseResult
@@ -882,3 +894,50 @@ def test_doctor_tells_a_delegation_only_when_one_says_so() -> None:
         "commitees."
     )
     assert "--yes" not in at_head + only_tree
+
+
+_ENTRY = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
+_ENTRY_API = replace(_ENTRY, id="api")
+
+
+def _entered(*entries: EntryPoint, facts: EntryFacts) -> EntryOutcome:
+    step = ScenarioStep(0, "when", 14, "entra con la CLI")
+    return entry_outcome((step,), facts, entries)
+
+
+def test_a_test_beneath_its_entry_point_is_invalid_whatever_the_interface_proved() -> None:
+    """0.39.0: a green promises the interface its scenario names (ADR-0029)."""
+    passed = TestCaseResult("test_a", status="passed")
+    below = _entered(_ENTRY, facts=EntryFacts((), 0))
+
+    for proof in (InterfaceProof("probado"), InterfaceProof("a_traves"), None):
+        found = probed("A", "new", passed, proof, below)
+        assert found == ProbedTest("A", "invalid", "entry_point:cli:14", "test_a")
+        assert found.outcome in STOPPING
+        assert problem_text(found) == (
+            "A: su test `test_a` no entra por el punto de entrada `cli`, que nombra el paso de la "
+            "línea 14; corrígelo"
+        )
+
+
+def test_a_test_that_enters_or_was_not_observed_is_judged_by_its_proof() -> None:
+    passed = TestCaseResult("test_a", status="passed")
+    failing = TestCaseResult("test_a", status="failure")
+    entered = _entered(_ENTRY, facts=EntryFacts((Entered(0, "when", "cli"),), 0))
+    unobserved = entry_outcome((ScenarioStep(0, "when", 1, "con la CLI"),), None, (_ENTRY,))
+    below = _entered(_ENTRY, facts=EntryFacts((), 0))
+
+    for outcome in (entered, unobserved, None):
+        assert probed("A", "new", passed, InterfaceProof("probado"), outcome).outcome == "proved"
+    assert probed("A", "new", failing, None, below).outcome == "failing"
+
+
+def test_a_step_beneath_several_points_names_them_all() -> None:
+    below = _entered(_ENTRY, _ENTRY_API, facts=EntryFacts((), 0))
+    found = probed("A", "new", TestCaseResult("t", status="passed"), None, below)
+
+    assert found.kind == "entry_point:cli,api:14"
+    assert why_text(found.kind) == (
+        "no entra por ninguno de los puntos de entrada `cli` y `api`, que nombra el paso de la "
+        "línea 14"
+    )

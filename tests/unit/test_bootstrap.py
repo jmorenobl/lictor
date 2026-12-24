@@ -28,6 +28,7 @@ from lictor.domain.model import ModelChoice, RoleModels
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.proof_level import PROVED, proof_level
 from lictor.domain.stages import ATTEMPT
+from lictor.orchestration.graph import worst_driver_prompt
 
 
 def test_bootstrap_init(tmp_path: Path) -> None:
@@ -431,3 +432,39 @@ def test_a_commits_lictor_json_is_what_allows_never_the_tree(tmp_path: Path, fol
     )
     _git(repo, "reset", "-q", "--soft", without)
     assert allows("HEAD") is False, "written and not committed allows nothing"
+
+
+def test_the_entry_points_reach_every_prompt_the_probe_and_the_run_s_end(tmp_path: Path) -> None:
+    """0.39.0 (ADR-0029): what observes at the run's end exists only with a point in process, and
+    `doctor` measures the driver's prompt with them."""
+    _fake_project(tmp_path)
+    (tmp_path / "features").mkdir()
+    (tmp_path / "features" / "iva.feature").write_text(
+        "# language: es\nCaracterística: IVA\n  @IVA-001\n  Escenario: general\n"
+        "    Cuando calcula el IVA con la CLI\n    Entonces se ve 21\n",
+        encoding="utf-8",
+    )
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"]):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", *identity, *args], cwd=tmp_path, check=True)
+    without = bootstrap_runtime(tmp_path).graph_context
+    declared = json.loads((tmp_path / "lictor.json").read_text(encoding="utf-8"))
+    point = {"id": "cli", "form": "cli", "enters": "app.main:main", "named_by": ["con la CLI"]}
+    (tmp_path / "lictor.json").write_text(
+        json.dumps({**declared, "entry_points": [point]}), encoding="utf-8"
+    )
+    context = bootstrap_runtime(tmp_path).graph_context
+
+    assert (without.entry_points, without.observe_entries) == ((), None)
+    assert "Puntos de entrada" not in worst_driver_prompt(without)
+    assert [point.id for point in context.entry_points] == ["cli"]
+    assert context.assert_scenarios.acceptance.entry_points == context.entry_points
+    assert context.assert_scenarios.spec_source is not None
+    told = worst_driver_prompt(context)
+    assert "- `cli` (cli), en proceso, por `app.main:main`. Lo nombran: «con la CLI»." in told
+    assert "Lictor lo comprueba." in told
+    assert context.observe_entries is not None
+    check = context.observe_entries.check()
+    assert check.points == context.entry_points
+    assert check.head is not None
+    assert check.head.setup.acceptance_run == "suite {out}"

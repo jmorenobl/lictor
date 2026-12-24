@@ -1351,7 +1351,9 @@ def _interface_impostor(oracle: ProfileOracle) -> InterfaceImpostor | None:
     face = oracle.interface_impostor
     if face is None:
         return None
-    return InterfaceImpostor(face.variable, face.control, tuple(face.modes), face.gherkin)
+    return InterfaceImpostor(
+        face.variable, face.control, tuple(face.modes), face.gherkin, face.entries
+    )
 
 
 # `lictor.json` as a commit holds it, relative to the project's root: `./` makes git read it
@@ -1438,6 +1440,9 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "controls": {"__all__": {"budget_s", "executes"}},
         },
     )
+    if resolved["interface_impostor"] is not None and not project["entry_points"]:
+        # Whether the profile observes them changes a verdict only where there is one to observe.
+        del resolved["interface_impostor"]["entries"]
     for name in ("entry_points", "base"):
         if not project[name]:
             del project[name]

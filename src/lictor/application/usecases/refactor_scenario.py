@@ -45,6 +45,7 @@ from lictor.domain.controls import (
 )
 from lictor.domain.declared_open import OPEN_MARK, judged_open
 from lictor.domain.duplication import Duplication, refactor_duplication_text
+from lictor.domain.entry_points import EntryPoint
 from lictor.domain.errors import SealTamperedError
 from lictor.domain.generated import NO_GENERATED, Generated
 from lictor.domain.harness import HarnessRefusal
@@ -60,6 +61,7 @@ from lictor.domain.model import (
 from lictor.domain.open_findings import OpenFinding
 from lictor.domain.prompt_lists import (
     AcceptanceCost,
+    entry_points_block,
     filled,
     forbidden_rule,
     greens_rule,
@@ -144,6 +146,8 @@ class RefactorScenarioRequest:
     # What its verification has due, which its process gets too: the greens (ADR-0026).
     due: Sequence[str] | None = None
     acceptance_ms: AcceptanceCost = None  # the last whole acceptance of the run (0.38.0)
+    # The project's entry points, told in the prompt (ADR-0029).
+    entry_points: Sequence[EntryPoint] = ()
     # The run's last declaration of the harness, which the call's is compared with (0.37.0).
     last_harness: HarnessDeclaration | None = None
 
@@ -433,6 +437,7 @@ class RefactorScenario(RefactorCaller):
             # The person's texts: `filled` never reads what a replacement brings.
             "{regla_generadas}": request.generated.rule,
             "{regla_solo_ci}": request.ci_only,
+            "{puntos_de_entrada}": entry_points_block(request.entry_points, "refactor"),
             **guidance_placeholders(
                 request.guidance,
                 (request.scenario.file,),
