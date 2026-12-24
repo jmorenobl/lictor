@@ -86,6 +86,13 @@ max-complexity = 10
 "src/lictor/adapters/**" = ["S603", "PLR0913"]
 # Each parameter of a typer command is an option of the command line, as an adapter's are.
 "src/lictor/cli.py" = ["PLR0913", "PLR0917"]
+# A port says the signature its adapters implement, as many parameters as theirs (0.38.2: `cancel`).
+"src/lictor/application/ports.py" = ["PLR0913"]
+# The red check and the probe take the one `RedBatches` of the invocation beside their ports (C1).
+"src/lictor/application/usecases/check_red.py" = ["PLR0913"]
+"src/lictor/application/usecases/assert_scenarios.py" = ["PLR0913"]
+# The root of the own `TMPDIR`s may be `/tmp` itself (D5 of 0.38.2): private, checked by descriptor.
+"src/lictor/application/run_files.py" = ["S108"]
 "scripts/*.py" = ["S603", "S607"]
 
 [tool.mypy]
@@ -186,6 +193,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_declared_stubs.py",
     "tests/unit/test_basic_stub_proof.py",
     "tests/unit/test_failure_sign.py",
+    "tests/unit/test_red_batches.py",
     "tests/unit/test_person_tests.py",
     "tests/unit/test_waited_proof.py",
     "tests/unit/test_proof_level.py",

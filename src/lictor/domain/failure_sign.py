@@ -10,6 +10,11 @@ attempt run in different clones: the application passes each one's root, and the
 as data. A path elsewhere that changes between runs still gives another signature: the signal
 misses that failure, it never joins two different ones.
 
+A run of the red's impostors with `acceptance.parallel` has a `TMPDIR` of its own (0.38.2): the
+application passes it as pairs, each path it may appear by and the temporary root a run in serial
+sees instead, so that the same failure signs the same in serial and side by side. A pair that
+doesn't match what the report says only loses the signal, as any other path.
+
 In a profile without the plugin's properties only the message is left: two
 different failures with the same message look the same there, so the signal is weaker.
 
@@ -49,15 +54,24 @@ def _at_boundary(path: str, tail: str = "") -> re.Pattern[str]:
     return re.compile(rf"{re.escape(path)}{tail}(?![^/\s:'\"),\]])")
 
 
-def normalized_message(message: str, roots: Sequence[str], scratch: Sequence[str] = ()) -> str:
+def normalized_message(
+    message: str,
+    roots: Sequence[str],
+    scratch: Sequence[str] = (),
+    moved: Sequence[tuple[str, str]] = (),
+) -> str:
     """The message without the clone's root (any of `roots`), the per-command directories under
-    any of `scratch`, a test runner's numbered temporary base, nor memory addresses.
+    any of `scratch`, a test runner's numbered temporary base, nor memory addresses; each own
+    `TMPDIR` of `moved` is first given back as the root it stands for.
 
     The longest path goes first, so that one inside another is never left half removed, and a
     path is only replaced where it ends: with root `/c/a`, `/c/ab` stays as it is.
     """
     for root in _paths(roots):
         message = _at_boundary(root).sub(_CLONE_MARK, message)
+    for own, serial in sorted(moved, key=lambda pair: len(pair[0]), reverse=True):
+        if own.strip("/"):
+            message = _at_boundary(own.rstrip("/")).sub(serial.rstrip("/"), message)
     for base in _paths(scratch):
         message = _at_boundary(base, r"/[^/\s:'\"),\]]+").sub(_SCRATCH_MARK, message)
     message = _NUMBERED_BASE.sub(r"\1-of-…/\1-…", message)
@@ -79,16 +93,20 @@ def _signed_step(case: TestCaseResult) -> bool:
 
 
 def failure_sign(
-    case: TestCaseResult | None, roots: Sequence[str], scratch: Sequence[str] = ()
+    case: TestCaseResult | None,
+    roots: Sequence[str],
+    scratch: Sequence[str] = (),
+    moved: Sequence[tuple[str, str]] = (),
 ) -> str | None:
     """The hash of how a test's Then failed, or None if it didn't fail there or nothing says how.
 
-    `roots` are the paths of the clean clone it ran in, as the application knows them, and
-    `scratch` the root of the per-command directories (its home among them).
+    `roots` are the paths of the clean clone it ran in, as the application knows them, `scratch`
+    the root of the per-command directories (its home among them), and `moved` the run's own
+    `TMPDIR` with the root it stands for.
     """
     if case is None or case.status not in _FAILED or not _signed_step(case):
         return None
-    message = normalized_message(case.message or "", roots, scratch)
+    message = normalized_message(case.message or "", roots, scratch, moved)
     line = case.frame_line
     if not (case.frame or message):
         return None

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -49,6 +50,8 @@ _COMMON_DIRS = ("hooks", "info")
 _POINTERS = (".git", "commondir")
 # Per worktree: two runs in two worktrees of one repository must not move a ref they share.
 _EXPORT_REF = "refs/worktree/lictor/verified"
+# Of the module, not of an instance: more than one `GitCli` may stand for the same repository.
+_EXPORT_LOCK = threading.Lock()
 
 
 def _hunk_span(header: str) -> LineSpan:
@@ -634,26 +637,30 @@ class GitCli(Vcs, Worktrees, TextSearch):
         """Fetch one commit into an empty repository: no hook, template, or user or local config.
 
         Without that isolation, a global `core.autocrlf` or a filter would change the tree under
-        test on one machine and not on another.
+        test on one machine and not on another. Every export moves the same ref: from resolving
+        `rev` to fetching it, one at a time in the process (0.38.2, D10), or a batch of the red's
+        runs could fetch the ref another export just moved, and export the wrong tree silently.
         """
-        sha = self._run_git(["rev-parse", "--verify", f"{rev}^{{commit}}"])
-        self._run_git(["update-ref", _EXPORT_REF, sha.stdout.strip()])
         dest.mkdir(parents=True)
         clone = GitCli(dest)
         clone._run_git(["init", "-q", "--template="], env=_NO_USER_CONFIG)
-        # From a shallow clone (a CI's) git fetches nothing without `--update-shallow`, and says
-        # nothing either: the checkout below then failed with an internal error (S20b of 0.25.0).
-        clone._run_git(
-            [
-                "fetch",
-                "-q",
-                "--no-tags",
-                "--update-shallow",
-                str(self.repo_dir.resolve()),
-                _EXPORT_REF,
-            ],
-            env=_NO_USER_CONFIG,
-        )
+        with _EXPORT_LOCK:
+            sha = self._run_git(["rev-parse", "--verify", f"{rev}^{{commit}}"])
+            self._run_git(["update-ref", _EXPORT_REF, sha.stdout.strip()])
+            # From a shallow clone (a CI's) git fetches nothing without `--update-shallow`, and
+            # says nothing either: the checkout below then failed with an internal error (S20b of
+            # 0.25.0).
+            clone._run_git(
+                [
+                    "fetch",
+                    "-q",
+                    "--no-tags",
+                    "--update-shallow",
+                    str(self.repo_dir.resolve()),
+                    _EXPORT_REF,
+                ],
+                env=_NO_USER_CONFIG,
+            )
         clone._run_git(["checkout", "-q", "--detach", "FETCH_HEAD"], env=_NO_USER_CONFIG)
 
     def export_copy(self, rev: str, dest: Path) -> None:

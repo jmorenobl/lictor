@@ -123,6 +123,13 @@ class EnvironmentUnavailableError(LictorError):
     exit_code: int = int(ExitCode.ENVIRONMENT_UNAVAILABLE)
 
 
+class AbandonedError(LictorError):
+    """A run given up because its batch failed elsewhere (0.38.2): never a conclusion of its own.
+
+    Only raised once something else already failed: whoever reads the batch raises that instead.
+    """
+
+
 class CloneRestoreError(EnvironmentUnavailableError):
     """Un clon de verificación no pudo volver al commit entre dos órdenes (código 40)."""
 

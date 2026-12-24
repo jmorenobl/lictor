@@ -14,12 +14,15 @@ from pathlib import Path
 from typing import Literal
 
 from lictor.application.api_baseline import ApiBaseline, resolve_base
+from lictor.application.batches import RedBatches
 from lictor.application.clean_turns import ExportedClone
 from lictor.application.harness import HarnessClosure, LocalHarnessFiles
 from lictor.application.head_run import HeadPlace, run_on_head
 from lictor.application.integrity import IntegritySnapshot
 from lictor.application.ports import Executor, ReportReaders, SpecSource, Vcs
 from lictor.application.run_files import (
+    own_tmp_lengths,
+    own_tmp_root,
     prepare_scratch,
     relative_to_project,
     verification_tree,
@@ -48,6 +51,7 @@ from lictor.domain.blind_spots import (
     program_problems,
 )
 from lictor.domain.controls import (
+    ACCEPTANCE_ID,
     CommandControl,
     Control,
     command_controls,
@@ -103,6 +107,7 @@ from lictor.domain.proof_level import (
     warning_lines,
 )
 from lictor.domain.pyramid import doctor_detail, pyramid_of
+from lictor.domain.red_batches import parallel_detail, tmpdir_warning
 from lictor.domain.refactor_scope import NO_CODE, CodePaths, excluded_everything
 from lictor.domain.reports import ApiComparison, ApiReport, InvalidReport, JUnitReport
 from lictor.domain.results import Executed, Judged
@@ -178,6 +183,7 @@ AGENT_COMMANDS = "Órdenes del agente"
 SCENARIOS_UNLOADED = "no comprobado: los escenarios no cargan"
 NO_COMMITS_SKIP = "no comprobado: el repositorio no tiene commits"
 SERVICES = "Servicios"
+PARALLEL_CHECK = "Impostores a la vez"
 
 
 @dataclass(frozen=True)
@@ -371,6 +377,8 @@ class CheckPreconditions:
     services: Sequence[Service] = ()
     service_consumers: Sequence[Consumer] = ()
     interface_impostor: bool = False
+    # How many of the red's impostors' runs go at once (0.38.2): `doctor` tells it above 1.
+    red_batches: RedBatches | None = None
 
     def execute(self, req: PreconditionsRequest) -> PreconditionsReport:
         repository = self.vcs.is_repository()
@@ -386,6 +394,8 @@ class CheckPreconditions:
             checks.append(prompt)
         scratch = self._scratch()
         checks.append(scratch)
+        if (parallel := self._parallel()) is not None:
+            checks.append(parallel)
         environment = self.environment
         if environment is None:
             checks.append(PreconditionCheck("Comandos de verificación", skipped=UNCONFIGURED))
@@ -779,6 +789,26 @@ class CheckPreconditions:
             return PreconditionCheck("Ejecutor"), health.cli_version
         message = f"el ejecutor no está disponible: {health.message or health.auth_status}"
         return PreconditionCheck("Ejecutor", (PreconditionProblem("environment", message),)), None
+
+    def _parallel(self) -> PreconditionCheck | None:
+        """What `acceptance.parallel` gives on this machine, when it is above 1 (0.38.2)."""
+        batches = self.red_batches
+        if batches is None or batches.parallel <= 1:
+            return None
+        needs = {
+            need
+            for consumer in self.service_consumers
+            if consumer.id == ACCEPTANCE_ID
+            for need in consumer.needs
+        }
+        lengths = own_tmp_lengths(self.project_root)
+        detail = parallel_detail(batches.parallel, batches.cpus, len(needs), lengths)
+        if (root := own_tmp_root(self.project_root)) is not None:
+            detail += f", bajo {root}"
+        warning = tmpdir_warning(lengths[0])
+        return PreconditionCheck(
+            PARALLEL_CHECK, detail=detail, warnings=() if warning is None else (warning,)
+        )
 
     def _scratch(self) -> PreconditionCheck:
         try:

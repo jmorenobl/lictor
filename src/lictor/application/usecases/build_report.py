@@ -51,6 +51,7 @@ from lictor.domain.consolidation import (
 from lictor.domain.controls import ACCEPTANCE_ID, Control
 from lictor.domain.declared_conflict import DeclaredConflicts
 from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
     PROBE_CROWDED,
     Crowded,
     DriverMeasures,
@@ -85,6 +86,7 @@ from lictor.domain.progress import (
     cost_text,
     duration_text,
     pending_detail,
+    red_interference_text,
     red_timing_text,
     released_how,
     status_text,
@@ -304,8 +306,10 @@ def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
     attempt = ev.data.get("attempt")
     which = f"{attempt_label(attempt)}, " if attempt is not None else ""
     took = ev.data.get("duration_ms")
+    interference = red_interference_text(ev.data)
+    warned = "" if interference is None else f"\n  - ⚠ {interference}."
     info["red_checks"].append(
-        (f"- {which}{outcome}: {timing}", took if isinstance(took, int) else 0)
+        (f"- {which}{outcome}: {timing}{warned}", took if isinstance(took, int) else 0)
     )
 
 
@@ -478,6 +482,13 @@ def _answer_lines(answer: object) -> list[str]:
     longest = max((len(run) for run in re.findall(r"`+", answer)), default=0)
     fence = "  " + "`" * max(4, longest + 1)
     return ["  Lo que respondió el agente, sin que Lictor lo lea:", fence, *body, fence]
+
+
+def _on_probe_batches(ev: Event, info: dict[str, Any]) -> None:
+    """An interference the probe at the end saw goes beside the red checks' (0.38.2)."""
+    interference = red_interference_text(ev.data)
+    if interference is not None:
+        info["red_checks"].append((f"- prueba del final: ⚠ {interference}.", 0))
 
 
 def _red_check_lines(info: dict[str, Any]) -> list[str]:
@@ -1747,6 +1758,7 @@ class BuildReport:
             SCENARIO_ASSERTED: self._on_scenario_asserted,
             ASSERTION_DECIDED: self._on_assertion_decided,
             PROBE_CROWDED: self._on_probe_crowded,
+            PROBE_BATCHES: _on_probe_batches,
             RUN_VERIFIED: self._on_run_verified,
         }
         handler = handlers.get(ev.type)

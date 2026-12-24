@@ -122,6 +122,40 @@ def test_bootstrap_hands_the_acceptance_failure_codes_to_the_graph(tmp_path: Pat
     assert runtime.graph_context.acceptance_failure_exit_codes == [1, 2]
 
 
+def test_the_red_check_and_the_probe_share_one_measure_of_parallel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`acceptance.parallel` reaches both through one `RedBatches` (0.38.2, C1): an interference
+    the red check saw keeps the probe at the end of the run in serial."""
+    config = {
+        "profile": "python-uv@0.5",
+        "backend": {"kind": "fake", "model": {"driver": "claude-sonnet-4-5-20250929"}},
+        "paths": {"writable": ["src/"], "driver": ["tests/"], "protected": ["lictor.json"]},
+        "acceptance": {"run": "suite {out}", "parallel": 4},
+    }
+    (tmp_path / "lictor.json").write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr("lictor.bootstrap.process_cpus", lambda: 2)
+
+    context = bootstrap_runtime(tmp_path).graph_context
+    red = context.check_red.interface.batches
+    probe = context.assert_scenarios.interface.batches
+
+    assert probe is red
+    assert (red.parallel, red.cpus) == (4, 2)
+    assert probe.workers(3, control=True) == 2  # no more than the CPUs
+    red.interference()
+    assert probe.workers(3, control=True) == 1
+
+
+def test_without_parallel_both_run_one_at_a_time(tmp_path: Path) -> None:
+    _fake_project(tmp_path)
+
+    context = bootstrap_runtime(tmp_path).graph_context
+
+    assert context.check_red.interface.batches.parallel == 1
+    assert context.assert_scenarios.interface.batches.workers(3, control=True) == 1
+
+
 def _fake_project(root: Path) -> None:
     config = {
         "profile": "python-uv@0.5",

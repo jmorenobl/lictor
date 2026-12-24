@@ -943,6 +943,7 @@ def test_a_file_that_loaded_before_resolves_the_same_acceptance(tmp_path: Path) 
         "needs": [],
         "budget_s": None,
         "agent_whole": True,
+        "parallel": 1,
     }
 
 

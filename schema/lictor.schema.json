@@ -78,6 +78,14 @@
           "default": true,
           "title": "Agent Whole",
           "type": "boolean"
+        },
+        "parallel": {
+          "default": 1,
+          "description": "Cuántas ejecuciones de la aceptación pueden correr a la vez en las pruebas de los impostores del driver (por defecto 1, una a una). Con más de 1 afirmas que tus tests de aceptación no comparten nada fuera de su clon y su TMPDIR (una base de datos del sistema, un puerto fijo, un fichero en otra ruta, un contenedor con nombre) y que no dependen del tiempo. Lictor nunca usa más que las CPU del proceso, y vuelve a 1 en cuanto ve que las ejecuciones se pisan. Los ports de cada servicio deben nombrar todos los puertos que abre: uno que Lictor no le dio (el 3000 fijo de un servidor de desarrollo) lo comparten las ejecuciones fuera de su clon, y Lictor no lo ve.",
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Parallel",
+          "type": "integer"
         }
       },
       "title": "AcceptanceChange",

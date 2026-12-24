@@ -2,11 +2,12 @@
 
 import json
 import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,6 +17,7 @@ from lictor.adapters.config.models import Profile
 from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.adapters.runner.subprocess_runner import SubprocessRunner
 from lictor.application.ports import AuditSink, Clock, EventLog, Vcs
+from lictor.application.run_files import SHORT_TMP
 from lictor.application.seal import hash_tree
 from lictor.application.verification_env import (
     EnvironmentRunner,
@@ -960,3 +962,79 @@ def test_the_environments_for_doctor_and_check_keep_the_services(tmp_path: Path)
     with environment.throwaway("HEAD", tmp_path / "logs") as aside:
         assert aside.spec.services.host is host
     assert kept.spec.services.declared == (_API,)
+
+
+# 0.38.2: the temporary directory a command sees in serial, which a run's own `TMPDIR` goes back
+# to in failure signatures (D6, P5).
+
+
+def test_without_a_tmpdir_a_command_sees_tmp(tmp_path: Path) -> None:
+    environment, _ = _environment(tmp_path, FakeRunner(), VerificationEnvSpec())
+
+    assert environment.serial_temp_root() == str(SHORT_TMP)
+
+
+def test_an_inherited_or_fixed_tmpdir_is_the_serial_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TMPDIR", "/heredado")
+    inherited, _ = _environment(tmp_path, FakeRunner(), VerificationEnvSpec(inherit=("TMPDIR",)))
+    fixed, _ = _environment(tmp_path, FakeRunner(), VerificationEnvSpec(env={"TMPDIR": "/fijo"}))
+
+    assert inherited.serial_temp_root() == "/heredado"
+    assert fixed.serial_temp_root() == "/fijo"
+
+
+def test_a_tmpdir_in_each_commands_home_stands_for_no_other(tmp_path: Path) -> None:
+    spec = VerificationEnvSpec(env={"TMPDIR": "{home_dir}/tmp"})
+    environment, _ = _environment(tmp_path, FakeRunner(), spec)
+
+    assert environment.serial_temp_root() is None
+
+
+class _Cancels(FakeRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancels: list[object] = []
+
+    def run(self, *args: Any, **kwargs: Any) -> CommandOutput:
+        self.cancels.append(kwargs.get("cancel", "ninguno"))
+        return super().run(*args, **kwargs)
+
+
+def test_a_cancel_reaches_the_runner_only_when_there_is_one(tmp_path: Path) -> None:
+    runner = _Cancels()
+    environment, _ = _environment(tmp_path, runner, VerificationEnvSpec())
+    cancel = threading.Event()
+
+    environment.run(["orden"], tmp_path, 10)
+    environment.run(["orden"], tmp_path, 10, cancel=cancel)
+
+    assert runner.cancels == ["ninguno", cancel]
+
+
+def test_a_runner_over_the_environment_passes_a_cancel_on(tmp_path: Path) -> None:
+    runner = _Cancels()
+    environment, _ = _environment(tmp_path, runner, VerificationEnvSpec())
+    cancel = threading.Event()
+
+    EnvironmentRunner(environment).run(["orden"], tmp_path, 10)
+    EnvironmentRunner(environment).run(["orden"], tmp_path, 10, cancel=cancel)
+
+    assert runner.cancels == ["ninguno", cancel]
+
+
+def test_a_cancel_reaches_a_services_ready_only_when_there_is_one(tmp_path: Path) -> None:
+    """`services()` puts it in the session's plan, and `service_command` gives it to the
+    runner of `ready` (C2): without one, `ready` runs as in 0.38.1."""
+    runner = _Cancels()
+    environment, _ = _environment(tmp_path, runner, _with_services(FakeServiceHost()))
+    plan = [Consumer(ACCEPTANCE_ID, ("api",))]
+    cancel = threading.Event()
+
+    with environment.services(tmp_path, plan, tmp_path / "uno") as gate:
+        gate.before(ACCEPTANCE_ID)
+    with environment.services(tmp_path, plan, tmp_path / "dos", cancel=cancel) as gate:
+        gate.before(ACCEPTANCE_ID)
+
+    assert runner.cancels == ["ninguno", cancel]

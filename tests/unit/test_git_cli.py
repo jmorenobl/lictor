@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -650,6 +651,32 @@ def test_export_tree_has_the_commit_and_nothing_ignored(git_repo: Path, tmp_path
     assert not (dest / ".lictor").exists()
     assert GitCli(dest).get_tree("HEAD") == candidate.tree
     assert cli.get_head_message() == "initial commit"
+
+
+def test_exports_at_once_each_get_their_own_commit(git_repo: Path, tmp_path: Path) -> None:
+    """A batch of the red's runs exports from 8 threads (0.38.2, D10): two revisions at once,
+    and every clone holds the tree of the revision it asked for, never the other's."""
+    cli = GitCli(repo_dir=git_repo)
+    revs = []
+    for text in ("uno\n", "dos\n"):
+        (git_repo / "cual.txt").write_text(text, encoding="utf-8")
+        revs.append(cli.commit_tree(cli.capture(git_repo), text.strip()))
+    base = tmp_path.parent / f"{tmp_path.name}-exports"
+    asked = [revs[index % 2] for index in range(16)]
+
+    # Two instances over the one repository: the lock must be the module's, not an instance's.
+    instances = (cli, GitCli(repo_dir=git_repo))
+
+    def export(index: int) -> Path:
+        dest = base / str(index)
+        instances[index % 2].export_tree(asked[index].sha, dest)
+        return dest
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        clones = list(pool.map(export, range(16)))
+
+    for rev, clone in zip(asked, clones, strict=True):
+        assert GitCli(clone).get_tree("HEAD") == rev.tree
 
 
 def test_export_tree_ignores_the_hooks_of_the_template(git_repo: Path, tmp_path: Path) -> None:

@@ -30,6 +30,7 @@ from lictor.domain.model import (
     statements_from_text,
     statements_text,
 )
+from lictor.domain.red_batches import PhaseBatch, batch_record
 from lictor.domain.stub_proof import (
     Caught,
     StubOutcome,
@@ -363,6 +364,9 @@ def _crowded_from(raw: object) -> tuple[Crowded, ...]:
 _CROWDED: Final = ("run", "told", "ran")
 # The probe at the end of a run that ran more than the tests it was told to (0.36.0).
 PROBE_CROWDED: Final = "lictor.assertion.crowded.v1"
+# The batches of the probe at the end of a run, as `driver.measured` keeps a red check's
+# (0.38.2): an interference it saw turns `acceptance.parallel` off, and is told.
+PROBE_BATCHES: Final = "lictor.assertion.batches.v1"
 
 
 def crowded_record(crowded: Sequence[Crowded]) -> list[dict[str, object]]:
@@ -614,12 +618,23 @@ def last_red_ms(runs: Sequence[tuple[str, int]]) -> int | None:
     return next((took for phase, took in reversed(runs) if phase == "red"), None)
 
 
-def red_check_timing(runs: Sequence[tuple[str, int]], duration_ms: int) -> dict[str, object]:
-    """Record how long a red check took, whole and by phase, with how many runs each had (F52)."""
-    phases: dict[str, dict[str, int]] = {}
+def red_check_timing(
+    runs: Sequence[tuple[str, int]], duration_ms: int, batches: Sequence[PhaseBatch] = ()
+) -> dict[str, object]:
+    """Record how long a red check took, whole and by phase, with how many runs each had (F52).
+
+    A phase that ran in a batch (0.38.2) says too how many went at once, the control and the
+    repetitions it added, the runs past its cut, whether they interfered, and its clock: the runs
+    are those serial would have made, whatever ran beside them. Without a batch, as before.
+    """
+    counted: dict[str, tuple[int, int]] = {}
     for phase, took in runs:
-        entry = phases.setdefault(phase, {"runs": 0, "duration_ms": 0})
-        entry["runs"] += 1
-        entry["duration_ms"] += took
-    ordered = {phase: phases[phase] for phase in RED_PHASES if phase in phases}
+        times, total = counted.get(phase, (0, 0))
+        counted[phase] = (times + 1, total + took)
+    batched = batch_record(batches)
+    ordered: dict[str, dict[str, object]] = {}
+    for phase in RED_PHASES:
+        if phase in counted or phase in batched:
+            times, total = counted.get(phase, (0, 0))
+            ordered[phase] = {"runs": times, "duration_ms": total, **batched.get(phase, {})}
     return {"duration_ms": duration_ms, "phases": ordered}

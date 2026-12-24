@@ -1,5 +1,6 @@
 """In-memory fake implementation of CommandRunner for unit and integration testing."""
 
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -40,8 +41,11 @@ class FakeRunner(InputCommandRunner):
         timeout_s: int | None = None,
         env: Mapping[str, str] | None = None,
         stdin: str | None = None,
+        *,
+        cancel: threading.Event | None = None,
     ) -> CommandOutput:
-        """Record the call and return a canned or queued response."""
+        """Record the call and return a canned or queued response: with no process to kill, it
+        ignores `cancel`."""
         self.calls.append(
             {
                 "cmd": list(cmd),

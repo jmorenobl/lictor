@@ -1285,12 +1285,15 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
     # a green proves: whoever sees a cut call in a pause raises its role's and resumes; the
     # journal keeps each call's limit, so the report stays exact. Nor does the suite's budget
     # (0.38.0): it never changes what a green proves, and whoever sees it warned mid-run adjusts
-    # it and resumes. Nor does what a control `executes` (0.38.2): it changes no command and no
-    # verdict, only facts that are told; what reaches an agent of it (`ci_only_rule`) is the
-    # start's and lives in the state, and a command declared without a JUnit vouches for nothing
-    # (`unexecuted`), so a change mid-run can only move a file between told classes or judge what
-    # wasn't judged, never silence it. Nor does whether `driver` is written rather than left to
-    # its default (0.38.2): only `doctor` reads it; the value it resolves to is in the control.
+    # it and resumes. Nor does `acceptance.parallel` (0.38.2): if the person's word is true it
+    # changes no proof, and whoever sees the runs step on each other must be able to go back to 1
+    # and resume; what was used stays in `driver.measured`. Nor does what a control `executes`
+    # (0.38.2): it changes no command and no verdict, only facts that are told; what reaches an
+    # agent of it (`ci_only_rule`) is the start's and lives in the state, and a command declared
+    # without a JUnit vouches for nothing (`unexecuted`), so a change mid-run can only move a file
+    # between told classes or judge what wasn't judged, never silence it. Nor does whether
+    # `driver` is written rather than left to its default (0.38.2): only `doctor` reads it; the
+    # value it resolves to is in the control.
     # `assertion` is the exception: it does change what an asserted green means (0.38.2). It
     # stays out because it is never read from the tree a resume compares, only from the commit the
     # run started from, which can't change under the run; inside, it would also change every
@@ -1304,7 +1307,7 @@ def fingerprint_payload(config: LictorConfig, defences: Defences) -> dict[str, o
             "retention": True,
             "blind_spots": True,
             "limits": {"budget"},
-            "acceptance": {"agent_select", "agent_whole", "budget_s"},
+            "acceptance": {"agent_select", "agent_whole", "budget_s", "parallel"},
             "controls": {"__all__": {"budget_s", "executes"}},
         },
     )

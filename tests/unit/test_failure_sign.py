@@ -196,3 +196,97 @@ def test_same_under_every_constant_with_no_run_is_none_and_sorted_otherwise() ->
     assert same_under_every_constant({"IVA-001": "a"}, []) == ()
     red = {"IVA-002": "b", "IVA-001": "a"}
     assert same_under_every_constant(red, [dict(red)]) == ("IVA-001", "IVA-002")
+
+
+# --- a run's own TMPDIR (0.38.2, D6) -------------------------------------------------------------
+
+SCRATCH = "/raiz/lictor-0123456789ab"
+OWN = f"{SCRATCH}/t-k2j3h4g5"
+MAC_OWN = "/var/folders/xy/T/lictor-0123456789ab/t-k2j3h4g5"
+MAC_SERIAL = "/var/folders/xy/T"
+MOVED = ((OWN, "/raiz"), (OWN, "/raiz"))
+MAC_MOVED = ((MAC_OWN, MAC_SERIAL), (f"/private{MAC_OWN}", f"/private{MAC_SERIAL}"))
+
+
+def test_the_same_failure_in_serial_and_with_its_own_tmpdir_signs_the_same() -> None:
+    serial = _case("FileNotFoundError: /raiz/pytest-of-u/pytest-12/test_x0/f.json")
+    batched = _case(f"FileNotFoundError: {OWN}/pytest-of-u/pytest-3/test_x0/f.json")
+
+    assert failure_sign(batched, [ATTEMPT_ROOT], [SCRATCH], MOVED) == failure_sign(
+        serial, [RED_ROOT], [SCRATCH]
+    )
+
+
+@pytest.mark.parametrize(
+    "own", [pytest.param(MAC_OWN, id="as-made"), pytest.param(f"/private{MAC_OWN}", id="resolved")]
+)
+def test_either_form_of_the_path_goes_back_to_its_own_serial_root(own: str) -> None:
+    serial = _case(f"falta {MAC_SERIAL}/datos.json")
+    batched = _case(f"falta {own}/datos.json")
+    resolved_serial = _case(f"falta /private{MAC_SERIAL}/datos.json")
+
+    signed = failure_sign(batched, [ATTEMPT_ROOT], [], MAC_MOVED)
+
+    assert signed in (failure_sign(serial, [RED_ROOT]), failure_sign(resolved_serial, [RED_ROOT]))
+    assert normalized_message(f"falta {own}/datos.json", [], [], MAC_MOVED).endswith("T/datos.json")
+
+
+def test_without_pairs_the_signature_is_the_one_before() -> None:
+    case = _case(f"assert 0 == 121 en {RED_ROOT}/src/iva.py")
+
+    assert failure_sign(case, [RED_ROOT], [SCRATCH], ()) == failure_sign(
+        case, [RED_ROOT], [SCRATCH]
+    )
+
+
+def test_a_pair_only_replaces_a_whole_path() -> None:
+    message = f"en {OWN}x/f y en {OWN}/f"
+
+    assert normalized_message(message, [], [], ((OWN, "/raiz"),)) == f"en {OWN}x/f y en /raiz/f"
+
+
+def test_the_own_tmpdir_goes_back_before_the_scratch_root_takes_it() -> None:
+    """Without the pair the scratch root would make it `<temporal>`, which serial never says."""
+    message = f"en {OWN}/pytest-of-u/x"
+
+    assert normalized_message(message, [], [SCRATCH]) == "en <temporal>/pytest-of-u/x"
+    assert normalized_message(message, [], [SCRATCH], MOVED) == "en /raiz/pytest-of-u/x"
+
+
+def test_the_longest_pair_goes_first() -> None:
+    inner = f"{OWN}/sub"
+    message = f"en {inner}/f"
+
+    moved = ((OWN, "/raiz"), (inner, "/otra"))
+
+    assert normalized_message(message, [], [], moved) == "en /otra/f"
+
+
+def test_a_bare_slash_is_no_pair() -> None:
+    assert normalized_message("en /a/b", [], [], (("/", "/x"),)) == "en /a/b"
+
+
+def test_two_different_failures_never_join_by_their_tmpdir() -> None:
+    one = _case(f"falta {OWN}/a.json")
+    other = _case(f"falta {OWN}/b.json")
+
+    assert failure_sign(one, [], [], MOVED) != failure_sign(other, [], [], MOVED)
+
+
+def test_the_longest_own_tmpdir_goes_back_first_whatever_the_order() -> None:
+    """The resolved path holds the other one inside it: taken first, the shorter would leave
+    `/private` in front of its root."""
+    moved = [("/raiz/t-1", "/A"), ("/private/raiz/t-1", "/B")]
+
+    assert normalized_message("en /private/raiz/t-1/x", (), moved=moved) == "en /B/x"
+    assert normalized_message("en /raiz/t-1/x", (), moved=moved) == "en /A/x"
+
+
+def test_an_own_tmpdir_and_its_root_with_a_last_slash_go_back_whole() -> None:
+    moved = [("/raiz/t-X/", "/SX/")]
+
+    assert normalized_message("en /raiz/t-X/f", (), moved=moved) == "en /SX/f"
+
+
+def test_an_own_tmpdir_of_letters_alone_goes_back_too() -> None:
+    assert normalized_message("en XX/f", (), moved=[("XX", "/S")]) == "en /S/f"

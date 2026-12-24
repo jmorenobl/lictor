@@ -380,6 +380,17 @@ ejecutar, y el run lo salta.
      `report.md`, y menor que `timeout_s`. Un run nunca falla por él: lo avisa y lo cuenta;
      `lictor check` con el hito cerrado falla tras dos ejecuciones por encima. «Pirámide de tests»
      de `report.md` dice cuántos tests y segundos tiene cada capa y cuáles cuestan más.
+   - **Impostores a la vez** (`acceptance.parallel`, 1 por defecto, hasta 16), si la aceptación
+     tarda y la máquina tiene CPU de sobra: las ejecuciones de los impostores de cada fase van a la
+     vez, cada una en su clon y con su `TMPDIR`; si no comparten nada más, el veredicto es el de
+     una a una. Déjalo en 1 si la aceptación usa algo fuera de su clon (una base de datos por nombre, un puerto que elige el
+     test, ficheros del home) o depende del tiempo: dos ejecuciones podrían pisarse. Con más de 1,
+     los `ports` de cada servicio deben nombrar todos los puertos que abre: uno que Lictor no le
+     dio (el 3000 fijo de un servidor de desarrollo) lo comparten las ejecuciones fuera de su
+     clon, y Lictor no lo ve. Lictor ve lo que deja rastro (una ejecución que no dice nada, un
+     control que no acaba como debía), y entonces avisa con ⚠ y sigue una a una; lo que no deja rastro puede dar por probado un test
+     que no lo está. Un servicio que necesita la aceptación debe declarar `ports`.
+     `lictor doctor` dice cuántas van a la vez en «Impostores a la vez».
 2. Pide a la persona que haga el commit: el run parte del último commit, y lo que no esté
    confirmado no entra. Conviene commitear también `.claude/skills/lictor/`: el esbozo lo comparte
    el equipo y el agente de Lictor no lo carga.

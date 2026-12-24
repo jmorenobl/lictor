@@ -485,6 +485,8 @@ class CommandOutput:
     timed_out: bool = False  # killed for running out of time; the returncode says nothing then
     started: bool = True  # False when the command couldn't even start, e.g. it wasn't found
     errno: int | None = None  # the system's error when it couldn't start (E2BIG, ENOENT...)
+    # Killed because its batch was given up elsewhere (0.38.2): it says nothing of what it ran.
+    abandoned: bool = False
 
 
 # Properties a profile's runner may attach to each test case. Lictor names them, not the tool.

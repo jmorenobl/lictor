@@ -1,6 +1,7 @@
 """Composition root for Lictor runtime and dependency injection."""
 
 import json
+import os
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -49,6 +50,7 @@ from lictor.adapters.store.clock import SystemClock
 from lictor.adapters.store.jsonl_eventlog import JsonlEventLog
 from lictor.adapters.vcs.git_cli import GitCli
 from lictor.application.api_baseline import ApiBaseline, api_control
+from lictor.application.batches import RedBatches
 from lictor.application.control_reports import measuring_without
 from lictor.application.events import ObservedEventLog
 from lictor.application.harness import HarnessClosure, LocalHarness
@@ -452,6 +454,14 @@ def _configured_executor(
     raise ConfigError(f"Tipo de backend no soportado: '{config.backend.kind}'")
 
 
+def process_cpus() -> int:
+    """The CPUs this process may use, where the system says (`sched_getaffinity`), or the
+    machine's elsewhere (macOS). A cgroup's quota isn't seen: `doctor` says the number used."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0)) or 1
+    return os.cpu_count() or 1
+
+
 def with_harness_roots(defences: Defences, roots: Sequence[str]) -> Defences:
     """The profile's defences with the backend's harness roots among its `forbidden_paths`.
 
@@ -562,12 +572,16 @@ def bootstrap_runtime(
     )
 
     spec_history = SpecHistory(vcs, spec_source)
+    # The only source of how many of the red's runs go at once (0.38.2, C1): one object for the
+    # red check and the probe at the end, so an interference one sees keeps both in serial.
+    red_batches = RedBatches(active_config.acceptance.parallel, process_cpus())
     check_red_uc = CheckRed(
         environment=environment,
         readers=readers,
         vcs=vcs,
         history=spec_history,
         audit=audit_sink,
+        batches=red_batches,
     )
 
     implement_uc = ImplementScenario(
@@ -685,6 +699,7 @@ def bootstrap_runtime(
         driver_exempt_paths=defences.driver_exempt_paths,
         services=defences.verification.services.declared,
         service_consumers=consumers_of(controls, active_config.acceptance.needs),
+        red_batches=red_batches,
         interface_impostor=defences.interface_impostor is not None,
     )
 
@@ -741,6 +756,7 @@ def bootstrap_runtime(
             readers,
             audit_sink,
             _assertion_acceptance(resolved_root, active_config, defences, attempt_controls),
+            batches=red_batches,
         ),
         profile_name=active_config.profile,
         result=_result_branch(vcs, resolved_root),

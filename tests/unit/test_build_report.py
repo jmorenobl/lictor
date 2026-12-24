@@ -252,6 +252,42 @@ def test_report_says_how_long_each_red_check_took(tmp_path: Path) -> None:
     assert "- sellado: rojo en 12 s: aceptación 9 s" in report
 
 
+def test_report_tells_an_interference_of_the_probe_at_the_end(tmp_path: Path) -> None:
+    hit = {"runs": 3, "duration_ms": 1, "workers": 3, "interfered": True}
+    calm = {**hit, "interfered": False}
+    events = [
+        _event("lictor.run.started.v1", {}),
+        _event("lictor.assertion.batches.v1", {"step": "a/001", "phases": {"stubs": hit}}),
+        _event("lictor.assertion.batches.v1", {"step": "a/002", "phases": {"interface": hit}}),
+        _event("lictor.assertion.batches.v1", {"step": "a/003", "phases": {"stubs": calm}}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert report.count("- prueba del final: ⚠ las ejecuciones de los impostores") == 2
+    assert "se pisaron (stubs)" in report
+    assert "se pisaron (interfaz)" in report
+
+
+def test_report_warns_of_the_runs_that_stepped_on_each_other(tmp_path: Path) -> None:
+    """0.38.2: how many runs went at once, and an interference with the service it names."""
+    interface = {"runs": 3, "duration_ms": 6_000, "workers": 3, "interfered": True}
+    timing = {"duration_ms": 12_000, "phases": {"interface": {**interface, "service_down": "db"}}}
+    events = [
+        _event("lictor.run.started.v1", {}),
+        _event("lictor.driver.sealed.v1", {"commit": "abc", **timing}),
+    ]
+
+    report = _report(tmp_path, events)
+
+    assert "- sellado: rojo en 12 s: interfaz 6 s en 3 ejecuciones, 3 a la vez\n" in report
+    assert (
+        "  - ⚠ las ejecuciones de los impostores a la vez se pisaron (interfaz); el servicio 'db' "
+        "no arrancó en una de ellas: se repitieron una a una, y el resto de la invocación va en "
+        "serie." in report
+    )
+
+
 def test_a_report_without_timed_red_checks_says_so(tmp_path: Path) -> None:
     report = _report(tmp_path, [_event("lictor.driver.sealed.v1", {"commit": "abc"})])
 

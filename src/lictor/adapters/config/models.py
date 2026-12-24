@@ -42,6 +42,7 @@ from lictor.domain.hints import (
     scoped_too_long_message,
 )
 from lictor.domain.model import AGENT_ROLES, EFFORTS, Effort, ModelChoice, RoleModels, TurnLimits
+from lictor.domain.red_batches import parallel_problem
 from lictor.domain.rules import carved_out
 from lictor.domain.services import SERVICE_NAME, Service, service_problems
 from lictor.domain.sources import Root, Sources
@@ -315,10 +316,33 @@ def agent_whole_message() -> str:
     )
 
 
+def parallel_message() -> str:
+    """Why a profile can't declare `acceptance.parallel`: what the acceptance's runs share is a
+    fact of the project's tests, never of a profile (0.38.2)."""
+    return (
+        "Un perfil no puede declarar acceptance.parallel: si las ejecuciones de la aceptación no "
+        "comparten nada fuera de su clon lo saben los tests del proyecto, y lo afirma la persona "
+        "en su lictor.json."
+    )
+
+
+PARALLEL_DESCRIPTION = (
+    "Cuántas ejecuciones de la aceptación pueden correr a la vez en las pruebas de los impostores "
+    "del driver (por defecto 1, una a una). Con más de 1 afirmas que tus tests de aceptación no "
+    "comparten nada fuera de su clon y su TMPDIR (una base de datos del sistema, un puerto fijo, "
+    "un fichero en otra ruta, un contenedor con nombre) y que no dependen del tiempo. Lictor "
+    "nunca usa más que las CPU del proceso, y vuelve a 1 en cuanto ve que las ejecuciones se "
+    "pisan. Los ports de cada servicio deben nombrar todos los puertos que abre: uno que Lictor "
+    "no le dio (el 3000 fijo de un servidor de desarrollo) lo comparten las ejecuciones fuera de "
+    "su clon, y Lictor no lo ve."
+)
+
+
 # The fields of the acceptance only the person writes, each with why a profile can't: the profile
 # refuses them, and its dump never brings them to a project, which would look written (0.38.0).
 PERSON_ONLY_ACCEPTANCE: Final[Mapping[str, Callable[[], str]]] = {
     "agent_whole": agent_whole_message,
+    "parallel": parallel_message,
 }
 
 
@@ -462,12 +486,16 @@ def _check_services(
 ) -> None:
     """What the services and what needs them can't say, all at once (`service_problems`)."""
     commands = [] if acceptance is None else [acceptance.run, acceptance.agent_select or ""]
+    declared = [service.domain() for service in services]
     problems = service_problems(
-        [service.domain() for service in services],
+        declared,
         [domain_control(control) for control in controls],
         commands,
         acceptance.needs if acceptance is not None else (),
     )
+    if acceptance is not None:
+        shared = parallel_problem(acceptance.parallel, acceptance.needs, declared)
+        problems.extend([shared] if shared else [])
     if problems:
         raise ValueError("\n".join(problems))
 
@@ -516,6 +544,10 @@ class AcceptanceChange(BaseModel):
     # it out of its commands and its tools, only when it has an order for its scenario: the
     # verification runs it anyway. Only the person writes it, never a profile.
     agent_whole: bool = True
+    # How many runs of the acceptance the red check's impostors may run at once (0.38.2): the
+    # person's word that its acceptance tests share nothing outside their clone and their
+    # `TMPDIR`. Only the person writes it, never a profile; out of the fingerprint.
+    parallel: int = Field(default=1, ge=1, le=16, description=PARALLEL_DESCRIPTION)
 
     @model_validator(mode="after")
     def _validate_agent_select(self) -> Self:
@@ -586,6 +618,7 @@ class ProfileAcceptance(AcceptanceConfig):
     needs_plugins: dict[str, str] = Field(default_factory=dict)
     # Never written by a profile, and never dumped: a profile's acceptance always lets it.
     agent_whole: bool = Field(default=True, exclude=True)
+    parallel: int = Field(default=1, exclude=True)
 
     @model_validator(mode="before")
     @classmethod

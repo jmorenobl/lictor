@@ -46,6 +46,7 @@ from lictor.domain.declared_conflict import (
     sealed_line,
 )
 from lictor.domain.driver_measures import (
+    PROBE_BATCHES,
     PROBE_CROWDED,
     crowded_from_record,
     crowded_text,
@@ -186,9 +187,46 @@ def red_timing_text(data: Mapping[str, object]) -> str | None:
             if not isinstance(runs, int) or not isinstance(took, int):
                 continue
             times = "" if runs == 1 else f" en {runs} ejecuciones"
-            parts.append(f"{label} {duration_text(took)}{times}")
+            parts.append(f"{label} {duration_text(took)}{times}{_batch_text(entry)}")
     detail = f": {'; '.join(parts)}" if parts else ""
     return f"rojo en {duration_text(total)}{detail}"
+
+
+def _batch_text(entry: Mapping[str, object]) -> str:
+    """How many of a phase's runs went at once, and how many ran again alone (0.38.2)."""
+    workers, repeated = entry.get("workers"), entry.get("repeated")
+    if not isinstance(workers, int) or workers <= 1:
+        return ""
+    again = f", {repeated} repetidas solas" if isinstance(repeated, int) and repeated else ""
+    return f", {workers} a la vez{again}"
+
+
+def red_interference_text(data: Mapping[str, object]) -> str | None:
+    """The phases whose runs side by side stepped on each other, from a red check's event: they
+    ran again one at a time, and so does the rest of the invocation (0.38.2). A service that
+    didn't start in one of them is named: it may be the cause (P1). None if nothing interfered."""
+    phases = data.get("phases")
+    if not isinstance(phases, Mapping):
+        return None
+    hit = [
+        (label, entry)
+        for phase, label in _RED_PHASE_TEXT.items()
+        if isinstance(entry := phases.get(phase), Mapping) and entry.get("interfered") is True
+    ]
+    if not hit:
+        return None
+    labels = ", ".join(label for label, _ in hit)
+    down = [str(entry["service_down"]) for _, entry in hit if entry.get("service_down")]
+    cause = "".join(f"; el servicio '{name}' no arrancó en una de ellas" for name in down)
+    return (
+        f"las ejecuciones de los impostores a la vez se pisaron ({labels}){cause}: se repitieron "
+        "una a una, y el resto de la invocación va en serie"
+    )
+
+
+def _interference_lines(data: Mapping[str, object]) -> list[str]:
+    interference = red_interference_text(data)
+    return [] if interference is None else [f"⚠ {interference}."]
 
 
 def duration_text(ms: int) -> str:
@@ -495,6 +533,7 @@ class RunProgress:
             VERIFY_FINISHED: self._verify_finished,
             "lictor.driver.measured.v1": self._driver_measured,
             PROBE_CROWDED: self._probe_crowded,
+            PROBE_BATCHES: self._probe_batches,
             "lictor.driver.rejected.v1": self._driver_rejected,
             "lictor.driver.sealed.v1": self._driver_sealed,
             "lictor.scenario.reopened.v1": lambda event: [
@@ -665,6 +704,12 @@ class RunProgress:
         return [f"⚠ prueba del final: {told}"] if told else []
 
     @staticmethod
+    def _probe_batches(event: Event) -> list[str]:
+        """An interference among the runs side by side of the probe at the end (0.38.2)."""
+        told = red_interference_text(event.data)
+        return [f"⚠ prueba del final: {told}."] if told else []
+
+    @staticmethod
     def _driver_planned(event: Event) -> list[str]:
         """HEAD's driver judged first, with no agent call (attempt 0, 0.36.0); nothing else."""
         if not event.data.get("head_first"):
@@ -684,7 +729,8 @@ class RunProgress:
         attempt, reason = event.data.get("attempt"), event.data.get("reason")
         timing = red_timing_text(event.data)
         took = f"; {timing}" if timing else ""
-        return [f"driver: {attempt_name(attempt)} se rechazó ({reason}{took})."]
+        lines = [f"driver: {attempt_name(attempt)} se rechazó ({reason}{took})."]
+        return [*lines, *_interference_lines(event.data)]
 
     def _driver_sealed(self, event: Event) -> list[str]:
         spend = self.spend(DRIVER_OWNER)
@@ -692,6 +738,7 @@ class RunProgress:
         took = f", {timing}" if timing else ""
         what = "el de HEAD, sellado" if event.data.get("attempt") == HEAD_ATTEMPT else "sellado"
         lines = [f"driver: {what} ({calls_text(spend.calls)}, {cost_text(spend.cost_usd)}{took})."]
+        lines += _interference_lines(event.data)
         self.to_assert = _strings(event.data.get("to_assert"))
         if self.to_assert:
             lines.append(f"⚠ {to_assert_line(self.to_assert)}")
