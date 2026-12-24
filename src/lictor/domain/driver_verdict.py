@@ -236,9 +236,9 @@ _INTERFACE_RESULT_TEXT: Final[Mapping[str, str]] = {
         "lanza procesos"
     ),
     "pasa_con_otro_valor": (
-        "con otro valor en lugar de cada valor de su escenario, su test sigue pasando: nada de lo "
-        "que Lictor cambió lo hace fallar. Puede ser una negación o una entrada, o un test que no "
-        "compara nada. Léelo"
+        "con otro valor en lugar de alguno de los de su escenario, su test sigue pasando, y "
+        "ninguno lo caza una aserción de su Entonces. Puede ser una negación o una entrada, o un "
+        "test que no compara nada. Léelo"
     ),
 }
 

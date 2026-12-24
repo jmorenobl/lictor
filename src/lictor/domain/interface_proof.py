@@ -16,9 +16,9 @@ test the interface can't prove that reads every value goes to the person (`solo_
 
 A test that calls nothing from its When nor its Then and opens a connection or launches a process
 there goes to the person too (`fuera_del_proceso`, ADR-0031): no retry shows more. The Gherkin says
-whether it compares anything; one that passes with every value it could change is
-`pasa_con_otro_valor`, which a person reads before asserting it, and never refuses the test: a
-negation or an input survives too.
+whether it compares anything; one that goes on passing with some value changed, and that no
+assertion of a Then catches with any, is `pasa_con_otro_valor`, which a person reads before
+asserting it, and never refuses the test: a negation or an input survives too.
 """
 
 from collections.abc import Mapping, Sequence
@@ -261,7 +261,7 @@ def _weighed_outside(proof: InterfaceProof, facts: GherkinFacts) -> InterfacePro
         return replace(seen, detail=CAUGHT_VALUE)
     if facts.survived:
         return replace(seen, outcome="pasa_con_otro_valor", detail="")
-    return replace(seen, detail=NO_VALUE)
+    return seen
 
 
 def _weighed_by_statements(proof: InterfaceProof, facts: GherkinFacts) -> InterfaceProof | None:
@@ -626,8 +626,9 @@ def _seen_outside(proof: InterfaceProof) -> str:
         )
     if proof.detail == NO_VALUE:
         return (
-            "pasa. El escenario no da ningún valor que Lictor pueda cambiar, o al cambiarlos falla "
-            "sin una aserción: nada dice qué compara. Léelo."
+            "pasa. El escenario no da ningún valor que Lictor pueda cambiar, o con otro valor su "
+            "test ni sigue pasando ni lo caza una aserción de su Entonces: nada dice qué compara. "
+            "Léelo."
         )
     told = ["pasa."]
     if values.caught is not None:
@@ -637,7 +638,10 @@ def _seen_outside(proof: InterfaceProof) -> str:
     if values.survived is not None:
         told.append(_sentence(survivors_text(values.survived)))
     if values.failed is not None:
-        failed = f"{other_value(values.failed)} falla, pero no por una aserción de su Entonces"
+        failed = (
+            f"{other_value(values.failed)} no sigue pasando, y tampoco lo caza una aserción de su "
+            "Entonces: falla de otro modo, o esa ejecución no dijo nada"
+        )
         told.append(_sentence(failed))
     return " ".join([*told, *(["Léelo."] if values.caught is None else [])])
 

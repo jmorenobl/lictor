@@ -260,10 +260,10 @@ sealed driver are unchanged: neither runs these impostors.
 ## Amendment for 0.39.0 (2026-12-24): outside the process a value describes, and never rejects
 
 The Gherkin's impostor also runs for `fuera_del_proceso` ([ADR-0031](ADR-0031-external-services.md)).
-What a value reaches is read from the calls the interface saw, and a test that leaves the process
-has none: no value can be told to be an input. So one that survives doesn't reject it, as it doesn't
-reject `a_traves` or `sin_alterar`, and for the same reason. A value the scenario gives and the test
-never reads still does (`ignora_el_valor`).
+What a value reaches is read from the calls the interface saw, and a test that only opens
+connections or launches processes has none: no value can be told to be an input. So one that
+survives doesn't reject it, as it doesn't reject `a_traves` or `sin_alterar`, and for the same
+reason. A value the scenario gives and the test never reads still does (`ignora_el_valor`).
 
 The control now tells the text of each value it can change (`lictor.gherkin.shown`, one per number of
 `alterable`, cut as every value shown), so that a person reads which ones the test passes without.

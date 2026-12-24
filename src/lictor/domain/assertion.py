@@ -100,7 +100,8 @@ _WHY: Final[Mapping[str, str]] = {
     AMBIGUOUS: "su test no se puede atribuir a un solo escenario",
 }
 # What only an answer at a terminal asserts, whatever the run's commit delegated (0.39.0): the test
-# passes with other values of its scenario, and whether it compares anything takes reading it.
+# goes on passing with some value of its scenario changed, and no assertion of a Then catches it
+# with any; whether it compares anything takes reading it.
 TERMINAL_ONLY: Final = frozenset({interface_final("pasa_con_otro_valor")})
 # The kinds of the tests that call no code from their steps, which the report counts apart (O9).
 UNCALLED: Final = TERMINAL_ONLY | {interface_final("fuera_del_proceso")}
@@ -495,8 +496,8 @@ def unattended_start(raw: object) -> str:
 
 # What a delegation doesn't cover, wherever one is told (0.39.0).
 _BUT_AT_A_TERMINAL: Final = (
-    "salvo el test que sigue pasando con otro valor en lugar de cada valor de su escenario, que "
-    "solo se afirma en un terminal"
+    "salvo el test que sigue pasando con otro valor en lugar de alguno de los de su escenario sin "
+    "que una aserción de su Entonces cace ninguno, que solo se afirma en un terminal"
 )
 
 
@@ -616,8 +617,9 @@ def not_unattended(sid: str) -> str:
     """Why an answer without a terminal doesn't assert one, wherever a delegation allows the
     rest (0.39.0)."""
     return (
-        f"{sid} no se afirma sin terminal: con otro valor en lugar de cada valor de su escenario "
-        "su test sigue pasando, y eso lo lee una persona."
+        f"{sid} no se afirma sin terminal: con otro valor en lugar de alguno de los de su "
+        "escenario su test sigue pasando y ninguno lo caza una aserción de su Entonces, y eso lo "
+        "lee una persona."
     )
 
 

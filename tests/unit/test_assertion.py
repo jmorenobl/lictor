@@ -923,8 +923,9 @@ def test_the_start_that_allows_is_read_from_run_started_and_told() -> None:
     assert unattended_line(START) == (
         "Este run salió de `abcdef123456`, cuyo `lictor.json` permite afirmar sin terminal: lo "
         "que Lictor no pueda probar puede afirmarse sin que nadie responda a una pregunta, salvo "
-        "el test que sigue pasando con otro valor en lugar de cada valor de su escenario, que solo "
-        "se afirma en un terminal; esos verdes quedan marcados «afirmados sin terminal»."
+        "el test que sigue pasando con otro valor en lugar de alguno de los de su escenario sin "
+        "que una aserción de su Entonces cace ninguno, que solo se afirma en un terminal; esos "
+        "verdes quedan marcados «afirmados sin terminal»."
     )
 
 
@@ -936,7 +937,8 @@ def test_doctor_tells_a_delegation_only_when_one_says_so() -> None:
     at_head = unattended_check(at_head=True, in_tree=False) or ""
     assert at_head == (
         "`lictor.json` de HEAD permite afirmar sin terminal, salvo el test que sigue pasando con "
-        "otro valor en lugar de cada valor de su escenario, que solo se afirma en un terminal; "
+        "otro valor en lugar de alguno de los de su escenario sin que una aserción de su Entonces "
+        "cace ninguno, que solo se afirma en un terminal; "
         "esos verdes quedan marcados «afirmados sin terminal»."
     )
     only_tree = unattended_check(at_head=False, in_tree=True) or ""
@@ -1033,9 +1035,9 @@ def test_the_journals_unattended_decision_on_such_a_test_is_none() -> None:
 def test_what_a_person_reads_first_of_such_a_test_is_the_fact_against_it() -> None:
     found = ProbedTest("INS-005", "unproved", OTHER_VALUE, "test_ins")
     fact = (
-        "on otro valor en lugar de cada valor de su escenario, su test sigue pasando: nada de lo "
-        "que Lictor cambió lo hace fallar. Puede ser una negación o una entrada, o un test que no "
-        "compara nada. Léelo. Aun así"
+        "on otro valor en lugar de alguno de los de su escenario, su test sigue pasando, y "
+        "ninguno lo caza una aserción de su Entonces. Puede ser una negación o una entrada, o un "
+        "test que no compara nada. Léelo. Aun así"
     )
     claim = "que el código de HEAD cumple INS-005 y su test `test_ins` lo comprueba"
 
@@ -1064,8 +1066,9 @@ def test_the_pause_says_which_test_the_option_leaves_only_where_it_asserts() -> 
 
 def test_each_ending_of_a_test_the_option_doesnt_assert_says_what_comes_next() -> None:
     why = (
-        "INS-005 no se afirma sin terminal: con otro valor en lugar de cada valor de su escenario "
-        "su test sigue pasando, y eso lo lee una persona."
+        "INS-005 no se afirma sin terminal: con otro valor en lugar de alguno de los de su "
+        "escenario su test sigue pasando y ninguno lo caza una aserción de su Entonces, y eso lo "
+        "lee una persona."
     )
     assert not_unattended("INS-005") == why
     assert terminal_only_text("INS-005", "paused") == (
@@ -1087,9 +1090,11 @@ def test_the_asserted_whose_test_calls_no_code_are_counted() -> None:
         "INS-003": "interface_final:fuera_del_proceso",
         "OK-001": "interface_final:a_traves",
         "INS-005": OTHER_VALUE,
+        "INS-007": "interface_final:fuera_del_proceso",
     }
 
     assert uncalled_note(kinds) == (
-        "2 (INS-003, INS-005); de ellos, con un test que sigue pasando con otros valores: 1"
+        "3 (INS-003, INS-005, INS-007); de ellos, con un test que sigue pasando con "
+        "otros valores: 1"
     )
     assert uncalled_note({"OK-001": "interface_final:a_traves"}) is None

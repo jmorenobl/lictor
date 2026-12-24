@@ -196,7 +196,7 @@ def test_register_asks_with_what_it_saw_and_records_an_assertion(
 
     assert done.exit_code == 0, done.output
     assert "su test abre conexiones o lanza procesos (se conectó a 127.0.0.1:" in done.stdout
-    assert "- Con otro valor en lugar de cada valor de su escenario" in done.stdout
+    assert "- Con otro valor en lugar de alguno de los de su escenario" in done.stdout
     message = git(root, "log", "-1", "--format=%B")
     assert "Lictor-Asserted-Via: terminal" in message
     assert "Lictor-Proof" not in message

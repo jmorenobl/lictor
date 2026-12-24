@@ -975,7 +975,7 @@ def test_a_terminal_asserts_both_after_reading_the_fact_first(
 
     assert (code, terminal.asked) == (0, 1)
     assert graph.invoked[0].resume["asserted"] == ["B", "C"]
-    assert "- Con otro valor en lugar de cada valor de su escenario" in capsys.readouterr().out
+    assert "- Con otro valor en lugar de alguno de los de su escenario" in capsys.readouterr().out
 
 
 def test_the_journals_decision_without_a_terminal_on_such_a_test_is_asked_again(

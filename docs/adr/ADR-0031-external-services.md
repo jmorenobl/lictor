@@ -70,8 +70,8 @@ that may be about it.
    path, or the program's name, never an argument, which may be a secret. Another thread's go
    apart: they are told and decide nothing. A fixture's don't count, as its calls don't.
    **It doesn't say that the destination is the product**, and no text says so.
-10. **A test that calls nothing from its When or Then, and leaves the process from one, is not the
-    driver's to fix.** The scenario's values, which the Gherkin's impostor changes (ADR-0016), only
+10. **A test that calls nothing from its When or Then, and opens a connection or launches a process
+    from one, is not the driver's to fix.** The scenario's values, which the Gherkin's impostor changes (ADR-0016), only
     describe it:
 
     | With other values | Result |
@@ -100,10 +100,14 @@ that may be about it.
   rejected and ended as a proved green. Now it ends as an assertion. No fact tells it from a
   deployment. The note says that a test calling the code from the step would be proved without
   asking, and `report.md` counts the assertions of this kind.
+- A test that compares nothing, whose scenario gives no value to change and whose When or Then
+  opens any connection, was rejected as `no_llama`. Now a person reads «nada dice qué compara» and
+  asserts it or not; where the commit delegates, the option may assert it. With a value to change,
+  the same test is `ignora_el_valor` (rejected) or `pasa_con_otro_valor` (a terminal).
 - "A person" may be the option without a terminal where the commit delegates it. Not for
   `pasa_con_otro_valor`.
 
-Neither makes a proved green.
+None makes a proved green.
 
 ## Discarded
 - **`no_llama` with `acceptance.needs` as the signal**: needing a service isn't using it from a step.

@@ -35,7 +35,8 @@ class Departure:
 @dataclass(frozen=True)
 class ValuesSeen:
     """What a test did with another value in place of each of its scenario's: those an assertion
-    of its Then caught, those it passed with, and those it failed with some other way."""
+    of its Then caught, those it went on passing with, and the rest: it failed some other way, or
+    that run told nothing."""
 
     caught: Names = None
     survived: Names = None

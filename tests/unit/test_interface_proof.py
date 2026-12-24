@@ -885,8 +885,8 @@ SURVIVES = (
         (
             GherkinFacts(2, read=(0,), errors=(1,), shown=NAMED),
             "pasa, y con otro valor en lugar de «121» falla por una aserción de su Entonces. Con "
-            "otro valor en lugar de «estudio-jorge» falla, pero no por una aserción de su "
-            "Entonces.",
+            "otro valor en lugar de «estudio-jorge» no sigue pasando, y tampoco lo caza una "
+            "aserción de su Entonces: falla de otro modo, o esa ejecución no dijo nada.",
         ),
         (GherkinFacts(2, survived=(1,), shown=NAMED), f"pasa. {SURVIVES} Léelo."),
         (
@@ -896,8 +896,16 @@ SURVIVES = (
         ),
         (
             GherkinFacts(0),
-            "pasa. El escenario no da ningún valor que Lictor pueda cambiar, o al cambiarlos falla "
-            "sin una aserción: nada dice qué compara. Léelo.",
+            "pasa. El escenario no da ningún valor que Lictor pueda cambiar, o con otro valor su "
+            "test ni sigue pasando ni lo caza una aserción de su Entonces: nada dice qué compara. "
+            "Léelo.",
+        ),
+        (
+            GherkinFacts(2, survived=(0,), errors=(1,), shown=NAMED),
+            "pasa. Con otro valor en lugar de «121» sigue pasando: Lictor no distingue una entrada "
+            "o una negación de un valor que no se compara. Con otro valor en lugar de "
+            "«estudio-jorge» no sigue pasando, y tampoco lo caza una aserción de su Entonces: "
+            "falla de otro modo, o esa ejecución no dijo nada. Léelo.",
         ),
         (
             GherkinFacts(1, read=(0,), unsettled=(1,), shown=NAMED),
@@ -905,7 +913,16 @@ SURVIVES = (
             "ejecuciones no cuenta. Léelo.",
         ),
     ],
-    ids=["caught", "one-survives", "one-errs", "all-survive", "unnamed", "no-values", "unsettled"],
+    ids=[
+        "caught",
+        "one-survives",
+        "one-errs",
+        "all-survive",
+        "unnamed",
+        "no-values",
+        "one-survives-and-one-errs",
+        "unsettled",
+    ],
 )
 def test_the_person_reads_what_lictor_saw_and_what_it_didnt(facts: GherkinFacts, seen: str) -> None:
     proof = weighed_proof(_outcome(_left(WEB, KUBECTL)), facts, None)
