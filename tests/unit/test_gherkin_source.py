@@ -12,6 +12,7 @@ from lictor.adapters.spec.gherkin_source import (
     write_seal,
 )
 from lictor.application.seal import hash_file
+from lictor.domain.entry_points import ScenarioStep
 from lictor.domain.errors import SpecError
 from lictor.domain.model import Scenario, ScenarioId
 
@@ -893,3 +894,66 @@ def test_a_first_step_that_follows_nothing_is_read_where_it_is(tmp_path: Path) -
         (5, "el primer paso de unos antecedentes"),
         (9, "el primer paso del escenario «Empieza por Y»"),
     ]
+
+
+STEPS_FEATURE = """# language: es
+Característica: Con antecedentes
+  Antecedentes:
+    Dado un contexto
+    Y otro más
+
+  @ORD-001
+  Escenario: Fuera de la regla
+    Cuando pide algo
+    Y pide más
+    Entonces lo ve
+    Pero no todo
+
+  Regla: Una regla
+    Antecedentes:
+      Dado el de la regla
+
+    @ORD-002
+    Escenario: Dentro de la regla
+      * otro contexto
+      Cuando entra
+"""
+
+
+def test_the_steps_come_in_the_order_they_run(tmp_path: Path) -> None:
+    """The feature's background, the rule's and the scenario's own, each «Y» with its kind."""
+    features_dir = tmp_path / "features"
+    features_dir.mkdir()
+    text = STEPS_FEATURE.replace("* otro contexto", "Dado otro contexto\n      * y un tercero")
+    (features_dir / "orden.feature").write_text(text, encoding="utf-8")
+
+    steps = GherkinSource().steps(features_dir)
+
+    assert steps == {
+        "ORD-001": (
+            ScenarioStep(0, "given", 4, "un contexto"),
+            ScenarioStep(1, "given", 5, "otro más"),
+            ScenarioStep(2, "when", 9, "pide algo"),
+            ScenarioStep(3, "when", 10, "pide más"),
+            ScenarioStep(4, "then", 11, "lo ve"),
+            ScenarioStep(5, "then", 12, "no todo"),
+        ),
+        "ORD-002": (
+            ScenarioStep(0, "given", 4, "un contexto"),
+            ScenarioStep(1, "given", 5, "otro más"),
+            ScenarioStep(2, "given", 16, "el de la regla"),
+            ScenarioStep(3, "given", 20, "otro contexto"),
+            ScenarioStep(4, "given", 21, "y un tercero"),
+            ScenarioStep(5, "when", 22, "entra"),
+        ),
+    }
+
+
+def test_the_steps_are_refused_as_the_scenarios_are(tmp_path: Path) -> None:
+    """A first step without a kind would leave the rest with another index: it never gets here."""
+    features_dir = tmp_path / "features"
+    features_dir.mkdir()
+    (features_dir / "orden.feature").write_text(STEPS_FEATURE, encoding="utf-8")
+
+    with pytest.raises(SpecError, match="no se pueden cargar"):
+        GherkinSource().steps(features_dir)

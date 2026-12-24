@@ -24,6 +24,16 @@ class TagSeen:
 
 
 @dataclass(frozen=True)
+class StepSeen:
+    """A step as written: its kind once «Y»/«Pero» take the one before (`given`, `when` or
+    `then`), its text without the keyword, and its line."""
+
+    kind: str
+    text: str
+    line: int
+
+
+@dataclass(frozen=True)
 class ScenarioSeen:
     """A scenario as written: its tags, and whether its keyword or examples make it an outline."""
 
@@ -33,16 +43,8 @@ class ScenarioSeen:
     outline: bool = False
     # The line of its first step when it is an `And`/`But` or a `*`, of no kind (S6, S28).
     leading_conjunction: int | None = None
-
-
-@dataclass(frozen=True)
-class StepSeen:
-    """A step as written: its kind once «Y»/«Pero» take the one before (`given`, `when` or
-    `then`), its text without the keyword, and its line."""
-
-    kind: str
-    text: str
-    line: int
+    # Its steps in the order they run: the feature's background, its rule's, and its own (0.39.0).
+    steps: tuple[StepSeen, ...] = ()
 
 
 @dataclass(frozen=True)
