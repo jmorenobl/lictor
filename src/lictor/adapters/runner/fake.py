@@ -72,8 +72,8 @@ class FakeServiceHost:
 
     `refused` never start, and `refused_first[id]` not the first that many times. `dies_after[id]`
     answers `alive` that many times before an instance is dead, and `dies_first[id]` only for its
-    first instance. `forced` stop by force, and `failing_stop` raise. `log_text[id]` is what the
-    stop leaves in the log. `calls`
+    first instance. `forced` stop by force, `survivors` leave one process alive for the last
+    SIGKILL, and `failing_stop` raise. `log_text[id]` is what the stop leaves in the log. `calls`
     keeps `("start", id)`, `("stop", id)` and `("alive", id)` in order.
     """
 
@@ -84,6 +84,7 @@ class FakeServiceHost:
         self.dies_after: dict[str, int] = {}
         self.dies_first: dict[str, int] = {}
         self.forced: set[str] = set()
+        self.survivors: set[str] = set()
         self.log_text: dict[str, str] = {}
         self.calls: list[tuple[str, str]] = []
         self.launches: list[ServiceLaunch] = []
@@ -138,7 +139,11 @@ class FakeServiceHost:
             raise OSError(f"la parada de {name} falló")
         launch.log.parent.mkdir(parents=True, exist_ok=True)
         launch.log.write_text(self.log_text.get(name, f"log de {name}\n"), encoding="utf-8")
-        return StopReport(stop="none" if launch.stop is None else "ok", forced=name in self.forced)
+        return StopReport(
+            stop="none" if launch.stop is None else "ok",
+            forced=name in self.forced,
+            survivors=int(name in self.survivors),
+        )
 
     @property
     def running(self) -> int:

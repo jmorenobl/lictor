@@ -259,6 +259,7 @@ class StopReport:
     forced: bool = False
     exit_code: int | None = None
     guard_lost: bool = False
+    survivors: int = 0  # how many of its group the last SIGKILL found alive (0.38.3)
 
 
 @dataclass(frozen=True)
@@ -275,6 +276,7 @@ class ServiceUse:
     forced_stops: int = 0
     failed_stops: int = 0
     guard_lost: int = 0
+    survivor_stops: int = 0  # stops whose last SIGKILL found some of the group alive (0.38.3)
     broken: str | None = None
 
     @property
@@ -361,7 +363,7 @@ def _per_verification(per: Sequence[ServiceUse]) -> list[str]:
 def _whole_parts(whole: ServiceUse, in_red: ServiceUse | None) -> list[str]:
     parts: list[str] = []
     if whole.starts:
-        parts.append(f"arranque medio {whole.start_ms / whole.starts / 1000:.1f} s")
+        parts.append(f"arranque medio {_decimal(whole.start_ms / whole.starts / 1000)} s")
     if in_red is not None:
         parts.append(f"arranques en el rojo {in_red.starts}")
     parts.extend(
@@ -376,11 +378,17 @@ _TROUBLES: Final = (
     ("forced_stops", "paradas forzadas"),
     ("failed_stops", "paradas que fallaron"),
     ("guard_lost", "guardianes perdidos"),
+    ("survivor_stops", "paradas con procesos vivos al final"),
 )
 
 
+def _decimal(value: float) -> str:
+    """A number with one decimal and a decimal comma: `19,1`."""
+    return f"{value:.1f}".replace(".", ",")
+
+
 def _mean_max(values: Sequence[int]) -> str:
-    return f"{sum(values) / len(values):.1f} de media, {max(values)} como máximo"
+    return f"{_decimal(sum(values) / len(values))} de media, {max(values)} como máximo"
 
 
 def service_troubles(uses: Sequence[ServiceUse]) -> list[str]:

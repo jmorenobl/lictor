@@ -8,6 +8,7 @@ service, nor what it started, nor the guard.
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -257,6 +258,66 @@ def test_a_service_that_ignores_sigterm_is_killed_and_the_stop_is_forced(
     report = host.stop(handle)
 
     assert report.forced
+    assert _gone(pids)
+
+
+# A leader that dies at SIGTERM and leaves a child that ignores it, with its outputs closed: only
+# the last SIGKILL ends it. It writes its pid once it ignores the signal.
+LEAVES_A_CHILD = textwrap.dedent(
+    """
+    import os, subprocess, sys, time
+    here = sys.argv[1]
+    code = (
+        "import os, signal, sys, time\\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
+        "open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()}')\\n"
+        "time.sleep(300)\\n"
+    )
+    null = subprocess.DEVNULL
+    pids = os.path.join(here, "pids.txt")
+    subprocess.Popen([sys.executable, "-c", code, pids], stdin=null, stdout=null, stderr=null)
+    print("arrancado", flush=True)
+    time.sleep(300)
+    """
+)
+
+
+def test_a_stop_tells_what_the_last_sigkill_found_alive(
+    host: SubprocessServiceHost, tmp_path: Path
+) -> None:
+    """F2 (0.38.3): the leader ended in its grace, so nothing was forced, and yet its child was
+    there to kill: the report counts it, the log names it, and nothing is left."""
+    place = Place(tmp_path)
+    (place.here / "service.py").write_text(LEAVES_A_CHILD)
+    handle = _start(host, place.launch(stop=None))
+    pids = place.pids()
+
+    report = host.stop(handle)
+
+    assert (report.survivors, report.forced, report.guard_lost) == (1, False, False)
+    log = place.log.read_text()
+    assert "--- grupo ---\nAl matar el grupo seguían vivos 1 procesos:\n" in log
+    assert re.search(rf"^{pids[1]} \S", log, re.MULTILINE)
+    assert _gone(pids)
+
+
+def test_a_stop_that_left_nobody_counts_nobody_and_logs_as_before(
+    host: SubprocessServiceHost, tmp_path: Path
+) -> None:
+    place = Place(tmp_path)
+    (place.here / "service.py").write_text(
+        "import os, sys, time\n"
+        "print('arrancado', flush=True)\n"
+        "open(os.path.join(sys.argv[1], 'pids.txt'), 'w').write(str(os.getpid()))\n"
+        "time.sleep(300)\n"
+    )
+    handle = _start(host, place.launch(stop=None))
+    pids = place.pids()
+
+    report = host.stop(handle)
+
+    assert report.survivors == 0
+    assert place.log.read_text() == "arrancado\n"
     assert _gone(pids)
 
 

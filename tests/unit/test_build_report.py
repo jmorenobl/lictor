@@ -2952,7 +2952,7 @@ def test_the_report_tells_what_the_services_did_and_nothing_without_them(tmp_pat
     plain = _report(tmp_path, [_verify_event({})])
 
     assert "## Servicios" in report
-    assert "- **db**: 1 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "- **db**: 1 verificaciones; arranques por verificación 2,0 de media" in report
     assert "arranques en el rojo 3; muertes 1" in report
     assert "Servicios" not in plain
 
@@ -2968,7 +2968,7 @@ def test_the_services_of_the_runs_end_count_as_one_more_verification(tmp_path: P
     report = _report(tmp_path, [served, at_end])
     without = _report(tmp_path, [served, _event("lictor.run.verified.v1", {"controls": {}})])
 
-    assert "- **db**: 2 verificaciones; arranques por verificación 2.0 de media" in report
+    assert "- **db**: 2 verificaciones; arranques por verificación 2,0 de media" in report
     assert "- **db**: 1 verificaciones" in without
 
 
