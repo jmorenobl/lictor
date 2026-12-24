@@ -339,6 +339,13 @@ def test_a_line_that_cant_be_read_tells_nothing_of_the_group(line: str) -> None:
     assert service_guard._members(_TABLE + line, 50, {50, 52}) is None
 
 
+def test_a_short_line_of_another_group_doesnt_spoil_the_count() -> None:
+    assert service_guard._members(_TABLE + "61 60 S\n62 60\n", 50, {50, 52}) == [
+        (51, "node"),
+        (54, "/Applications/My App/server"),
+    ]
+
+
 def _fake_ps(monkeypatch: pytest.MonkeyPatch, code: str) -> list[subprocess.Popen[bytes]]:
     """Run `code` where the guard runs `ps`; it gives the processes started."""
     started: list[subprocess.Popen[bytes]] = []
@@ -370,7 +377,7 @@ def test_a_ps_that_never_ends_is_killed_at_its_bound(monkeypatch: pytest.MonkeyP
     [ps] = started
     assert ps.returncode == -signal.SIGKILL
     assert ps.stdout is not None
-    ps.stdout.close()
+    assert ps.stdout.closed
 
 
 def test_without_a_ps_the_group_isnt_known(monkeypatch: pytest.MonkeyPatch) -> None:

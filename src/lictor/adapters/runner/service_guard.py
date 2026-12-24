@@ -86,6 +86,7 @@ def _own_group() -> list[tuple[int, str]] | None:
     except (OSError, subprocess.TimeoutExpired):
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             ps.kill()
+            cast(IO[bytes], ps.stdout).close()
             ps.wait(_REAP_S)
         return None
     if ps.returncode != 0:
@@ -95,17 +96,19 @@ def _own_group() -> list[tuple[int, str]] | None:
 
 def _members(table: str, group: int, own: set[int]) -> list[tuple[int, str]] | None:
     """The processes of `group` in what `ps` printed, without `own` nor the zombies, which run
-    nothing; None if a line can't be read."""
+    nothing; None if a line of the group, or whose group it is, can't be read."""
     found: list[tuple[int, str]] = []
     for line in table.split("\n"):
         if not line.strip():
             continue
         try:
-            pid, pgid, stat, program = line.split(None, 3)
-            member = int(pgid) == group and int(pid) not in own
+            pid, pgid, *rest = line.split(None, 3)
+            if int(pgid) != group or int(pid) in own:
+                continue
+            stat, program = rest
         except ValueError:
             return None
-        if member and not stat.startswith("Z"):
+        if not stat.startswith("Z"):
             found.append((int(pid), program.strip()))
     return found
 
