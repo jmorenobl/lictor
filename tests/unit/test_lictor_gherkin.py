@@ -317,3 +317,22 @@ def test_what_it_reports_of_the_givens_when_told_them(monkeypatch: pytest.Monkey
     assert reported["lictor.gherkin.given.alterable"] == "0"
     assert reported["lictor.gherkin.given.shown"] == json.dumps([["paso", "espera", "10"]])
     assert reported["lictor.gherkin.given.altered"] == "1"
+
+
+def test_the_control_tells_the_text_of_each_value_it_can_change_and_no_other() -> None:
+    """In the order of `alterable`, cut as the rest; a mode that changes one doesn't tell it."""
+    step = SimpleNamespace(name="el total es 12", type="then")
+    args = {"total": 12, "objeto": object(), "texto": "x" * 80}
+
+    told = {}
+    for mode in ("control", MORE):
+        gherkin = lictor_gherkin._Gherkin(mode, 0)
+        gherkin.received(step, _compares, dict(args), list(args))
+        told[mode] = dict(gherkin.reported())
+
+    assert told["control"]["lictor.gherkin.alterable"] == "0,2"
+    assert json.loads(told["control"]["lictor.gherkin.shown"]) == [
+        ["el total es 12", "total", "12"],
+        ["el total es 12", "texto", "x" * 59 + "…"],
+    ]
+    assert "lictor.gherkin.shown" not in told[MORE]

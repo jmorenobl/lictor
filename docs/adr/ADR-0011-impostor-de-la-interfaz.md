@@ -446,3 +446,13 @@ function of that library, counts as the driver's: its stack has the loop and the
 of the project. That one only stops a rejection. A test during which another finder than the path's
 loads an entry point's module wasn't observed, and brings the states without facts (`sin_medir`);
 the next test is.
+
+## Amendment for 0.39.0 (2026-12-24): two results for a test that opens a connection or launches a process
+
+`no_llama` was every test that calls nothing from its When or Then. One that opens a connection or
+launches a process from them is now `fuera_del_proceso`, or `pasa_con_otro_valor` when it goes on
+passing with some value changed, and no assertion of a Then catches it with any ([ADR-0031](ADR-0031-external-services.md)). Both are final:
+no retry of the driver settles them, neither is proved, and a person asserts them. The rows before
+them don't move: what is handed over, called through a library or entered by its entry point is
+judged first. A `no_llama` whose other threads left the process says so to the driver, and is still
+the driver's.

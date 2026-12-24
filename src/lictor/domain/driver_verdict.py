@@ -46,7 +46,16 @@ SCENARIOS_KIND: Final = "escenarios"
 
 # The results of the impostor of the interface that no retry of the driver changes.
 FINAL_INTERFACE_RESULTS: Final = frozenset(
-    {"sin_alterar", "a_traves", "no_concluyente", "provocada", "solo_el_valor", "ilegible"}
+    {
+        "sin_alterar",
+        "a_traves",
+        "no_concluyente",
+        "provocada",
+        "solo_el_valor",
+        "ilegible",
+        "fuera_del_proceso",
+        "pasa_con_otro_valor",
+    }
 )
 
 _TO_FIX: Final = frozenset(
@@ -222,6 +231,15 @@ _INTERFACE_RESULT_TEXT: Final[Mapping[str, str]] = {
     "provocada": "un valor alterado volvió a la interfaz y la hizo lanzar",
     "solo_el_valor": "solo se probó que lee el valor de su escenario",
     "ilegible": "un Entonces no pudo leer el resultado alterado",
+    "fuera_del_proceso": (
+        "no llama al código desde sus pasos, y desde el Cuando y el Entonces abre conexiones o "
+        "lanza procesos"
+    ),
+    "pasa_con_otro_valor": (
+        "con otro valor en lugar de alguno de los de su escenario, su test sigue pasando, y "
+        "ninguno lo caza una aserción de su Entonces. Puede ser una negación o una entrada, o un "
+        "test que no compara nada. Léelo"
+    ),
 }
 
 # What a person reads of a new test that passes with no impostor of the interface (M11).

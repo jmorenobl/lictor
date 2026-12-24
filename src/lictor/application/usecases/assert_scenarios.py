@@ -50,9 +50,11 @@ from lictor.domain.assertion import (
     Moment,
     ProbedTest,
     asserted_body,
+    not_unattended,
     probed,
     proved_body,
     proved_subject,
+    terminal_only,
     waited_test,
     why_text,
 )
@@ -60,13 +62,19 @@ from lictor.domain.controls import Control
 from lictor.domain.driver_measures import PROBE_BATCHES, PROBE_CROWDED, Crowded, crowded_record
 from lictor.domain.driver_verdict import INTERFACE_FIXABLE
 from lictor.domain.entry_points import EntryOutcome, EntryPoint
+from lictor.domain.errors import UnattendedAssertionError
 from lictor.domain.external_service import (
     EXTERNAL_SERVICE,
     ExternalPause,
     ExternalServiceDownError,
     settle,
 )
-from lictor.domain.interface_proof import InterfaceImpostor, InterfaceProof, unproved_reason
+from lictor.domain.interface_proof import (
+    InterfaceImpostor,
+    InterfaceProof,
+    person_notes,
+    unproved_reason,
+)
 from lictor.domain.model import Candidate, TestCaseResult
 from lictor.domain.person_tests import (
     WaitedProof,
@@ -172,6 +180,9 @@ class AssertionProbe:
     # What the impostor saw of each `invalid` test, as the driver's agent is told it (0.38.3).
     # In memory only: `register` tells it, and the state never keeps a text.
     reasons: Mapping[str, str] = field(default_factory=dict)
+    # What Lictor saw of each `unproved` one the impostor judged, for the person (0.39.0). In
+    # memory only too.
+    notes: tuple[str, ...] = ()
     # The services Lictor doesn't start it was judged with (ADR-0031).
     external: tuple[str, ...] = ()
 
@@ -277,7 +288,9 @@ class AssertScenarios:
         }
         external = external_ids(self.interface.service_uses)
         reasons = self._reasons(tests, ran.proofs)
-        judged = AssertionProbe(rev, tests, reasons=reasons, external=external)
+        final = {sid: p for sid, p in ran.proofs.items() if tests[sid].outcome == "unproved"}
+        notes = tuple(person_notes(final, external))
+        judged = AssertionProbe(rev, tests, reasons=reasons, notes=notes, external=external)
         return replace(
             self._waited(request, step_dir, judged), crowded=tuple(self.interface.crowded)
         )
@@ -472,8 +485,12 @@ class AssertScenarios:
         the answer arrived (0.38.1).
 
         HEAD's tree is the probe's: the caller checks it, and the proved commit may sit between.
+        It is the only place that writes how an assertion was answered, so it refuses one without
+        a terminal of what only a terminal asserts (0.39.0), whoever let it get here.
         """
         tests = [probe.tests[sid] for sid in ids]
+        if asserter.via == "unattended" and (held := terminal_only(tests)):
+            raise UnattendedAssertionError(" ".join(not_unattended(sid) for sid in held))
         trailers: dict[str, str | list[str]] = {
             "Scenario": list(ids),
             ASSERTED_TRAILER: asserter.by,

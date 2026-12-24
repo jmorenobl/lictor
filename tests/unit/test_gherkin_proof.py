@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import pytest
 
+from lictor.domain.departures import ValuesSeen
 from lictor.domain.gherkin_proof import (
     GherkinFacts,
     driver_statements,
@@ -689,3 +690,27 @@ def test_a_call_without_arguments_is_another_call_than_one_with_an_argument() ->
 
     assert reached_the_interface(_case(trace="1:aa"), control, again)
     assert not reached_the_interface(_case(trace="1:aa:t2"), control, again)
+
+
+def _shown_case(*values: str, alterable: str = "0,2") -> TestCaseResult:
+    shown = json.dumps([["paso", "v", value] for value in values])
+    return _case(alterable=alterable, lictor__gherkin__shown=shown)
+
+
+def test_a_value_is_named_by_its_number_only_when_the_profile_told_them_all() -> None:
+    """The condition of the review (§9, d): one text for each value that can be changed, or no
+    value is named; the result doesn't change."""
+    modes = ("mas",)
+    ran = {("mas", 0): _case(altered="1"), ("mas", 2): _case(altered="1")}
+
+    def facts(control: TestCaseResult) -> GherkinFacts:
+        return gherkin_facts(control, {0: control, 2: control}, ran, modes, DRIVER)
+
+    told = facts(_shown_case("121", "ES"))
+    assert told.survived == (0, 2)
+    assert told.seen() == ValuesSeen(survived=("121", "ES"))
+    for untold in (_shown_case("121"), _shown_case("121", "ES", "x"), _case(alterable="0,2")):
+        assert facts(untold).survived == (0, 2)
+        assert facts(untold).seen() == ValuesSeen(survived=())
+    whole = GherkinFacts(3, read=(0,), survived=(1,), errors=(2,), shown={0: "a", 1: "b", 2: "c"})
+    assert whole.seen() == ValuesSeen(("a",), ("b",), ("c",))

@@ -329,3 +329,23 @@ a step names an entry point and goes in beneath it.
 **Why it lowers no defence.** Every test rejected before is still rejected. A test the interface
 saw no call of goes to a person only when it was seen entering through the point its scenario
 names (ADR-0011, amendment for 0.39.0); any other is still the driver's.
+
+## Amendment for 0.39.0 (2026-12-24): what only a terminal asserts
+
+**Context.** The amendment for 0.38.2 lets a commit delegate the assertion. A test that passes with
+other values of its scenario (`pasa_con_otro_valor`, [ADR-0031](ADR-0031-external-services.md)) may
+compare nothing at all, and only reading it tells.
+
+**Decision.** That kind (`TERMINAL_ONLY`) is asserted only by an answer at a terminal. The question
+puts the fact before what is asserted. Three places refuse it on their own, so that no path skips it:
+
+1. **The command.** With the option it asserts the rest and leaves these, each said. If nothing is
+   left to assert it exits with 10, writes nothing and the pause goes on: an empty decision would be
+   one nobody gave. If the rest closes the pause, the text says that the next run in the worktree
+   will ask. `lictor register` registers the rest and exits with 10.
+2. **The graph.** A decision without a terminal that names one is no decision, whether it comes from
+   the resume or from the journal, and `commit_assertions` commits nothing for it.
+3. **The commit.** `commit_asserted` raises `UnattendedAssertionError`.
+
+**Why it lowers no defence.** The two confirmations of 0.38.1 and 0.38.2 keep their tables. This only
+takes a kind of test out of the second.

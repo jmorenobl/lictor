@@ -13,7 +13,8 @@ steps receive too, apart, and changes `given_target`: if changing one changes no
 driver's to the interface, the code never received it (S55).
 
 It reports, as JUnit properties, how many values there were, which could be changed, which the
-step never reads (with the step and the value, so the agent can be told), how many the parser
+step never reads (with the step and the value, so the agent can be told), in the control the text
+of those it can change (so a person can be told which one a test let pass), how many the parser
 extracts and the function doesn't take, and whether it changed one; it decides nothing. It uses two
 internal functions of pytest-bdd (`get_step_function` and `parse_step_arguments`): without them it
 says nothing.
@@ -47,6 +48,7 @@ PREFIX = "lictor.gherkin"
 GIVEN_PREFIX = "lictor.gherkin.given"
 UNREAD = "lictor.gherkin.unread"  # JSON: [step, parameter, value] of each one never read
 UNRECEIVED = "lictor.gherkin.unreceived"  # extracted by the parser, not taken by the function
+SHOWN = "lictor.gherkin.shown"  # JSON: [step, parameter, value] of each one it can change
 GIVEN_SHOWN = "lictor.gherkin.given.shown"  # JSON: [step, parameter, value] of each Given's
 CONTROL = "control"
 MORE = "mas"
@@ -175,18 +177,20 @@ class _Numbered:
         self.alterable: list[int] = []
         self.altered = False
 
-    def take(self, mode: str, args: dict[str, Any], key: str) -> None:
-        """Number the value of `key` and, in a mode, change it if it is the target."""
+    def take(self, mode: str, args: dict[str, Any], key: str) -> bool:
+        """Number the value of `key` and, in a mode, change it if it is the target; whether it is
+        one that can be changed."""
         index = self.values
         self.values += 1
         value = args[key]
         changed = alter(value, MORE)
         if changed is _UNCHANGED or changed == value:
-            return
+            return False
         self.alterable.append(index)
         if mode != CONTROL and index == self.target:
             args[key] = alter(value, mode)
             self.altered = True
+        return True
 
     def reported(self, prefix: str) -> list[tuple[str, str]]:
         return [
@@ -218,6 +222,7 @@ class _Gherkin:
         self.given = _Numbered(self.given_target)
         self.unread: list[list[str]] = []
         self.unreceived = 0
+        self.shown: list[list[str]] = []
         self.given_shown: list[list[str]] = []
 
     def wants(self, kind: object) -> bool:
@@ -226,9 +231,11 @@ class _Gherkin:
 
     def received(self, step: Any, step_func: Any, args: dict[str, Any], keys: list[str]) -> None:
         for key in keys:
+            told = [str(step.name), key, _shown(args[key])]
             if not reads(step_func, key):
-                self.unread.append([str(step.name), key, _shown(args[key])])
-            self.then.take(self.mode, args, key)
+                self.unread.append(told)
+            if self.then.take(self.mode, args, key):
+                self.shown.append(told)
 
     def given_received(self, step: Any, args: dict[str, Any], keys: list[str]) -> None:
         """Number what a Given receives and, in a mode, change `given_target` (S55)."""
@@ -250,6 +257,8 @@ class _Gherkin:
         found = self.then.reported(PREFIX)
         found.insert(2, (UNREAD, json.dumps(self.unread, ensure_ascii=False)))
         found.insert(3, (UNRECEIVED, str(self.unreceived)))
+        if self.mode == CONTROL:
+            found.append((SHOWN, json.dumps(self.shown, ensure_ascii=False)))
         if self.given_on:
             found += self.given.reported(GIVEN_PREFIX)
             found.append((GIVEN_SHOWN, json.dumps(self.given_shown, ensure_ascii=False)))

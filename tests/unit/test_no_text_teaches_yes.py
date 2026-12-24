@@ -5,8 +5,9 @@ because Lictor told it to twice: the pause and the refusal without a terminal; t
 a third time. The option no longer asserts, and is only still recognised so that an agent with an
 older skill hears why. The one string that names it is the refusal that says so; the option's
 declaration only spells its name. Since 0.38.2 one more names it: what the pause and the refusal
-without a terminal print only where the run's commit allows an assertion without one. The skill
-and the README never name it.
+without a terminal print only where the run's commit allows an assertion without one. Since 0.39.0
+the pause says there, too, which test the option leaves unasserted. The skill and the README never
+name it.
 """
 
 import ast
@@ -14,7 +15,7 @@ import io
 import tokenize
 from pathlib import Path
 
-from lictor.domain.assertion import UNATTENDED_YES, YES_REFUSED
+from lictor.domain.assertion import UNATTENDED_LEAVES, UNATTENDED_YES, YES_REFUSED
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src" / "lictor"
@@ -22,10 +23,10 @@ SOURCE = ROOT / "src" / "lictor"
 README = ROOT / "README.md"
 OPTION = "--yes"
 # The refusal that says the option no longer asserts, and the clause Lictor prints only where the
-# run's commit allows an assertion without a terminal (0.38.2), each a whole constant; the
-# option's bare name is allowed only in its two declarations, in cli.py
+# run's commit allows an assertion without a terminal (0.38.2), with what that leaves out (0.39.0),
+# each a whole constant; the option's bare name is allowed only in its two declarations, in cli.py
 # (`test_the_option_is_spelled_only_where_it_is_declared`).
-TEACHING = frozenset({YES_REFUSED, UNATTENDED_YES})
+TEACHING = frozenset({YES_REFUSED, UNATTENDED_YES, UNATTENDED_LEAVES})
 ALLOWED = frozenset({OPTION, *TEACHING})
 
 
@@ -98,7 +99,11 @@ def test_only_the_named_constants_teach_it_each_once() -> None:
     ]
 
     assert sorted(teaching) == sorted(
-        [("domain/assertion.py", YES_REFUSED), ("domain/assertion.py", UNATTENDED_YES)]
+        [
+            ("domain/assertion.py", YES_REFUSED),
+            ("domain/assertion.py", UNATTENDED_YES),
+            ("domain/assertion.py", UNATTENDED_LEAVES),
+        ]
     )
 
 

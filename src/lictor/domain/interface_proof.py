@@ -13,6 +13,12 @@ raise in the control, proves nothing: the value it altered went back to the inte
 raise (`provocada`). With the impostor of the Gherkin (`gherkin_proof`, ADR-0016) the verdict also
 weighs the scenario's value: a Then that receives it and never reads it is refused first, and a
 test the interface can't prove that reads every value goes to the person (`solo_el_valor`).
+
+A test that calls nothing from its When nor its Then and opens a connection or launches a process
+there goes to the person too (`fuera_del_proceso`, ADR-0031): no retry shows more. The Gherkin says
+whether it compares anything; one that goes on passing with some value changed, and that no
+assertion of a Then catches with any, is `pasa_con_otro_valor`, which a person reads before
+asserting it, and never refuses the test: a negation or an input survives too.
 """
 
 from collections.abc import Mapping, Sequence
@@ -20,6 +26,15 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Literal
 
+from lictor.domain.departures import (
+    NO_VALUES,
+    Departure,
+    ValuesSeen,
+    acting,
+    departures_text,
+    other_value,
+    survivors_text,
+)
 from lictor.domain.gherkin_proof import GherkinFacts, driver_statements, reads_what_broke
 from lictor.domain.model import Statement, Step, StepValue, TestCaseResult
 from lictor.domain.rules import path_within
@@ -53,6 +68,8 @@ ProofOutcome = Literal[
     "ignora_el_valor",  # a Then receives a value of the scenario and never reads it (ADR-0016)
     "solo_el_valor",  # it reads each value of the scenario, but nothing it checks is the code's
     "ilegible",  # a Then couldn't read the altered result, and the scenario gives it no value
+    "fuera_del_proceso",  # it calls nothing, and opens connections or launches processes instead
+    "pasa_con_otro_valor",  # as that one, and it passes with other values of its scenario
 ]
 
 # Worst first: what a mode says of the test, when the modes disagree.
@@ -77,6 +94,14 @@ _PROVOKABLE: frozenset[ProofOutcome] = frozenset({"probado", "no_aserta", "sobre
 _ONLY_THE_VALUE: frozenset[ProofOutcome] = frozenset(
     {"sobrevive", "no_aserta", "sin_alterar", "a_traves"}
 )
+# What the Gherkin weighs: those, and what opens connections or launches processes, which it only
+# describes to the person, never as `solo_el_valor`.
+_WEIGHED: frozenset[ProofOutcome] = _ONLY_THE_VALUE | {"fuera_del_proceso"}
+# What the Gherkin told of a test that opens connections or launches processes: an assertion of
+# its Then caught another value, it told nothing, or the test doesn't end the same twice.
+CAUGHT_VALUE = "cazado"
+NO_VALUE = "sin_valores"
+UNSETTLED = "inestable"
 # The detail of a test proved because the statement that compares its scenario's value couldn't
 # read the altered result (F85): the same assertion depends on both.
 SAME_READING = "misma_lectura"
@@ -106,6 +131,12 @@ class InterfaceProof:
     # With `no_aserta`, when every mode that objected failed with an error raised in a Then of
     # the driver: the statements it was raised in, by mode (F85). Empty otherwise.
     broke_at: tuple[tuple[Statement, ...], ...] = ()
+    # What its When and its Then opened or launched, and what another thread did meanwhile, when
+    # the test called nothing from them (ADR-0031).
+    left: tuple[Departure, ...] = ()
+    left_other: tuple[Departure, ...] = ()
+    # What it did with other values of its scenario, when a person has to know.
+    values: ValuesSeen = NO_VALUES
 
     @property
     def proved(self) -> bool:
@@ -197,8 +228,16 @@ def weighed_proof(
         return proof
     if facts.unread:
         return InterfaceProof("ignora_el_valor", unread_text(facts.unread[0]))
-    if (by_statements := _weighed_by_statements(proof, facts)) is not None:
-        return by_statements
+    if proof.outcome == "fuera_del_proceso":
+        return _weighed_outside(proof, facts)
+    return _weighed_by_statements(proof, facts) or _weighed_by_values(proof, facts, control)
+
+
+def _weighed_by_values(
+    proof: InterfaceProof, facts: GherkinFacts, control: TestCaseResult | None
+) -> InterfaceProof:
+    """What reading its scenario's values makes of a test the interface couldn't prove: one that
+    reads them all is `solo_el_valor`; one no retry changes says which it passes without."""
     if (
         proof.outcome in _ONLY_THE_VALUE
         and facts.every_value_read
@@ -206,7 +245,23 @@ def weighed_proof(
         and _calls_from_when(control)
     ):
         return InterfaceProof("solo_el_valor", facts.place, proof.libraries)
+    if proof.outcome in ("a_traves", "sin_alterar"):
+        return replace(proof, values=ValuesSeen(survived=facts.seen().survived))
     return proof
+
+
+def _weighed_outside(proof: InterfaceProof, facts: GherkinFacts) -> InterfaceProof:
+    """What the scenario's values say of a test that opens connections or launches processes:
+    always the person's, since outside the calls nothing tells an input from a value no one
+    compares (ADR-0016)."""
+    seen = replace(proof, values=facts.seen())
+    if facts.unsettled:
+        return replace(proof, detail=UNSETTLED)
+    if facts.read:
+        return replace(seen, detail=CAUGHT_VALUE)
+    if facts.survived:
+        return replace(seen, outcome="pasa_con_otro_valor", detail="")
+    return seen
 
 
 def _weighed_by_statements(proof: InterfaceProof, facts: GherkinFacts) -> InterfaceProof | None:
@@ -230,7 +285,7 @@ def _weighed_by_statements(proof: InterfaceProof, facts: GherkinFacts) -> Interf
 
 def weighs_the_gherkin(proof: InterfaceProof) -> bool:
     """Whether the scenario's values can change what the interface said of a test."""
-    return proof.outcome in _ONLY_THE_VALUE
+    return proof.outcome in _WEIGHED
 
 
 def _calls_from_when(control: TestCaseResult) -> bool:
@@ -250,7 +305,9 @@ def _not_called(control: TestCaseResult, entries: Mapping[str, str]) -> Interfac
     handed the function to can be avoided by calling it from the step, so it is retried; one the
     test entered the project through (a runner that invokes a command) can't, so it is final.
     So is one that entered through a declared entry point where the trace saw no call: the step
-    does what its scenario names, and writing it again wouldn't show more (0.39.0).
+    does what its scenario names, and writing it again wouldn't show more (0.39.0). And so is one
+    whose own thread opened a connection or launched a process from a When or a Then: what another
+    thread did while they ran may be nobody's, and is only told.
     """
     libraries = control.interface_entries(ALTERED_STEPS)
     if control.interface_by_step("handed").from_when:
@@ -259,9 +316,11 @@ def _not_called(control: TestCaseResult, entries: Mapping[str, str]) -> Interfac
         return InterfaceProof("a_traves", libraries=libraries)
     if through := _entered_by(control, entries):
         return InterfaceProof("a_traves", libraries=through)
-    if control.interface_calls == 0:
-        return InterfaceProof("no_llama")
-    return InterfaceProof("no_llama", ONLY_FROM_A_GIVEN)
+    left, other = acting(control.interface_left), acting(control.interface_left_other)
+    if left:
+        return InterfaceProof("fuera_del_proceso", NO_VALUE, left=left, left_other=other)
+    detail = "" if control.interface_calls == 0 else ONLY_FROM_A_GIVEN
+    return InterfaceProof("no_llama", detail, left_other=other)
 
 
 def _entered_by(control: TestCaseResult, entries: Mapping[str, str]) -> tuple[str, ...]:
@@ -435,7 +494,18 @@ _REASONS: Mapping[str, str] = {
     "ilegible": (
         "{head}. Este test no lo cambies: Lictor no puede comprobarlo, y lo decidirá una persona."
     ),
+    "fuera_del_proceso": (
+        "{head}. Este test no lo cambies: Lictor no puede comprobarlo, y lo decidirá una persona."
+    ),
+    "pasa_con_otro_valor": (
+        "{head}. Este test no lo cambies: Lictor no puede comprobarlo, y lo decidirá una persona."
+    ),
 }
+# What follows when only another thread opened or launched something while the step ran.
+_ANOTHER_THREAD = (
+    " Mientras corría el paso, otro hilo abrió conexiones o lanzó procesos ({}): no cuentan como "
+    "llamada."
+)
 
 
 def unproved_reason(
@@ -450,12 +520,15 @@ def unproved_reason(
     `passes` says when the test passed: with a fresh driver, or with the stubs not implemented.
     """
     key = proof.detail if proof.detail in (ONLY_FROM_A_GIVEN, HANDED) else proof.outcome
-    return _REASONS[key].format(
+    told = _REASONS[key].format(
         head=f"El test {test_name} del escenario {sid} {passes}",
         interface=", ".join(writable) or "el código del proyecto",
         detail=proof.detail,
         libraries=libraries_text(proof.libraries),
     )
+    if proof.outcome == "no_llama" and proof.left_other:
+        return told + _ANOTHER_THREAD.format(departures_text(proof.left_other))
+    return told
 
 
 def libraries_text(libraries: Sequence[str]) -> str:
@@ -523,14 +596,90 @@ def provoked_note(proofs: Mapping[str, InterfaceProof]) -> str:
     )
 
 
-def person_notes(proofs: Mapping[str, InterfaceProof]) -> list[str]:
-    """Why the impostor couldn't judge these tests, one note per reason, for the person only."""
+def out_of_process_note(sid: str, proof: InterfaceProof, external: Sequence[str] = ()) -> str:
+    """What Lictor saw, and what it didn't, of a test that calls no code from its steps and opens
+    connections or launches processes: for the person who asserts it. `external` are the services
+    of the acceptance Lictor doesn't start."""
+    other = f"Mientras corría el paso, otro hilo {departures_text(proof.left_other)}."
+    return " ".join(
+        [
+            f"Lictor no pudo comprobar {sid}: desde el Cuando y el Entonces su test abre "
+            f"conexiones o lanza procesos ({departures_text(proof.left)}) y no llama al código "
+            "desde sus pasos.",
+            f"Lo que sí vio: {_seen_outside(proof)}",
+            *([other] if proof.left_other else []),
+            "Lo que no vio: que lo que compara venga del código de este commit.",
+            *([_external_text(external)] if external else []),
+            "Si este escenario puede comprobarse llamando al código desde el paso, un test así lo "
+            "prueba Lictor sin preguntarte.",
+        ]
+    )
+
+
+def _seen_outside(proof: InterfaceProof) -> str:
+    """What the runs with other values said of such a test, by its result."""
+    values = proof.values
+    if proof.detail == UNSETTLED:
+        return (
+            "pasa, pero, sin cambiar nada, su test no acabó igual dos veces: lo que dijeron sus "
+            "ejecuciones no cuenta. Léelo."
+        )
+    if proof.detail == NO_VALUE:
+        return (
+            "pasa. El escenario no da ningún valor que Lictor pueda cambiar, o con otro valor su "
+            "test ni sigue pasando ni lo caza una aserción de su Entonces: nada dice qué compara. "
+            "Léelo."
+        )
+    told = ["pasa."]
+    if values.caught is not None:
+        told = [
+            f"pasa, y {other_value(values.caught)} falla por una aserción de su Entonces.",
+        ]
+    if values.survived is not None:
+        told.append(_sentence(survivors_text(values.survived)))
+    if values.failed is not None:
+        failed = (
+            f"{other_value(values.failed)} no sigue pasando, y tampoco lo caza una aserción de su "
+            "Entonces: falla de otro modo, o esa ejecución no dijo nada"
+        )
+        told.append(_sentence(failed))
+    return " ".join([*told, *(["Léelo."] if values.caught is None else [])])
+
+
+def _sentence(text: str) -> str:
+    return f"{text[0].upper()}{text[1:]}."
+
+
+def _external_text(external: Sequence[str]) -> str:
+    names = ", ".join(f"'{name}'" for name in external)
+    if len(external) == 1:
+        return f"La aceptación usa el servicio de fuera {names}, que Lictor no arranca."
+    return f"La aceptación usa los servicios de fuera {names}, que Lictor no arranca."
+
+
+def _with_survivors(note: str, proofs: Mapping[str, InterfaceProof]) -> str:
+    """The note, and the values of each scenario its test passes without: a fact, no verdict."""
+    told = [
+        f"En {sid}, {survivors_text(proof.values.survived)}."
+        for sid, proof in proofs.items()
+        if proof.values.survived is not None
+    ]
+    return " ".join([note, *told])
+
+
+def person_notes(proofs: Mapping[str, InterfaceProof], external: Sequence[str] = ()) -> list[str]:
+    """Why the impostor couldn't judge these tests, one note per reason, for the person only; one
+    each for those that open connections or launch processes. `external` are the services of the
+    acceptance Lictor doesn't start."""
 
     def having(outcome: ProofOutcome) -> dict[str, InterfaceProof]:
         return {sid: proof for sid, proof in proofs.items() if proof.outcome == outcome}
 
-    notes = [unalterable_note(list(found))] if (found := having("sin_alterar")) else []
-    notes += [through_note(found)] if (found := having("a_traves")) else []
+    fixed, through = having("sin_alterar"), having("a_traves")
+    notes = [_with_survivors(unalterable_note(list(fixed)), fixed)] if fixed else []
+    notes += [_with_survivors(through_note(through), through)] if through else []
+    outside = {**having("fuera_del_proceso"), **having("pasa_con_otro_valor")}
+    notes += [out_of_process_note(sid, proof, external) for sid, proof in outside.items()]
     notes += [only_the_value_note(found)] if (found := having("solo_el_valor")) else []
     notes += [unreadable_result_note(found)] if (found := having("ilegible")) else []
     return notes + ([provoked_note(found)] if (found := having("provocada")) else [])

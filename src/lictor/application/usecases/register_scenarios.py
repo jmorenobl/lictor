@@ -10,8 +10,8 @@ is one a person's test waits for that the second run of the blocking controls, w
 and it due, couldn't prove (ADR-0026, point 3).
 """
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 from lictor.application.ports import AuditSink, Vcs
 from lictor.application.spec_history import SpecHistory
@@ -21,7 +21,7 @@ from lictor.application.usecases.assert_scenarios import (
     ProbeClass,
     ProbeRequest,
 )
-from lictor.domain.assertion import STOPPING, Asserter, Via, assertion_text, problem_text
+from lictor.domain.assertion import STOPPING, Asserter, Via, claim_text, problem_text
 from lictor.domain.conflict_pause import split_ids
 from lictor.domain.errors import EnvironmentUnavailableError, SpecError
 from lictor.domain.model import PreconditionProblem, Scenario
@@ -46,13 +46,24 @@ class RegistrationPlan:
     def unproved(self) -> list[str]:
         return [test.sid for test in self.probe.having("unproved")] if self.probe else []
 
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """What Lictor saw of the tests it couldn't prove, to read before asserting them."""
+        return self.probe.notes if self.probe else ()
+
+    def leaving(self, ids: Collection[str]) -> "RegistrationPlan":
+        """The same plan without those scenarios."""
+        if self.probe is None:
+            return self
+        tests = {sid: test for sid, test in self.probe.tests.items() if sid not in ids}
+        return replace(self, probe=replace(self.probe, tests=tests))
+
     def statements(self) -> list[str]:
         """What the person asserts of each test the interface couldn't prove."""
         if self.probe is None:
             return []
         return [
-            f"Afirmas que {assertion_text(t.sid, t.test, t.kind, 'register')}."
-            for t in self.probe.having("unproved")
+            f"{claim_text('Afirmas', test, 'register')}." for test in self.probe.having("unproved")
         ]
 
 

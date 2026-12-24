@@ -3372,6 +3372,30 @@ def test_without_decisions_the_report_has_no_section_for_them(tmp_path: Path) ->
     assert "Decisiones del agente" not in _report(tmp_path, [_decided(1, "ok", "001"), green])
 
 
+def test_report_counts_the_asserted_whose_test_calls_no_code(tmp_path: Path) -> None:
+    """0.39.0, O9: what stops being proved is told in the summary, each scenario once."""
+    kinds = {
+        "INS-003": "interface_final:fuera_del_proceso",
+        "INS-005": "interface_final:pasa_con_otro_valor",
+        "INS-007": "interface_final:fuera_del_proceso",
+        "INS-001": "respecified",
+    }
+
+    def asserted(*sids: str) -> str:
+        events = [
+            _event("lictor.scenario.asserted.v1", {"commit": "c", "kind": kinds[sid]}, sid)
+            for sid in sids
+        ]
+        return _report(tmp_path, events)
+
+    line = "- **Afirmados sin que su test llame al código desde sus pasos**: "
+    assert (
+        f"{line}3 (INS-003, INS-005, INS-007); de ellos, con un test que sigue pasando "
+        "con otros valores: 1\n"
+    ) in asserted("INS-003", "INS-005", "INS-007", "INS-001", "INS-003")
+    assert line not in asserted("INS-001")
+
+
 def _entries_run(**started: object) -> list[Event]:
     """A driver without stubs whose only test went in by the CLI, and its green."""
     step = {"index": 0, "kind": "when", "line": 5, "entries": ["cli"], "finding": "entra"}

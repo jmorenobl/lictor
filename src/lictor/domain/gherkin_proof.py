@@ -15,9 +15,10 @@ rules judge what the impostor reported; the plugin decides nothing.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
+from lictor.domain.departures import Names, ValuesSeen
 from lictor.domain.model import Statement, StepValue, TestCaseResult
 from lictor.domain.rules import path_within
 
@@ -55,12 +56,26 @@ class GherkinFacts:
     # Values whose second control didn't end as the first: the test depends on what the tests it
     # ran beside leave, and nothing its runs said counts (amendment of 0.29.0).
     unsettled: tuple[int, ...] = ()
+    # The text of each value that could be changed, by number; empty when the profile didn't tell
+    # them all, and then none is named (0.39.0).
+    shown: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def every_value_read(self) -> bool:
         """Each value that isn't an input is read, and at least one is, all beside a second
         control that ended as the first."""
         return bool(self.read) and not self.survived and not self.unsettled
+
+    def seen(self) -> ValuesSeen:
+        """What the test did with another value in place of each one, by its text."""
+        return ValuesSeen(
+            self._names(self.read), self._names(self.survived), self._names(self.errors)
+        )
+
+    def _names(self, numbers: Sequence[int]) -> Names:
+        if not numbers:
+            return None
+        return tuple(self.shown[n] for n in numbers) if self.shown else ()
 
 
 def static_facts(control: TestCaseResult) -> GherkinFacts:
@@ -107,7 +122,16 @@ def gherkin_facts(
         place,
         read_at,
         unsettled,
+        _shown(control),
     )
+
+
+def _shown(control: TestCaseResult) -> dict[int, str]:
+    """The text of each value that can be changed, by number; none unless all were told."""
+    values = control.gherkin_shown
+    if len(values) != len(to_change(control)):
+        return {}
+    return {n: told.value for n, told in zip(to_change(control), values, strict=True)}
 
 
 def _where_read(
