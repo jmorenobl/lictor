@@ -353,7 +353,7 @@ def test_only_the_main_thread_tells_a_run_and_its_services(tmp_path: Path) -> No
     assert len(batch) == 3, "the control and both modes, each with its service"
     assert len(set(batch.values())) == 3
     assert all(ran[cwd] == tmp for cwd, tmp in batch.items())
-    assert len(use_case.interface.service_uses) >= 3
+    assert _told_starts(use_case) == 4, "the red's, the control's and both modes'"
     assert host.running == 0
 
 
@@ -613,7 +613,13 @@ def _starts(case: str, root: Path, parallel: int, swap: Any = None) -> int:
     environment.runner = runner
     use_case.interface.batches = RedBatches(parallel, 4)
     use_case.execute(dataclasses.replace(request, acceptance_needs=("db",)))
-    return sum(use.starts for use in use_case.interface.service_uses)
+    return _told_starts(use_case)
+
+
+def _told_starts(use_case: Any) -> int:
+    """The starts of `db` in every event of the red check."""
+    events = [call.args[0] for call in use_case.event_log.append.call_args_list]
+    return sum(event.data.get("services", {}).get("db", {}).get("starts", 0) for event in events)
 
 
 @pytest.mark.parametrize(

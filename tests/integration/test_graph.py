@@ -90,7 +90,7 @@ from lictor.domain.progress import node_text
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
-from lictor.domain.services import Service
+from lictor.domain.services import Service, ServiceUse
 from lictor.domain.stages import ResultBranch
 from lictor.orchestration.graph import (
     DURABILITY,
@@ -4864,6 +4864,29 @@ def test_what_the_acceptance_needs_starts_in_every_verification_and_red_run(
     [measured] = [e.data for e in events if e.type == "lictor.driver.measured.v1"]
     assert measured["services"]["db"]["starts"] >= 1
     assert host.running == 0
+
+
+def test_the_start_of_a_run_records_its_services_only_when_it_used_some(tmp_path: Path) -> None:
+    """F1b (0.38.3): what the controls on HEAD and the probe used goes in `run.started`."""
+    told = []
+    for name, uses in (("con", (ServiceUse("db", starts=2),)), ("sin", ())):
+        (tmp_path / name).mkdir()
+        executor = FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+        context = _setup_test_environment(tmp_path / name, executor)
+        checked = MagicMock(wraps=context.preconditions)
+        checked.execute.side_effect = lambda req, c=context, u=uses: dataclasses.replace(
+            c.preconditions.execute(req), services=u
+        )
+        assert _run_to_the_end(replace(context, preconditions=checked), "run-inicio")
+        [started] = [
+            e.data
+            for e in context.event_log.events(run_id="run-inicio")
+            if e.type == "lictor.run.started.v1"
+        ]
+        told.append(started)
+
+    assert told[0]["services"] == {"db": {"starts": 2}}
+    assert "services" not in told[1]
 
 
 # --- 0.38.2 (P7-B): the graph's own check of an assertion without a terminal -----------------

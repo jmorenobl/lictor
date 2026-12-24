@@ -302,7 +302,9 @@ def _note_api(info: dict[str, Any], controls: Mapping[str, Any]) -> None:
 
 
 def _note_red_check(info: dict[str, Any], outcome: str, ev: Event) -> None:
-    """Keep how long a red check took, if its event says it (F52)."""
+    """Keep how long a red check took, if its event says it (F52), and what its services did
+    that no event before told (0.38.3)."""
+    info["service_red"].extend(uses_from_record(ev.data.get("services")))
     timing = red_timing_text(ev.data)
     if timing is None:
         return
@@ -1876,6 +1878,9 @@ class BuildReport:
         info["person_tests"].started(ev.data)
         info["harness"].run_started(ev.data)
         info["run_stage"].started(ev.data, _check_control_line)
+        # What the start did on HEAD counts as one more verification's (0.38.3).
+        if used := uses_from_record(ev.data.get("services")):
+            info["service_verifications"].append(used)
 
     def _on_spec_loaded(self, ev: Event, info: dict[str, Any]) -> None:
         scens = ev.data.get("scenarios", [])

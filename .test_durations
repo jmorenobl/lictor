@@ -244,6 +244,7 @@
   "tests/integration/repro/oracle/test_v0_24_0_driver_controls.py::test_a_control_the_person_exempts_is_not_passed_by_the_driver_and_the_report_says_so": 22.076,
   "tests/integration/repro/oracle/test_v0_24_0_driver_controls.py::test_a_driver_whose_commit_doesnt_pass_the_lint_is_rejected_and_its_retry_sealed": 31.046,
   "tests/integration/repro/oracle/test_v0_25_0_retired.py::test_a_green_scenario_taken_out_is_retired_by_the_next_run": 23.134,
+  "tests/integration/repro/oracle/test_v0_28_0_given_effect.py::test_a_given_is_denied_only_where_the_trace_can_tell": 3.98,
   "tests/integration/repro/oracle/test_v0_28_0_given_effect.py::test_a_given_value_no_code_receives_is_named_in_the_report": 15.479,
   "tests/integration/repro/oracle/test_v0_29_0_narrowed_runs.py::test_the_constants_after_the_first_run_only_the_new_test": 14.645,
   "tests/integration/repro/oracle/test_v0_29_0_narrowed_runs.py::test_the_runs_alone_stay_alone_when_the_project_leaves_no_marks": 16.439,

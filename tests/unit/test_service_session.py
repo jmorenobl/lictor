@@ -239,6 +239,17 @@ def test_forced_stops_are_counted(tmp_path: Path) -> None:
     assert use.troubled
 
 
+def test_stops_that_left_processes_alive_are_counted(tmp_path: Path) -> None:
+    env = _env(API)
+    env.host.survivors.add("api")
+
+    _run_plan(env, tmp_path, PLAN)
+
+    (use,) = env.sessions[0].uses
+    assert (use.survivor_stops, use.forced_stops) == (2, 0)
+    assert not use.troubled
+
+
 def test_what_the_session_puts_over_each_service_reaches_it(tmp_path: Path) -> None:
     env = _env(API)
 
