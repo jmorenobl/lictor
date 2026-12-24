@@ -7,6 +7,7 @@ runs right there: the snapshot is taken with it off, and nothing it closes may m
 """
 
 import gc
+import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -23,7 +24,8 @@ from typer.testing import CliRunner
 from lictor import cli
 from lictor.application.integrity import IntegritySnapshot
 from lictor.domain.budget import Budget
-from lictor.orchestration.graph import checkpoint_state
+from lictor.orchestration import graph as graph_module
+from lictor.orchestration.graph import checkpoint_state, writing_checkpoints
 
 THREAD: RunnableConfig = {"configurable": {"thread_id": "r1", "checkpoint_ns": ""}}
 
@@ -111,3 +113,18 @@ def test_register_leaves_no_connection_for_the_collector_to_close(
 
     assert result.exit_code == 10, result.output
     assert _changed_by_the_collector(tmp_path) == []
+
+
+def test_a_lock_nobody_releases_doesnt_hang_the_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Ctrl-C between taking the lock and its node leaves it held: the connection stays open."""
+    monkeypatch.setattr(graph_module, "CLOSE_WAIT_S", 0.05)
+
+    with writing_checkpoints(tmp_path / "checkpoints.sqlite") as saver:
+        saver.lock.acquire()
+        leaving = time.monotonic()
+
+    assert time.monotonic() - leaving < 2
+    assert saver.conn.execute("SELECT 1").fetchone() == (1,)
+    saver.conn.close()

@@ -930,6 +930,10 @@ def _baseline(state: GraphState) -> dict[str, Measure]:
 # checkpoint while the agent runs: a kill loses it, and `IntegritySnapshot` sees it as tampering.
 DURABILITY: Literal["sync"] = "sync"
 
+# How long a command waits to close its checkpoint. Every write holds the lock for milliseconds;
+# one nobody will release (an interrupt between taking it and its node) must not hang the exit.
+CLOSE_WAIT_S = 5.0
+
 _SUSPICIOUS_DRIVER = (
     "Posible driver defectuoso, no seguro: en cada intento el test de {sid} falló con un error "
     "lanzado desde el propio driver ({origin}), no desde la implementación. Revisa el driver; "
@@ -3256,13 +3260,20 @@ def writing_checkpoints(db_path: Path) -> Iterator[SqliteSaver]:
     finds them, whenever that is: inside a later `IntegritySnapshot` of the same process it read as
     tampering. `saver.conn` is read at the end because `_reconnected` replaces it, and under the
     saver's lock, so a write in progress ends first.
+
+    The wait is bounded: a Ctrl-C between taking the lock and its node leaves it held for good, and
+    waiting for it here would hang the exit the person asked for. Without the lock nothing is
+    closed, and the connection stays open until the process ends, as before 0.39.0.
     """
     saver = get_sqlite_saver(db_path)
     try:
         yield saver
     finally:
-        with saver.lock:
-            saver.conn.close()
+        if saver.lock.acquire(timeout=CLOSE_WAIT_S):
+            try:
+                saver.conn.close()
+            finally:
+                saver.lock.release()
 
 
 def _database_file(conn: sqlite3.Connection) -> Path | None:
