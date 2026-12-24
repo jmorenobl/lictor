@@ -17,12 +17,16 @@ every green say less than it seems to. A run found it out by spending driver att
    interface's impostor, told the entry points; and the base's control once the same way, with
    `base.paths` as the driver's folders. A point nobody entered is ✗ `config` (exit 10), with the
    cause its state gives. What counts is every entry the run saw, from any step or from none: a
-   test of the base has no steps. Lictor never imports the project to look.
+   test of the base has no steps. If a point is still unseen, the rest of HEAD's greens run once
+   more, only to see whether they enter it in other words: `named_by` is optional, and a literal
+   may only match what is pending. Lictor never imports the project to look.
 2. **The base is optional, and a person's.** Where it is declared, each service that the
    acceptance or the base's control needs is withdrawn from that control, a run each, and the base
    has to fail. A service Lictor starts is withdrawn from the control's `needs`; one it doesn't
    start, from its `needs` and from its environment, with every other one that shares a variable
-   with it. The base that passes, or only skips, without a service is ✗ `config`. A case that
+   with it. The base that passes, or only skips, without a service is ✗ `config`; one Lictor
+   doesn't start is still up, so the text says its variables were withdrawn and that a test may
+   reach it without them, which the person tells in `base.uncovered`. A case that
    waits for a scenario (ADR-0026) doesn't count.
 3. **What can't be known is a warning, not a pass**: a run with no report, or a service from
    outside that names no variable. What the person leaves in `base.uncovered` is told with its why.
@@ -37,7 +41,9 @@ every green say less than it seems to. A run found it out by spending driver att
 
 ## Consequences
 - With N groups of services, `doctor` and each new run pay N runs of the base, plus one of the
-  greens that name a point and one of the base the first time in each commit. A resume pays none.
+  greens that name a point and one of the base the first time in each commit. The rest
+  of the greens cost one more only where a point would otherwise be ✗: remembered if one of them
+  enters it, repeated if none does. A resume pays none.
 - A project with neither `entry_points` nor `base` has no run, line or field of this. One with
   services alone isn't told it has no base.
 - A project that already works with Lictor adopts `entry_points` with nothing else to write, if

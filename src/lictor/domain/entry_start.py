@@ -90,6 +90,16 @@ def _unseen(point: EntryPoint, state: str) -> str:
     return told.get(state, none)
 
 
+def rest_note(tests: int, unseen: Sequence[str]) -> str:
+    """Why the greens that name no point were observed too; nothing if none ran now."""
+    if not tests:
+        return ""
+    who = "el verde que no nombra" if tests == 1 else f"los {tests} verdes que no nombran"
+    points = " ni ".join(f"`{point}`" for point in unseen)
+    them = "él" if len(unseen) == 1 else "ellos"
+    return f" ({who} ninguno, porque nadie que nombre {points} entra por {them})"
+
+
 def only_asserts(point: EntryPoint, services: Sequence[Declared]) -> bool:
     """Whether only services Lictor doesn't start carry the point: its scenarios can be asserted
     over what is deployed, never turned green by a commit."""

@@ -428,6 +428,68 @@ def test_scenarios_that_don_t_load_leave_the_points_unchecked(project: _Project)
     assert entries.skipped == "no comprobado: los escenarios no cargan"
 
 
+def test_greens_that_name_no_point_are_observed_only_when_one_wasn_t_seen(tmp_path: Path) -> None:
+    project = _Project(tmp_path, greens=("A-1", "A-2", "A-3"))
+    project.check()
+    assert project.asked == [("A-1", "A-2")], "every point was seen: the rest doesn't run"
+
+    project.entered = {"A-1": "0:when:cli", "A-2": "0:when:cli", "A-3": "0:when:api"}
+    unnamed = replace(API, named_by=())
+    first = project.check([CLI, unnamed])
+    second = project.check([CLI, unnamed])
+
+    entries = _named(first, ENTRIES_CHECK)
+    assert (entries.problems, entries.warnings) == ((), ())
+    assert entries.detail is not None
+    assert entries.detail.endswith(
+        "Observado ahora en 3 tests, 0 s (el verde que no nombra ninguno, porque nadie que nombre "
+        "`api` entra por él)."
+    )
+    assert project.asked[1:] == [("A-1", "A-2"), ("A-3",)], "remembered together after it"
+    record: Any = second.record["entry_points"]
+    assert (record["seen"], record["observed"], record["tests"]) == (
+        {"cli": "verdes", "api": "verdes"},
+        "remembered",
+        3,
+    )
+
+
+def test_a_project_that_names_no_point_yet_adopts_one_its_greens_enter(project: _Project) -> None:
+    unnamed = replace(CLI, named_by=())
+
+    entries = _named(project.check([unnamed]), ENTRIES_CHECK)
+
+    assert entries.problems == ()
+    project.check([unnamed])
+    assert project.asked == [("A-1", "A-2")]
+
+
+def test_a_point_no_green_at_all_enters_says_its_state_and_judges_only_who_names_it(
+    tmp_path: Path,
+) -> None:
+    project = _Project(tmp_path, greens=("A-1", "A-3"))
+    project.entered = {"A-1": "", "A-3": ""}
+    project.green_states = "cli:sin_nombre"
+
+    found = project.check()
+
+    entries = _named(found, ENTRIES_CHECK)
+    assert _messages(entries) == ["`cli`: `app.main` se cargó y no tiene `main`"]
+    assert found.record["entry_points"]["below"] == ["A-1"]
+    assert (project.asked, project.kept) == ([("A-1",), ("A-3",)], [])
+
+
+def test_the_rest_of_the_greens_untold_is_neither_kept_nor_silent(tmp_path: Path) -> None:
+    project = _Project(tmp_path, greens=("A-1", "A-3"))
+    project.entered = {"A-1": "", "A-3": None}
+
+    [message] = _messages(_named(project.check(), ENTRIES_CHECK))
+
+    assert message.startswith("los tests que no nombran un punto de entrada no dijeron nada")
+    assert message.endswith("evidencia/entrada-resto/")
+    assert project.kept == []
+
+
 # --- The base, observed -----------------------------------------------------------------------
 
 
@@ -454,6 +516,18 @@ def test_the_base_enters_where_no_green_does_and_both_are_remembered(project: _P
     assert len(project.asked) == 1
     assert again.record["base"]["runs"] == 0
     assert len(project.kept) == 2
+
+
+def test_a_test_of_the_base_that_waits_sees_no_point(project: _Project) -> None:
+    project.tool.outcomes = lambda _env: {
+        "t": "passed",
+        "espera": "skipped:lictor: espera a A-3",
+    }
+    project.tool.enters = {"t": "-1::cli", "espera": "-1::api"}
+
+    entries = _named(project.check([CLI, API], base=BASE), ENTRIES_CHECK)
+
+    assert _messages(entries) == ["`api`: ningún test importa `web`"]
 
 
 def test_if_one_point_is_unseen_neither_observation_is_kept(project: _Project) -> None:

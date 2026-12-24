@@ -2586,6 +2586,23 @@ def test_doctor_still_checks_them_when_the_project_s_own_controls_fail(
     assert (ground.stop, ground.fresh) == (None, True)
 
 
+def test_doctor_checks_none_of_them_when_what_failed_is_the_machine_s(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that doesn't answer says nothing of the points nor of the base."""
+    silent = PreconditionProblem("environment", "no responde")
+    probed = PreconditionCheck(preconditions.SERVICES, (silent,))
+    monkeypatch.setattr(CheckPreconditions, "_probe_services", lambda *_: (probed, ()))
+    monkeypatch.setattr(
+        CheckPreconditions, "_environment", lambda self, env, req, *_, **__: self._built(env, req)
+    )
+
+    _, ground = _founded(tmp_path, bin_dir, {"lint": 0}, environment="kept")
+
+    assert ground is not None
+    assert ground.stop == "no comprobado: antes hay que resolver lo anterior"
+
+
 def test_the_foundations_are_told_unchecked_when_nothing_is_built(
     tmp_path: Path, bin_dir: Path
 ) -> None:
