@@ -54,9 +54,11 @@ class _Counting(GitCli):
     def __init__(self, repo: Path) -> None:
         super().__init__(repo)
         self.exports = 0
+        self.revs: list[str] = []
 
     def export_tree(self, rev: str, dest: Path) -> None:
         self.exports += 1
+        self.revs.append(rev)
         super().export_tree(rev, dest)
 
 
@@ -359,3 +361,88 @@ def test_an_export_that_fails_stops_as_couldnt_verify(
         turns.before()
     assert isinstance(raised.value, EnvironmentUnavailableError)
     assert raised.value.exit_code == 40
+
+
+def test_after_a_restore_that_failed_the_clone_isnt_taken_for_clean(
+    clone: tuple[ExportedClone, _Counting], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A4 of the P7-C review: every later call tries again, and none lets a command run on the
+    tree half done; once the restore can be done, it is."""
+    exported, vcs = clone
+    turns = CleanTurns(vcs, exported)
+    (exported.tree / "README.md").write_text("otra cosa más larga\n", encoding="utf-8")
+
+    def fails(rev: str, dest: Path) -> None:
+        raise subprocess.CalledProcessError(128, ["git", "fetch"])
+
+    with monkeypatch.context() as broken:
+        broken.setattr(vcs, "export_tree", fails)
+        turns.ran("primera")
+        for _ in range(2):
+            with pytest.raises(CloneRestoreError):
+                turns.before()
+
+    turns.before()
+
+    assert (exported.tree / "README.md").read_text(encoding="utf-8") == "# Proyecto\n"
+    assert turns.left["primera"].restored == ("README.md",)
+
+
+def test_what_the_file_system_refuses_stops_as_couldnt_verify(
+    clone: tuple[ExportedClone, _Counting],
+) -> None:
+    """A5 of the P7-C review: no room beside the clone for the export is exit 40 too."""
+    exported, vcs = clone
+    turns = CleanTurns(vcs, exported)
+    (exported.tree / "README.md").write_text("otra cosa más larga\n", encoding="utf-8")
+    beside = exported.tree.parent
+    beside.chmod(0o500)
+    try:
+        turns.ran("primera")
+        with pytest.raises(CloneRestoreError) as raised:
+            turns.before()
+    finally:
+        beside.chmod(0o700)
+    assert raised.value.exit_code == 40
+
+
+def test_a_base_that_cant_be_taken_stops_as_couldnt_verify(
+    clone: tuple[ExportedClone, _Counting], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exported, vcs = clone
+
+    def refused(near: Path) -> int:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(clean_turns, "_instant", refused)
+
+    with pytest.raises(CloneRestoreError):
+        CleanTurns(vcs, exported)
+
+
+def test_what_comes_back_is_the_clones_commit_though_head_moved(project: Path) -> None:
+    """A1 and A2 of the P7-C review: `HEAD` is resolved once, the clone carries its commit, and
+    a restore exports that commit even after the person committed meanwhile."""
+    first = _git(project, "rev-parse", "HEAD")
+    vcs = _Counting(project)
+    with verification_clone(vcs, "HEAD", project) as exported:
+        (project / "src" / "pkg" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
+        _git(project, "commit", "-q", "-am", "la persona sigue")
+        turns = CleanTurns(vcs, exported)
+        (exported.tree / "src" / "pkg" / "mod.py").write_text("tocado\n", encoding="utf-8")
+
+        left = _turn(turns)
+
+        assert exported.rev == first
+        assert vcs.revs == [first, first]
+        assert left.restored == ("src/pkg/mod.py",)
+        mod = (exported.tree / "src" / "pkg" / "mod.py").read_text(encoding="utf-8")
+        assert mod == "VALUE = 1\n"
+
+
+def test_a_name_that_is_no_commit_makes_no_clone(project: Path) -> None:
+    with (
+        pytest.raises(CloneRestoreError, match="no-existe"),
+        verification_clone(GitCli(project), "no-existe", project),
+    ):
+        pass

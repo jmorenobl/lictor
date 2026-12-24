@@ -280,3 +280,18 @@ def test_the_second_run_by_the_budget_starts_from_the_commit_too(tmp_path: Path)
     lint = result.controls[0].outcome
     assert isinstance(lint, Executed)
     assert lint.ran.left.left_behind == (".cache/",)
+
+
+def test_the_acceptances_second_run_by_the_budget_starts_from_the_commit_too(
+    tmp_path: Path,
+) -> None:
+    """In `check` too, not only in an attempt (A3 of the P7-C review)."""
+    runner = _LeavingTimedRunner(61, 59)
+    acceptance = CheckAcceptanceSpec(run="acc {out}", budget_s=60)
+
+    result = _check(tmp_path, runner, controls=[], acceptance=acceptance)
+
+    assert len(runner.calls) == 2
+    assert runner.found == [False, False]
+    assert result.acceptance is not None
+    assert result.acceptance.ran.left.left_behind == (".cache/",)

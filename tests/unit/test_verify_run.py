@@ -71,6 +71,9 @@ class _Environment(NoOpener):
         return CommandOutput(returncode=self.codes.get(tool, 0), stdout="", stderr="fallo")
 
 
+_HEAD_SHA = "c0ffee" * 6 + "abcd"
+
+
 def _verify(
     tmp_path: Path,
     controls: Sequence[Control],
@@ -78,6 +81,7 @@ def _verify(
     restored: Sequence[str] = (),
 ) -> tuple[module.VerifyRunResult, MagicMock]:
     vcs = MagicMock(spec=Vcs)
+    vcs.resolve_commit.return_value = _HEAD_SHA
     vcs.export_tree.side_effect = lambda _rev, dest: dest.mkdir(parents=True)
     vcs.restore.return_value = list(restored)
     env = cast(VerificationEnvironment, environment)
@@ -96,7 +100,9 @@ def test_controls_that_pass_block_nothing_and_leave_their_reports(tmp_path: Path
     assert res.step == tmp_path / ".lictor" / "runs" / "r1" / "run-stage"
     assert (res.step / "unit.xml").is_file(), "the name `CheckProject` gives its report"
     vcs.export_tree.assert_called_once()
-    assert vcs.export_tree.call_args.args[0] == "HEAD"
+    # HEAD is resolved once, and its commit exported (A1 of the P7-C review).
+    vcs.resolve_commit.assert_called_once_with("HEAD")
+    assert vcs.export_tree.call_args.args[0] == _HEAD_SHA
 
 
 def test_every_control_runs_after_one_fails(tmp_path: Path) -> None:

@@ -52,9 +52,18 @@ class ExportedClone:
 
 @contextlib.contextmanager
 def verification_clone(vcs: Vcs, rev: str, project_root: Path) -> Iterator[ExportedClone]:
-    """Yield a clean clone of `rev`, outside the project, with its commit; gone afterwards."""
-    with verification_tree(vcs, rev, project_root) as tree:
-        yield ExportedClone(tree, rev)
+    """Yield a clean clone of `rev`, outside the project, with its commit; gone afterwards.
+
+    A name (`HEAD`, a branch) is resolved once, here: the clone is exported from that commit and
+    carries it, so what a restore brings back comes from the commit the clone was made from even
+    if the name moves meanwhile."""
+    sha = vcs.resolve_commit(rev)
+    if sha is None:
+        raise CloneRestoreError(
+            f"{rev} no nombra un commit del repositorio: no hay clon que verificar"
+        )
+    with verification_tree(vcs, sha, project_root) as tree:
+        yield ExportedClone(tree, sha)
 
 
 @dataclass(frozen=True)
@@ -237,7 +246,10 @@ class CleanTurns:
         self.vcs = vcs
         self.clone = clone
         self._base = _Base(clone.tree)
-        self._base.take()
+        try:
+            self._base.take()
+        except OSError as err:
+            raise CloneRestoreError(_cannot(clone.tree, "leer", err)) from err
         self._owner: str | None = None
         self.left: dict[str, Leftovers] = {}
 
@@ -246,11 +258,18 @@ class CleanTurns:
         self._owner = owner
 
     def before(self) -> None:
-        """Bring the clone back to its base if a command ran since the last time."""
-        owner, self._owner = self._owner, None
+        """Bring the clone back to its base if a command ran since the last time.
+
+        Only a restore that finished makes the clone clean: after one that failed, the next call
+        tries again, and never lets a command run on what is left half done."""
+        owner = self._owner
         if owner is None:
             return
-        found = self._restore()
+        try:
+            found = self._restore()
+        except OSError as err:
+            raise CloneRestoreError(_cannot(self.clone.tree, "devolver", err)) from err
+        self._owner = None
         if found.left_behind or found.restored:
             self.left[owner] = self.left.get(owner, Leftovers()).merged(found)
 

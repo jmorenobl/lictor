@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -140,6 +141,9 @@ class FakeVcs(Vcs):
         self.candidate_trailers = trailers
         self.candidate_message = message
         return Candidate(sha="fake-candidate", tree="fake-tree", parent="fake-sha-head")
+
+    def resolve_commit(self, ref: str) -> str | None:
+        return ref
 
     def export_tree(self, rev: str, dest: Path) -> None:
         dest.mkdir(parents=True)
@@ -3049,3 +3053,46 @@ def test_the_restore_runs_outside_the_window_of_the_next_command(tmp_path: Path)
         restore = events.index("export", events.index(before))
         assert restore < events.index(after)
         assert events[restore + 1 : events.index(after)] == ["pin"]
+
+
+class _RemovingRunner(_PlantingRunner):
+    """`lint` removes `src/`, which the candidate has; each command notes whether it was there."""
+
+    def __init__(self) -> None:
+        super().__init__({"suite": (_GREEN_REPORT, 0)})
+        self.found: dict[str, list[bool]] = {}
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        timeout_s: int | None = None,
+        env: dict[str, str] | None = None,
+    ) -> CommandOutput:
+        self.found.setdefault(cmd[0], []).append((Path(cwd) / "src" / "code.py").is_file())
+        if cmd[0] == "lint" and (Path(cwd) / "src").is_dir():
+            shutil.rmtree(Path(cwd) / "src")
+        return super().run(cmd, cwd, timeout_s, env)
+
+
+def test_a_path_a_command_removed_is_back_before_the_next_ones_when_exists(
+    tmp_path: Path,
+) -> None:
+    """The clone comes back before a control's path is looked at, not only before its command
+    (A3 of the P7-C review): `unit` isn't skipped for what `lint` removed."""
+    runner = _RemovingRunner()
+    controls = (
+        CommandControl(id="lint", level="L1", run="lint", report="exit-code"),
+        CommandControl(
+            id="unit", level="L2", run="unit", report="exit-code", when_exists="src/code.py"
+        ),
+    )
+    verifier, req = _verify(tmp_path, runner, controls=controls)
+    assert isinstance(verifier.vcs, FakeVcs)
+    verifier.vcs.exported = ["src/code.py"]
+
+    result = verifier.execute(req)
+
+    assert result.ok is True
+    assert runner.found == {"lint": [True], "unit": [True], "suite": [True]}
+    assert control_summaries(result)["lint"]["restored"] == ["src/code.py"]

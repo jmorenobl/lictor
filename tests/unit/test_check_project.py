@@ -969,6 +969,25 @@ def test_a_path_a_command_removed_is_back_for_the_next_ones_when_exists(tmp_path
     assert lint.ran.left.restored == ("tests/unit/test_a.py",)
 
 
+def test_the_acceptance_after_the_last_control_starts_from_the_commit(tmp_path: Path) -> None:
+    """What the last control left doesn't reach the acceptance (A3 of the P7-C review)."""
+    vcs, clone = _committed(tmp_path)
+    runner = _Leaving({"lint": _rm_tests})
+    controls = [CommandControl(id="lint", level="L1", run="lint", report="exit-code")]
+
+    CheckProject(runner, all_readers(), vcs=vcs).execute(
+        CheckProjectRequest(
+            tmp_path,
+            controls,
+            installed_plugins=(),
+            clone=clone,
+            acceptance=CheckAcceptanceSpec(run="acc {out}"),
+        )
+    )
+
+    assert runner.found["acc"] == ["tests tests/unit tests/unit/test_a.py"]
+
+
 def test_a_restore_that_fails_stops_the_check_before_the_next_command(tmp_path: Path) -> None:
     """Never a verdict on what the clone no longer is: the check couldn't run (exit 40)."""
     clone = a_clone(tmp_path)
