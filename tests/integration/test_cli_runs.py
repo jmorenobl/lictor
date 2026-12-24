@@ -25,6 +25,7 @@ from lictor.application.run_index import RunEntry, mark_retiring, read_run_index
 from lictor.application.usecases.assert_scenarios import (
     AssertionProbe,
     AssertScenarios,
+    ProbeError,
     ProbeRequest,
 )
 from lictor.cli import app
@@ -873,6 +874,24 @@ def test_register_lists_every_problem_and_registers_nothing(project: Path) -> No
     assert "IVA-999" in result.stderr
     assert "No se ha registrado nada." in result.stderr
     assert "Afirmas" not in result.stdout
+    assert git(project, "rev-parse", "HEAD") == head
+
+
+def test_register_without_its_service_from_outside_exits_40(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.39.0 (ADR-0031): nobody can say anything of the scenario, and nothing is registered."""
+    down = ProbeError("external_service", "el servicio de fuera 'app' no responde", True)
+    monkeypatch.setattr(
+        AssertScenarios, "probe", lambda _self, _request: AssertionProbe("h", {}, error=down)
+    )
+    head = git(project, "rev-parse", "HEAD")
+
+    result = _register(project, "IVA-001")
+
+    assert result.exit_code == 40
+    assert "'app' no responde" in result.stderr
+    assert "No se ha registrado nada." in result.stderr
     assert git(project, "rev-parse", "HEAD") == head
 
 

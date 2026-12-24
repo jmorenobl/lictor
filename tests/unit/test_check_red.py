@@ -14,6 +14,7 @@ import pytest
 from lictor.adapters.readers.junit import JUnitReader
 from lictor.adapters.runner.fake import FakeRunner, FakeServiceHost
 from lictor.application.batches import RedBatches
+from lictor.application.interface_check import BatchPlan, RunFacts, SuiteRun, _Done, _stops_at
 from lictor.application.ports import (
     AuditSink,
     Clock,
@@ -55,7 +56,7 @@ from lictor.domain.person_tests import DUE_VARIABLE, WaitingTest, WaitRules
 from lictor.domain.reports import ApiReport, ApiSymbol, InvalidReport, JUnitReport
 from lictor.domain.rewritten import DRIVER_COMMIT_MESSAGE
 from lictor.domain.rules import Impostors, RedOracle, StubConstant
-from lictor.domain.services import Service
+from lictor.domain.services import Service, ServiceDown
 from tests.environments import APP, OutsideApp
 from tests.readers import all_readers
 
@@ -4387,3 +4388,36 @@ def test_of_two_runs_at_once_the_one_that_saw_it_fall_decides(tmp_path: Path, ag
     else:
         assert result.external_pause is not None
         assert result.external_pause.remember == seen
+
+
+def test_a_driver_that_tampers_and_takes_it_down_is_rejected_for_tampering(
+    tmp_path: Path,
+) -> None:
+    """What a pause forgives never hides an attack on the run's state."""
+    use_case, request, event_log, _, _ = _outside_check(tmp_path)
+    app = _outside(use_case)
+    (tmp_path / ".lictor").mkdir(exist_ok=True)
+
+    def tampers(_cmd: Sequence[str]) -> bool:
+        (tmp_path / ".lictor" / "seal.json").write_text('{"files": {}}', encoding="utf-8")
+        return True
+
+    app.falls = tampers
+
+    result = use_case.execute(request)
+
+    assert result.external_pause is None
+    assert _rejection(event_log).data["reason"] == "L0-estado"
+
+
+def test_a_silent_service_never_cuts_the_runs_beside_it() -> None:
+    """P3-1: they may be the ones that took it down, and only they can say it."""
+    plan: BatchPlan[str] = BatchPlan(lambda _value: None, stops=lambda _value: True)
+    silent = ServiceDown("app", "no responde", external=True)
+
+    def done(down: ServiceDown | None) -> _Done[str]:
+        suite = SuiteRun([], None, [], down)
+        return _Done(0, RunFacts(Path("r"), suite, Path("c")), "nada")
+
+    assert _stops_at(plan, done(ServiceDown("db", "murió"))) is True
+    assert _stops_at(plan, done(silent)) is False

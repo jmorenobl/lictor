@@ -231,6 +231,10 @@ MECHANISMS: dict[str, str] = {
     "verification-env/project-metadata": (
         "Unit sees the project's version and entry points without installing it."
     ),
+    "verification-env/external-service": (
+        "A service the person brings up is asked before and after each command that needs it, "
+        "before Lictor's own start, and never started nor stopped; down, the run stops with 40."
+    ),
     "verification-env/uv-workspace": (
         "A uv workspace runs to green with every root in every control."
     ),
