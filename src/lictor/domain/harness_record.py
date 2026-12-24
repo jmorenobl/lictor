@@ -59,6 +59,11 @@ ACCOUNT_UNSEEN: Final = (
     "los plugins y conectores de tu cuenta llegan con la sesión; `doctor` no los ve, y salen en "
     "el informe del run"
 )
+DENIALS_NOTE: Final = (
+    "Una orden denegada por falta de regla la permite una regla `allow` en tus ajustes de usuario "
+    "(las del proyecto no se aplican en un run). Las que deniega Lictor (git, `.lictor/`, lo que "
+    "sobrevive a la llamada) no las abre ninguna regla."
+)
 # A model's name with its date, as `claude-opus-5-5-20261101`.
 DATE_DIGITS: Final = 8
 _KINDS: Final[frozenset[RefusalKind]] = frozenset({"rewritten", "denied"})
@@ -413,10 +418,9 @@ class HarnessReport:
     account_skills: int = 0
     changes: list[str] = field(default_factory=list)
     context_at_start: int = 0
-    # The window the backend declared for that first call, its role, and what the run's start
-    # measured of the driver's prompt (0.38.2).
+    # The window the backend declared for that first call, and what the run's start measured of
+    # the driver's prompt (0.38.2).
     context_window: int = 0
-    first_role: str = ""
     prompt_measure: PromptMeasure | None = None
     ignored_allow: dict[str, int] = field(default_factory=dict)
     paths: HarnessPaths | None = None  # what only a person changes, and the local files (P3)
@@ -446,7 +450,6 @@ class HarnessReport:
             self.first = decl
             self.context_at_start = int(data.get("context_at_start") or 0)
             self.context_window = int(data.get("context_window") or 0)
-            self.first_role = role
         changed = data.get("harness_changed")
         if changed is not None:
             self.changes.append(f"- {where}: {changes_text(changed)}")
@@ -530,9 +533,8 @@ class HarnessReport:
 
     def _context_lines(self) -> list[str]:
         """The context the first call read, against the window the backend declared, beside
-        what the run's start measured of the driver's prompt (H4c and H5 of P7). The rest, the
-        backend's and the harness's, only when that call was a driver's: the measure is of its
-        prompt."""
+        what the run's start measured of the driver's prompt (H4c and H5 of P7). What of every
+        call's context wasn't its prompt is `start_context`'s (0.39.0)."""
         lines: list[str] = []
         if self.context_at_start:
             window = (
@@ -548,13 +550,6 @@ class HarnessReport:
             "- El prompt del driver, medido al empezar el run en su peor caso y con las "
             f"instrucciones del proyecto: unos {measure.tokens} tokens"
         )
-        rest = self.context_at_start - measure.tokens
-        if self.first_role == "driver" and rest > 0:
-            lines.append(
-                f"- El resto, unos {rest} o más, es del backend y de tu arnés: su prompt de "
-                "sistema y sus herramientas, tus instrucciones de usuario, las descripciones de "
-                "skills y subagentes, y los esquemas de los MCP"
-            )
         return lines
 
     def _role_lines(self) -> list[str]:
@@ -599,6 +594,14 @@ class HarnessReport:
             for (asked, denied), calls in self._rewritten.items()
         )
         return ["", *lines] if lines else []
+
+
+def denial_lines(denials: Sequence[str]) -> list[str]:
+    """«Denegaciones» of the report, with one note on what a rule of the person's can open: what
+    Lictor denies, none can (E17, 0.39.0)."""
+    if not denials:
+        return ["- *El backend no denegó nada al agente.*"]
+    return [*denials, "", DENIALS_NOTE]
 
 
 def ignored_allow_text(path: str, count: int) -> str:

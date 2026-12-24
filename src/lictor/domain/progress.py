@@ -87,6 +87,7 @@ from lictor.domain.rewritten import Rewritten
 from lictor.domain.run_standing import Resumption, resumption_lines
 from lictor.domain.services import service_troubles, uses_from_record
 from lictor.domain.stages import RUN_VERIFIED
+from lictor.domain.start_context import StartCall, run_end_lines
 from lictor.domain.verdicts import budget_seconds, over_budget
 
 DRIVER_OWNER: Final[str] = "driver"
@@ -467,6 +468,8 @@ class RunProgress:
     _api_known: set[str] = field(default_factory=set)
     # What the person's harness declared and refused, told as it comes (0.37.0).
     _harness: HarnessWatch = field(default_factory=HarnessWatch)
+    # What each call's context held at its start, told at the run's end (0.39.0).
+    _starts: list[StartCall] = field(default_factory=list)
     # The controls already told above their suite budget: once each per run (0.38.0).
     _over_budget: set[str] = field(default_factory=set)
 
@@ -593,6 +596,7 @@ class RunProgress:
         spend.cost_usd += _number(event.data.get("cost_usd"))
         spend.agent_ms += int(_number(event.data.get("duration_ms")))
         self.by_model.add(event.data)
+        self._starts.extend(filter(None, [StartCall.of(event.data)]))
         owner = _owner_name(event)
         lines = self._harness.observe(owner, event.data)
         if event.data.get("signal") == "error":
@@ -885,8 +889,9 @@ class RunProgress:
         kept = f", {held} {'retenido' if held == 1 else 'retenidos'}" if held else ""
         detail = pending_detail(waiting, self.declined)
         return [
+            *run_end_lines(self._starts),
             f"Total: {calls_text(self.calls)}, {cost_text(self.cost_usd)}; {greens} en verde, "
-            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}."
+            f"{quarantined} en cuarentena{kept}, {_pending_text(pending)}{detail}.",
         ]
 
 

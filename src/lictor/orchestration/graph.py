@@ -1152,6 +1152,13 @@ class _GraphNodes:
                     if report.prompt_measure is not None
                     else {}
                 ),
+                # What the project's instructions took at this start (0.39.0): each call's context
+                # holds them, and HEAD's of another day aren't this run's.
+                **(
+                    {"instruction_bytes": report.instruction_bytes}
+                    if report.instruction_bytes is not None
+                    else {}
+                ),
                 "api_start": _api_start(report.api_start),
                 "proof": proof_record(report.proof) if report.proof is not None else None,
                 # The person's tests that wait on HEAD before the run (ADR-0026).

@@ -421,7 +421,9 @@ def skill_command(
     _safe_run(_execute)
 
 
-def _doctor_checks(root: Path) -> tuple[CheckPreconditions, Clock, str | None, str]:
+def _doctor_checks(
+    root: Path, *, quiet: bool = False
+) -> tuple[CheckPreconditions, Clock, str | None, str]:
     """The checks `doctor` makes, why the configuration didn't load, if it didn't, and the key
     its kept environment is rebuilt for: the configuration's hash (G5)."""
     try:
@@ -431,7 +433,8 @@ def _doctor_checks(root: Path) -> tuple[CheckPreconditions, Clock, str | None, s
         checks, clock = unconfigured_preconditions(root)
         return checks, clock, str(err), ""
     status = "" if runtime.profile_status == "stable" else f" ({runtime.profile_status})"
-    typer.echo(f"✓ Configuración válida: perfil '{runtime.config.profile}'{status}")
+    if not quiet:
+        typer.echo(f"✓ Configuración válida: perfil '{runtime.config.profile}'{status}")
     return runtime.preconditions, runtime.clock, None, runtime.config_hash
 
 
@@ -477,6 +480,29 @@ def _echo_checks(report: PreconditionsReport) -> int:
     return code
 
 
+def _checks_json(report: PreconditionsReport) -> int:
+    """Print the same checks as one JSON document, with the start context as data (0.39.0); null
+    is «sin medir»."""
+    code = precondition_exit_code(report.problems)
+    found = report.start_context
+    payload = {
+        "exit_code": int(code),
+        "checks": [
+            {
+                "name": check.name,
+                "problems": [problem.message for problem in check.problems],
+                "warnings": list(check.warnings),
+                "skipped": check.skipped,
+                "detail": check.detail,
+            }
+            for check in report.checks
+        ],
+        "start_context": found.record() if found is not None else None,
+    }
+    typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+    return code
+
+
 @app.command()
 def doctor(
     cwd: Annotated[
@@ -494,12 +520,17 @@ def doctor(
             help="Rehace el entorno de verificación de doctor en vez de reutilizar el anterior",
         ),
     ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Mostrar las comprobaciones en formato JSON")
+    ] = False,
 ) -> None:
     """Comprueba las precondiciones de `lictor run` sin llamar al agente."""
 
     def _execute() -> int:
         resolved_cwd = cwd.resolve()
-        preconditions, clock, config_problem, config_hash = _doctor_checks(resolved_cwd)
+        preconditions, clock, config_problem, config_hash = _doctor_checks(
+            resolved_cwd, quiet=as_json
+        )
 
         # Building takes the temporary directory, which a run starting now would sweep.
         with holding_project(resolved_cwd) as held:
@@ -525,7 +556,7 @@ def doctor(
                 config_advice=True,
             )
             report = preconditions.execute(request)
-        return _echo_checks(report)
+        return _checks_json(report) if as_json else _echo_checks(report)
 
     _safe_run(_execute)
 

@@ -189,6 +189,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/test_harness_record.py",
     "tests/unit/test_harness_paths_domain.py",
     "tests/unit/test_project_harness.py",
+    "tests/unit/test_start_context.py",
     "tests/unit/test_stub_proof.py",
     "tests/unit/test_declared_stubs.py",
     "tests/unit/test_basic_stub_proof.py",

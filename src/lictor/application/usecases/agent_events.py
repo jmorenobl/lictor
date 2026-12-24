@@ -80,7 +80,8 @@ class AgentCall:
     prompt_sha: str
     raw_path: Path
     project_root: Path
-    prompt: Mapping[str, str] | None = None  # the file the prompt was saved to, and its hash
+    # The file the prompt was saved to, with its hash and its size in bytes.
+    prompt: Mapping[str, str | int] | None = None
     max_turns: int = 0  # the call's limit, which the report sets its turns against
     effort: Effort | None = None  # what the call asked of its model; None: the backend's own
     # The acceptance as the run has it: what the agent's whole runs of it are counted against.
@@ -117,7 +118,7 @@ def started_call(
     task: AgentTask,
     scenario_id: str | None,
     attempt: int,
-    prompt: Mapping[str, str] | None,
+    prompt: Mapping[str, str | int] | None,
 ) -> AgentCall:
     """The call about to start, from its request and its task, as the journal will tell it."""
     return AgentCall(

@@ -87,6 +87,7 @@ from lictor.domain.model import (
     TurnLimits,
 )
 from lictor.domain.progress import node_text
+from lictor.domain.project_harness import InstructionFile, ProjectHarness
 from lictor.domain.prompt_budget import PromptBudget
 from lictor.domain.refactor_scope import CodePaths
 from lictor.domain.results import VERIFY_FINISHED, VerifyResult
@@ -674,6 +675,7 @@ def test_a_run_lists_its_check_controls_once_and_says_they_are_left(tmp_path: Pa
     assert "conventions" not in started.data
     # Nothing measured the driver's prompt: the start says nothing of it (0.38.2).
     assert "driver_prompt_measure" not in started.data
+    assert "instruction_bytes" not in started.data
 
 
 def test_a_run_keeps_what_its_start_measured_of_the_drivers_prompt(tmp_path: Path) -> None:
@@ -689,6 +691,27 @@ def test_a_run_keeps_what_its_start_measured_of_the_drivers_prompt(tmp_path: Pat
     events = context.event_log.events(run_id="20261113-100000-0009")
     started = next(e for e in events if e.type == "lictor.run.started.v1")
     assert started.data["driver_prompt_measure"] == {"bytes": 30, "tokens": 10, "window": 200_000}
+
+
+def test_a_run_keeps_the_size_of_the_projects_instructions_at_its_start(tmp_path: Path) -> None:
+    """0.39.0: what `doctor` takes from the measured context is this run's, not HEAD's today."""
+    context = _setup_test_environment(
+        tmp_path, FakeExecutor(mode="good", files_to_write=GOOD_FILES)
+    )
+    context.preconditions.project_harness = lambda _read: ProjectHarness(
+        (InstructionFile("CLAUDE.md", "ñ" * 30),)
+    )
+
+    _run_to_the_end(context, "20261113-100000-0010")
+
+    events = context.event_log.events(run_id="20261113-100000-0010")
+    started = next(e for e in events if e.type == "lictor.run.started.v1")
+    assert started.data["instruction_bytes"] == 60
+    finished = [e for e in events if e.type == "lictor.agent.finished.v1"]
+    assert finished
+    for call in finished:
+        prompt = call.data["prompt"]
+        assert prompt["bytes"] == (tmp_path / prompt["path"]).stat().st_size
 
 
 def test_in_a_linked_worktree_the_hint_names_the_worktree_and_what_is_left(

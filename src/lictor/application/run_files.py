@@ -587,14 +587,19 @@ def describe_crash(crash: str, output: str) -> str:
     return f"{crash}\n{output}".strip()
 
 
-def save_prompt(raw_path: Path, prompt: str, project_root: Path) -> dict[str, str]:
+def save_prompt(raw_path: Path, prompt: str, project_root: Path) -> dict[str, str | int]:
     """Keep what the agent was asked beside what it did, before the call: the CLI gets it by argv.
 
-    Its hash goes to the journal, like a step's, so a later change shows in the report.
+    Its hash goes to the journal, like a step's, so a later change shows in the report; and its
+    size, which tells what of the call's context wasn't Lictor's prompt (0.39.0).
     """
     path = raw_path.with_suffix(".prompt.md")
     write_text(path, prompt)
-    return {"path": relative_to_project(path, project_root), "hash": hash_file(path)}
+    return {
+        "path": relative_to_project(path, project_root),
+        "hash": hash_file(path),
+        "bytes": path.stat().st_size,
+    }
 
 
 def step_evidence(step_dir: Path, project_root: Path) -> dict[str, str]:
