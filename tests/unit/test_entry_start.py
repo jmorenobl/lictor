@@ -21,6 +21,7 @@ from lictor.domain.entry_start import (
     only_asserts,
     point_record,
     rest_note,
+    seen_by_base,
     seen_entering,
 )
 from lictor.domain.services import Declared, ExternalService, Service
@@ -200,3 +201,9 @@ def test_a_point_is_recorded_and_told_by_the_call_that_enters_it() -> None:
     assert point_record(REMOTE)["enters"] is None
     assert point_record(REMOTE)["needs"] == ["instancia"]
     assert told_entries((CLI, REMOTE)) == [{"id": "cli", "module": "app.main", "name": "App.run"}]
+
+
+def test_the_points_of_the_base_are_those_it_entered_alone_or_beside_a_green() -> None:
+    by = {"cli": "base", "cola": "verdes", "web": "ambos", "raro": "otro"}
+
+    assert seen_by_base(by) == ("cli", "web")

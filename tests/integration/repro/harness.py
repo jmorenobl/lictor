@@ -26,6 +26,7 @@ import pytest
 
 from lictor import cli
 from lictor.adapters.agents.fake import FakeExecutor
+from lictor.adapters.config import loader
 from lictor.application.run_index import read_run_index
 from lictor.bootstrap import BootstrapResult, bootstrap_runtime
 from lictor.domain.conflict_pause import Decision
@@ -494,6 +495,24 @@ def uv_sync(root: Path) -> None:
 
 def copy_project(template: Path, dest: Path) -> None:
     shutil.copytree(template, dest, symlinks=True, ignore=shutil.ignore_patterns(".venv"))
+
+
+def case_profiles(forbidden: tuple[str, ...], dest: Path, *, downloads: bool) -> Path:
+    """Copy the profiles, dropping heuristics a case must prove it doesn't depend on.
+
+    Without `downloads`, `prepare` uses the shared cache: downloading a whole environment per case
+    would take the network and many gigabytes, and only a case about the cache needs it.
+    """
+    shutil.copytree(loader.DEFAULT_PROFILES_DIR, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    path = dest / "python-uv.json"
+    profile = json.loads(path.read_text(encoding="utf-8"))
+    profile["forbidden_paths"] = [p for p in profile["forbidden_paths"] if p not in forbidden]
+    if not downloads:
+        verification = profile["verification"]
+        verification["prepare"] = verification["prepare"].replace(" --no-cache", "")
+        verification["prepare_ask"]["UV_CACHE_DIR"] = "uv cache dir"
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    return dest
 
 
 # Services (0.38.1): a project whose control and acceptance need an HTTP service of its own.

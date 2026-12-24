@@ -63,6 +63,11 @@ def seen_entering(
     return Seen(by, unseen)
 
 
+def seen_by_base(by: Mapping[str, object]) -> tuple[str, ...]:
+    """The points the base entered, of a `Seen.by` read back from the journal."""
+    return tuple(point for point, who in by.items() if who in (_BASE, _BOTH))
+
+
 def entry_start_problems(seen: Seen, points: Sequence[EntryPoint]) -> tuple[str, ...]:
     """Why each point nobody was seen entering can't be used, by how it was observed."""
     return tuple(

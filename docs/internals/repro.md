@@ -66,3 +66,4 @@ A new case of an existing mechanism is a member of its class, and runs at night:
 
 The audit report, the original lab scripts and the phase tracking live in `.audits/analisis-base/`, which is git-ignored and exists only on the maintainer's machine.
 
+`tests/integration/test_example_entry_points.py` runs `examples/puntos-de-entrada` whole, with its own `lictor.json`, the profile's real environment and plugins, and a scripted agent (ADR-0029): the driver beneath its point, its repair, a Then that entered before, a step the red doesn't reach and the rows of the report its README shows. The class `oracle/entry-point` proves the same rejection over the driver's stubs, and its case ends at the seal, with the implementer cut off by the backend's limit: the rest of the run is other classes'.

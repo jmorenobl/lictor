@@ -16,6 +16,7 @@ from lictor.domain.assertion import SCENARIO_ASSERTED
 from lictor.domain.base_proof import cost, some_cases
 from lictor.domain.declared_decisions import CallDecisions
 from lictor.domain.entry_journal import EntryJournal, ScenarioTold, StepTold
+from lictor.domain.entry_start import seen_by_base
 from lictor.domain.model import Event
 from lictor.domain.unmoved_tests import UnmovedTests
 
@@ -62,6 +63,8 @@ class EntryReport:
     base: Mapping[str, object] | None = None
     # Why there is no base (`base_missing`); empty with one, or in a journal without the field.
     base_missing: str = ""
+    # The points the base entered on HEAD, as the start of the run saw it.
+    base_entered: tuple[str, ...] = ()
     profile: str = ""
     # The scenarios a person asserted, before this run or in it.
     asserted: set[str] = field(default_factory=set)
@@ -73,6 +76,7 @@ class EntryReport:
             base = event.data.get("base")
             self.base = base if isinstance(base, Mapping) else None
             self.base_missing = str(event.data.get("base_missing") or "")
+            self.base_entered = _base_entered(event.data.get("entry_points"))
             self.profile = str(event.data.get("profile") or "")
         elif event.type == "lictor.spec.loaded.v1":
             self.asserted |= _asserted_before(event.data.get("scenarios"))
@@ -88,8 +92,14 @@ class EntryReport:
             lines += ["", f"## {ENTRIES_TITLE}", *self.entry_lines(driver)]
             lines += ["", f"## {UNPROVED_TITLE}", *self.unproved_lines(greens)]
         if self.journal.declared or self.base is not None or self.base_missing:
-            lines += ["", f"## {BASE_TITLE}", *base_lines(self.base, self.base_missing)]
+            lines += ["", f"## {BASE_TITLE}", *self.base_section()]
         return lines
+
+    def base_section(self) -> list[str]:
+        """The points the base entered, and what it proved of each service."""
+        entered = self.base_entered
+        by = [f"- La base entra por {_ticked(entered, ' y ')}."] if entered else []
+        return [*by, *base_lines(self.base, self.base_missing)]
 
     # Where each scenario goes in.
 
@@ -367,11 +377,19 @@ def base_lines(base: Mapping[str, object] | None, missing: str = "") -> list[str
         if isinstance(raw, Mapping)
     ]
     if not lines:
-        return ["- *Ninguno: la base no necesita ningún servicio que quitarle.*"]
+        return [
+            "- *La base no necesita ningún servicio: no hay ninguno que quitarle para demostrar "
+            "que lo usa.*"
+        ]
     runs, took = base.get("runs"), base.get("duration_ms")
     if isinstance(runs, int) and isinstance(took, int):
         lines.append(f"- *Al empezar el run: {cost(runs, took)}.*")
     return lines
+
+
+def _base_entered(raw: object) -> tuple[str, ...]:
+    seen = raw.get("seen") if isinstance(raw, Mapping) else None
+    return seen_by_base(seen) if isinstance(seen, Mapping) else ()
 
 
 def _piece_text(raw: Mapping[str, object], why: str) -> str:
