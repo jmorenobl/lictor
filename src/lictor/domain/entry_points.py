@@ -218,13 +218,16 @@ def names_in_process(steps: Iterable[ScenarioStep], points: Sequence[EntryPoint]
     return bool(named_steps(steps, in_process))
 
 
-def entries_record(outcomes: Mapping[str, EntryOutcome]) -> dict[str, object]:
+def entries_record(
+    outcomes: Mapping[str, EntryOutcome], *, awaited: bool = True
+) -> dict[str, object]:
     """What the event that closes a red check says of its tests: by which points each one
-    entered, and which ones went in beneath, are still to be told, or name a point outside."""
+    entered, and which ones went in beneath, are still to be told, or name a point outside.
+    Not `awaited`, nothing will observe them: none is told as waiting."""
     return {
         "entered": {sid: list(o.entered) for sid, o in outcomes.items()},
         "below": [sid for sid, o in outcomes.items() if o.below],
-        "unobserved": [sid for sid, o in outcomes.items() if o.untold],
+        "unobserved": [sid for sid, o in outcomes.items() if awaited and o.untold],
         "outside": [sid for sid, o in outcomes.items() if o.outside],
     }
 

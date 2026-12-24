@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from langchain_core.runnables import RunnableConfig
 
+from lictor.adapters.agents.fake import FakeExecutor
 from lictor.application.entry_check import EntryCheck, HeadAcceptance
 from lictor.application.interface_check import AcceptanceSetup
 from lictor.application.ports import AuditSink, EventLog
@@ -19,8 +20,19 @@ from lictor.domain.errors import ExitCode
 from lictor.domain.interface_proof import InterfaceImpostor
 from lictor.domain.model import Event, JournalDamage, TestCaseResult
 from lictor.orchestration.graph import DURABILITY, GraphContext, create_graph, get_sqlite_saver
-from tests.integration.test_graph import _fresh_state
-from tests.integration.test_graph_run_stage import EndRunner, _events, _git, _good, _run
+from tests.integration.test_graph import (
+    DRIVER_TEST_CODE,
+    _fresh_state,
+    _setup_test_environment,
+)
+from tests.integration.test_graph_run_stage import (
+    EndRunner,
+    _events,
+    _git,
+    _good,
+    _run,
+    _with_run_stage,
+)
 
 CLI = EntryPoint("cli", "cli", EntryTarget("app.main", "main"), (), ("con la CLI",), "")
 FACE = InterfaceImpostor("V", "control", ("mas",), "G", entries=True)
@@ -33,9 +45,10 @@ def _observing(
     *,
     entered: str = "0:when:cli",
     changed: str | None = None,
+    good: tuple[GraphContext, EndRunner] | None = None,
 ) -> tuple[GraphContext, EndRunner, MagicMock]:
     """A good run whose red leaves `untold`, and whose observation sees `entered` in each test."""
-    context, runner = _good(tmp_path)
+    context, runner = good or _good(tmp_path)
     interface = MagicMock(service_uses=[], crowded=[])
     interface.environment.ensure.return_value = changed
 
@@ -109,6 +122,28 @@ def test_an_environment_that_changed_before_it_ends_the_run_with_40(tmp_path: Pa
     assert _events(tmp_path, RUN_ENTRIES) == []
     interface.observing_run.assert_not_called()
     assert runner.end_calls == []
+
+
+def test_a_quarantined_scenario_with_a_step_untold_is_not_observed(tmp_path: Path) -> None:
+    """Only the greens: its code was never finished, so its test would say nothing of it."""
+    executor = FakeExecutor(
+        mode="good",
+        scenario_modes={"IVA-002": "fail"},
+        files_to_write={
+            "driver": {"tests/acceptance/test_iva.py": DRIVER_TEST_CODE},
+            "IVA-001": {"src/iva.py": "# IVA-001: OK\n"},
+            "fail": {"src/iva.py": "# IVA-001: OK\n# sin terminar\n"},
+        },
+    )
+    runner = EndRunner(tmp_path)
+    good = _with_run_stage(_setup_test_environment(tmp_path, executor), runner), runner
+    context, _, interface = _observing(tmp_path, {"IVA-001": [0], "IVA-002": [0]}, good=good)
+
+    final = _run(context, "20261224-100000-0006")
+
+    assert final["exit_code"] == int(ExitCode.QUARANTINED)
+    assert interface.observing_run.call_args.args[3] == ("IVA-001",)
+    assert _events(tmp_path, RUN_ENTRIES)[0]["awaited"] == {"IVA-001": [0]}
 
 
 class _KilledError(Exception):

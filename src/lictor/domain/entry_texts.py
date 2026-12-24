@@ -25,39 +25,43 @@ def entry_text(outcome: EntryOutcome, points: Sequence[EntryPoint]) -> str:
 def _below_text(finding: StepFinding, enters: Mapping[str, str]) -> str:
     step = finding.named.step
     wanted = [entry for entry in finding.named.entries if entry in enters]
-    calls = " ni por ".join(f"`{enters[entry]}`" for entry in wanted)
+    calls = " ni a ".join(f"`{enters[entry]}`" for entry in wanted)
     names = " y ".join(f"`{entry}`" for entry in wanted)
     one = len(wanted) == 1
     named = f"nombra {'el punto' if one else 'los puntos'} de entrada {names}"
     head = f"el paso «{_KEYWORD[step.kind]} {step.text}» (línea {step.line}) {named}"
     through = "él" if one else "uno de ellos"
+    call = "Llámalo" if one else "Llama a uno de ellos"
     if step.kind == "then":
         return (
-            f"{head} y ni él ni un paso anterior entran por {through}: ninguna de sus llamadas "
-            f"pasa por {calls}. Entra por {through}, o comprueba lo que devolvió un paso que entró."
+            f"{head} y ni él ni un paso anterior entran por {through}: ninguna llamada que "
+            f"el driver hace en ellos es a {calls}. {call} desde el paso, o comprueba lo que "
+            "devolvió un paso que lo llamó."
         )
     denied = "no entra por él" if one else "no entra por ninguno"
     return (
-        f"{head} y {denied}: ninguna llamada de ese paso pasa por {calls}. Entra por {through} en "
-        "ese paso."
+        f"{head} y {denied}: ninguna llamada que el driver hace en ese paso es a {calls}. {call} "
+        "desde ese paso."
     )
 
 
 def sealed_lines(sealed: Mapping[str, object]) -> list[str]:
-    """What the terminal says of a seal's entry points; nothing of a seal that observed none."""
+    """What the terminal says of a seal's entry points, each count only if there is any; nothing
+    of a seal without them."""
     if "unobserved" not in sealed:
         return []
     unobserved, outside = _names(sealed.get("unobserved")), _names(sealed.get("outside"))
     raw = sealed.get("entered")
     entered = raw if isinstance(raw, Mapping) else {}
     count = sum(1 for sid, ids in entered.items() if ids and sid not in unobserved)
-    parts = [f"{count} {'entra' if count == 1 else 'entran'}"]
+    parts = [f"{count} {'entra' if count == 1 else 'entran'}"] if count else []
     if unobserved:
         parts.append(f"{len(unobserved)} por observar al final")
     if outside:
         parts.append(f"{len(outside)} fuera del proceso")
-    return [f"Puntos de entrada: {', '.join(parts)}."] + [
-        f"⚠ {sid} nombra un punto de entrada fuera del proceso: su verde no prueba ese paso."
+    counted = [f"Puntos de entrada: {', '.join(parts)}."] if parts else []
+    return counted + [
+        f"⚠ {sid} nombra un punto de entrada fuera del proceso: su verde no probará ese paso."
         for sid in outside
     ]
 

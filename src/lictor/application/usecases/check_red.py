@@ -415,6 +415,8 @@ class _Registration:
     reentered: tuple[str, ...] = ()
     # What each test in play showed of the entry points; None with nothing to observe.
     entries: Mapping[str, EntryOutcome] | None = None
+    # Whether anything can observe them: what isn't observed waits for the run's end only then.
+    entries_awaited: bool = True
     # The cases of that observation, which is the Given values' control too.
     entry_control: Mapping[str, TestCaseResult] | None = None
     # What each phase said of each test, shared by every copy `replace` makes.
@@ -729,14 +731,19 @@ class CheckRed:
 
         Before the stubs' impostors, so all the agent can fix goes in one rejection; its run is
         the Given values' control too. A sealed driver isn't judged again: what its pending
-        tests name is left for the run's end to observe. Collaterals inherit.
+        tests name is left for the run's end to observe. Collaterals inherit. With no point in
+        process, or a profile that can't observe, nothing runs, and which tests name a point
+        outside is said all the same: the declaration alone tells it.
         """
-        face = request.interface_impostor
-        if face is None or not observes(face, request.entry_points):
+        if not request.entry_points:
             return None, registration
+        face = request.interface_impostor
         ids = (*registration.new_pending, *registration.unproven, *registration.reentered)
         steps = self.spec_source.steps(request.project_root / "features")
         check = EntryCheck(self.interface, steps, request.entry_points)
+        if face is None or not observes(face, request.entry_points):
+            blind = replace(registration, entries_awaited=False)
+            return None, _with_entries(blind, check.judged(Observation(), ids), None)
         if not (request.driver_fresh and ids):
             return None, replace(registration, entries=check.judged(Observation(), ids))
         first = request.impostors.replacements[0] if request.impostors else None
@@ -2095,9 +2102,10 @@ def _reentered(verdict: RedVerdict, classes: Mapping[str, ScenarioClass]) -> tup
 def _with_entries(
     registration: _Registration,
     outcomes: Mapping[str, EntryOutcome],
-    control: Mapping[str, TestCaseResult],
+    control: Mapping[str, TestCaseResult] | None,
 ) -> _Registration:
-    """The registration with what the observation of the entry points gave, measured too."""
+    """The registration with what the observation of the entry points gave, measured too; no
+    `control` when nothing ran."""
     measures = registration.measures
     if measures is not None:
         measures = replace(measures, entry=outcomes)
@@ -2106,12 +2114,14 @@ def _with_entries(
 
 def _entries_told(registration: _Registration) -> dict[str, object]:
     """What the event that closes the red says of the entry points; nothing without any."""
-    return {} if registration.entries is None else entries_record(registration.entries)
+    if registration.entries is None:
+        return {}
+    return entries_record(registration.entries, awaited=registration.entries_awaited)
 
 
 def _untold(registration: _Registration) -> dict[str, list[int]]:
     """The steps the run's end still has to observe, by scenario."""
-    entries = registration.entries or {}
+    entries = (registration.entries or {}) if registration.entries_awaited else {}
     return {sid: list(outcome.untold) for sid, outcome in entries.items() if outcome.untold}
 
 

@@ -28,16 +28,17 @@ def _text(*steps: ScenarioStep, entered: tuple[Entered, ...] = ()) -> str:
 def test_a_when_beneath_its_point_is_told_the_step_the_call_and_the_change() -> None:
     assert _text(WHEN) == (
         "el paso «Cuando Ana crea el proyecto con la CLI» (línea 14) nombra el punto de entrada "
-        "`cli` y no entra por él: ninguna llamada de ese paso pasa por `encina.main:main`. Entra "
-        "por él en ese paso."
+        "`cli` y no entra por él: ninguna llamada que el driver hace en ese paso es a "
+        "`encina.main:main`. Llámalo desde ese paso."
     )
 
 
 def test_a_then_beneath_its_point_may_also_read_what_an_earlier_step_got() -> None:
     assert _text(THEN) == (
         "el paso «Entonces el proyecto se ve con la CLI» (línea 20) nombra el punto de entrada "
-        "`cli` y ni él ni un paso anterior entran por él: ninguna de sus llamadas pasa por "
-        "`encina.main:main`. Entra por él, o comprueba lo que devolvió un paso que entró."
+        "`cli` y ni él ni un paso anterior entran por él: ninguna llamada que el driver "
+        "hace en ellos es a `encina.main:main`. Llámalo desde el paso, o comprueba lo que devolvió "
+        "un paso que lo llamó."
     )
 
 
@@ -47,8 +48,9 @@ def test_a_step_that_names_two_points_may_enter_through_either() -> None:
 
     assert _text(both) == (
         "el paso «Cuando GET con la CLI en la instalación» (línea 3) nombra los puntos de entrada "
-        "`cli` y `api` y no entra por ninguno: ninguna llamada de ese paso pasa por "
-        "`encina.main:main` ni por `encina.api:request`. Entra por uno de ellos en ese paso."
+        "`cli` y `api` y no entra por ninguno: ninguna llamada que el driver "
+        "hace en ese paso es a `encina.main:main` ni a `encina.api:request`. Llama a uno de ellos "
+        "desde ese paso."
     )
 
 
@@ -71,11 +73,31 @@ def test_the_seal_counts_what_enters_what_waits_and_what_is_outside() -> None:
 
     assert sealed_lines(sealed) == [
         "Puntos de entrada: 2 entran, 1 por observar al final, 1 fuera del proceso.",
-        "⚠ C nombra un punto de entrada fuera del proceso: su verde no prueba ese paso.",
+        "⚠ C nombra un punto de entrada fuera del proceso: su verde no probará ese paso.",
     ]
     assert sealed_lines({"entered": {"A": ["cli"]}, "unobserved": [], "outside": []}) == [
         "Puntos de entrada: 1 entra."
     ]
+
+
+def test_a_seal_says_no_count_that_is_zero() -> None:
+    nobody: dict[str, object] = {"entered": {"A": []}, "below": [], "unobserved": []}
+
+    assert sealed_lines({**nobody, "outside": ["A"]}) == [
+        "Puntos de entrada: 1 fuera del proceso.",
+        "⚠ A nombra un punto de entrada fuera del proceso: su verde no probará ese paso.",
+    ]
+    assert sealed_lines({**nobody, "outside": []}) == []
+
+
+def test_a_then_that_names_two_points_may_call_either() -> None:
+    both = ScenarioStep(1, "then", 3, "GET con la CLI")
+
+    assert _text(both).endswith(
+        "y ni él ni un paso anterior entran por uno de ellos: ninguna llamada que el driver hace "
+        "en ellos es a `encina.main:main` ni a `encina.api:request`. Llama a uno de ellos desde el "
+        "paso, o comprueba lo que devolvió un paso que lo llamó."
+    )
 
 
 @pytest.mark.parametrize("sealed", [{}, {"to_assert": []}])

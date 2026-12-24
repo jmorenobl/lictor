@@ -90,7 +90,13 @@ def _reports(first: str = ENTERS, second: str = ENTERS, **more: str) -> dict[str
 
 class _Runner(_ImpostorRunner):
     """The runs by what the impostors are told: `dado-control`, `dado-<mode>-<n>`, or else by the
-    interface's mode (`interfaz-<mode>`)."""
+    interface's mode (`interfaz-<mode>`). `faces` keeps what each run told the interface's, and
+    `over` the code it ran over, by the run's folder."""
+
+    def __init__(self, reports: dict[str, tuple[str, int]]) -> None:
+        super().__init__(reports)
+        self.faces: dict[str, dict[str, Any]] = {}
+        self.over: dict[str, str] = {}
 
     def run(
         self,
@@ -106,7 +112,12 @@ class _Runner(_ImpostorRunner):
             self.reports = {**self.reports, "interfaz-control": self.reports[key]}
         elif "interfaz-first" in self.reports:
             self.reports = {**self.reports, "interfaz-control": self.reports["interfaz-first"]}
-        return super().run(cmd, cwd, timeout_s, env)
+        ran = super().run(cmd, cwd, timeout_s, env)
+        where = self.paths[-1].parent.name
+        self.over[where] = self.sources[-1]
+        if "LICTOR_IMPOSTOR" in (env or {}):
+            self.faces[where] = self.told[-1]
+        return ran
 
 
 def _check(
@@ -196,13 +207,28 @@ def test_the_observation_goes_before_the_stubs_and_is_the_given_values_control(
     assert told == [entry, None, None], "only the run that observes, never one that changes"
 
 
+def test_the_observation_runs_over_what_the_given_values_control_did(tmp_path: Path) -> None:
+    """The stubs at the first constant, and wrapped (no line of theirs left out): on any other
+    code it couldn't be that control."""
+    own, request, _, _, own_runner = _check(tmp_path / "a", _reports(), entry_points=())
+    assert own.execute(replace(request, project_root=tmp_path / "a")).ok is True
+    use_case, request, _, _, runner = _check(tmp_path / "b", _reports())
+    assert use_case.execute(replace(request, project_root=tmp_path / "b")).ok is True
+
+    before, after = own_runner.faces["stubs-dado-control"], runner.faces["entrada-control"]
+    assert runner.over["entrada-control"] == own_runner.over["stubs-dado-control"]
+    assert NONE in runner.over["entrada-control"]
+    assert not any(before["stubs"].values())
+    assert not any(after["stubs"].values())
+    assert (after["mode"], after["trace"]) == (before["mode"], before["trace"])
+
+
 def test_without_entry_points_nothing_of_them_is_run_told_or_recorded(tmp_path: Path) -> None:
     for number, change in enumerate(
         (
             {"entry_points": ()},
-            {"entry_points": (REMOTE,)},
-            {"interface_impostor": replace(FACE, entries=False)},
-            {"interface_impostor": None},
+            {"entry_points": (), "interface_impostor": replace(FACE, entries=False)},
+            {"entry_points": (), "interface_impostor": None},
         )
     ):
         use_case, request, event_log, spec_source, runner = _check(
@@ -218,6 +244,48 @@ def test_without_entry_points_nothing_of_them_is_run_told_or_recorded(tmp_path: 
             data = call.args[0].data
             assert not {"entry", "entered", "below", "unobserved", "outside"} & data.keys()
             assert "entry" not in data["phases"]
+
+
+@pytest.mark.parametrize(
+    ("change", "found"),
+    [
+        ({"entry_points": (REMOTE,)}, {"IVA-001": "sin_nombrar", "IVA-002": "fuera"}),
+        (
+            {"interface_impostor": replace(FACE, entries=False)},
+            {"IVA-001": "sin_medir", "IVA-002": "sin_medir"},
+        ),
+        ({"interface_impostor": None}, {"IVA-001": "sin_medir", "IVA-002": "sin_medir"}),
+    ],
+    ids=["all outside", "a profile that can't observe", "no impostor"],
+)
+@pytest.mark.parametrize("fresh", [True, False], ids=["fresh", "sealed"])
+def test_with_nothing_to_observe_only_the_points_outside_are_told(
+    tmp_path: Path, change: dict[str, Any], found: dict[str, str], fresh: bool
+) -> None:
+    """The project where no green proves what it names is the one that has to say it."""
+    sealed = {} if fresh else {"driver_fresh": False, "driver_attempts": 0, "tree": None}
+    use_case, request, event_log, _, runner = _check(tmp_path, _reports(), **change, **sealed)
+
+    result = use_case.execute(request)
+
+    assert result.ok is True
+    assert result.entries_untold == {}, "nothing will observe them at the run's end"
+    assert "entrada-control" not in _runs(runner)
+    assert all("entries" not in told for told in runner.told)
+    [told] = _events(event_log, f"lictor.driver.{'sealed' if fresh else 'checked'}.v1")
+    assert {key: told.data[key] for key in ("entered", "below", "unobserved", "outside")} == {
+        "entered": {"IVA-001": [], "IVA-002": []},
+        "below": [],
+        "unobserved": [],
+        "outside": ["IVA-002"],
+    }
+    if fresh:
+        [measured] = _events(event_log, "lictor.driver.measured.v1")
+        entry = measured.data["entry"]
+        assert {sid: entry[sid]["outcome"] for sid in entry} == found
+        weighed = None if request.interface_impostor is None else ["IVA-001", "IVA-002"]
+        given = measured.data["given"]
+        assert (given and list(given)) == weighed, "from a control of its own, as before"
 
 
 def test_a_test_beneath_its_point_that_no_constant_moves_hears_both_in_one_rejection(
@@ -336,13 +404,31 @@ def test_a_new_test_that_passes_beneath_its_point_is_rejected_though_proved(
 
 
 def test_a_new_test_that_passes_and_enters_is_judged_by_the_interface(tmp_path: Path) -> None:
-    use_case, request, event_log, _, _ = _check(tmp_path, _passing_reports(ENTERS))
-    assert isinstance(use_case.vcs, MagicMock)
+    use_case, request, event_log, _, runner = _check(tmp_path, _passing_reports(ENTERS))
 
     assert use_case.execute(request).ok is True
 
     [sealed] = _events(event_log, "lictor.driver.sealed.v1")
     assert sealed.data["already_met"] == ["IVA-002"]
+    [measured] = _events(event_log, "lictor.driver.measured.v1")
+    assert list(measured.data["entry"]) == ["IVA-001", "IVA-002"]
+    assert list(measured.data["given"]) == ["IVA-001"], "the Given values weigh the pending alone"
+    told = {run: "entries" in face for run, face in runner.faces.items() if "interfaz" in run}
+    assert told == {"interfaz-control": True, "interfaz-mas": False, "interfaz-menos": False}
+
+
+def test_a_profile_that_can_t_observe_tells_the_interface_s_control_no_entry(
+    tmp_path: Path,
+) -> None:
+    face = replace(FACE, entries=False)
+    use_case, request, _, _, runner = _check(
+        tmp_path, _passing_reports(ENTERS), interface_impostor=face
+    )
+
+    assert use_case.execute(request).ok is True
+
+    assert "interfaz-control" in runner.faces
+    assert all("entries" not in told for told in runner.told)
 
 
 def test_one_that_enters_where_the_trace_saw_no_call_goes_to_a_person(tmp_path: Path) -> None:

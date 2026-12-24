@@ -463,6 +463,9 @@ def test_the_entry_points_reach_every_prompt_the_probe_and_the_run_s_end(tmp_pat
     told = worst_driver_prompt(context)
     assert "- `cli` (cli), en proceso, por `app.main:main`. Lo nombran: «con la CLI»." in told
     assert "Lictor lo comprueba." in told
+    blind = worst_driver_prompt(replace(context, observe_entries=None))
+    assert "- `cli` (cli), en proceso" in blind
+    assert "Lictor lo comprueba" not in blind, "it never says it does what it can't"
     assert context.observe_entries is not None
     check = context.observe_entries.check()
     assert check.points == context.entry_points

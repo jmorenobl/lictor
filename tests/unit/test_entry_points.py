@@ -358,6 +358,8 @@ def test_what_the_end_of_a_red_says_of_its_tests() -> None:
         "unobserved": ["B", "C", "D"],
         "outside": ["A"],
     }
+    blind = entries_record(outcomes, awaited=False)
+    assert blind == {**entries_record(outcomes), "unobserved": []}
     assert [outcomes[sid].untold for sid in "ABCDE"] == [(), (1,), (1,), (1,), ()]
 
 

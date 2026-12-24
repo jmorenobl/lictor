@@ -425,3 +425,10 @@ def test_what_a_person_decides_is_told_with_the_cause_that_stands_alone() -> Non
     causes = {"A": [(RESPECIFIED, "Uno."), (interface_final("a_traves"), "Dos.")]}
 
     assert to_assert_text(judgement, causes) == f"- A: {kind_text(RESPECIFIED)}.\n  Uno."
+
+
+def test_a_person_never_reads_what_the_agent_would_have_to_fix() -> None:
+    judgement = judged([("A", RESPECIFIED)])
+    causes = {"A": [(RESPECIFIED, "Uno."), (STUB_IMPOSTOR, "Dos.")]}
+
+    assert to_assert_text(judgement, causes) == f"- A: {kind_text(RESPECIFIED)}.\n  Uno."
