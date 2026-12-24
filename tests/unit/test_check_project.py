@@ -1099,3 +1099,23 @@ def test_the_clone_comes_back_before_a_shared_service_is_reset(tmp_path: Path) -
     assert isinstance(api, Executed)
     assert api.ran.left.left_behind == ("db.sqlite",)
     assert environment.host.running == 0
+
+
+def test_the_clone_comes_back_before_the_acceptances_service_is_reset(tmp_path: Path) -> None:
+    """The same order for the acceptance: the commit's tree first, then the service's `reset`."""
+    runner = _Leaving({"api": _db_file})
+    environment = PlainEnvironment(runner, services=(replace(_DB, reset="limpia"),))
+    api = CommandControl(id="api", level="L2", run="api", report="exit-code", needs=("db",))
+
+    CheckProject(runner, all_readers(), environment, vcs=NO_EXPORT).execute(
+        CheckProjectRequest(
+            tmp_path,
+            [api],
+            installed_plugins=(),
+            clone=a_clone(tmp_path),
+            acceptance=CheckAcceptanceSpec(run="acc {out}", needs=("db",)),
+        )
+    )
+
+    assert [call["cmd"][0] for call in runner.calls] == ["listo", "api", "limpia", "acc"]
+    assert runner.found["limpia"] == [""]
