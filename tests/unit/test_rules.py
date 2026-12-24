@@ -2162,6 +2162,9 @@ def test_person_stop_reason_tells_the_harness_apart() -> None:
         # A folder in its place deletes it.
         (["lictor.json/x"], ["lictor.json/x"]),
         (["examples/iva/lictor.json", "src/lictor.json", "lictor.json.bak", "lictor.jso"], []),
+        # Exact on purpose, unlike `config_exempt_message`: where the filesystem ignores case the
+        # tree still names it `lictor.json`, as HEAD's index does; elsewhere it is another file.
+        (["Lictor.json"], []),
         ([], []),
     ],
 )
@@ -2226,8 +2229,9 @@ def test_person_only_reason_tells_the_configuration_apart_from_another_path() ->
     assert reason == f"{person_only_reason('ROM-007', ['uv.lock'])} {_CONFIG_REASON}"
 
 
-def test_a_configuration_that_names_itself_among_the_agents_paths_is_refused() -> None:
-    assert config_paths_message("writable", ["src/", "./lictor.json"]) == (
+@pytest.mark.parametrize("named", ["lictor.json", "./lictor.json", "/lictor.json", "lictor.json/"])
+def test_a_configuration_that_names_itself_among_the_agents_paths_is_refused(named: str) -> None:
+    assert config_paths_message("writable", ["src/", named]) == (
         "paths.writable nombra 'lictor.json': ese fichero solo lo cambia una persona, en "
         "cualquier perfil. Quítalo."
     )

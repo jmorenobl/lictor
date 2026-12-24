@@ -1255,14 +1255,18 @@ def config_changed(paths: Sequence[str]) -> list[str]:
     """The paths among these that are the project's `lictor.json`, in their order.
 
     Only the one at the root, which is the one Lictor loads: an example's or a nested project's
-    is a file like any other.
+    is a file like any other. Case counts, on purpose: a tree keeps the name HEAD's index gives the
+    file, also where the filesystem ignores case, so another case is another file.
     """
     return [path for path in paths if path_within(path, (CONFIG_PATH,))]
 
 
 def config_paths_message(key: str, paths: Sequence[str]) -> str | None:
-    """Why `paths.<key>` can't name `lictor.json`, if it does: no configuration opens it."""
-    if not config_changed(paths):
+    """Why `paths.<key>` can't name `lictor.json`, if it does: no configuration opens it.
+
+    A root counts without the slashes at its ends, as `path_within` reads it.
+    """
+    if not config_changed([path.strip("/") for path in paths]):
         return None
     return (
         f"paths.{key} nombra '{CONFIG_PATH}': ese fichero solo lo cambia una persona, en "
