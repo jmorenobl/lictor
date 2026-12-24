@@ -360,6 +360,24 @@ def test_a_base_without_services_has_none_and_one_not_proved_is_unmeasured() -> 
     ]
 
 
+@pytest.mark.parametrize(
+    ("missing", "line"),
+    [
+        ("sin_declarar", "- *Sin base de pruebas: `lictor.json` no declara ninguna.*"),
+        (
+            "sin_comprobar",
+            "- *Sin medir: la base de pruebas que declara `lictor.json` no se pudo probar al "
+            "empezar el run; `lictor doctor` dice por qué.*",
+        ),
+        ("otra", base_lines(None)[0]),
+    ],
+)
+def test_a_run_without_a_base_says_why(missing: str, line: str) -> None:
+    report = _report(_event("run.started", base_missing=missing))
+
+    assert report.sections((), CallDecisions()) == ["", "## Base de pruebas", line]
+
+
 # Which sections a project has.
 
 

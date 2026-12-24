@@ -60,6 +60,8 @@ class EntryReport:
     journal: EntryJournal = field(default_factory=EntryJournal)
     unmoved: UnmovedTests = field(default_factory=UnmovedTests)
     base: Mapping[str, object] | None = None
+    # Why there is no base (`base_missing`); empty with one, or in a journal without the field.
+    base_missing: str = ""
     profile: str = ""
     # The scenarios a person asserted, before this run or in it.
     asserted: set[str] = field(default_factory=set)
@@ -70,6 +72,7 @@ class EntryReport:
         if event.type == "lictor.run.started.v1":
             base = event.data.get("base")
             self.base = base if isinstance(base, Mapping) else None
+            self.base_missing = str(event.data.get("base_missing") or "")
             self.profile = str(event.data.get("profile") or "")
         elif event.type == "lictor.spec.loaded.v1":
             self.asserted |= _asserted_before(event.data.get("scenarios"))
@@ -84,8 +87,8 @@ class EntryReport:
         if self.journal.declared:
             lines += ["", f"## {ENTRIES_TITLE}", *self.entry_lines(driver)]
             lines += ["", f"## {UNPROVED_TITLE}", *self.unproved_lines(greens)]
-        if self.journal.declared or self.base is not None:
-            lines += ["", f"## {BASE_TITLE}", *base_lines(self.base)]
+        if self.journal.declared or self.base is not None or self.base_missing:
+            lines += ["", f"## {BASE_TITLE}", *base_lines(self.base, self.base_missing)]
         return lines
 
     # Where each scenario goes in.
@@ -100,17 +103,17 @@ class EntryReport:
         choices = self._unnamed_lines(unnamed, declared=bool(driver.handed_on()))
         if not naming:
             none = "- *Ninguno: ningún escenario que este run comprobó nombra un punto de entrada.*"
-            return [none, *(["", *choices] if choices else [])]
-        rows = [row for sid, told in naming.items() for row in _rows(sid, told)]
+            return [none, *choices]
+        return [*self._rule(naming), _summary(naming, len(unnamed)), *self._table(naming), *choices]
+
+    def _table(self, naming: Mapping[str, ScenarioTold]) -> list[str]:
+        """A row per step that names a point, and why some are still untold."""
         return [
-            *self._rule(naming),
-            _summary(naming, len(unnamed)),
             "",
             "| Escenario | Paso | Nombra | Resultado | Entró por | Observado |",
             "|---|---|---|---|---|---|",
-            *rows,
+            *(row for sid, told in naming.items() for row in _rows(sid, told)),
             *self._untold_notes(naming),
-            *(["", *choices] if choices else []),
         ]
 
     def _unnamed_lines(self, unnamed: Mapping[str, ScenarioTold], *, declared: bool) -> list[str]:
@@ -129,6 +132,7 @@ class EntryReport:
         ]
         where = f"Lo que el driver declaró al elegir por dónde entrar está en «{DECISIONS_TITLE}»."
         return [
+            "",
             "Los que no nombran ningún punto de entrada, y por dónde entró su test:",
             "",
             *lines,
@@ -336,13 +340,25 @@ _PIECES = {
 }
 
 
-def base_lines(base: Mapping[str, object] | None) -> list[str]:
-    """What the base proved of each service at the start of the run, and what it cost."""
+# Why a run has no base, as `run.started` says it.
+_NO_BASE = {
+    "sin_declarar": "- *Sin base de pruebas: `lictor.json` no declara ninguna.*",
+    "sin_comprobar": (
+        "- *Sin medir: la base de pruebas que declara `lictor.json` no se pudo probar al empezar "
+        "el run; `lictor doctor` dice por qué.*"
+    ),
+}
+_NO_BASE_TOLD = (
+    "- *Sin medir: el arranque de este run no probó ninguna base de pruebas; `lictor doctor` dice "
+    "por qué.*"
+)
+
+
+def base_lines(base: Mapping[str, object] | None, missing: str = "") -> list[str]:
+    """What the base proved of each service at the start of the run and what it cost, or why
+    there is none."""
     if base is None:
-        return [
-            "- *Sin medir: el arranque de este run no probó ninguna base de pruebas; "
-            "`lictor doctor` dice por qué.*"
-        ]
+        return [_NO_BASE.get(missing, _NO_BASE_TOLD)]
     pieces = base.get("pieces")
     whys = _whys(base.get("uncovered"))
     lines = [

@@ -6,7 +6,7 @@ showed at the end counts over the red's, since it ran the code and not the stubs
 told nothing. A journal without entry points folds into nothing.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
@@ -114,17 +114,19 @@ class EntryJournal:
         self.declared = self.sealed = True
         waiting = names_in(event.data.get("unobserved"))
         if event.type == "lictor.driver.sealed.v1" and event.data.get("attempt") == self._attempt:
-            red = {str(sid): _scenario(raw, "red") for sid, raw in self._measured.items()}
-            self._red.update(red)
-            phases = event.data.get("phases")
-            self.watched |= isinstance(phases, Mapping) and "entry" in phases
-            self.blind |= {
-                sid for sid, told in red.items() if sid not in waiting and _unmeasured(told)
-            }
+            self._seen_in_the_red(event.data.get("phases"), waiting)
         self._listed |= {
             **{sid: ScenarioTold(listed="fuera") for sid in names_in(event.data.get("outside"))},
             **{sid: ScenarioTold(listed="sin_medir") for sid in waiting},
         }
+
+    def _seen_in_the_red(self, phases: object, waiting: Collection[str]) -> None:
+        """What the sealed attempt measured, whether a run observed it (`phases`), and the tests
+        that nothing did nor will: those unmeasured that don't wait for the run's end."""
+        red = {str(sid): _scenario(raw, "red") for sid, raw in self._measured.items()}
+        self._red.update(red)
+        self.watched |= isinstance(phases, Mapping) and "entry" in phases
+        self.blind |= {sid for sid, told in red.items() if sid not in waiting and _unmeasured(told)}
 
     def _ended(self, data: Mapping[str, object]) -> None:
         self.declared = self.end_ran = True

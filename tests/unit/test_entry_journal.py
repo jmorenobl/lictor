@@ -172,3 +172,12 @@ def test_a_step_of_the_end_the_red_didnt_have_is_the_end_s() -> None:
     journal = _journal(_measured(1, A=red), _sealed(1), _event("run.entries", scenarios={"A": end}))
 
     assert _findings(journal, "A") == [("entra", "red"), ("entra", "end")]
+
+
+def test_a_measure_or_a_line_that_isnt_one_is_left_out() -> None:
+    step = _record(_step(1, "entra_antes", read_from="10"))
+    journal = _journal(_event("driver.measured", attempt=1, entry=["A"]), _sealed(1))
+
+    assert journal.scenarios() == {}
+    read = _journal(_measured(1, A=step), _sealed(1)).scenarios()["A"].steps[0]
+    assert read.read_from is None
